@@ -428,7 +428,7 @@ single request, and that API caps a request at 1 MB. A `413` from `PostToDcr` me
 
 ## How paging and the cursor work
 
-The behaviour is identical to the Malware Intelligence playbook version 3.1, and the action names are kept
+The behaviour is identical to the Malware Intelligence playbook version 3.2, and the action names are kept
 the same on purpose so the two templates can be diffed against each other.
 
 1. `GetUsername` / `GetApiKey` read the two secrets from Key Vault.
