@@ -6,8 +6,7 @@
 
 ## Version 0.2.5
 
-- (2026-12-03) Honor exact workspace watchlist keys and forward raw-event cutoffs without converting built-in identities. - [PR #15982](https://github.com/Azure/Azure-Sentinel/pull/15982)
-- Set the declared schema version to `1.0.0`.
+- (2026-11-27) Add TrendAI Visione One Workbench AlertEvent parsers - [PR #15761](https://github.com/Azure/Azure-Sentinel/pull/15761)
 
 ## Version 0.2.4
 
