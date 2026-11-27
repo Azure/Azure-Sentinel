@@ -56,8 +56,9 @@ everything needed:
 - **[Logic App](https://docs.microsoft.com/azure/sentinel/create-custom-connector#connect-with-logic-apps)**
   that pages through the Verity credential-occurrence stream on a schedule and posts the results.
 - **Custom table** `Intel471Credentials_CL` in the Log Analytics workspace you nominate.
-- **Data collection endpoint** (`dce-intel471-creds`) and **data collection rule** (`dcr-intel471-creds`) -
-  the typed doorway into that table.
+- **Data collection endpoint** (`dce-<PlaybookName>`) and **data collection rule** (`dcr-<PlaybookName>`) -
+  the typed doorway into that table. Both are created next to the workspace: in its resource group and its
+  region.
 - Two connection objects, both authenticating with the logic app's system-assigned managed identity, so no
   credentials or keys are stored in them:
   - Logic app to Blob storage
@@ -245,12 +246,18 @@ at once and will double-count. See [Querying credential data in Sentinel](#query
 
 | Resource | Name | Purpose |
 | --- | --- | --- |
-| Custom table | `Intel471Credentials_CL` | Where the data lands. Its 44-column schema is the union of both sources. Created in the workspace's resource group via a nested deployment, so the workspace may live in a different resource group from the playbook. |
-| Data collection endpoint | `dce-intel471-creds` | The HTTPS address the logic app posts to. |
-| Data collection rule | `dcr-intel471-creds` | Declares the incoming stream `Custom-Intel471Credentials_CL`, its 40 typed columns, and the workspace destination. Passes data through unchanged (`transformKql: "source"`). |
+| Custom table | `Intel471Credentials_CL` | Where the data lands. Its 44-column schema is the union of both sources. |
+| Data collection endpoint | `dce-<PlaybookName>` | The HTTPS address the logic app posts to. |
+| Data collection rule | `dcr-<PlaybookName>` | Declares the incoming stream `Custom-Intel471Credentials_CL`, its 40 typed columns, and the workspace destination. Passes data through unchanged (`transformKql: "source"`). |
 | API connection | `azureblob-<PlaybookName>` | Reads and writes the cursor blob. Managed identity. |
 | API connection | `keyvault-<PlaybookName>` | Reads the two credential secrets. Managed identity. |
 | Logic app | `<PlaybookName>` | The connector itself. System-assigned identity. |
+
+The table, the endpoint and the rule are created by a nested deployment, `<PlaybookName>-ingestion`, in the
+**workspace's resource group and region**, so the workspace may live in a different resource group and region from
+the playbook. Azure requires the data collection rule to be in the same region as its destination workspace, and
+the endpoint in the same region as the rule. In the endpoint and rule names, any `_`, `.` or `(` in
+`PlaybookName` becomes `-` and any `)` is dropped, and the names are truncated to 44 and 64 characters respectively.
 
 The template's outputs give you the values needed for the post-deployment role assignments:
 `logicAppPrincipalId`, `dataCollectionRuleId`, `dataCollectionEndpoint` and `tableName`.
@@ -323,12 +330,13 @@ not authorized to perform this operation.`, which is the storage firewall.
       workspace ID. The companion Malware Intelligence playbook asks for the workspace **ID** (the GUID)
       because the Sentinel threat-intelligence connector addresses the workspace by GUID in its API path.
       This playbook instead has to build the workspace's **ARM resource ID**, which is composed of
-      subscription, resource group and name, in two places: the data collection rule's `logAnalytics`
-      destination, and the nested deployment that creates the custom table. There is no ARM function that
+      subscription, resource group and name, for the nested deployment that creates the custom table, the data
+      collection endpoint and the data collection rule next to the workspace. There is no ARM function that
       resolves a workspace GUID to its resource ID, so the name is required. Workspace name is also the
       convention Content Hub itself uses for solution templates.
     * **WorkspaceResourceGroup** *(optional, leave empty)*: Resource group of that workspace. Empty means the
-      resource group you are deploying into.
+      resource group you are deploying into. The table, the data collection endpoint and the data collection rule
+      are all created in this resource group, in the workspace's region.
     * **TableRetentionInDays**: Retention for the custom table. Leave `-1` to inherit the workspace default.
     * **LookBackDays**: How many days of history should be pulled on the first run. Leave 0 to start from the
       current time. Credential occurrences are high volume - see [Volume and cost](#volume-and-cost).
@@ -362,8 +370,8 @@ this section.
    playbook writes the cursor blob. Without this the run fails with `CursorBlobUnreadable` and an
    `AuthorizationPermissionMismatch` error.
 
-3. Go to the data collection rule **`dcr-intel471-creds`** (Monitor → `Data collection rules`, or find it in
-   the resource group), then `Access control (IAM)` → `+ Add` → `Add role assignment` and grant the logic app
+3. Go to the data collection rule **`dcr-<PlaybookName>`** (Monitor → `Data collection rules`, or find it in
+   the workspace's resource group - not necessarily the playbook's), then `Access control (IAM)` → `+ Add` → `Add role assignment` and grant the logic app
    the **`Monitoring Metrics Publisher`** role. Without this every run fails at the `PostToDcr` step with
    `403 Forbidden`. The role name mentions metrics for historical reasons; it is the logs-ingestion role.
 

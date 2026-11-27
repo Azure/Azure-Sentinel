@@ -14,7 +14,7 @@
         "postDeployment": [
             "1. Grant the logic app read access to the Key Vault secrets. If the Key Vault uses the `Azure role-based access control` permission model, go to the Key Vault \u2192 `Access control (IAM)` \u2192 `+ Add` \u2192 `Add role assignment`, choose `Key Vault Secrets User`, then `+ Select members`, search for Intel 471 and select the newly created logic app. If the Key Vault uses the `Vault access policy` permission model instead, go to the Key Vault \u2192 `Access policies` \u2192 `+ Create` and grant the logic app the `Get` secret permission - the role assignment has no effect on vaults in that mode.",
             "2. Go to the storage account selected during deployment, open `Access control (IAM)` and add a role assignment as in step 1., granting the logic app the `Storage Blob Data Contributor` role. This is required - the playbook authenticates to Blob storage with its system-assigned managed identity, and without this role every run fails.",
-            "3. Go to the data collection rule created by this deployment (`dcr-intel471-creds`), open `Access control (IAM)` and add a role assignment as in step 1., granting the logic app the `Monitoring Metrics Publisher` role. This is required - without it every run fails at the PostToDcr step with HTTP 403. Azure documents up to 30 minutes for this assignment to take effect, so wait before concluding it did not work.",
+            "3. Go to the data collection rule created by this deployment (`dcr-<PlaybookName>`, in the workspace's resource group), open `Access control (IAM)` and add a role assignment as in step 1., granting the logic app the `Monitoring Metrics Publisher` role. This is required - without it every run fails at the PostToDcr step with HTTP 403. Azure documents up to 30 minutes for this assignment to take effect, so wait before concluding it did not work.",
             "4. Optionally change the schedule's frequency in `Recurrence` block (the first one).",
             "5. Optionally add Verity API filters - for example `affiliation_group`, `password_strength` or `password_length_gte` - to the `payload` variable in the `InitVariables` action. Changing filters invalidates the stored cursor; the playbook detects this and re-ingests with an overlap. See the playbook README."
         ],
@@ -153,11 +153,12 @@
         "AzureKeyVaultName": "[parameters('KeyVaultName')]",
         "AzureKeyVaultConnectionName": "[concat('keyvault-', parameters('PlaybookName'))]",
         "IsOccurrences": "[equals(parameters('CredentialSource'), 'Occurrences')]",
-        "DceName": "dce-intel471-creds",
-        "DcrName": "dcr-intel471-creds",
+        "SafePlaybookName": "[replace(replace(replace(replace(parameters('PlaybookName'), '_', '-'), '.', '-'), '(', '-'), ')', '')]",
+        "DceName": "[take(concat('dce-', variables('SafePlaybookName')), 44)]",
+        "DcrName": "[take(concat('dcr-', variables('SafePlaybookName')), 64)]",
         "TableName": "Intel471Credentials_CL",
         "StreamName": "Custom-Intel471Credentials_CL",
-        "TableDeploymentName": "Intel471-CredentialsTable",
+        "IngestionDeploymentName": "[take(concat(parameters('PlaybookName'), '-ingestion'), 64)]",
         "WorkspaceRg": "[if(empty(parameters('WorkspaceResourceGroup')), resourceGroup().name, parameters('WorkspaceResourceGroup'))]",
         "WorkspaceResourceId": "[resourceId(variables('WorkspaceRg'), 'Microsoft.OperationalInsights/workspaces', parameters('WorkspaceName'))]"
     },
@@ -165,7 +166,7 @@
         {
             "type": "Microsoft.Resources/deployments",
             "apiVersion": "2021-04-01",
-            "name": "[variables('TableDeploymentName')]",
+            "name": "[variables('IngestionDeploymentName')]",
             "resourceGroup": "[variables('WorkspaceRg')]",
             "properties": {
                 "mode": "Incremental",
@@ -181,6 +182,15 @@
                     },
                     "retentionInDays": {
                         "value": "[parameters('TableRetentionInDays')]"
+                    },
+                    "location": {
+                        "value": "[reference(variables('WorkspaceResourceId'), '2022-10-01', 'Full').location]"
+                    },
+                    "dceName": {
+                        "value": "[variables('DceName')]"
+                    },
+                    "dcrName": {
+                        "value": "[variables('DcrName')]"
                     }
                 },
                 "template": {
@@ -195,6 +205,15 @@
                         },
                         "retentionInDays": {
                             "type": "int"
+                        },
+                        "location": {
+                            "type": "string"
+                        },
+                        "dceName": {
+                            "type": "string"
+                        },
+                        "dcrName": {
+                            "type": "string"
                         }
                     },
                     "resources": [
@@ -431,235 +450,249 @@
                                     ]
                                 }
                             }
-                        }
-                    ]
-                }
-            }
-        },
-        {
-            "type": "Microsoft.Insights/dataCollectionEndpoints",
-            "apiVersion": "2023-03-11",
-            "name": "[variables('DceName')]",
-            "location": "[resourceGroup().location]",
-            "properties": {
-                "networkAcls": {
-                    "publicNetworkAccess": "Enabled"
-                }
-            }
-        },
-        {
-            "type": "Microsoft.Insights/dataCollectionRules",
-            "apiVersion": "2023-03-11",
-            "name": "[variables('DcrName')]",
-            "location": "[resourceGroup().location]",
-            "dependsOn": [
-                "[resourceId('Microsoft.Insights/dataCollectionEndpoints', variables('DceName'))]",
-                "[resourceId('Microsoft.Resources/deployments', variables('TableDeploymentName'))]"
-            ],
-            "properties": {
-                "dataCollectionEndpointId": "[resourceId('Microsoft.Insights/dataCollectionEndpoints', variables('DceName'))]",
-                "streamDeclarations": {
-                    "Custom-Intel471Credentials_CL": {
-                        "columns": [
-                            {
-                                "name": "TimeGenerated",
-                                "type": "datetime"
-                            },
-                            {
-                                "name": "RecordType",
-                                "type": "string"
-                            },
-                            {
-                                "name": "CredentialId",
-                                "type": "string"
-                            },
-                            {
-                                "name": "OccurrenceId",
-                                "type": "string"
-                            },
-                            {
-                                "name": "LastUpdatedTime",
-                                "type": "datetime"
-                            },
-                            {
-                                "name": "FirstSeenTime",
-                                "type": "datetime"
-                            },
-                            {
-                                "name": "LastSeenTime",
-                                "type": "datetime"
-                            },
-                            {
-                                "name": "CredentialLogin",
-                                "type": "string"
-                            },
-                            {
-                                "name": "AccountName",
-                                "type": "string"
-                            },
-                            {
-                                "name": "AccountUPNSuffix",
-                                "type": "string"
-                            },
-                            {
-                                "name": "CredentialDomain",
-                                "type": "string"
-                            },
-                            {
-                                "name": "DetectionDomain",
-                                "type": "string"
-                            },
-                            {
-                                "name": "Affiliations",
-                                "type": "dynamic"
-                            },
-                            {
-                                "name": "PasswordId",
-                                "type": "string"
-                            },
-                            {
-                                "name": "PasswordStrength",
-                                "type": "string"
-                            },
-                            {
-                                "name": "PasswordLength",
-                                "type": "int"
-                            },
-                            {
-                                "name": "PasswordEntropy",
-                                "type": "real"
-                            },
-                            {
-                                "name": "PasswordScore",
-                                "type": "real"
-                            },
-                            {
-                                "name": "PasswordWeakness",
-                                "type": "real"
-                            },
-                            {
-                                "name": "PasswordComplexity",
-                                "type": "dynamic"
-                            },
-                            {
-                                "name": "AccessedDomain",
-                                "type": "string"
-                            },
-                            {
-                                "name": "AccessedUrl",
-                                "type": "string"
-                            },
-                            {
-                                "name": "CredentialSets",
-                                "type": "dynamic"
-                            },
-                            {
-                                "name": "CredentialSetId",
-                                "type": "string"
-                            },
-                            {
-                                "name": "CredentialSetName",
-                                "type": "string"
-                            },
-                            {
-                                "name": "CredentialTypes",
-                                "type": "dynamic"
-                            },
-                            {
-                                "name": "FilePath",
-                                "type": "string"
-                            },
-                            {
-                                "name": "SoftwareName",
-                                "type": "string"
-                            },
-                            {
-                                "name": "AccessedDomainsCount",
-                                "type": "int"
-                            },
-                            {
-                                "name": "MalwareFamily",
-                                "type": "string"
-                            },
-                            {
-                                "name": "InfectionTime",
-                                "type": "datetime"
-                            },
-                            {
-                                "name": "MachineId",
-                                "type": "string"
-                            },
-                            {
-                                "name": "PcName",
-                                "type": "string"
-                            },
-                            {
-                                "name": "ComputerUsername",
-                                "type": "string"
-                            },
-                            {
-                                "name": "SourceIP",
-                                "type": "string"
-                            },
-                            {
-                                "name": "ISP",
-                                "type": "string"
-                            },
-                            {
-                                "name": "OperatingSystem",
-                                "type": "string"
-                            },
-                            {
-                                "name": "AntivirusSoftware",
-                                "type": "string"
-                            },
-                            {
-                                "name": "MalwareInstallPath",
-                                "type": "string"
-                            },
-                            {
-                                "name": "ScreenshotPath",
-                                "type": "string"
-                            },
-                            {
-                                "name": "StealerVersion",
-                                "type": "string"
-                            },
-                            {
-                                "name": "InfoStealer",
-                                "type": "dynamic"
-                            },
-                            {
-                                "name": "Girs",
-                                "type": "dynamic"
-                            },
-                            {
-                                "name": "SourceSystem",
-                                "type": "string"
-                            }
-                        ]
-                    }
-                },
-                "destinations": {
-                    "logAnalytics": [
+                        },
                         {
-                            "workspaceResourceId": "[variables('WorkspaceResourceId')]",
-                            "name": "laDestination"
+                            "type": "Microsoft.Insights/dataCollectionEndpoints",
+                            "apiVersion": "2023-03-11",
+                            "name": "[parameters('dceName')]",
+                            "location": "[parameters('location')]",
+                            "properties": {
+                                "networkAcls": {
+                                    "publicNetworkAccess": "Enabled"
+                                }
+                            }
+                        },
+                        {
+                            "type": "Microsoft.Insights/dataCollectionRules",
+                            "apiVersion": "2023-03-11",
+                            "name": "[parameters('dcrName')]",
+                            "location": "[parameters('location')]",
+                            "dependsOn": [
+                                "[resourceId('Microsoft.Insights/dataCollectionEndpoints', parameters('dceName'))]",
+                                "[resourceId('Microsoft.OperationalInsights/workspaces/tables', parameters('workspaceName'), parameters('tableName'))]"
+                            ],
+                            "properties": {
+                                "dataCollectionEndpointId": "[resourceId('Microsoft.Insights/dataCollectionEndpoints', parameters('dceName'))]",
+                                "streamDeclarations": {
+                                    "Custom-Intel471Credentials_CL": {
+                                        "columns": [
+                                            {
+                                                "name": "TimeGenerated",
+                                                "type": "datetime"
+                                            },
+                                            {
+                                                "name": "RecordType",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "CredentialId",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "OccurrenceId",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "LastUpdatedTime",
+                                                "type": "datetime"
+                                            },
+                                            {
+                                                "name": "FirstSeenTime",
+                                                "type": "datetime"
+                                            },
+                                            {
+                                                "name": "LastSeenTime",
+                                                "type": "datetime"
+                                            },
+                                            {
+                                                "name": "CredentialLogin",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "AccountName",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "AccountUPNSuffix",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "CredentialDomain",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "DetectionDomain",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "Affiliations",
+                                                "type": "dynamic"
+                                            },
+                                            {
+                                                "name": "PasswordId",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "PasswordStrength",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "PasswordLength",
+                                                "type": "int"
+                                            },
+                                            {
+                                                "name": "PasswordEntropy",
+                                                "type": "real"
+                                            },
+                                            {
+                                                "name": "PasswordScore",
+                                                "type": "real"
+                                            },
+                                            {
+                                                "name": "PasswordWeakness",
+                                                "type": "real"
+                                            },
+                                            {
+                                                "name": "PasswordComplexity",
+                                                "type": "dynamic"
+                                            },
+                                            {
+                                                "name": "AccessedDomain",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "AccessedUrl",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "CredentialSets",
+                                                "type": "dynamic"
+                                            },
+                                            {
+                                                "name": "CredentialSetId",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "CredentialSetName",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "CredentialTypes",
+                                                "type": "dynamic"
+                                            },
+                                            {
+                                                "name": "FilePath",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "SoftwareName",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "AccessedDomainsCount",
+                                                "type": "int"
+                                            },
+                                            {
+                                                "name": "MalwareFamily",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "InfectionTime",
+                                                "type": "datetime"
+                                            },
+                                            {
+                                                "name": "MachineId",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "PcName",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "ComputerUsername",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "SourceIP",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "ISP",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "OperatingSystem",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "AntivirusSoftware",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "MalwareInstallPath",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "ScreenshotPath",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "StealerVersion",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "InfoStealer",
+                                                "type": "dynamic"
+                                            },
+                                            {
+                                                "name": "Girs",
+                                                "type": "dynamic"
+                                            },
+                                            {
+                                                "name": "SourceSystem",
+                                                "type": "string"
+                                            }
+                                        ]
+                                    }
+                                },
+                                "destinations": {
+                                    "logAnalytics": [
+                                        {
+                                            "workspaceResourceId": "[resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspaceName'))]",
+                                            "name": "laDestination"
+                                        }
+                                    ]
+                                },
+                                "dataFlows": [
+                                    {
+                                        "streams": [
+                                            "Custom-Intel471Credentials_CL"
+                                        ],
+                                        "destinations": [
+                                            "laDestination"
+                                        ],
+                                        "transformKql": "source",
+                                        "outputStream": "Custom-Intel471Credentials_CL"
+                                    }
+                                ]
+                            }
                         }
-                    ]
-                },
-                "dataFlows": [
-                    {
-                        "streams": [
-                            "Custom-Intel471Credentials_CL"
-                        ],
-                        "destinations": [
-                            "laDestination"
-                        ],
-                        "transformKql": "source",
-                        "outputStream": "Custom-Intel471Credentials_CL"
+                    ],
+                    "outputs": {
+                        "dataCollectionRuleId": {
+                            "type": "string",
+                            "value": "[resourceId('Microsoft.Insights/dataCollectionRules', parameters('dcrName'))]"
+                        },
+                        "dcrImmutableId": {
+                            "type": "string",
+                            "value": "[reference(resourceId('Microsoft.Insights/dataCollectionRules', parameters('dcrName')), '2023-03-11').immutableId]"
+                        },
+                        "logsIngestionEndpoint": {
+                            "type": "string",
+                            "value": "[reference(resourceId('Microsoft.Insights/dataCollectionEndpoints', parameters('dceName')), '2023-03-11').logsIngestion.endpoint]"
+                        }
                     }
-                ]
+                }
             }
         },
         {
@@ -709,7 +742,7 @@
             "dependsOn": [
                 "[resourceId('Microsoft.Web/connections', variables('AzureBlobConnectionName'))]",
                 "[resourceId('Microsoft.Web/connections', variables('AzureKeyVaultConnectionName'))]",
-                "[resourceId('Microsoft.Insights/dataCollectionRules', variables('DcrName'))]"
+                "[resourceId(variables('WorkspaceRg'), 'Microsoft.Resources/deployments', variables('IngestionDeploymentName'))]"
             ],
             "tags": {
                 "LogicAppsCategory": "security",
@@ -1825,10 +1858,10 @@
                         "value": "[variables('StreamName')]"
                     },
                     "DataCollectionEndpoint": {
-                        "value": "[reference(resourceId('Microsoft.Insights/dataCollectionEndpoints', variables('DceName'))).logsIngestion.endpoint]"
+                        "value": "[reference(resourceId(variables('WorkspaceRg'), 'Microsoft.Resources/deployments', variables('IngestionDeploymentName')), '2021-04-01').outputs.logsIngestionEndpoint.value]"
                     },
                     "DcrImmutableId": {
-                        "value": "[reference(resourceId('Microsoft.Insights/dataCollectionRules', variables('DcrName'))).immutableId]"
+                        "value": "[reference(resourceId(variables('WorkspaceRg'), 'Microsoft.Resources/deployments', variables('IngestionDeploymentName')), '2021-04-01').outputs.dcrImmutableId.value]"
                     }
                 }
             }
@@ -1841,11 +1874,11 @@
         },
         "dataCollectionRuleId": {
             "type": "String",
-            "value": "[resourceId('Microsoft.Insights/dataCollectionRules', variables('DcrName'))]"
+            "value": "[reference(resourceId(variables('WorkspaceRg'), 'Microsoft.Resources/deployments', variables('IngestionDeploymentName')), '2021-04-01').outputs.dataCollectionRuleId.value]"
         },
         "dataCollectionEndpoint": {
             "type": "String",
-            "value": "[reference(resourceId('Microsoft.Insights/dataCollectionEndpoints', variables('DceName'))).logsIngestion.endpoint]"
+            "value": "[reference(resourceId(variables('WorkspaceRg'), 'Microsoft.Resources/deployments', variables('IngestionDeploymentName')), '2021-04-01').outputs.logsIngestionEndpoint.value]"
         },
         "tableName": {
             "type": "String",

@@ -75,8 +75,11 @@ say "Indicators" is a documentation problem: the loop is `CollectAndSubmitCreden
 ## 1b. Credentials playbook specifics
 
 - [ ] **The custom table, DCE and DCR live inside the playbook template.** No other playbook in this
-      repository does that - every other DCR in `Azure-Sentinel` sits under `Data Connectors/`. After
-      repackaging, confirm they survived:
+      repository does that - every other DCR in `Azure-Sentinel` sits under `Data Connectors/`. All three
+      sit in one inline nested deployment (`<PlaybookName>-ingestion`) that targets the workspace's resource
+      group, because the DCR must share the workspace's region and ARM does not allow `reference()` in a
+      resource's `location` - the nested deployment receives the workspace location as a parameter instead.
+      After repackaging, confirm they survived:
 
       ```bash
       grep -c 'dataCollectionRules\|dataCollectionEndpoints' Solutions/Intel471/Package/mainTemplate.json
@@ -85,11 +88,12 @@ say "Indicators" is a documentation problem: the loop is `CollectAndSubmitCreden
       The packaging tool passes unknown resource types through unconditionally
       (`common/commonFunctions.ps1:1486-1491`), so this should be non-zero. `az deployment group validate`
       does **not** descend into inline nested templates; `what-if` does, but silently omits a broken nested
-      resource rather than erroring, so check for *presence* of the table:
+      resource rather than erroring, so check for *presence* of all three - expect three lines:
 
       ```bash
       az deployment group what-if -g <rg> --template-file <playbook>/azuredeploy.json --parameters ... \
-        --no-pretty-print --query "changes[?contains(resourceId,'tables')].changeType" -o tsv
+        --no-pretty-print \
+        --query "changes[?contains(resourceId,'/tables/') || contains(resourceId,'dataCollectionEndpoints') || contains(resourceId,'dataCollectionRules')].[resourceId,changeType]" -o tsv
       ```
 
 - [ ] **Never add a plaintext password column.** `password_plain` is deliberately unmapped; Log Analytics has
@@ -104,8 +108,9 @@ say "Indicators" is a documentation problem: the loop is `CollectAndSubmitCreden
       import json
       d=json.load(open("Solutions/Intel471/Playbooks/Intel471-ImportCredentialIntelToSentinel/azuredeploy.json"))
       nest=[r for r in d["resources"] if r["type"]=="Microsoft.Resources/deployments"][0]
-      tbl=[c["name"] for c in nest["properties"]["template"]["resources"][0]["properties"]["schema"]["columns"]]
-      dcr=[r for r in d["resources"] if r["type"].endswith("dataCollectionRules")][0]
+      inner=nest["properties"]["template"]["resources"]
+      tbl=[c["name"] for c in [r for r in inner if r["type"].endswith("/tables")][0]["properties"]["schema"]["columns"]]
+      dcr=[r for r in inner if r["type"].endswith("dataCollectionRules")][0]
       strm=[c["name"] for c in list(dcr["properties"]["streamDeclarations"].values())[0]["columns"]]
       w=[r for r in d["resources"] if r["type"]=="Microsoft.Logic/workflows"][0]
       br=w["properties"]["definition"]["actions"]["CollectAndSubmitCredentials"]["actions"]["SourceIsOccurrences"]
