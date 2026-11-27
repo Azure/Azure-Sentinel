@@ -475,7 +475,9 @@ function createCCPConnectorResources($contentResourceDetails, $dataFileMetadata,
                     Write-Host "CCP DataDefinition File Path : $ccpDataDefinitionFilePath"
                     
                     #$fileContent = Get-Content -Raw "$ccpDataDefinitionFilePath" | Out-String | ConvertFrom-Json
-                    $fileContent = ReadFileContent -filePath $ccpDataDefinitionFilePath
+                    $fileContent = $ccpItem.IsLegacyGcp ?
+                        $ccpItem.LegacyDefinitionContent :
+                        (ReadFileContent -filePath $ccpDataDefinitionFilePath)
                     if ($null -eq $fileContent) {
                         exit 1;
                     }
@@ -524,7 +526,9 @@ function createCCPConnectorResources($contentResourceDetails, $dataFileMetadata,
             Write-Host "CCP Poller File Path : $ccpPollerFilePath"
             $ccpPollerFilePath = $ccpPollerFilePath.Replace("//", "/")
 
-            $fileContent = ReadFileContent -filePath $ccpPollerFilePath
+            $fileContent = $ccpItem.IsLegacyGcp ?
+                $ccpItem.LegacyPollerContent :
+                (ReadFileContent -filePath $ccpPollerFilePath)
             if ($null -eq $fileContent) {
                 exit 1;
             }
@@ -818,7 +822,9 @@ function createCCPConnectorResources($contentResourceDetails, $dataFileMetadata,
 
             #$fileContent = Get-Content -Raw "$ccpDCRFilePath" | Out-String | ConvertFrom-Json
             
-            $fileContent = ReadFileContent -filePath $ccpDCRFilePath
+            $fileContent = $ccpItem.IsLegacyGcp ?
+                $ccpItem.LegacyDcrContent :
+                (ReadFileContent -filePath $ccpDCRFilePath)
             if ($null -eq $fileContent) {
                 exit 1;
             }
@@ -1078,8 +1084,7 @@ function createCCPConnectorResources($contentResourceDetails, $dataFileMetadata,
                 
                 $global:baseCreateUiDefinition.parameters.steps += $baseDataConnectorStep
             }
-            # log the title to the console            
-            $title = $ccpItem.title ?? $solutionName
+            $title = if ($ccpItem.IsLegacyGcp) { $solutionName } else { $ccpItem.title ?? $solutionName }
             $connectorDescriptionText = "This Solution installs the data connector for $title. You can get $title data in your Microsoft Sentinel workspace. After installing the solution, configure and enable this data connector by following guidance in Manage solution view."
 
             $baseDataConnectorTextElement = [PSCustomObject] @{

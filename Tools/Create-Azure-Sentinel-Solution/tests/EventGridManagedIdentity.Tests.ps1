@@ -530,6 +530,107 @@ $tests['CCF packaging preserves source content, optional parameters and both col
     }
 }
 
+$tests['Legacy flat GCP connector is packaged as a customizable CCF definition and GCP connection'] = {
+    $repoRoot = Split-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) -Parent
+    $solutionName = 'Google Cloud Platform Security Command Center'
+    $solutionRoot = Join-Path $repoRoot 'Solutions'
+    $solutionFolder = Join-Path $solutionRoot $solutionName
+    . (Join-Path $PSScriptRoot '..\common\commonFunctions.ps1')
+    . (Join-Path $PSScriptRoot '..\common\get-ccp-details.ps1')
+    . (Join-Path $PSScriptRoot '..\common\createCCPConnector.ps1')
+
+    $data = Get-Content -LiteralPath (Join-Path $solutionFolder 'Data\Solution_Google Cloud Platform Security Command Center.json') -Raw | ConvertFrom-Json
+    $metadata = Get-Content -LiteralPath (Join-Path $solutionFolder 'SolutionMetadata.json') -Raw | ConvertFrom-Json
+    $dict = @(Get-CCP-Dict `
+        -dataFileMetadata $data `
+        -baseFolderPath $solutionRoot `
+        -solutionName $solutionName `
+        -DCFolderName 'Data Connectors')
+    Assert-Equal $dict.Count 1
+    Assert-Equal $dict[0].IsLegacyGcp $true
+    Assert-Equal $dict[0].DCPollerStreamName 'SENTINEL_GOOGLE_CLOUD_SCC'
+
+    createCCPConnectorResources `
+        -contentResourceDetails (returnContentResources $data.Version) `
+        -dataFileMetadata $data `
+        -solutionFileMetadata $metadata `
+        -dcFolderName 'Data Connectors' `
+        -ccpDict $dict `
+        -solutionBasePath $solutionRoot `
+        -solutionName $solutionName `
+        -ccpTables @() `
+        -ccpTablesCounter 1
+
+    $packaged = $global:baseMainTemplate |
+        ConvertTo-Json -Depth 50 -WarningAction Stop |
+        ConvertFrom-Json -AsHashtable -Depth 100
+    $definition = Get-OnlyResource $packaged 'Microsoft.OperationalInsights/workspaces/providers/dataConnectorDefinitions'
+    Assert-Equal $definition.kind 'Customizable'
+    $definitionTemplate = @(
+        $packaged.resources |
+            Where-Object { $_.properties.contentKind -eq 'DataConnector' }
+    )
+    Assert-Equal $definitionTemplate.Count 1
+    $nestedDefinition = Get-OnlyResource $definitionTemplate[0].properties.mainTemplate 'Microsoft.OperationalInsights/workspaces/providers/dataConnectorDefinitions'
+    Assert-Equal $nestedDefinition.kind 'Customizable'
+    Assert-Equal $nestedDefinition.properties.connectorUiConfig.permissions.ContainsKey('tenant') $false
+    Assert-Equal $nestedDefinition.properties.connectorUiConfig.permissions.ContainsKey('licenses') $false
+    $dcr = Get-OnlyResource $definitionTemplate[0].properties.mainTemplate 'Microsoft.Insights/dataCollectionRules'
+    Assert-Equal $dcr.properties.dataFlows[0].streams @('Microsoft-GoogleCloudSCC')
+
+    $connectionTemplate = @(
+        $packaged.resources |
+            Where-Object { $_.properties.contentKind -eq 'ResourcesDataConnector' }
+    )
+    Assert-Equal $connectionTemplate.Count 1
+    $connector = Get-OnlyResource $connectionTemplate[0].properties.mainTemplate 'Microsoft.OperationalInsights/workspaces/providers/dataConnectors'
+    Assert-Equal $connector.kind 'GCP'
+    Assert-Equal $connector.properties.dcrConfig.streamName 'SENTINEL_GOOGLE_CLOUD_SCC'
+    Assert-Equal $connectionTemplate[0].properties.mainTemplate.parameters.GCPProjectId.type 'securestring'
+    Assert-Equal $connectionTemplate[0].properties.mainTemplate.parameters.GCPSubscriptionName.type 'securestring'
+    $dataConnectorText = @(
+        $global:baseCreateUiDefinition.parameters.steps[-1].elements |
+            Where-Object { $_.name -eq 'dataconnectors1-text' }
+    )
+    Assert-Equal $dataConnectorText.Count 1
+    Assert-Equal $dataConnectorText[0].options.text 'This Solution installs the data connector for Google Cloud Platform Security Command Center. You can get Google Cloud Platform Security Command Center data in your Microsoft Sentinel workspace. After installing the solution, configure and enable this data connector by following guidance in Manage solution view.'
+}
+
+$tests['Legacy GCP compatibility detection leaves ordinary GenericUI and unknown-stream connectors unchanged'] = {
+    . (Join-Path $PSScriptRoot '..\common\get-ccp-details.ps1')
+    $ordinary = [PSCustomObject]@{
+        id                   = 'OrdinaryDefinition'
+        title                = 'Ordinary connector'
+        graphQueriesTableName = 'Ordinary'
+        instructionSteps     = @([PSCustomObject]@{
+            instructions = @([PSCustomObject]@{
+                type       = 'Markdown'
+                parameters = [PSCustomObject]@{}
+            })
+        })
+    }
+    $unknownGcp = [PSCustomObject]@{
+        id                   = 'UnknownGcpDefinition'
+        title                = 'Unknown GCP connector'
+        graphQueriesTableName = 'UnknownGcpTable'
+        instructionSteps     = @([PSCustomObject]@{
+            instructions = @(
+                [PSCustomObject]@{ type = 'GCPGrid'; parameters = [PSCustomObject]@{} },
+                [PSCustomObject]@{ type = 'GCPContextPane'; parameters = [PSCustomObject]@{} }
+            )
+        })
+    }
+    Assert-Equal (New-LegacyGcpCcpRecord $ordinary 'ordinary.json' 'ordinary.json' 'ordinary') $null
+    Assert-Equal (New-LegacyGcpCcpRecord $unknownGcp 'unknown.json' 'unknown.json' 'unknown') $null
+}
+
+$tests['Native CCF connector descriptions preserve the connector title'] = {
+    $solutionName = 'Example Solution'
+    $ccpItem = [PSCustomObject]@{ title = 'Specific Native Connector' }
+    $title = if ($ccpItem.IsLegacyGcp) { $solutionName } else { $ccpItem.title ?? $solutionName }
+    Assert-Equal $title 'Specific Native Connector'
+}
+
 $managed = Get-TestFixture $true $null $true
 $inner = $managed.properties.template
 $children = @($inner.resources | Where-Object type -eq 'Microsoft.Resources/deployments')

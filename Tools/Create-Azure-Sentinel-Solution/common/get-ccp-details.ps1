@@ -11,6 +11,115 @@ function Read-ContainedSolutionJson($filePath, $solutionRoot, $solutionName) {
     return ReadFileContent -filePath $resolved.FullPath
 }
 
+function New-LegacyGcpCcpRecord($fileContent, $file, $currentFileDCPath, $ccpBaseFolderPath) {
+    if ($null -eq $fileContent.id -or
+        $null -eq $fileContent.title -or
+        [string]::IsNullOrWhiteSpace([string]$fileContent.graphQueriesTableName)) {
+        return $null
+    }
+
+    $instructionJson = $fileContent.instructionSteps | ConvertTo-Json -Depth 100 -Compress
+    if ($instructionJson -notmatch '"type":"GCPGrid"' -or
+        $instructionJson -notmatch '"type":"GCPContextPane"') {
+        return $null
+    }
+
+    . "$PSScriptRoot/standardLogStreams.ps1"
+    $expectedDcrStream = "Microsoft-$($fileContent.graphQueriesTableName)"
+    $streamPair = @(
+        $standardStreamMapping |
+            Where-Object { $_.Value -eq $expectedDcrStream -and $_.Key -like 'SENTINEL_*' } |
+            Select-Object -First 1
+    )
+    if ($streamPair.Count -eq 0) {
+        return $null
+    }
+
+    $definitionUiConfig = $fileContent | ConvertTo-Json -Depth 100 | ConvertFrom-Json
+    if ($null -ne $definitionUiConfig.availability -and
+        $null -ne $definitionUiConfig.availability.PSObject.Properties['isPreview']) {
+        $definitionUiConfig.availability.isPreview = $false
+    }
+    if ($null -ne $definitionUiConfig.permissions) {
+        foreach ($optionalPermissionProperty in @('tenant', 'licenses')) {
+            $definitionUiConfig.permissions.PSObject.Properties.Remove($optionalPermissionProperty)
+        }
+    }
+
+    $definitionContent = [PSCustomObject]@{
+        type       = "Microsoft.SecurityInsights/dataConnectorDefinitions"
+        apiVersion = "2022-09-01-preview"
+        name       = "{{workspace}}/Microsoft.SecurityInsights/$($fileContent.id)"
+        kind       = "Customizable"
+        properties = [PSCustomObject]@{
+            connectorUiConfig = $definitionUiConfig
+        }
+    }
+    $pollerContent = [PSCustomObject]@{
+        type       = "Microsoft.SecurityInsights/dataConnectors"
+        apiVersion = "2023-02-01-preview"
+        name       = "{{workspace}}/Microsoft.SecurityInsights/$($fileContent.id -replace 'Definition$', '')"
+        kind       = "GCP"
+        properties = [PSCustomObject]@{
+            connectorDefinitionName = "{{connectorDefinitionName}}"
+            dataType                = $fileContent.graphQueriesTableName
+            dcrConfig               = [PSCustomObject]@{
+                streamName = $streamPair[0].Key
+            }
+            auth = [PSCustomObject]@{
+                serviceAccountEmail         = "{{GCPServiceAccountEmail}}"
+                projectNumber               = "{{GCPProjectNumber}}"
+                workloadIdentityProviderId  = "{{GCPWorkloadIdentityProviderId}}"
+            }
+            request = [PSCustomObject]@{
+                projectId        = "{{GCPProjectId}}"
+                subscriptionNames = @("{{GCPSubscriptionName}}")
+            }
+        }
+    }
+    $dcrContent = [PSCustomObject]@{
+        type       = "Microsoft.Insights/dataCollectionRules"
+        apiVersion = "2022-06-01"
+        name       = $fileContent.graphQueriesTableName
+        properties = [PSCustomObject]@{
+            destinations = [PSCustomObject]@{
+                logAnalytics = @([PSCustomObject]@{
+                    name = "clv2ws1"
+                })
+            }
+            dataFlows = @([PSCustomObject]@{
+                streams      = @($streamPair[0].Value)
+                destinations = @("clv2ws1")
+            })
+        }
+    }
+
+    return [PSCustomObject]@{
+        title                              = $fileContent.title
+        DCDefinitionFullPath               = $currentFileDCPath
+        DCDefinitionFilePath               = $file
+        DCDefinitionId                     = $fileContent.id
+        DCPollerFilePath                   = ""
+        DCPollerStreamName                 = $streamPair[0].Key
+        DCRFilePath                        = ""
+        DCROutputStream                    = ""
+        TableFilePath                      = ""
+        TableOutputStream                  = ""
+        PollerDataCollectionEndpoint       = "data collection endpoint"
+        PollerDataCollectionRuleImmutableId = "data collection rule immutableId"
+        PollerKind                         = "GCP"
+        PollerConnectorDefinitionName      = ""
+        IsProcessed                        = $false
+        DCPollerName                       = "$($fileContent.id -replace 'Definition$', '')"
+        CCPBaseFolder                      = $ccpBaseFolderPath
+        isDynamicStreamName                = $false
+        IsLegacyGcp                        = $true
+        LegacyDefinitionContent            = $definitionContent
+        LegacyPollerContent                = $pollerContent
+        LegacyDcrContent                   = $dcrContent
+    }
+}
+
 function Get-CCP-Dict($dataFileMetadata, $baseFolderPath, $solutionName, $DCFolderName) {
     try {
     $dataFileMetadata = Convert-SolutionDataContentArrays -Content $dataFileMetadata
@@ -42,6 +151,17 @@ function Get-CCP-Dict($dataFileMetadata, $baseFolderPath, $solutionName, $DCFold
             $fileContent = Read-ContainedSolutionJson -filePath $currentFileDCPath -solutionRoot $solutionRoot -solutionName $solutionName
             if ($null -eq $fileContent) {
                 exit 1;
+            }
+
+            $legacyGcpRecord = New-LegacyGcpCcpRecord `
+                -fileContent $fileContent `
+                -file $file `
+                -currentFileDCPath $currentFileDCPath `
+                -ccpBaseFolderPath $ccpBaseFolderPath
+            if ($null -ne $legacyGcpRecord) {
+                Write-Host "Legacy GCP data connector detected, FileName is $file"
+                [array]$ccpDict += $legacyGcpRecord
+                continue
             }
 
             # check if dataconnectorDefinitions type exist in dc array
