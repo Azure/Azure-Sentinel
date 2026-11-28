@@ -1,5 +1,10 @@
 # Changelog for vimAuthenticationCrowdStrikeFalconHost.yaml
 
+
+## Version 0.1.3
+
+- (2026-11-28) Forward all parser parameters instead of hardcoded defaults (fixing `eventresult=dynamic([])` dropping all rows) and enable `srcipaddr_has_any_prefix` filtering on `DestinationTranslatedAddress` which is the source ip of te event - [PR #<PR_NUMBER>](https://github.com/Azure/Azure-Sentinel/pull/<PR_NUMBER>)
+
 ## Version 0.1.2
 
 - (2026-11-11) Correct authentication event timestamps and source IP mappings - [PR #15630](https://github.com/Azure/Azure-Sentinel/pull/15630)
