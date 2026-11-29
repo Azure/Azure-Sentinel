@@ -22,7 +22,7 @@ Every part can be turned off in the form. Automation rules are created only when
 
 ## Before you deploy: polling and volume
 
-The form's **Polling frequency** defaults to **Once a day**; keep it. In our testing, Microsoft Sentinel's TAXII connector re-read everything since its start date on every poll of Malanta's feed instead of moving forward (see the solution README, "Known limitations"). Polling once a day keeps that to one re-read a day. Malanta publishes once a day, so a daily poll still picks up every publication, at most a day later than an hourly poll would.
+The form's **Polling frequency** defaults to **Once a day**; keep it. Malanta publishes once a day, so a daily poll picks up every publication. In our testing, daily polls fetched only what was new, while hourly polls stored the same indicators again (see the solution README, "Known limitations").
 
 ## Permissions
 

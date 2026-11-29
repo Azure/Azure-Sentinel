@@ -32,7 +32,7 @@ Terms used throughout:
 
 ```
 Malanta TAXII 2.1 feed (published daily, around 23:00 UTC)
-   |  Threat Intelligence - TAXII connector: polls on its schedule (see "Known limitations": re-reads)
+   |  Threat Intelligence - TAXII connector: polls once a day (the setup's default)
    v
 Microsoft Sentinel threat intelligence (the Intel explorer's database)
    +-> ThreatIntelIndicators   indicators; every new version, plus the database's re-copy every 7-10 days
@@ -85,7 +85,7 @@ In Microsoft Sentinel, open **Content hub** and install **Malanta Pre-Attack Int
    - **Collection ID**: `pre-attack-indicators`
    - **Username**: any value, for example `malanta`; **Password**: your Malanta API key
    - **Import indicators**: how far back the first poll reaches (see "First load and the 14-day window")
-   - **Polling frequency**: once a day (Malanta publishes once a day, so a daily poll still picks up every publication, at most a day later than hourly; see "Known limitations": re-reads)
+   - **Polling frequency**: once a day (Malanta publishes once a day; see "Known limitations")
 2. Select **Add**. Microsoft Sentinel checks the credentials, and the first poll starts within minutes.
 3. Enable the analytics rules you need from **Analytics** -> **Rule templates** (filter "Malanta"), including the feed health rule.
 4. Optionally create the playbooks from **Automation** -> **Playbook templates** (filter "Malanta"; each playbook's readme lists what it needs) and attach them with automation rules.
@@ -236,7 +236,7 @@ Measured row sizes:
 | New versions each day | (indicator versions per day) x 1.19 KB: typically about 0.2 GB, up to about 1 GB on days with many re-observations. Plan for 0.2-1 GB per day and check the workbook's Operations tab. |
 | Threat intelligence database re-copy | Every indicator the database holds, every 7-10 days: about 2 GB per round with the whole active feed loaded (estimate) |
 | First load | See "First load and the 14-day window" |
-| Re-reads by the TAXII connector (see "Known limitations") | Every poll may store again everything added since the connector's start date: about 40 MB per poll for a one-day window in testing, growing as the window grows: about 1 GB a day at hourly polling. Poll once a day and keep the start date recent. |
+| Saving the TAXII server entry again (see "Known limitations") | One more copy of its import window: about 15-25 MB for a one-day window in testing. |
 | Playbook audit table | negligible |
 | Playbooks | Azure Logic Apps (Consumption) actions and Key Vault secret reads, billed per run |
 
@@ -253,10 +253,8 @@ Threat intelligence rows are billed like other analytics data in the workspace.
 
 ## Known limitations
 
-- **Re-reads by Microsoft Sentinel's TAXII connector.** In testing against Malanta's feed (November 26, 2026), the Threat Intelligence - TAXII connector read the feed completely on every poll but didn't move its start date forward: each poll stored again everything added since the start date it was configured with. Detection isn't affected: the solution counts each indicator once. Ingestion volume is: it grows with each poll and with each daily publication until the start date is renewed. Until this is resolved:
-  - set **Polling frequency** to **once a day**;
-  - watch the workbook's **Operations** tab (indicator rows per day) and keep a workspace daily cap;
-  - when the volume grows, remove the Malanta TAXII server entry and add it again with **Import indicators** set to **At most one day old**: that renews the start date (the threat intelligence database keeps what it already has).
+- **Poll once a day.** Malanta publishes the feed once a day, so more frequent polls bring nothing new. In our testing, daily polls fetched only what Malanta had published since the previous poll, while hourly polls stored the same indicators again (duplicate, billable rows; detection isn't affected, because the solution counts each indicator once). The setup form polls once a day by default.
+- **Saving the TAXII server entry again re-reads its window.** Re-running the setup with **Add the Malanta TAXII server** ticked, or deleting and re-adding the entry, makes the connector read everything since the entry's start date once more: one extra copy of that window. Clear that box when re-running the setup for anything else.
 - **Clusters as ids.** Microsoft Sentinel doesn't store STIX intrusion-sets. Malanta's clusters arrive only through the relationships that point to them, and the Intel explorer lists such a relationship with the raw `intrusion-set--...` id and no object type. The solution labels clusters by id; the enrichment playbook and the workbook's **Look up** tab add each cluster's type and members.
 - **Daily publication.** Malanta publishes the feed once a day. A poll that is reading the feed while Malanta republishes it (around 23:00 UTC) can miss rows, which then arrive the next time Malanta observes that infrastructure.
 
