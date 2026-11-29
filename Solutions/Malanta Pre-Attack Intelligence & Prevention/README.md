@@ -215,8 +215,13 @@ Each rule template lists every tactic and technique its alerts can carry, so the
 
 ## Rotating the API key
 
-- **TAXII connector**: remove the Malanta TAXII server and add it again with the new key and a short **Import indicators** reach (the threat intelligence database keeps what it already has).
-- **Playbooks**: add a new version of the Key Vault secret. The playbooks read the latest version on every run.
+To replace your Malanta API key (on a schedule, or if it may have leaked), update the two places that hold it: Microsoft Sentinel's TAXII connector, which uses it to read the feed, and the Key Vault secret that the playbooks use to call the Malanta data API. Then ask Malanta to revoke the old key.
+
+**With the setup form** (both places at once): run it again (`Setup/readme.md`) with the new key, the same resource group and Key Vault choice as before, and **Add the Malanta TAXII server** ticked. Clear the other parts (analytics rules, workbook, playbooks, automation rules) so they aren't reset. Choose **Import indicators: At most one day old**: saving the TAXII server entry again re-reads that window.
+
+**By hand:**
+1. **TAXII connector**: in **Data connectors** -> **Threat Intelligence - TAXII** -> **Open connector page**, delete the Malanta TAXII server and add it again with the same settings and the new key as the password, with **Import indicators** set to **At most one day old**. The indicators already in threat intelligence stay, so nothing needs reloading.
+2. **Playbooks**: in the Key Vault (`kv-malanta-<unique>`, or your own), open **Secrets** -> `malanta-api-key` -> **New Version** and paste the new key. The playbooks read the latest version on every run; nothing else changes.
 
 ## Cost
 
