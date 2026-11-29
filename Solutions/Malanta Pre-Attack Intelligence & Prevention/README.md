@@ -258,12 +258,7 @@ Threat intelligence rows are billed like other analytics data in the workspace.
   - watch the workbook's **Operations** tab (indicator rows per day) and keep a workspace daily cap;
   - when the volume grows, remove the Malanta TAXII server entry and add it again with **Import indicators** set to **At most one day old**: that renews the start date (the threat intelligence database keeps what it already has).
 - **Clusters as ids.** Microsoft Sentinel doesn't store STIX intrusion-sets. Malanta's clusters arrive only through the relationships that point to them, and the Intel explorer lists such a relationship with the raw `intrusion-set--...` id and no object type. The solution labels clusters by id; the enrichment playbook and the workbook's **Look up** tab add each cluster's type and members.
-- **Edits in the Intel explorer.** Malanta indicators can be edited and tagged there like any other feed's, but the portal requires an expiry date to save an edit, and an edited indicator stops matching on that date.
 - **Daily publication.** Malanta publishes the feed once a day. A poll that is reading the feed while Malanta republishes it (around 23:00 UTC) can miss rows, which then arrive the next time Malanta observes that infrastructure.
-- **Cluster links and their indicators arrive separately.** Malanta delivers a cluster link when the cluster changes and an indicator when Malanta observes it again, so a new workspace can hold links whose indicators it hasn't received yet (and the other way round). Until both are present, such a match is grouped into an incident by its indicator rather than its cluster, and doesn't count toward "several domains of one cluster". The enrichment playbooks read each indicator's clusters from the Malanta data API, so their comments are complete either way, and the workbook's **Clusters** tab shows the clusters (and the members listed) of every domain they looked up.
-- **Observable types.** The feed carries domains today. The analytics rules also match IP indicators (planned as a separate Malanta feed). The parsers recognize URL and file-hash indicators, but no rule matches them.
-- **Lead time and MTTP.** Malanta's first-observed times start on July 7, 2026, so lead time and Mean Time to Preempt are understated for infrastructure observed before then.
-- **Not included yet:** organization-targeted Platform threats and exposures (a later release).
 
 ## Removing the solution
 
