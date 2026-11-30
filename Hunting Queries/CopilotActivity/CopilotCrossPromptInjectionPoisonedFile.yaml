@@ -9,14 +9,19 @@ description-detailed: |
   asks Copilot about that content can trigger them, for example to leak data or to show a phishing link.
   The existing "Copilot - Jailbreak Attempt Detected" rule covers prompts typed by the user. This query covers the other
   path: malicious content waiting in shared storage (T1080, Taint Shared Content).
-  For each flagged resource the query returns one row per affected user, together with the total number of users the
-  same resource reached. This shows the blast radius and which users to contact.
-  - High: the same flagged resource reached 2 or more users, so it is likely planted in shared content.
+  For each flagged resource the query returns one row per affected user, together with UsersReached: the number of
+  distinct users whose Copilot interactions read the same resource AND had XPIA flagged on it. Users who opened the file
+  without Copilot, or whose interaction was not flagged, are not counted. This shows the blast radius and which users to contact.
+  Resources are grouped by the resource ID from the audit record (for example the OneDrive or SharePoint file ID). If no
+  ID is present, SiteUrl plus file name is used, because SiteUrl can be a site URL shared by many files rather than the file path.
+  Severity reflects exposure, not confirmed malicious intent:
+  - High: the same flagged resource reached 2 or more users, so the content is shared and more people were exposed.
   - Medium: the flagged resource reached 1 user.
+  A High result still needs review of the file content to confirm whether the injected instructions are malicious.
   Next steps: find who created or last modified the file (OfficeActivity, Operation FileUploaded or FileModified on the
   same SiteUrl), remove or quarantine it, and review what the affected users did after the interaction.
   False positives: prompt shields can occasionally flag documents that contain instructions written for people, such as
-  runbooks or prompt libraries. Add the SiteUrl of reviewed files to ExcludedResources.
+  runbooks or prompt libraries. Add the resource ID (or file URL) of reviewed files to ExcludedResources.
 requiredDataConnectors:
   - connectorId: MicrosoftCopilot
     dataTypes:
@@ -28,7 +33,7 @@ relevantTechniques:
   - T1080
 query: |
   let lookback = 7d;
-  // SiteUrl values of resources reviewed and confirmed safe
+  // Resource IDs or file URLs of resources reviewed and confirmed safe
   let ExcludedResources = dynamic([]);
   let XpiaHits = CopilotActivity
       | where TimeGenerated > ago(lookback)
@@ -40,8 +45,9 @@ query: |
           ResourceUrl = tostring(Resource.SiteUrl),
           ResourceType = tostring(Resource.Type),
           ResourceId = tostring(Resource.ID)
-      | where ResourceUrl !in (ExcludedResources)
-      | extend ResourceKey = coalesce(ResourceUrl, ResourceId, ResourceName);
+      | where ResourceId !in (ExcludedResources) and ResourceUrl !in (ExcludedResources)
+      // Group by the resource ID; SiteUrl alone can be a site URL shared by many files
+      | extend ResourceKey = iff(isnotempty(ResourceId), ResourceId, strcat(ResourceUrl, "|", ResourceName));
   let ResourceSpread = XpiaHits
       | summarize UsersReached = dcount(ActorName) by ResourceKey;
   XpiaHits
@@ -53,12 +59,13 @@ query: |
       SourceIPs = make_set(SrcIpAddr, 10),
       ResourceName = take_any(ResourceName),
       ResourceUrl = take_any(ResourceUrl),
-      ResourceType = take_any(ResourceType)
+      ResourceType = take_any(ResourceType),
+      ResourceId = take_any(ResourceId)
       by ActorName, ResourceKey
   | join kind=inner ResourceSpread on ResourceKey
   | extend Severity = iff(UsersReached >= 2, "High", "Medium")
   | extend AccountCustomEntity = ActorName, IPCustomEntity = tostring(SourceIPs[0])
-  | project FirstSeen, LastSeen, Severity, ActorName, ResourceName, ResourceUrl, ResourceType, UsersReached,
+  | project FirstSeen, LastSeen, Severity, ActorName, ResourceName, ResourceUrl, ResourceType, ResourceId, UsersReached,
       Interactions, AppHosts, SourceIPs, AccountCustomEntity, IPCustomEntity
   | order by UsersReached desc, FirstSeen asc
 entityMappings:
@@ -74,7 +81,7 @@ entityMappings:
     fieldMappings:
       - identifier: Url
         columnName: ResourceUrl
-version: 1.0.0
+version: 1.0.1
 metadata:
     source:
         kind: Community
