@@ -3,7 +3,7 @@
     "contentVersion": "1.0.0.0",
     "metadata": {
         "title": "Intel 471 Credential Intelligence to Sentinel",
-        "description": "This playbook ingests compromised credentials from Intel 471's Verity 471 Credential Intelligence API into a custom Microsoft Sentinel table using the Azure Monitor Logs Ingestion API. Choose at deployment whether to pull unique credentials (default) or individual sightings - both land in the same table, tagged with a RecordType column, so the choice can be revisited without rebuilding anything. Rows carry the login, the monitored domain, password strength and complexity metadata, the credential sets involved, and the information stealer and infected host that captured the credential. Plaintext passwords are never ingested. NOTE ON TIMESTAMPS: TimeGenerated is the time this playbook ingested the row, not the time the credential was observed - query LastUpdatedTime, FirstSeenTime or LastSeenTime for that. See the playbook README for the full column reference.",
+        "description": "This playbook ingests compromised credentials from Intel 471's Verity 471 Credential Intelligence API into a custom Microsoft Sentinel table using the Azure Monitor Logs Ingestion API. Choose at deployment whether to pull unique credentials (default) or individual sightings - both land in the same table, tagged with a RecordType column, so the choice can be revisited without rebuilding anything. Rows carry the login, the monitored domain, password strength and complexity metadata, the credential sets involved, and the information stealer and infected host that captured the credential. Plaintext passwords are not stored unless you opt in with the StorePlaintextPasswords parameter (off by default), and are kept out of the logic app run history either way. NOTE ON TIMESTAMPS: TimeGenerated is the time this playbook ingested the row, not the time the credential was observed - query LastUpdatedTime, FirstSeenTime or LastSeenTime for that. See the playbook README for the full column reference.",
         "prerequisites": [
             "1. An active account in the Verity 471 platform, which is available as part of Intel 471's subscriptions. For more information, please contact sales@intel471.com. Credential Intelligence must be included in your subscription and the domains you want monitored must already be registered with Intel 471.",
             "2. API credentials from the Intel 471 Developer Portal at https://developer.intel471.com/ - the Client ID is used as the API user name and the Client Secret as the API key. The application whose credentials you use must be SUBSCRIBED TO THE CREDENTIALS API in the Developer Portal; an application subscribed only to the Indicators API returns 403 against the credential streams. The Client Secret is shown only when it is created.",
@@ -44,10 +44,10 @@
                     "Initial version.",
                     "Ingests compromised credentials from the Verity 471 Credential Intelligence API into the Intel471Credentials_CL custom table through the Azure Monitor Logs Ingestion API. The custom table, data collection endpoint and data collection rule are all created by this template.",
                     "The CredentialSource parameter selects unique credentials (default) or individual sightings. Both write the same table, tagged with a RecordType column, and each keeps its own cursor so the source can be changed without losing position or rebuilding the table.",
-                    "Plaintext passwords are never ingested. Password strength, length, entropy, score, weakness and per-character-class counts are.",
+                    "Plaintext passwords are not stored by default. The StorePlaintextPasswords parameter (off by default) stores them in the PasswordPlain column; Intel 471 returns them only where the account is entitled to plaintext for the credential's affiliation group. Password strength, length, entropy, score, weakness and per-character-class counts are always ingested.",
                     "TimeGenerated is the ingestion time, not the credential observation time, because Azure Monitor rewrites any TimeGenerated older than two days. Observation times are in LastUpdatedTime, FirstSeenTime, LastSeenTime and InfectionTime.",
                     "Paging, cursor persistence and filter-set migration behave exactly as in the Intel 471 Malware Intelligence playbook version 3.2.",
-                    "The Key Vault steps do not record their outputs in the run history, so the Verity Client Secret is not readable from a run."
+                    "The Key Vault steps, and every step that handles credential records (HTTP, Parse_JSON, the mappings and PostToDcr), are marked secure, so neither the Verity Client Secret nor any credential data - plaintext passwords included - is readable from the run history."
                 ]
             }
         ]
@@ -69,6 +69,13 @@
             ],
             "metadata": {
                 "description": "Which Verity credential endpoint to pull from. CREDENTIALS (default, /credentials/stream): one row per unique credential - login, password and accessed domain grouped together. Lower volume, and the right choice for 'which of our accounts are exposed'. Information stealer details are aggregated across every sighting, so several malware families or machines may be collapsed into one row. OCCURRENCES (/credentials/occurrences/stream): one row per sighting of a credential. Roughly 1.6x the volume, and the only source that correlates a single infected machine with the stealer, IP, file path and application that captured the credential - the right choice for infostealer host hunting. Both write to the same table, tagged with a RecordType column, so you can change this later and keep appending, and each source keeps its own cursor so switching does not lose your position in the other. Occurrences carries every field Credentials carries, repeated once per sighting, so if you need both the identity view and the forensic detail select Occurrences and deduplicate by CredentialId - do not deploy the template twice."
+            }
+        },
+        "StorePlaintextPasswords": {
+            "defaultValue": false,
+            "type": "bool",
+            "metadata": {
+                "description": "Store plaintext passwords in the PasswordPlain column. Off by default. Log Analytics has no column-level access control, so when this is on anyone who can read the Intel471Credentials_CL table can read the passwords. This setting only controls storage: Intel 471 returns a plaintext password only when your account is entitled to it for that credential's affiliation group (an account setting on the Intel 471 side), and not every credential has one, so PasswordPlain can be empty for some or all rows even when this is on. When off, the value is discarded before anything is written."
             }
         },
         "StorageAccountName": {
@@ -296,6 +303,11 @@
                                             "name": "PasswordId",
                                             "type": "string",
                                             "description": "Opaque password identifier. Equal ids mean equal passwords - use it to find shared passwords."
+                                        },
+                                        {
+                                            "name": "PasswordPlain",
+                                            "type": "string",
+                                            "description": "Plaintext password. Empty unless the playbook was deployed with StorePlaintextPasswords on AND the Intel 471 account is entitled to plaintext for the credential's affiliation group AND Intel 471 holds the plaintext for it. Readable by anyone with read access to this table."
                                         },
                                         {
                                             "name": "PasswordStrength",
@@ -530,6 +542,10 @@
                                             },
                                             {
                                                 "name": "PasswordId",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "PasswordPlain",
                                                 "type": "string"
                                             },
                                             {
@@ -830,6 +846,10 @@
                         "StreamName": {
                             "defaultValue": "",
                             "type": "String"
+                        },
+                        "StorePlaintextPasswords": {
+                            "defaultValue": false,
+                            "type": "Bool"
                         }
                     },
                     "triggers": {
@@ -922,11 +942,6 @@
                                         "name": "uploadError",
                                         "type": "string",
                                         "value": "none"
-                                    },
-                                    {
-                                        "name": "collectedRecords",
-                                        "type": "array",
-                                        "value": []
                                     },
                                     {
                                         "name": "payload",
@@ -1433,6 +1448,14 @@
                                             "type": "Basic",
                                             "username": "@body('GetUsername')?['value']"
                                         }
+                                    },
+                                    "runtimeConfiguration": {
+                                        "secureData": {
+                                            "properties": [
+                                                "inputs",
+                                                "outputs"
+                                            ]
+                                        }
                                     }
                                 },
                                 "Parse_JSON": {
@@ -1467,6 +1490,13 @@
                                         "HTTP": [
                                             "Succeeded"
                                         ]
+                                    },
+                                    "runtimeConfiguration": {
+                                        "secureData": {
+                                            "properties": [
+                                                "inputs"
+                                            ]
+                                        }
                                     }
                                 },
                                 "SetHasResults": {
@@ -1513,6 +1543,7 @@
                                                     "DetectionDomain": "@item()?['data']?['credential']?['detection_domain']",
                                                     "Affiliations": "@item()?['data']?['credential']?['affiliations']",
                                                     "PasswordId": "@item()?['data']?['credential']?['password']?['id']",
+                                                    "PasswordPlain": "@if(parameters('StorePlaintextPasswords'), item()?['data']?['credential']?['password']?['password_plain'], json('null'))",
                                                     "PasswordStrength": "@item()?['data']?['credential']?['password']?['strength']",
                                                     "PasswordLength": "@item()?['data']?['credential']?['password']?['complexity']?['length']",
                                                     "PasswordEntropy": "@item()?['data']?['credential']?['password']?['complexity']?['entropy']",
@@ -1544,18 +1575,14 @@
                                                     "Girs": "@item()?['classification']?['girs']",
                                                     "SourceSystem": "Intel 471 Verity"
                                                 }
-                                            }
-                                        },
-                                        "CollectOccurrences": {
-                                            "type": "SetVariable",
-                                            "inputs": {
-                                                "name": "collectedRecords",
-                                                "value": "@body('MapOccurrences')"
                                             },
-                                            "runAfter": {
-                                                "MapOccurrences": [
-                                                    "Succeeded"
-                                                ]
+                                            "runtimeConfiguration": {
+                                                "secureData": {
+                                                    "properties": [
+                                                        "inputs",
+                                                        "outputs"
+                                                    ]
+                                                }
                                             }
                                         }
                                     },
@@ -1580,6 +1607,7 @@
                                                         "DetectionDomain": "@item()?['data']?['detection_domain']",
                                                         "Affiliations": "@item()?['data']?['affiliations']",
                                                         "PasswordId": "@item()?['data']?['password']?['id']",
+                                                        "PasswordPlain": "@if(parameters('StorePlaintextPasswords'), item()?['data']?['password']?['password_plain'], json('null'))",
                                                         "PasswordStrength": "@item()?['data']?['password']?['strength']",
                                                         "PasswordLength": "@item()?['data']?['password']?['complexity']?['length']",
                                                         "PasswordEntropy": "@item()?['data']?['password']?['complexity']?['entropy']",
@@ -1611,18 +1639,14 @@
                                                         "Girs": "@item()?['classification']?['girs']",
                                                         "SourceSystem": "Intel 471 Verity"
                                                     }
-                                                }
-                                            },
-                                            "CollectCredentials": {
-                                                "type": "SetVariable",
-                                                "inputs": {
-                                                    "name": "collectedRecords",
-                                                    "value": "@body('MapCredentials')"
                                                 },
-                                                "runAfter": {
-                                                    "MapCredentials": [
-                                                        "Succeeded"
-                                                    ]
+                                                "runtimeConfiguration": {
+                                                    "secureData": {
+                                                        "properties": [
+                                                            "inputs",
+                                                            "outputs"
+                                                        ]
+                                                    }
                                                 }
                                             }
                                         }
@@ -1639,7 +1663,7 @@
                                         "and": [
                                             {
                                                 "equals": [
-                                                    "@not(empty(variables('collectedRecords')))",
+                                                    "@not(empty(coalesce(actions('MapOccurrences')?['outputs']?['body'], actions('MapCredentials')?['outputs']?['body'], json('[]'))))",
                                                     true
                                                 ]
                                             }
@@ -1654,7 +1678,7 @@
                                                 "headers": {
                                                     "Content-Type": "application/json"
                                                 },
-                                                "body": "@variables('collectedRecords')",
+                                                "body": "@coalesce(actions('MapOccurrences')?['outputs']?['body'], actions('MapCredentials')?['outputs']?['body'], json('[]'))",
                                                 "authentication": {
                                                     "type": "ManagedServiceIdentity",
                                                     "audience": "https://monitor.azure.com"
@@ -1666,18 +1690,13 @@
                                                     "minimumInterval": "PT5S",
                                                     "maximumInterval": "PT1M"
                                                 }
-                                            }
-                                        },
-                                        "ClearCollectedRecords": {
-                                            "type": "SetVariable",
-                                            "inputs": {
-                                                "name": "collectedRecords",
-                                                "value": []
                                             },
-                                            "runAfter": {
-                                                "PostToDcr": [
-                                                    "Succeeded"
-                                                ]
+                                            "runtimeConfiguration": {
+                                                "secureData": {
+                                                    "properties": [
+                                                        "inputs"
+                                                    ]
+                                                }
                                             }
                                         },
                                         "SetUploadError": {
@@ -1862,6 +1881,9 @@
                     },
                     "DcrImmutableId": {
                         "value": "[reference(resourceId(variables('WorkspaceRg'), 'Microsoft.Resources/deployments', variables('IngestionDeploymentName')), '2021-04-01').outputs.dcrImmutableId.value]"
+                    },
+                    "StorePlaintextPasswords": {
+                        "value": "[parameters('StorePlaintextPasswords')]"
                     }
                 }
             }

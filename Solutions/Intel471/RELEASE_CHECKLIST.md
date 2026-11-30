@@ -46,7 +46,7 @@ byte-identical between the two templates and a fix to one must be applied to the
 (`SetCursorRaw`, `SetCursor`, `IfCursorBlobMissing`, `CreateBlobForCursor`,
 `TerminateOnCursorBlobFailure`), `GetFromDateFromBlob`, `IfFromDateBlobExists` (`SetFromDateFromBlob`,
 `IfFromDateBlobMissing`, `SetFromDate`, `CreateBlobForFromDate`, `TerminateOnFromDateBlobFailure`),
-`IfFilterSetChanged` and all of its children, `HTTP` (bar the `User-Agent`), `CursorNotNull`,
+`IfFilterSetChanged` and all of its children, `HTTP` (bar the `User-Agent`, and the credentials playbook's `secureData`), `CursorNotNull`,
 `UpdateCursor`, `StoreCursor`, `IfUploadFailed`.
 
 `InitVariables` differs only in that the credentials playbook has no `collectedIndicators` variable, and
@@ -96,10 +96,35 @@ say "Indicators" is a documentation problem: the loop is `CollectAndSubmitCreden
         --query "changes[?contains(resourceId,'/tables/') || contains(resourceId,'dataCollectionEndpoints') || contains(resourceId,'dataCollectionRules')].[resourceId,changeType]" -o tsv
       ```
 
-- [ ] **Never add a plaintext password column.** `password_plain` is deliberately unmapped; Log Analytics has
-      no column-level RBAC.
+- [ ] **Plaintext passwords follow the team convention** (`integrations-skills` → `siem-connector-patterns` →
+      `plaintext-passwords`). `PasswordPlain` is filled only when `StorePlaintextPasswords` is on (default
+      off); Log Analytics has no column-level RBAC, so never default it on. Every action that touches the raw
+      response or the mapped rows - `HTTP`, `Parse_JSON`, `MapOccurrences`, `MapCredentials` and
+      `PostToDcr`'s inputs - must keep `runtimeConfiguration.secureData`, whatever the toggle says, because
+      the API returns `password_plain` whenever the account is entitled to it. A new action that reads those
+      values needs it too. `Parse_JSON` (like `Compose`) accepts only `inputs`, which also hides its outputs;
+      `outputs` is rejected at deploy time. Variable actions (`SetVariable`, `AppendToArrayVariable`) can't be
+      secured at all, so never put the response or the mapped rows in a variable: `PostToDcr` reads the
+      mapping's output directly through `actions('MapOccurrences')` / `actions('MapCredentials')`. Verify with:
+
+      ```bash
+      python3 - <<'EOF'
+      import json
+      d=json.load(open("Solutions/Intel471/Playbooks/Intel471-ImportCredentialIntelToSentinel/azuredeploy.json"))
+      w=[r for r in d["resources"] if r["type"]=="Microsoft.Logic/workflows"][0]
+      L=w["properties"]["definition"]["actions"]["CollectAndSubmitCredentials"]["actions"]
+      br=L["SourceIsOccurrences"]
+      acts={"HTTP":L["HTTP"],"Parse_JSON":L["Parse_JSON"],"MapOccurrences":br["actions"]["MapOccurrences"],
+            "MapCredentials":br["else"]["actions"]["MapCredentials"],"PostToDcr":L["HasFilteredResults"]["actions"]["PostToDcr"]}
+      for n,a in acts.items():
+          p=a.get("runtimeConfiguration",{}).get("secureData",{}).get("properties",[])
+          assert "inputs" in p and (n in ("PostToDcr","Parse_JSON") or "outputs" in p), n
+      assert "Variable" not in json.dumps([a["type"] for a in br["actions"].values()]+[a["type"] for a in br["else"]["actions"].values()]), "mapped rows in a variable"
+      print("credential data path secured")
+      EOF
+      ```
 - [ ] **Keep the table, the DCR stream declaration and BOTH mappings in lockstep.** All four carry the same
-      44 columns, in the same order, and a mismatch is rejected at ingest with a `204` and a silent row drop.
+      45 columns, in the same order, and a mismatch is rejected at ingest with a `204` and a silent row drop.
       The schema is the union of the two sources, so a column may be populated by only one mapping - but it
       must still be present in both. Verify with:
 

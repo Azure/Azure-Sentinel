@@ -39,10 +39,23 @@ A row carries the login, the monitored domain that matched it, password strength
 credential sets it was found in, and - where the credential came from an information stealer rather than a
 combination list - the malware family and the infected host that captured it.
 
-**Plaintext passwords are never ingested.** Log Analytics has no column-level access control, so a plaintext
-password column would be readable by anyone with workspace read access. The playbook does not map
-`password_plain` and the table has no column for it. Password strength, length, entropy, score, weakness and
-per-character-class counts *are* ingested, which covers password-policy reporting and filtering.
+**Plaintext passwords are not stored unless you opt in.** The `StorePlaintextPasswords` deployment parameter
+is **off by default**; turn it on and the plaintext lands in the `PasswordPlain` column. Log Analytics has no
+column-level access control, so anyone who can read the table can then read the passwords - decide with that in
+mind. Password strength, length, entropy, score, weakness and per-character-class counts are always ingested,
+which covers password-policy reporting and filtering without the plaintext.
+
+Two things the setting does *not* do:
+
+- **It cannot make the API return a plaintext password.** Intel 471 returns `password_plain` only when your
+  account is entitled to plaintext for the credential's affiliation group (`my_employees`, `my_customers`,
+  `third_parties`, `vip_emails`) - an account setting on the Intel 471 side, separate from having the group
+  configured - and only when Intel 471 holds the plaintext for that credential. An empty `PasswordPlain` with
+  the setting on is therefore normal, and a mix of filled and empty rows is expected.
+- **It does not affect the run history.** Every step that handles credential records is marked secure, so the
+  logic app's run history shows neither the API responses nor the mapped rows, whichever way the setting is.
+  The trade-off is that a run cannot be debugged by reading its payloads - see
+  [Troubleshooting](#troubleshooting).
 
 This is a different shape of data from the companion
 [Intel 471 Malware Intelligence playbook](../Intel471-ImportMalwareIntelligenceToSentinel/README.md).
@@ -192,8 +205,8 @@ query is a set of accounts, use Credentials. If it is a set of infections, use O
 ### Do not run both
 
 Deploying the template twice, once per source, is technically possible and almost always a mistake.
-**Occurrences is a near-superset of Credentials**: occurrence rows populate 43 of the 44 columns, credential
-rows populate 38. The only thing on a credential row and not on an occurrence row is `AccessedDomainsCount`,
+**Occurrences is a near-superset of Credentials**: occurrence rows populate 44 of the 45 columns, credential
+rows populate 39. The only thing on a credential row and not on an occurrence row is `AccessedDomainsCount`,
 a convenience statistic.
 
 In particular, every field identity matching needs - `CredentialLogin`, `AccountName`, `AccountUPNSuffix`,
@@ -246,9 +259,9 @@ at once and will double-count. See [Querying credential data in Sentinel](#query
 
 | Resource | Name | Purpose |
 | --- | --- | --- |
-| Custom table | `Intel471Credentials_CL` | Where the data lands. Its 44-column schema is the union of both sources. |
+| Custom table | `Intel471Credentials_CL` | Where the data lands. Its 45-column schema is the union of both sources. |
 | Data collection endpoint | `dce-<PlaybookName>` | The HTTPS address the logic app posts to. |
-| Data collection rule | `dcr-<PlaybookName>` | Declares the incoming stream `Custom-Intel471Credentials_CL`, its 40 typed columns, and the workspace destination. Passes data through unchanged (`transformKql: "source"`). |
+| Data collection rule | `dcr-<PlaybookName>` | Declares the incoming stream `Custom-Intel471Credentials_CL`, its 45 typed columns, and the workspace destination. Passes data through unchanged (`transformKql: "source"`). |
 | API connection | `azureblob-<PlaybookName>` | Reads and writes the cursor blob. Managed identity. |
 | API connection | `keyvault-<PlaybookName>` | Reads the two credential secrets. Managed identity. |
 | Logic app | `<PlaybookName>` | The connector itself. System-assigned identity. |
@@ -317,6 +330,9 @@ not authorized to perform this operation.`, which is the storage firewall.
       form for the full explanation, or see
       [Choosing the source](#choosing-the-source-credentials-or-occurrences). Both write the same table and
       the choice can be changed later by redeploying.
+    * **StorePlaintextPasswords**: Leave `false` (default) unless you want plaintext passwords stored in the
+      `PasswordPlain` column, readable by anyone with read access to the table. Only passwords your Intel 471
+      account is entitled to are returned - see [Overview](#overview).
     * **StorageAccountName**: Name of the Storage account (see prerequisites)
     * **StorageAccountContainerName**: Name of the blob container in the Storage account
     * **KeyVaultName**: Name of the Key Vault holding the credentials (see prerequisites). The credentials
@@ -560,10 +576,10 @@ Intel471Credentials_CL
 
 ### Grain-agnostic queries
 
-Of the 44 columns, **23 mean exactly the same thing on both grains** and can be queried without any care:
+Of the 45 columns, **24 mean exactly the same thing on both grains** and can be queried without any care:
 
 `CredentialId`, `CredentialLogin`, `AccountName`, `AccountUPNSuffix`, `CredentialDomain`, `DetectionDomain`,
-`Affiliations`, `AccessedDomain`, `AccessedUrl`, `PasswordId`, `PasswordStrength`, `PasswordLength`,
+`Affiliations`, `AccessedDomain`, `AccessedUrl`, `PasswordId`, `PasswordPlain`, `PasswordStrength`, `PasswordLength`,
 `PasswordEntropy`, `PasswordScore`, `PasswordWeakness`, `PasswordComplexity`, `Girs`, `LastUpdatedTime`,
 `FirstSeenTime`, `LastSeenTime`, `TimeGenerated`, `RecordType`, `SourceSystem`.
 
@@ -784,8 +800,9 @@ The two responses differ structurally, so the playbook carries two mappings and 
 
 Transformations applied:
 
-- **Dropped:** `password_plain` (deliberately, see [Overview](#overview)). `count` and `cursor_next` are
-  envelope fields, not per-record data.
+- **Conditional:** `password_plain` is mapped to `PasswordPlain` only when `StorePlaintextPasswords` is on;
+  otherwise it is discarded before anything is written (see [Overview](#overview)).
+- **Dropped:** `count` and `cursor_next` are envelope fields, not per-record data.
 - **Synthesised:** `TimeGenerated` (ingest time), `RecordType` (which source produced the row) and
   `SourceSystem` (`Intel 471 Verity`).
 - **Array-collapsed on credential rows:** the `info_stealer` string arrays are joined with `", "` into the
@@ -821,6 +838,7 @@ Transformations applied:
 | `DetectionDomain` | string | `data.detection_domain` | `data.credential.detection_domain` | Monitored domain that caused this credential to be detected. |
 | `Affiliations` | dynamic | `data.affiliations` | `data.credential.affiliations` | Array of my_employees, vip_emails, my_customers, third_parties. |
 | `PasswordId` | string | `data.password.id` | `data.credential.password.id` | Opaque password identifier. Equal ids mean equal passwords - use it to find shared passwords. |
+| `PasswordPlain` | string | `data.password.password_plain` | `data.credential.password.password_plain` | Plaintext password. Empty unless `StorePlaintextPasswords` is on, the account is entitled to plaintext for the credential's affiliation group, and Intel 471 holds the plaintext. |
 | `PasswordStrength` | string | `data.password.strength` | `data.credential.password.strength` | excellent, strong, medium, weak, poor or not_provided. |
 | `PasswordLength` | int | `data.password.complexity.length` | `data.credential.password.complexity.length` | Number of characters in the password. |
 | `PasswordEntropy` | real | `data.password.complexity.entropy` | `data.credential.password.complexity.entropy` | Password entropy. |
@@ -888,9 +906,11 @@ The table is billed per GB ingested, so plan for it:
 | Run terminates with `CursorBlobUnreadable` / `FromDateBlobUnreadable` | See [Storage account requirements](#storage-account-requirements). Immediately after deploying, this is the missing `Storage Blob Data Contributor` grant. |
 | Run terminates with `CredentialUploadFailed` | A page failed to post. The cursor was not advanced, so the next run retries the same page. The message carries the HTTP status and response body. |
 | `Intel471FilterSetChanged` in the run history | Expected after a filter change or an upgrade. The cursor was discarded and the from-date rewound by `MigrationMarginHours`; a one-off overlapping re-ingest follows. |
-| The API returns 0 occurrences | Check that your monitored domains are registered with Intel 471, and that `LookBackDays` covers a period in which credentials were actually collected. `count` in the `HTTP` action's output is the total matching your filters, independent of `size`. |
+| The API returns 0 occurrences | Check that your monitored domains are registered with Intel 471, and that `LookBackDays` covers a period in which credentials were actually collected. The `HTTP` action's output is hidden in the run history (see below), so call the API directly to see `count`, the total matching your filters. |
 | Duplicate-looking rows | Expected on the occurrences grain - rows are sightings, and the API can emit duplicate occurrences. Also expected if the table holds both grains, or after a filter change re-ingested a window. Deduplicate at query time - see [Three query traps](#three-query-traps). |
 | Counts look roughly doubled | The table probably holds both record types after a source switch. Filter on `RecordType`, or count with `dcount(CredentialId)`. |
 | Host-hunting queries return nothing | The window may contain only combination-list credentials, which have no stealer data. Check with `summarize countif(isnotempty(MalwareFamily)) by tostring(CredentialTypes)` - `regex` means harvested from a list, `infostealer` means captured by malware. Note `isnotnull(InfoStealer)` does **not** distinguish them; the object is present but empty. |
 | A column is unexpectedly empty | Check the two right-hand columns of the schema table - several are populated on only one grain. `OccurrenceId`, `FilePath`, `SoftwareName`, `CredentialSetId`, `CredentialSetName` and `InfectionTime` are occurrence-only; `AccessedDomainsCount` is credential-only. |
+| `PasswordPlain` is empty | Expected unless all three hold: `StorePlaintextPasswords` is on, your Intel 471 account is entitled to plaintext for that credential's affiliation group, and Intel 471 has the plaintext for that credential. The entitlement is an account setting on the Intel 471 side; contact support@intel471.com. Redeploy with the parameter on to change the first. |
+| Run history shows `Content not shown due to security configuration` | By design. `HTTP`, `Parse_JSON`, the two mappings and `PostToDcr`'s inputs are marked secure because the API response can carry plaintext passwords. To inspect a payload, call the API directly with the same parameters. Do not switch the secure settings off - a later redeploy restores them, and until then every run records the passwords. |
 | Switched source but the new rows never arrive | Each source has its own cursor and from-date blob, so the new source bootstraps from `LookBackDays`. If that is 0 it starts from now and will only pick up newly updated records. |
