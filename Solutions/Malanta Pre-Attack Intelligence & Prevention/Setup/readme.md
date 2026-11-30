@@ -35,7 +35,7 @@ The form's **Polling frequency** defaults to **Once a day**; keep it. Malanta pu
 - **Preventive response playbook:** it also needs the Defender for Endpoint `Ti.ReadWrite.All` permission, a Microsoft Entra app role assignment that a deployment from the portal can't make. An Application Administrator, Cloud Application Administrator or Privileged Role Administrator (Microsoft Entra roles; a Global Administrator also can) runs, once, in Cloud Shell (PowerShell):
 
   ```powershell
-  Invoke-WebRequest -OutFile Grant-MdePermission.ps1 -Uri "https://raw.githubusercontent.com/Azure/Azure-Sentinel/master/Solutions/Malanta%20Pre-Attack%20Intelligence%20%26%20Prevention/Playbooks/Malanta-PreventiveResponse-MDE/Grant-MdePermission.ps1"
+  Invoke-WebRequest -OutFile Grant-MdePermission.ps1 -Uri "https://github.com/Azure/Azure-Sentinel/raw/master/Solutions/Malanta%20Pre-Attack%20Intelligence%20%26%20Prevention/Playbooks/Malanta-PreventiveResponse-MDE/Grant-MdePermission.ps1"
   ./Grant-MdePermission.ps1 -ResourceGroupName <resource group>
   ```
 

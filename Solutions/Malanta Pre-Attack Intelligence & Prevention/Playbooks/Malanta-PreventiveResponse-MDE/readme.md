@@ -38,7 +38,7 @@ Every skipped indicator is listed in the comment with its reasons.
 1. As an Application Administrator, Cloud Application Administrator or Privileged Role Administrator (Microsoft Entra roles; a Global Administrator also can), run in Cloud Shell (PowerShell):
 
    ```powershell
-   Invoke-WebRequest -OutFile Grant-MdePermission.ps1 -Uri "https://raw.githubusercontent.com/Azure/Azure-Sentinel/master/Solutions/Malanta%20Pre-Attack%20Intelligence%20%26%20Prevention/Playbooks/Malanta-PreventiveResponse-MDE/Grant-MdePermission.ps1"
+   Invoke-WebRequest -OutFile Grant-MdePermission.ps1 -Uri "https://github.com/Azure/Azure-Sentinel/raw/master/Solutions/Malanta%20Pre-Attack%20Intelligence%20%26%20Prevention/Playbooks/Malanta-PreventiveResponse-MDE/Grant-MdePermission.ps1"
    ./Grant-MdePermission.ps1 -ResourceGroupName <resource group>
    ```
 
