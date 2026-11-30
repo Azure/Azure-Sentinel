@@ -1,6 +1,6 @@
 | **Version** | **Date Modified (DD-MM-YYYY)** | **Change History**                          |
 |-------------|--------------------------------|---------------------------------------------|
-| 3.3.0       | 30-11-2026                     | Updated the SentinelOne V2 **Data Connector** with independently selectable data types, hourly incremental Application Risks (Preview), additional agent fields, and partner metadata excluded from Log Analytics table schemas. Refreshed **XDR Workbook** publication metadata and declared its existing legacy-table dependency without changing dashboard queries. |
+| 3.3.0       | 30-11-2026                     | Updated the SentinelOne V2 **Data Connector** with independently selectable data types, hourly incremental Application Risks (Preview), additional agent fields, partner metadata excluded from Log Analytics table schemas, and synthetic table samples. Refreshed **XDR Workbook** publication metadata and declared its existing legacy-table dependency without changing dashboard queries. |
 | 3.2.3       | 11-11-2026                     | Updated **Analytic Rules**, **XDR Detections**, and **Parser** and repackaged **Solution** |
 | 3.2.2       | 03-11-2026                     | Added **XDR Detections** and **XDR Workbooks** and repackaged **Solution** for Defender XDR migration |
 | 3.1.4       | 28-09-2026                     | Removed the deprecated SentinelOne Azure Function **Data Connector** from the solution package |
