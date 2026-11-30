@@ -1,0 +1,106 @@
+id: 8fe8f008-efa2-4b72-8a6d-3d00f2a1862f
+Function:
+  Title: Corelight Yara Corelight Events
+  Version: '1.1.0'
+  LastUpdated: '2026-11-25'
+Category: Microsoft Sentinel Parser
+FunctionName: corelight_yara_corelight
+FunctionAlias: corelight_yara_corelight
+FunctionQuery: |
+    let dummy_table = datatable(TimeGenerated: datetime, uid: string) [];
+    let corelight_yara_corelight = view () {
+        union isfuzzy=true Corelight_v3_yara_corelight_CL, dummy_table
+        | extend
+            fuid_key = tostring(column_ifexists("fuid", "")),
+            match_rule_key = tostring(column_ifexists("match_rule", ""))
+        | summarize arg_max(TimeGenerated, *) by uid, fuid_key, match_rule_key
+        | project-away fuid_key, match_rule_key
+        | join kind=leftouter
+            (corelight_conn
+            | project uid, local_orig, local_resp
+            )
+            on $left.uid == $right.uid
+        | project-away uid1
+        | extend
+            last_seen_ts = column_ifexists("last_seen_ts", datetime(null)),
+            fuid = column_ifexists("fuid", ""),
+            file_name = column_ifexists("file_name", ""),
+            source = column_ifexists("source", ""),
+            mime_type = column_ifexists("mime_type", ""),
+            md5 = column_ifexists("md5", ""),
+            sha1 = column_ifexists("sha1", ""),
+            sha256 = column_ifexists("sha256", ""),
+            archive_path = column_ifexists("archive_path", ""),
+            match_namespace = column_ifexists("match_namespace", ""),
+            match_rule = column_ifexists("match_rule", ""),
+            match_tags = column_ifexists("match_tags", dynamic(null)),
+            match_meta = column_ifexists("match_meta", dynamic(null)),
+            file_matches = column_ifexists("file_matches", long(null))
+        | extend
+            EventVendor = "Corelight",
+            EventProduct = "CorelightSensor",
+            EventType = "yara_corelight",
+            ts = coalesce(ts, TimeGenerated),
+            src = id_orig_h,
+            src_ip = id_orig_h,
+            src_port = id_orig_p,
+            dest = id_resp_h,
+            dest_ip = id_resp_h,
+            dest_port = id_resp_p,
+            sensor_name = coalesce(system_name, "unknown")
+        | extend
+            is_broadcast = iff(src in ("0.0.0.0", "255.255.255.255") or dest in ("255.255.255.255", "0.0.0.0"), "true", "false"),
+            is_dest_internal_ip = iff(local_resp == true, "true", "false"),
+            is_src_internal_ip = iff(local_orig == true, "true", "false"),
+            direction = case(
+                    local_orig == true and local_resp == true,
+                    "internal",
+                    local_orig == true and local_resp == false,
+                    "outbound",
+                    local_orig == false and local_resp == false,
+                    "external",
+                    local_orig == false and local_resp == true,
+                    "inbound",
+                    "unknown"
+                )
+        | project
+            TimeGenerated,
+            path,
+            system_name,
+            write_ts,
+            ts,
+            uid,
+            id_orig_h,
+            id_orig_p,
+            id_resp_h,
+            id_resp_p,
+            last_seen_ts,
+            fuid,
+            file_name,
+            source,
+            mime_type,
+            md5,
+            sha1,
+            sha256,
+            archive_path,
+            match_namespace,
+            match_rule,
+            match_tags,
+            match_meta,
+            file_matches,
+            EventVendor,
+            EventProduct,
+            EventType,
+            src,
+            src_ip,
+            src_port,
+            dest,
+            dest_ip,
+            dest_port,
+            sensor_name,
+            is_broadcast,
+            is_dest_internal_ip,
+            is_src_internal_ip,
+            direction
+    };
+    corelight_yara_corelight

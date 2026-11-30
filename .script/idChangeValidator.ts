@@ -2,13 +2,13 @@ import { runCheckOverChangedFiles } from "./utils/changedFilesValidator.js";
 import { GetPRDetails } from "./utils/gitHubWrapper.js";
 import { ExitCode } from "./utils/exitCode.js";
 import * as logger from "./utils/logger.js";
-import gitP, { SimpleGit } from 'simple-git';
+import { simpleGit, SimpleGit } from 'simple-git';
 import { readFileSync } from 'fs';
 
 const workingDir: string = process.cwd();
 const guidRegex: string = "[0-9a-fA-F]{8}\-[0-9a-fA-F]{4}\-[0-9a-fA-F]{4}\-[0-9a-fA-F]{4}\-[0-9a-fA-F]{12}";
 const templateIdRegex: string = `(id: ${guidRegex}(.|\n)*){2}`;
-const git: SimpleGit = gitP(workingDir);
+const git: SimpleGit = simpleGit(workingDir);
 
 export async function IsIdHasChanged(filePath: string): Promise<ExitCode> {
 
@@ -27,26 +27,28 @@ export async function IsIdHasChanged(filePath: string): Promise<ExitCode> {
             return ExitCode.ERROR;
         }
 
-        // Fetch the base and head branches before running the diff
+        // Fetch the base and head branches into distinct local refs before running the diff
+        const baseLocalRef = "pr_base_branch";
+        const headLocalRef = "pr_head_branch";
         const branches = await git.branch();
-        if (!branches.all.includes(pr.base.ref)) {
+        if (!branches.all.includes(baseLocalRef)) {
             try {
-                await git.fetch(['--no-tags', '--prune', '--no-recurse-submodules', '--depth=1', pr.base.repo.clone_url, pr.base.ref + ':' + pr.base.ref]);
+                await git.fetch(['--no-tags', '--prune', '--no-recurse-submodules', '--depth=1', pr.base.repo.clone_url, pr.base.ref + ':' + baseLocalRef]);
             } catch (e) {
                 console.error(`Error fetching branch ${pr.base.ref} from git:`, e);
                 return ExitCode.ERROR;
             }
         }
-        if (!branches.all.includes(pr.head.ref)) {
+        if (!branches.all.includes(headLocalRef)) {
             try {
-                    await git.fetch(['--no-tags', '--prune', '--no-recurse-submodules', '--depth=1', pr.head.repo.clone_url , pr.head.ref + ':' + pr.head.ref]);
+                    await git.fetch(['--no-tags', '--prune', '--no-recurse-submodules', '--depth=1', pr.head.repo.clone_url , pr.head.ref + ':' + headLocalRef]);
             } catch (e) {
                 console.error(`Error fetching branch ${pr.head.ref} from git:`, e);
                 return ExitCode.ERROR;
             }
         }
 
-        const options = [pr.base.ref, pr.head.ref, filePath];
+        const options = [baseLocalRef, headLocalRef, filePath];
         const diffSummary = await git.diff(options);
         const idPosition = diffSummary.search(templateIdRegex);
         const idHasChanged = idPosition > 0;
