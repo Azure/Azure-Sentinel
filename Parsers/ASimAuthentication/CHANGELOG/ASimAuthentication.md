@@ -1,5 +1,9 @@
 # Changelog for ASimAuthentication.yaml
 
+## Version 0.2.31
+
+- (2026-11-25) Add Cato Cloud Authentication parser to the source-agnostic parser - [PR #15671](https://github.com/Azure/Azure-Sentinel/pull/15671)
+
 ## Version 0.2.30
 
 - (2026-10-27) Add the Salesforce Real-Time Event Monitoring Authentication parser. - [PR #15437](https://github.com/Azure/Azure-Sentinel/pull/15437)

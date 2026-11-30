@@ -1,5 +1,9 @@
 # Changelog for imAuthentication.yaml
 
+## Version 0.3.27
+
+- (2026-11-25) Add Cato Cloud Authentication filtering parser - [PR #15671](https://github.com/Azure/Azure-Sentinel/pull/15671)
+
 ## Version 0.3.26
 
 - (2026-10-27) Add the Salesforce Real-Time Event Monitoring Authentication filtering parser. - [PR #15437](https://github.com/Azure/Azure-Sentinel/pull/15437)

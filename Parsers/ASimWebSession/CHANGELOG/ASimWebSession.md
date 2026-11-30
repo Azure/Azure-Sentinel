@@ -1,5 +1,9 @@
 # Changelog for ASimWebSession.yaml
 
+## Version 0.5.10
+
+- (2026-11-25) Add Cato Cloud WebSession parser to the source-agnostic parser - [PR #15671](https://github.com/Azure/Azure-Sentinel/pull/15671)
+
 ## Version 0.5.9
 
 - (2026-10-26) Add parser for Salesforce Real-Time Event Monitoring page view events - [PR #15437](https://github.com/Azure/Azure-Sentinel/pull/15437)

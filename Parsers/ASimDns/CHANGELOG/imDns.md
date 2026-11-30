@@ -1,5 +1,9 @@
 # Changelog for imDns.yaml
 
+## Version 0.5.8
+
+- (2026-11-25) Add Cato Cloud DNS filtering parser - [PR #15671](https://github.com/Azure/Azure-Sentinel/pull/15671)
+
 ## Version 0.5.7
 
 - (2026-10-23) Added the CrowdStrike Falcon Data Replicator DNS filtering parser, forwarding all DNS filters, the disable-watchlist setting, and `pack` - [PR #15417](https://github.com/Azure/Azure-Sentinel/pull/15417)
