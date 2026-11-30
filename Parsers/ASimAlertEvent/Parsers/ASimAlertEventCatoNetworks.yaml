@@ -2,7 +2,7 @@ Description: "Normalizes Cato Cloud events to the ASIM AlertEvent schema."
 Parser:
   Title: "Cato Cloud AlertEvent parser"
   Version: "3.1.0"
-  LastUpdated: "Nov 23, 2026"
+  LastUpdated: "Nov 30, 2026"
 Product:
   Name: "Cato Cloud"
 Normalization:
@@ -30,40 +30,40 @@ ParserQuery: |-
   let parser=(starttime:datetime=datetime(null), endtime:datetime=datetime(null), ipaddr_has_any_prefix:dynamic=dynamic([]), hostname_has_any:dynamic=dynamic([]), username_has_any:dynamic=dynamic([]), attacktactics_has_any:dynamic=dynamic([]), attacktechniques_has_any:dynamic=dynamic([]), threatcategory_has_any:dynamic=dynamic([]), alertverdict_has_any:dynamic=dynamic([]), eventseverity_has_any:dynamic=dynamic([]), disabled:bool=false, pack:bool=false){
   CatoNetworksEvents_CL
   | where not(disabled)
-  // time is epoch milliseconds; ARM's DCR stores that same clock as TimeGenerated.
-  // Select the stored column only when the raw time column is absent, never time_str.
-  | where tostring(column_ifexists("event_sub_type", "")) != "Flow"
+  // These optional filter roles have no mapped normalized fields in the approved AlertEvent table.
+  | where isempty(tostring(attacktactics_has_any)) or tostring(attacktactics_has_any) == '[]'
+  | where isempty(tostring(attacktechniques_has_any)) or tostring(attacktechniques_has_any) == '[]'
+  | where isempty(tostring(eventseverity_has_any)) or tostring(eventseverity_has_any) == '[]'
+  // The DCR replaces incoming epoch-millisecond time with the stored datetime.
+  // Sentinel parsers use TimeGenerated; raw time and time_str are not event clocks here.
+  | where tostring(event_sub_type) != "Flow"
   | where tostring(column_ifexists("source", "")) != "cato:hec:flows"
       and tostring(column_ifexists("sourcetype", "")) != "cato:hec:flows"
-      and tostring(column_ifexists("Type", "")) != "cato:hec:flows"
-  | extend _CatoCommonRawCount = column_ifexists("event_count", dynamic(null)),
-      _CatoCommonClock = column_ifexists("time",
-          datetime_diff("millisecond", column_ifexists("TimeGenerated", datetime(null)), datetime(1970-01-01))),
-      _CatoCommonExtra = todynamic(column_ifexists("AdditionalFields", "{}"))
+      and tostring(Type) != "cato:hec:flows"
+  | where isnotnull(TimeGenerated)
+  | where (isnull(starttime) or TimeGenerated >= starttime)
+      and (isnull(endtime) or TimeGenerated <= endtime)
+  | extend _CatoCommonRawCount = event_count
   | extend _CatoCommonCountText = tostring(_CatoCommonRawCount),
-      _CatoCommonCount = tolong(_CatoCommonRawCount),
-      _CatoCommonSourceTime = unixtime_milliseconds_todatetime(tolong(tostring(_CatoCommonClock)))
+      _CatoCommonCount = tolong(_CatoCommonRawCount)
   | where isnull(_CatoCommonRawCount)
       or (_CatoCommonCountText matches regex @"^[0-9]+$" and _CatoCommonCount between (1 .. 2147483647))
-  | where isnotnull(_CatoCommonSourceTime)
-  | where (isnull(starttime) or _CatoCommonSourceTime >= starttime)
-      and (isnull(endtime) or _CatoCommonSourceTime <= endtime)
+  | extend _CatoCommonExtra = iff(pack, todynamic(column_ifexists("AdditionalFields", "{}")), dynamic({}))
   | extend
-      TimeGenerated = _CatoCommonSourceTime,
-      EventStartTime = _CatoCommonSourceTime,
-      EventEndTime = _CatoCommonSourceTime,
+      EventStartTime = TimeGenerated,
+      EventEndTime = TimeGenerated,
       EventCount = toint(coalesce(_CatoCommonCount, long(1))),
       EventVendor = "Cato Networks",
       EventProduct = "Cato Cloud",
       EventSchemaVersion = "1.0.0",
-      EventOriginalType = tostring(column_ifexists("event_type", "")),
-      EventOriginalSubType = tostring(column_ifexists("event_sub_type", "")),
-      EventOriginalUid = tostring(column_ifexists("event_id", "")),
-      EventUid = tostring(column_ifexists("_ItemId", "")),
-      AdditionalFields = iff(gettype(_CatoCommonExtra) == "dictionary", _CatoCommonExtra, dynamic({})),
+      EventOriginalType = tostring(event_type),
+      EventOriginalSubType = tostring(event_sub_type),
+      EventOriginalUid = tostring(event_id),
+      EventUid = tostring(_ItemId),
+      AdditionalFields = iff(pack and gettype(_CatoCommonExtra) == "dictionary", _CatoCommonExtra, dynamic({})),
       Dvc = "Cato Cloud",
-      DvcScopeId = tostring(column_ifexists("account_id", "")),
-      DvcScope = tostring(column_ifexists("account_name", ""))
+      DvcScopeId = tostring(account_id),
+      DvcScope = tostring(account_name)
   | extend _CatoCommonAuthenticated = EventOriginalType == "Connectivity" and EventOriginalSubType == "Authenticated",
       _CatoCommonPopScope = EventOriginalType == "Security" and EventOriginalSubType in (
           "Internet Firewall", "WAN Firewall", "LAN Firewall", "IPS", "Suspicious Activity",
@@ -71,7 +71,7 @@ ParserQuery: |-
           "RPF", "Anti Malware", "Apps Security", "Misclassification", "NG Anti Malware", "SDP Activity", "TLS")
   | extend EventMessage = iff(_CatoCommonAuthenticated
           or (EventOriginalType == "Security" and EventOriginalSubType in ("Data Security Alert", "Email Security Alert")),
-          tostring(column_ifexists("event_message", "")), ""),
+          tostring(event_message), ""),
       DvcOriginalAction = iff(_CatoCommonAuthenticated
           or (EventOriginalType == "System" and EventOriginalSubType == "Audit")
           or (EventOriginalType == "Security" and EventOriginalSubType in (
@@ -79,10 +79,10 @@ ParserQuery: |-
               "Dynamic Prevention", "DNS Protection", "Agentic Threat Prevention", "Private Access Policy",
               "RPF", "Anti Malware", "Apps Security", "NG Anti Malware", "SDP Activity", "TLS",
               "SaaS Security API Anti Malware", "SaaS Security API Data Protection", "Endpoint Protection")),
-          tostring(column_ifexists("action", "")), ""),
-      AdditionalFields = bag_merge(AdditionalFields,
-          iff((_CatoCommonAuthenticated or _CatoCommonPopScope) and isnotempty(tostring(column_ifexists("pop_name", ""))),
-              bag_pack("CatoPopName", tostring(column_ifexists("pop_name", ""))), dynamic({})))
+          tostring(action), ""),
+      AdditionalFields = iff(pack, bag_merge(AdditionalFields,
+          iff((_CatoCommonAuthenticated or _CatoCommonPopScope) and isnotempty(tostring(pop_name)),
+              bag_pack("CatoPopName", tostring(pop_name)), dynamic({}))), dynamic({}))
   | project-away _CatoCommon*
   // ISO 3166-1 alpha-2 allowlist (tzdata iso3166.tab, ISO/TC 46 N1127, 2024-02-29).
   // Cato's GeoIP country codes are alpha-2; unknown values stay raw, not normalized.
@@ -90,17 +90,15 @@ ParserQuery: |-
   | extend _CatoSecurity = EventOriginalType == 'Security',
       _CatoXdr = EventOriginalType == 'Detection and Response',
       _CatoSystemAlert = EventOriginalType == 'System' and EventOriginalSubType == 'Alert Triggered',
-      _CatoEventId = iff(gettype(column_ifexists('event_id', '')) == 'string', tostring(column_ifexists('event_id', '')), '')
+      _CatoEventId = iff(gettype(event_id) == 'string', tostring(event_id), ''),
+      _CatoThreatName = iff(gettype(threat_name) == 'string', tostring(threat_name), ''),
+      _CatoDetectionName = iff(gettype(detection_name) == 'string', tostring(detection_name), '')
   // Apply the conservative Security baseline; D&R and System alerts remain explicit extensions.
   | where (_CatoSecurity and (
           (EventOriginalSubType in ('Anti Malware', 'SaaS Security API Anti Malware')
-              and gettype(column_ifexists('threat_name', '')) == 'string'
-              and isnotempty(trim(@'\s+', tostring(column_ifexists('threat_name', '')))))
-          or (EventOriginalSubType == 'Endpoint Protection' and (
-              (gettype(column_ifexists('threat_name', '')) == 'string'
-                  and isnotempty(trim(@'\s+', tostring(column_ifexists('threat_name', '')))))
-              or (gettype(column_ifexists('detection_name', '')) == 'string'
-                  and isnotempty(trim(@'\s+', tostring(column_ifexists('detection_name', '')))))))
+              and isnotempty(trim(@'\s+', _CatoThreatName)))
+          or (EventOriginalSubType == 'Endpoint Protection'
+              and (isnotempty(trim(@'\s+', _CatoThreatName)) or isnotempty(trim(@'\s+', _CatoDetectionName))))
           or EventOriginalSubType in ('Data Security Alert', 'Email Security Alert')))
       or _CatoXdr or _CatoSystemAlert
   | where isnotempty(trim(@'\s+', _CatoEventId))
@@ -121,38 +119,11 @@ ParserQuery: |-
       _CatoHostIpScope = _CatoAntiMalware or (_CatoXdr and EventOriginalSubType == 'XDR Network') or _CatoSystemAlert,
       _CatoNetworkSrcScope = _CatoAntiMalware or _CatoSaasMalware or _CatoXdrUser or _CatoSystemAlert,
       _CatoNetworkDstScope = _CatoAntiMalware or _CatoSystemAlert
-  | extend EventSchema = 'AlertEvent', EventType = 'Alert',
-      EventUid = _CatoEventId, EventOriginalUid = _CatoEventId,
-      EventSubType = case(_CatoSecurity, 'Threat',
-          _CatoXdr and EventOriginalSubType == 'XDR Anomaly', 'Anomaly',
-          _CatoSystemAlert or (_CatoXdr and EventOriginalSubType in ('XDR Account Operations', 'XDR Network')), 'Compliance Violation',
-          'Suspicious Activity'),
-      EventMessage = iff((_CatoXdrKnown or _CatoSystemAlert
-          or (_CatoSecurity and EventOriginalSubType in ('Data Security Alert', 'Email Security Alert')))
-          and gettype(column_ifexists('event_message', '')) == 'string', tostring(column_ifexists('event_message', '')), ''),
-      _CatoIndication = iff(_CatoXdrKnown and gettype(column_ifexists('indication', '')) == 'string',
-          tostring(column_ifexists('indication', '')), ''),
-      RuleName = iff(_CatoRuleScope and gettype(column_ifexists('rule_name', '')) == 'string',
-          tostring(column_ifexists('rule_name', '')), ''),
-      ThreatName = iff((_CatoAntiMalware or _CatoSaasMalware or _CatoEndpoint or _CatoXdrThreat or _CatoSystemAlert)
-          and gettype(column_ifexists('threat_name', '')) == 'string', tostring(column_ifexists('threat_name', '')), ''),
-      ThreatOriginalCategory = iff((_CatoEndpoint or _CatoXdrThreat or _CatoSystemAlert)
-          and gettype(column_ifexists('threat_type', '')) == 'string', tostring(column_ifexists('threat_type', '')), ''),
-      Username = iff(_CatoUserScope and gettype(column_ifexists('user_name', '')) == 'string',
-          tostring(column_ifexists('user_name', '')), ''),
-      UserId = iff(_CatoUserScope and gettype(column_ifexists('user_id', '')) in ('string', 'long', 'int'),
-          tostring(column_ifexists('user_id', '')), ''),
-      _CatoFileSize = iff(_CatoFileScope, tostring(column_ifexists('file_size', '')), ''),
-      _CatoRemediation = iff((_CatoXdrUser or (_CatoSecurity and EventOriginalSubType == 'Data Security Alert'))
-          and gettype(column_ifexists('recommended_actions', '')) in ('array', 'string'),
-          parse_json(tostring(column_ifexists('recommended_actions', ''))), dynamic(null)),
-      _CatoClassification = iff(_CatoSecurity and EventOriginalSubType == 'Email Security Alert'
-          and gettype(column_ifexists('classification', '')) == 'string', tostring(column_ifexists('classification', '')), ''),
-      _CatoHostIp = iff(_CatoHostIpScope, tostring(column_ifexists('host_ip', '')), ''),
-      _CatoHostMac = iff(_CatoDeviceScope, tostring(column_ifexists('host_mac', '')), ''),
-      _CatoProcessId = iff(_CatoEndpoint, tostring(column_ifexists('src_pid', '')), '')
-  | extend AlertName = coalesce(_CatoIndication, RuleName),
-      ThreatCategory = case(
+  | extend Username = iff(_CatoUserScope and gettype(user_name) == 'string', tostring(user_name), '')
+  | where isempty(tostring(username_has_any)) or tostring(username_has_any) == '[]' or Username has_any (username_has_any)
+  | extend ThreatOriginalCategory = iff((_CatoEndpoint or _CatoXdrThreat or _CatoSystemAlert)
+          and gettype(threat_type) == 'string', tostring(threat_type), '')
+  | extend ThreatCategory = case(
           ThreatOriginalCategory =~ 'Malware', 'Malware', ThreatOriginalCategory =~ 'Ransomware', 'Ransomware',
           ThreatOriginalCategory =~ 'Trojan', 'Trojan', ThreatOriginalCategory =~ 'Virus', 'Virus',
           ThreatOriginalCategory =~ 'Worm', 'Worm', ThreatOriginalCategory =~ 'Adware', 'Adware',
@@ -161,66 +132,90 @@ ParserQuery: |-
           ThreatOriginalCategory =~ 'Spam', 'Spam', ThreatOriginalCategory =~ 'MaliciousUrl', 'MaliciousUrl',
           ThreatOriginalCategory =~ 'Spoofing', 'Spoofing',
           ThreatOriginalCategory =~ 'Security Policy Violation', 'Security Policy Violation',
-          isempty(ThreatOriginalCategory), '', 'Unknown'),
+          isempty(ThreatOriginalCategory), '', 'Unknown')
+  | where isempty(tostring(threatcategory_has_any)) or tostring(threatcategory_has_any) == '[]' or ThreatCategory has_any (threatcategory_has_any)
+  | extend _CatoClassification = iff(_CatoSecurity and EventOriginalSubType == 'Email Security Alert'
+          and gettype(classification) == 'string', tostring(classification), '')
+  | extend AlertVerdict = case(_CatoClassification in~ ('FALSE_POSITIVE', 'False Positive'), 'False Positive',
+          _CatoClassification in~ ('TRUE_POSITIVE', 'True Positive'), 'True Positive',
+          _CatoClassification in~ ('BENIGN_POSITIVE', 'Benign Positive'), 'Benign Positive', '')
+  | where isempty(tostring(alertverdict_has_any)) or tostring(alertverdict_has_any) == '[]' or AlertVerdict has_any (alertverdict_has_any)
+  | extend DvcHostname = iff(_CatoDeviceScope and gettype(device_name) == 'string', tostring(device_name), '')
+  | where isempty(tostring(hostname_has_any)) or tostring(hostname_has_any) == '[]' or DvcHostname has_any (hostname_has_any)
+  | extend _CatoHostIp = iff(_CatoHostIpScope, tostring(host_ip), '')
+  | extend DvcIpAddr = iff(_CatoHostIp !contains '/' and isnotempty(parse_ipv6(_CatoHostIp)), _CatoHostIp, '')
+  | where isempty(tostring(ipaddr_has_any_prefix)) or tostring(ipaddr_has_any_prefix) == '[]' or has_any_ipv4_prefix(DvcIpAddr, ipaddr_has_any_prefix)
+  | extend EventSchema = 'AlertEvent', EventType = 'Alert',
+      EventUid = _CatoEventId, EventOriginalUid = _CatoEventId,
+      EventSubType = case(_CatoSecurity, 'Threat',
+          _CatoXdr and EventOriginalSubType == 'XDR Anomaly', 'Anomaly',
+          _CatoSystemAlert or (_CatoXdr and EventOriginalSubType in ('XDR Account Operations', 'XDR Network')), 'Compliance Violation',
+          'Suspicious Activity'),
+      EventMessage = iff((_CatoXdrKnown or _CatoSystemAlert
+          or (_CatoSecurity and EventOriginalSubType in ('Data Security Alert', 'Email Security Alert')))
+          and gettype(event_message) == 'string', tostring(event_message), ''),
+      _CatoIndication = iff(_CatoXdrKnown and gettype(indication) == 'string', tostring(indication), ''),
+      RuleName = iff(_CatoRuleScope and gettype(rule_name) == 'string', tostring(rule_name), ''),
+      ThreatName = iff(_CatoAntiMalware or _CatoSaasMalware or _CatoEndpoint or _CatoXdrThreat or _CatoSystemAlert,
+          _CatoThreatName, ''),
+      UserId = iff(_CatoUserScope and gettype(user_id) in ('string', 'long', 'int'), tostring(user_id), ''),
+      _CatoFileSize = iff(_CatoFileScope, tostring(file_size), ''),
+      _CatoRemediation = iff((_CatoXdrUser or (_CatoSecurity and EventOriginalSubType == 'Data Security Alert'))
+          and gettype(recommended_actions) in ('array', 'string'),
+          parse_json(tostring(recommended_actions)), dynamic(null)),
+      _CatoHostMac = iff(_CatoDeviceScope, tostring(host_mac), ''),
+      _CatoProcessId = iff(_CatoEndpoint, tostring(src_pid), '')
+  | extend AlertName = coalesce(_CatoIndication, RuleName),
       UsernameType = case(isempty(Username), '',
           Username matches regex @'^[^\s@]+@[^\s@]+\.[^\s@]+$', 'UPN',
           Username matches regex @'^[^\\]+\\[^\\]+$', 'Windows',
           Username matches regex @'(?i)^(CN|UID)=.+,.+=.+$', 'DN', 'Simple'),
-      FileName = iff(_CatoFileScope and gettype(column_ifexists('file_name', '')) == 'string',
-          extract(@'([^/\\]+)$', 1, tostring(column_ifexists('file_name', ''))), ''),
+      FileName = iff(_CatoFileScope and gettype(file_name) == 'string',
+          extract(@'([^/\\]+)$', 1, tostring(file_name)), ''),
       FileSize = iff(_CatoFileSize matches regex @'^[0-9]+$', tolong(_CatoFileSize), long(null)),
       // No documented algorithm discriminator exists: neither hash length nor md5 establishes file_hash's algorithm.
       FileMD5 = '', FileSHA1 = '', FileSHA256 = '',
       Url = iff((_CatoAntiMalware or _CatoSaasMalware or _CatoSystemAlert)
-          and gettype(column_ifexists('full_path_url', '')) == 'string', tostring(column_ifexists('full_path_url', '')), ''),
+          and gettype(full_path_url) == 'string', tostring(full_path_url), ''),
       AttackRemediationSteps = iff(gettype(_CatoRemediation) == 'array', strcat_array(_CatoRemediation, '\n'),
           iff(gettype(_CatoRemediation) == 'string', tostring(_CatoRemediation), '')),
-      AlertVerdict = case(_CatoClassification in~ ('FALSE_POSITIVE', 'False Positive'), 'False Positive',
-          _CatoClassification in~ ('TRUE_POSITIVE', 'True Positive'), 'True Positive',
-          _CatoClassification in~ ('BENIGN_POSITIVE', 'Benign Positive'), 'Benign Positive', ''),
       DvcId = iff((_CatoAntiMalware or (_CatoXdr and EventOriginalSubType == 'XDR Endpoint') or _CatoSystemAlert)
-          and gettype(column_ifexists('device_id', '')) == 'string', tostring(column_ifexists('device_id', '')), ''),
-      DvcHostname = iff(_CatoDeviceScope and gettype(column_ifexists('device_name', '')) == 'string',
-          tostring(column_ifexists('device_name', '')), ''),
-      DvcIpAddr = iff(_CatoHostIp !contains '/' and isnotempty(parse_ipv6(_CatoHostIp)), _CatoHostIp, ''),
+          and gettype(device_id) == 'string', tostring(device_id), ''),
       DvcMacAddr = iff(_CatoHostMac matches regex @'(?i)^([0-9a-f]{2}:){5}[0-9a-f]{2}$'
           or _CatoHostMac matches regex @'(?i)^([0-9a-f]{2}-){5}[0-9a-f]{2}$', _CatoHostMac, ''),
-      DvcOs = iff(_CatoDeviceScope and gettype(column_ifexists('os_type', '')) == 'string',
-          tostring(column_ifexists('os_type', '')), ''),
+      DvcOs = iff(_CatoDeviceScope and gettype(os_type) == 'string', tostring(os_type), ''),
       DvcOsVersion = iff((_CatoAntiMalware or _CatoEndpoint or (_CatoXdr and EventOriginalSubType == 'XDR Endpoint') or _CatoSystemAlert)
-          and gettype(column_ifexists('os_version', '')) == 'string', tostring(column_ifexists('os_version', '')), ''),
-      ProcessName = iff(_CatoEndpoint and gettype(column_ifexists('src_process_path', '')) == 'string',
-          tostring(column_ifexists('src_process_path', '')), ''),
+          and gettype(os_version) == 'string', tostring(os_version), ''),
+      ProcessName = iff(_CatoEndpoint and gettype(src_process_path) == 'string', tostring(src_process_path), ''),
       ProcessId = iff(_CatoProcessId matches regex @'^[0-9]+$' and isnotnull(tolong(_CatoProcessId)), _CatoProcessId, ''),
-      ProcessCommandLine = iff(_CatoEndpoint and gettype(column_ifexists('src_process_cmdline', '')) == 'string',
-          tostring(column_ifexists('src_process_cmdline', '')), '')
+      ProcessCommandLine = iff(_CatoEndpoint and gettype(src_process_cmdline) == 'string', tostring(src_process_cmdline), '')
   | extend AlertId = EventUid, AlertDescription = EventMessage, User = Username,
       UserIdType = iff(isnotempty(UserId), 'Other', ''), Rule = RuleName,
       DvcIdType = iff(isnotempty(DvcId), 'Other', ''),
       Dvc = coalesce(DvcId, DvcHostname, DvcIpAddr, 'Cato Cloud'),
       IpAddr = DvcIpAddr, Hostname = DvcHostname,
-      AdditionalFields = bag_merge(
-          bag_pack('CatoFileHash', iff(_CatoFileScope, column_ifexists('file_hash', ''), ''),
+      AdditionalFields = iff(pack, bag_merge(
+          bag_pack('CatoFileHash', iff(_CatoFileScope, file_hash, ''),
               'CatoNetworkContext', bag_pack(
-                  'src_ip', iff(_CatoNetworkSrcScope, tostring(column_ifexists('src_ip', '')), ''),
-                  'dest_ip', iff(_CatoNetworkDstScope, tostring(column_ifexists('dest_ip', '')), ''),
-                  'src_port', iff(_CatoNetworkDstScope, tolong(column_ifexists('src_port', long(null))), long(null)),
-                  'dest_port', iff(_CatoNetworkDstScope, tolong(column_ifexists('dest_port', long(null))), long(null)))),
-          AdditionalFields)
-  | where isempty(tostring(ipaddr_has_any_prefix)) or tostring(ipaddr_has_any_prefix) == '[]' or has_any_ipv4_prefix(DvcIpAddr, ipaddr_has_any_prefix)
-  | where isempty(tostring(hostname_has_any)) or tostring(hostname_has_any) == '[]' or DvcHostname has_any (hostname_has_any)
-  | where isempty(tostring(username_has_any)) or tostring(username_has_any) == '[]' or Username has_any (username_has_any)
-  // These optional filter roles have no mapped normalized fields in the approved AlertEvent table.
-  | where isempty(tostring(attacktactics_has_any)) or tostring(attacktactics_has_any) == '[]'
-  | where isempty(tostring(attacktechniques_has_any)) or tostring(attacktechniques_has_any) == '[]'
-  | where isempty(tostring(eventseverity_has_any)) or tostring(eventseverity_has_any) == '[]'
-  | where isempty(tostring(threatcategory_has_any)) or tostring(threatcategory_has_any) == '[]' or ThreatCategory has_any (threatcategory_has_any)
-  | where isempty(tostring(alertverdict_has_any)) or tostring(alertverdict_has_any) == '[]' or AlertVerdict has_any (alertverdict_has_any)
-  | project-away _CatoSecurity, _CatoXdr, _CatoSystemAlert, _CatoEventId,
+                  'src_ip', iff(_CatoNetworkSrcScope, tostring(src_ip), ''),
+                  'dest_ip', iff(_CatoNetworkDstScope, tostring(dest_ip), ''),
+                  'src_port', iff(_CatoNetworkDstScope, tolong(src_port), long(null)),
+                  'dest_port', iff(_CatoNetworkDstScope, tolong(dest_port), long(null)))),
+          AdditionalFields), dynamic({}))
+  | project-away _CatoSecurity, _CatoXdr, _CatoSystemAlert, _CatoEventId, _CatoThreatName, _CatoDetectionName,
       _CatoXdrKnown, _CatoXdrUser, _CatoXdrThreat, _CatoAntiMalware, _CatoSaasMalware, _CatoEndpoint,
       _CatoFileScope, _CatoUserScope, _CatoDeviceScope, _CatoRuleScope, _CatoHostIpScope,
       _CatoNetworkSrcScope, _CatoNetworkDstScope, _CatoIndication, _CatoFileSize, _CatoRemediation,
       _CatoClassification, _CatoHostIp, _CatoHostMac, _CatoProcessId, _CatoIsoCountryCodes
-  | extend AdditionalFields = iff(pack, bag_merge(AdditionalFields, pack_all(true)), AdditionalFields)
+  | extend AdditionalFields = iff(pack, bag_merge(AdditionalFields, pack_all(true)), dynamic({}))
+  | project AdditionalFields, AlertDescription, AlertId, AlertName, AlertVerdict, AttackRemediationSteps,
+      Dvc, DvcHostname, DvcId, DvcIdType, DvcIpAddr, DvcMacAddr,
+      DvcOriginalAction, DvcOs, DvcOsVersion, DvcScope, DvcScopeId, EventCount,
+      EventEndTime, EventMessage, EventOriginalSubType, EventOriginalType, EventOriginalUid, EventProduct,
+      EventSchema, EventSchemaVersion, EventStartTime, EventSubType, EventType, EventUid,
+      EventVendor, FileMD5, FileName, FileSHA1, FileSHA256, FileSize,
+      Hostname, IpAddr, ProcessCommandLine, ProcessId, ProcessName, Rule,
+      RuleName, ThreatCategory, ThreatName, ThreatOriginalCategory, TimeGenerated, Url,
+      User, UserId, UserIdType, Username, UsernameType, Type
   };
   parser(pack=pack, disabled=disabled)
