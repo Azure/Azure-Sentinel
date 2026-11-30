@@ -1,5 +1,14 @@
 # Changelog for vimAuthenticationOktaV2.yaml
 
+## Version 0.4.2
+
+- (2026-11-10) Align the emitted EventSchemaVersion with Authentication schema version 0.1.4 - [PR #15651](https://github.com/Azure/Azure-Sentinel/pull/15651)
+
+## Version 0.4.1
+
+- (2026-08-20) Fixed `TargetUsername` and `TargetUserIdType`, which read the raw `OktaV2_CL` columns instead of the values assigned by sibling clauses of the same `extend`. This also corrects `TargetUsernameType` and the `User` alias - [PR #14957](https://github.com/Azure/Azure-Sentinel/pull/14957)
+- (2026-08-20) Fixed `SrcDeviceType`, whose `lookup` was shadowed by the existing `OktaV2_CL` column of the same name, leaving the mapping unapplied. The mapping is now performed inline - [PR #14957](https://github.com/Azure/Azure-Sentinel/pull/14957)
+
 ## Version 0.4.0
 
 - (2026-01-12) [ASIM] Make changes to Authentication ASIM OktaSSO and OktaV2 parser - [PR #13401](https://github.com/Azure/Azure-Sentinel/pull/13401)
@@ -23,4 +32,3 @@
 ## Version 0.1.0
 
 - (2021-06-24) First commit - take 2 - [PR #2553](https://github.com/Azure/Azure-Sentinel/pull/2553)
-
