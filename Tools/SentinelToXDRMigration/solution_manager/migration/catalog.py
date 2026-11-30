@@ -256,7 +256,6 @@ SECURITY_ALERT_DIRECT_COLUMN_MAP: dict[str, str] = {
     "AlertName": "Title",
     "DisplayName": "Title",
     "AlertSeverity": "Severity",
-    "AlertType": "Category",
     "ProviderName": "DetectionSource",
     "ProductName": "ServiceSource",
     "Tactics": "AttackTechniques",
@@ -276,7 +275,6 @@ SECURITY_ALERT_COMPAT_ALIAS_EXPRESSIONS: dict[str, str] = {
     "AlertName": "Title",
     "DisplayName": "Title",
     "AlertSeverity": "Severity",
-    "AlertType": "Category",
     "ProviderName": "DetectionSource",
     "ProductName": "ServiceSource",
     "Tactics": "AttackTechniques",
@@ -620,7 +618,6 @@ def convert_security_alert_incident_query(
             "AlertName",
             "DisplayName",
             "AlertSeverity",
-            "AlertType",
             "ProviderName",
             "ProductName",
             "Tactics",
@@ -641,7 +638,6 @@ def convert_security_alert_incident_query(
         for stage in downstream_stages
     )
     always_compat_keys = {
-        "AlertType",
         "Description",
         "Entities",
         "ExtendedLinks",

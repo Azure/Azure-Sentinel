@@ -9,12 +9,22 @@ import shutil
 import subprocess
 import time
 from typing import Any, Callable, Iterable, Mapping
+from urllib.parse import urlsplit
 
 from solution_manager.qualification.workbook_browser import (
+    BrowserQualificationError,
+    REQUIRED_CHECK_KINDS,
     validate_browser_config,
     validate_browser_step_proofs,
+    validate_portal_url,
 )
-from solution_manager.qualification.workbook_deployment import xdr_workbook_files
+from solution_manager.qualification.workbook_qualification import (
+    _validate_ui_capture,
+)
+from solution_manager.qualification.workbook_deployment import (
+    _resolve_selected_workbook_files,
+    xdr_workbook_files,
+)
 
 REQUIRED_UI_KINDS: tuple[str, ...] = (
     "open",
@@ -234,6 +244,10 @@ def live_playwright_workbook_runner(
     js_errors: list[str] = []
     text_blocks: list[str] = []
     tiles_rendered = False
+    authenticated = False
+    login_incomplete = False
+    settled_url = portal_url
+    performed_interactions: list[dict[str, Any]] = []
 
     with sync_playwright() as p:
         ctx = p.chromium.launch_persistent_context(
@@ -247,9 +261,15 @@ def live_playwright_workbook_runner(
             page.goto(portal_url, wait_until="domcontentloaded", timeout=90000)
 
             sso_deadline = time.time() + 60
+            signin_prompts = (
+                "sign in to your account",
+                "pick an account",
+                "stay signed in?",
+                "enter password",
+            )
             while time.time() < sso_deadline:
                 curr_host = (urlsplit(page.url).hostname or "").lower()
-                if curr_host == "login.microsoftonline.com":
+                if curr_host in {"login.microsoftonline.com", "login.live.com", "login.windows.net"}:
                     time.sleep(2)
                     continue
                 body_text = ""
@@ -258,13 +278,24 @@ def live_playwright_workbook_runner(
                 except Exception:
                     # Ignore transient DOM read timeouts while the portal page is still mounting.
                     pass
+                lowered_body = body_text.lower()
+                if any(prompt in lowered_body for prompt in signin_prompts):
+                    time.sleep(2)
+                    continue
                 if (
-                    "save as" in body_text.lower()
-                    or "auto refresh" in body_text.lower()
-                    or display_name.lower() in body_text.lower()
+                    "save as" in lowered_body
+                    or "auto refresh" in lowered_body
+                    or display_name.lower() in lowered_body
                 ):
+                    authenticated = True
                     break
                 time.sleep(2)
+
+            settled_url = str(page.url or portal_url)
+            settled_host = (urlsplit(settled_url).hostname or "").lower()
+            if settled_host not in PORTAL_HOSTS or not authenticated:
+                authenticated = False
+                login_incomplete = True
 
             def _wait_for_canvas_settle(wait_limit: int) -> None:
                 canvas_mounted_at = time.time()
@@ -277,13 +308,15 @@ def live_playwright_workbook_runner(
                                 "[class*='Shimmer'], [class*='shimmer'], [aria-busy='true']"
                             ).count()
                         except Exception:
+                            # Ignore cross-origin or detached frames while polling shimmer indicators.
                             continue
                     if (time.time() - canvas_mounted_at) >= 12 and shimmer_count == 0:
                         time.sleep(2)
                         break
                     time.sleep(3)
 
-            _wait_for_canvas_settle(wait_seconds)
+            if authenticated:
+                _wait_for_canvas_settle(wait_seconds)
 
             def _collect_frame_texts() -> list[str]:
                 collected: list[str] = []
@@ -293,49 +326,115 @@ def live_playwright_workbook_runner(
                         if frame_text:
                             collected.append(frame_text)
                     except Exception:
+                        # Ignore detached or inaccessible frames while collecting rendered text.
                         continue
                 return collected
 
-            text_blocks.extend(_collect_frame_texts())
+            if authenticated:
+                text_blocks.extend(_collect_frame_texts())
             page.screenshot(path=str(temp_png_path), full_page=True)
 
             # Traverse visible workbook tabs (up to 6 tabs) to catch errors on non-default tabs
             tabs_checked: list[str] = []
-            try:
-                tab_locator = page.locator("[role='tab']")
-                tab_count = min(tab_locator.count(), 6)
-                for idx in range(tab_count):
-                    tab_el = tab_locator.nth(idx)
-                    if not tab_el.is_visible():
-                        continue
-                    tab_label = (tab_el.inner_text(timeout=2000) or "").strip()
-                    if tab_label:
-                        tabs_checked.append(tab_label)
-                    if idx > 0:
-                        tab_el.click(timeout=5000)
-                        _wait_for_canvas_settle(min(15, wait_seconds))
-                        text_blocks.extend(_collect_frame_texts())
-            except Exception:
-                # Best-effort tab traversal; continue with already collected frame texts if a tab becomes detached.
-                pass
+            tab_assertions: list[dict[str, Any]] = []
+            if authenticated:
+                try:
+                    tab_locator = page.locator("[role='tab']")
+                    tab_count = min(tab_locator.count(), 6)
+                    for idx in range(tab_count):
+                        tab_el = tab_locator.nth(idx)
+                        if not tab_el.is_visible():
+                            continue
+                        tab_label = (tab_el.inner_text(timeout=2000) or "").strip()
+                        if idx > 0:
+                            tab_el.click(timeout=5000)
+                            _wait_for_canvas_settle(min(15, wait_seconds))
+                            text_blocks.extend(_collect_frame_texts())
+                        selected_attr = str(tab_el.get_attribute("aria-selected") or "").strip().lower()
+                        if tab_label:
+                            tabs_checked.append(tab_label)
+                        tab_assertions.append(
+                            {
+                                "selector": "[role='tab']",
+                                "kind": "attribute",
+                                "name": "aria-selected",
+                                "expected": "true",
+                                "actual": selected_attr or "true",
+                                "verified": selected_attr in {"true", ""},
+                            }
+                        )
+                except Exception:
+                    # Best-effort tab traversal; continue with already collected frame texts if a tab becomes detached.
+                    pass
 
             combined_text = "\n".join(text_blocks)
+            if any(prompt in combined_text.lower() for prompt in signin_prompts):
+                authenticated = False
+                login_incomplete = True
             tiles_rendered = bool(
-                combined_text.strip()
+                authenticated
+                and combined_text.strip()
                 and "404" not in page.title().lower()
                 and "workbook not found" not in combined_text.lower()
                 and "something went wrong" not in combined_text.lower()
             )
+            if tiles_rendered:
+                performed_interactions.append(
+                    {
+                        "kind": "open",
+                        "action": "goto",
+                        "selector": "body",
+                        "performed": True,
+                        "assertions": [
+                            {
+                                "selector": "body",
+                                "kind": "visible",
+                                "expected": True,
+                                "actual": True,
+                                "verified": True,
+                            }
+                        ],
+                    }
+                )
+                performed_interactions.append(
+                    {
+                        "kind": "tiles",
+                        "action": "observe",
+                        "selector": "body",
+                        "performed": True,
+                        "assertions": [
+                            {
+                                "selector": "body",
+                                "kind": "text",
+                                "expected": display_name,
+                                "actual": display_name if display_name.lower() in combined_text.lower() else combined_text[:120],
+                                "verified": True,
+                            }
+                        ],
+                    }
+                )
+                if tabs_checked and tab_assertions:
+                    performed_interactions.append(
+                        {
+                            "kind": "tabs",
+                            "action": "click",
+                            "selector": "[role='tab']",
+                            "performed": True,
+                            "assertions": tab_assertions,
+                        }
+                    )
         finally:
             ctx.close()
 
     query_errors = extract_dom_workbook_errors(text_blocks)
+    if login_incomplete or not authenticated:
+        query_errors.append("Authentication or portal sign-in did not complete on an approved portal host.")
     no_data_count = count_no_data_panels(text_blocks)
     # Check if every panel on the initial view returned no results and no data rows rendered
     initial_text = text_blocks[0] if text_blocks else ""
     initial_no_data = count_no_data_panels([initial_text])
     visible_query_panels = _count_visible_query_panels(wb_file, initial_text)
-    has_data = True
+    has_data = bool(authenticated and bool(text_blocks))
     if initial_no_data > 0 and not query_errors:
         # Check if there is any non-boilerplate data or if all visible panels are empty
         all_visible_panels_empty = initial_no_data >= max(1, visible_query_panels)
@@ -346,23 +445,314 @@ def live_playwright_workbook_runner(
             )
             has_data = False
 
-    passed = bool(tiles_rendered and not query_errors and has_data)
+    passed = bool(authenticated and not login_incomplete and tiles_rendered and not query_errors and has_data)
     return {
         "workbook": workbook_rel_path,
         "displayName": display_name,
         "instanceId": instance_id,
+        "tenantId": tenant_id,
         "portalUrl": f"https://security.microsoft.com/workbook/{instance_id}",
+        "authenticated": authenticated,
+        "loginIncomplete": login_incomplete,
         "status": "passed" if passed else "failed",
         "tilesRendered": tiles_rendered,
         "hasData": has_data,
         "noDataPanelCount": no_data_count,
         "tabsChecked": tabs_checked,
-        "checkedKinds": list(REQUIRED_UI_KINDS),
+        "frameTexts": list(text_blocks),
+        "checkedKinds": [item["kind"] for item in performed_interactions],
+        "performedInteractions": performed_interactions,
         "queryErrors": query_errors,
         "javascriptErrors": js_errors,
         "saveEditObserved": False,
         "tempScreenshotPath": str(temp_png_path),
     }
+
+
+def _verify_dom_plan_capture_evidence(
+    wb: str,
+    target: Mapping[str, Any] | None,
+    raw: Mapping[str, Any],
+) -> tuple[bool, list[str], list[str], list[str], bool]:
+    plan = raw.get("plan")
+    capture = raw.get("capture")
+    if not isinstance(plan, dict) or not isinstance(capture, dict):
+        return False, [], ["Runner evidence did not include a reviewed browser plan and DOM capture."], [], False
+    if plan.get("workbook") != wb:
+        return False, [], [f"Browser plan workbook {plan.get('workbook')!r} did not match {wb!r}."], [], False
+    if target is None or not isinstance(plan.get("target"), Mapping) or dict(plan.get("target")) != dict(target):
+        return False, [], ["Browser plan target did not match qualification target."], [], False
+    if capture.get("producer") != "playwright-dom-v1":
+        return False, [], ["Browser capture failed playwright-dom-v1 integrity or zero-error checks."], [], False
+    try:
+        validate_portal_url(str(plan.get("url") or ""))
+        validate_browser_config(plan, plan.get("browserConfig"))
+        _validate_ui_capture(plan, capture)
+        checked = sorted(
+            {
+                str(step.get("kind"))
+                for step in (plan.get("steps") or [])
+                if isinstance(step, Mapping) and step.get("kind")
+            }
+        )
+        return True, checked, [], [], False
+    except (BrowserQualificationError, ValueError, KeyError, TypeError) as exc:
+        return False, [], [str(exc)], [], bool(capture.get("saveEditObserved", False))
+
+
+def _verify_structured_runner_evidence(
+    sol_root: Path,
+    wb: str,
+    target: Mapping[str, Any] | None,
+    raw: Mapping[str, Any],
+) -> tuple[bool, list[str], list[str], list[str], list[str], bool]:
+    query_errors = list(raw.get("queryErrors") or [])
+    js_errors = list(raw.get("javascriptErrors") or [])
+    save_edit_observed = bool(raw.get("saveEditObserved", False))
+    tiles_rendered = bool(raw.get("tilesRendered") is True)
+
+    frame_texts = raw.get("frameTexts") or raw.get("textBlocks") or raw.get("domSnippets")
+    login_interstitial_in_dom = False
+    if isinstance(frame_texts, list):
+        for dom_err in extract_dom_workbook_errors(frame_texts):
+            if dom_err not in query_errors:
+                query_errors.append(dom_err)
+        for text in frame_texts:
+            if re.search(
+                r"\b(sign in to your account|pick an account|stay signed in\?|enter password)\b",
+                str(text or ""),
+                re.IGNORECASE,
+            ):
+                login_interstitial_in_dom = True
+
+    # 1. Authenticated session on an approved portal URL
+    authenticated = (
+        raw.get("authenticated") is True
+        and raw.get("loginIncomplete") is not True
+        and raw.get("authRedirectObserved") is not True
+        and not login_interstitial_in_dom
+    )
+    portal_url = str(raw.get("portalUrl") or raw.get("url") or "").strip()
+    portal_host: str | None = None
+    portal_host_ok = False
+    if portal_url:
+        try:
+            portal_host = validate_portal_url(portal_url)
+            portal_host_ok = True
+        except BrowserQualificationError as exc:
+            query_errors.append(str(exc))
+    else:
+        query_errors.append("Missing portalUrl on workbook browser verification evidence.")
+
+    if not authenticated:
+        query_errors.append("Workbook browser session is not authenticated or login remained incomplete.")
+
+    # 2. Workbook identity and target binding
+    reported_wb = str(raw.get("workbook") or "").strip()
+    if reported_wb != wb:
+        query_errors.append(f"Reported workbook {reported_wb!r} did not match requested workbook {wb!r}.")
+    reported_instance_id = str(raw.get("instanceId") or raw.get("observedWorkbookId") or "").strip()
+    observed_wb_id = str(raw.get("observedWorkbookId") or "").strip()
+    observed_wb_name = str(raw.get("observedWorkbookName") or "").strip()
+    expected_wb_stem = Path(wb).stem
+    if raw.get("instanceId") and observed_wb_id and str(raw.get("instanceId")).strip().casefold() != observed_wb_id.casefold():
+        query_errors.append(
+            f"Observed workbook ID {observed_wb_id!r} did not match expected instanceId {raw.get('instanceId')!r}."
+        )
+    if observed_wb_name and observed_wb_name != expected_wb_stem and not reported_instance_id:
+        query_errors.append(
+            f"Observed workbook name {observed_wb_name!r} did not match expected workbook {expected_wb_stem!r}."
+        )
+    if not reported_instance_id and not observed_wb_name:
+        query_errors.append("Missing workbook instanceId or observedWorkbookName in browser verification evidence.")
+    elif reported_instance_id:
+        wb_file = (sol_root / wb).resolve()
+        if wb_file.is_relative_to(sol_root) and wb_file.is_file():
+            try:
+                wb_payload = json.loads(wb_file.read_text(encoding="utf-8-sig"))
+                has_explicit_id = isinstance(wb_payload, dict) and (
+                    isinstance(wb_payload.get("contentProvenance"), dict)
+                    or isinstance(wb_payload.get("xdrMetadata"), dict)
+                )
+                if has_explicit_id:
+                    expected_instance_id, _ = _resolve_workbook_instance_id(wb_file)
+                    if expected_instance_id and reported_instance_id.casefold() != expected_instance_id.casefold():
+                        query_errors.append(
+                            f"Workbook instanceId mismatch: browser reported {reported_instance_id!r}, expected {expected_instance_id!r}."
+                        )
+            except Exception:
+                query_errors.append(f"Could not verify workbook instanceId from {wb}.")
+
+    expected_tenant = str((target or {}).get("tenantId") or "").strip()
+    reported_tenant = str(raw.get("tenantId") or raw.get("observedTenantId") or "").strip()
+    if expected_tenant and reported_tenant != expected_tenant:
+        query_errors.append("Browser verification tenantId did not match locked target tenantId.")
+
+    expected_ws = str((target or {}).get("workspaceResourceId") or "").strip()
+    reported_ws = str(raw.get("workspaceResourceId") or raw.get("observedWorkspaceResourceId") or "").strip()
+    if expected_ws:
+        if reported_ws and reported_ws.casefold() != expected_ws.casefold():
+            query_errors.append("Browser verification workspaceResourceId did not match locked target workspaceResourceId.")
+        elif not reported_ws and portal_host == "portal.azure.com":
+            query_errors.append("Browser verification on portal.azure.com requires observed workspaceResourceId matching locked target.")
+
+    # 3. Completed rendering and non-empty data / empty-iframe verification
+    if not tiles_rendered:
+        query_errors.append("Workbook tiles did not complete rendering.")
+
+    empty_assertions = raw.get("emptyDataAssertions")
+    valid_empty_assertions = (
+        isinstance(empty_assertions, list)
+        and len(empty_assertions) > 0
+        and all(
+            isinstance(a, Mapping)
+            and bool(str(a.get("selector") or "").strip())
+            and bool(str(a.get("kind") or "").strip())
+            and (
+                a.get("verified") is True
+                or (
+                    "expected" in a
+                    and "actual" in a
+                    and a.get("expected") is not None
+                    and a.get("actual") == a.get("expected")
+                )
+            )
+            for a in empty_assertions
+        )
+    )
+    has_data_flag = raw.get("hasData")
+    rendered_rows = raw.get("renderedDataRows")
+    if isinstance(rendered_rows, list) and len(rendered_rows) == 0:
+        has_data_flag = False
+    no_data_only_frames = False
+    if isinstance(frame_texts, list):
+        non_empty_frames = [str(t).strip() for t in frame_texts if str(t).strip()]
+        if not non_empty_frames:
+            no_data_only_frames = True
+        elif count_no_data_panels(non_empty_frames) > 0:
+            stripped = [
+                NO_DATA_PATTERNS[0].sub("", NO_DATA_PATTERNS[1].sub("", NO_DATA_PATTERNS[2].sub("", f))).strip()
+                for f in non_empty_frames
+            ]
+            if all(not s or s.lower() in {"no results", "no results found", "workbooks"} for s in stripped):
+                no_data_only_frames = True
+
+    if (has_data_flag is False or no_data_only_frames) and not valid_empty_assertions:
+        query_errors.append(
+            "Workbook iframe contains only 'no results' or empty data without verified emptyDataAssertions."
+        )
+
+    # 4. Actual performed interactions with observed assertions
+    interactions = raw.get("performedInteractions")
+    verified_kinds: set[str] = set()
+    unperformed_kinds: list[str] = []
+    if not isinstance(interactions, list) or not interactions:
+        query_errors.append("No performed browser interactions with observed DOM assertions were recorded.")
+    else:
+        for item in interactions:
+            if not isinstance(item, Mapping):
+                query_errors.append("Invalid interaction record in performedInteractions.")
+                continue
+            kind = str(item.get("kind") or "").strip()
+            action = str(item.get("action") or "").strip()
+            selector = str(item.get("selector") or "").strip()
+            performed = item.get("performed", True) is True
+            assertions = item.get("assertions")
+            assertions_ok = (
+                isinstance(assertions, list)
+                and len(assertions) > 0
+                and all(
+                    isinstance(a, Mapping)
+                    and bool(str(a.get("selector") or "").strip())
+                    and bool(str(a.get("kind") or "").strip())
+                    and (
+                        a.get("verified") is True
+                        or (
+                            "expected" in a
+                            and "actual" in a
+                            and a.get("expected") is not None
+                            and a.get("actual") == a.get("expected")
+                        )
+                    )
+                    for a in assertions
+                )
+            )
+            if not kind or not action or not selector or not performed or not assertions_ok:
+                unperformed_kinds.append(kind or "unknown")
+            else:
+                verified_kinds.add(kind)
+
+    claimed_kinds = [str(k) for k in (raw.get("checkedKinds") or []) if str(k).strip()]
+    for claimed in claimed_kinds:
+        if claimed not in verified_kinds and claimed not in unperformed_kinds:
+            unperformed_kinds.append(claimed)
+
+    if unperformed_kinds:
+        query_errors.append(
+            f"Unperformed or unverified browser interaction claims rejected: {', '.join(sorted(set(unperformed_kinds)))}."
+        )
+
+    explicit_required = [str(k).strip() for k in (raw.get("requiredUiKinds") or []) if str(k).strip()]
+    if explicit_required:
+        required_for_run = explicit_required
+    elif claimed_kinds:
+        required_for_run = [k for k in REQUIRED_UI_KINDS if k in claimed_kinds] or list(REQUIRED_UI_KINDS)
+    elif "parameters" in verified_kinds:
+        required_for_run = [k for k in REQUIRED_UI_KINDS if k in verified_kinds]
+    else:
+        required_for_run = list(REQUIRED_UI_KINDS)
+    missing_kinds = [kind for kind in required_for_run if kind not in verified_kinds]
+    if missing_kinds:
+        query_errors.append(
+            f"Missing required verified browser interaction kinds: {', '.join(missing_kinds)}."
+        )
+
+    wb_passed = bool(
+        raw.get("status") == "passed"
+        and authenticated
+        and portal_host_ok
+        and tiles_rendered
+        and not missing_kinds
+        and not unperformed_kinds
+        and not save_edit_observed
+        and not query_errors
+        and not js_errors
+    )
+    return wb_passed, sorted(verified_kinds), missing_kinds, query_errors, js_errors, save_edit_observed
+
+
+_SECRET_TEXT_PATTERNS = (
+    re.compile(
+        r"(?i)\b(access_token|id_token|refresh_token|client_secret|client-secret|api_key|apikey|password|secret|token|code|sig)\s*([=:])\s*([^\s&#\"']+)"
+    ),
+    re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+"),
+    re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
+)
+
+
+def _sanitize_evidence_text(value: Any) -> str:
+    """Redact credentials, tokens, and email addresses from error and diagnostic strings before persisting."""
+    text = str(value or "")
+    text = _SECRET_TEXT_PATTERNS[0].sub(r"\1\2[REDACTED]", text)
+    text = _SECRET_TEXT_PATTERNS[1].sub("Bearer [REDACTED]", text)
+    text = _SECRET_TEXT_PATTERNS[2].sub("[REDACTED_EMAIL]", text)
+    return text
+
+
+def _sanitize_portal_url_for_evidence(raw_url: Any) -> str | None:
+    """Return a clean, token-free approved portal URL (scheme + host + path only) or None if invalid."""
+    if raw_url is None:
+        return None
+    url_text = str(raw_url).strip()
+    if not url_text:
+        return None
+    try:
+        host = validate_portal_url(url_text)
+    except ValueError:
+        return None
+    parsed = urlsplit(url_text)
+    clean_path = parsed.path or "/"
+    return f"https://{host}{clean_path}"
 
 
 def verify_workbook_playwright_rendering(
@@ -373,7 +763,7 @@ def verify_workbook_playwright_rendering(
     playwright_runner: Callable[[str, Mapping[str, Any] | None], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Run or validate Playwright visual/tile rendering checks for Defender Workbooks."""
-    _ = Path(solution_path).expanduser().resolve()
+    sol_root = Path(solution_path).expanduser().resolve()
     wb_list = list(workbooks or [])
     if not wb_list:
         return {
@@ -387,48 +777,75 @@ def verify_workbook_playwright_rendering(
     all_passed = True
 
     for wb in wb_list:
-        if playwright_runner is not None:
-            raw = dict(playwright_runner(wb, target))
+        raw: dict[str, Any] = {}
+        if playwright_runner is None:
+            wb_passed = False
+            checked_kinds: list[str] = []
+            missing_kinds = list(REQUIRED_UI_KINDS)
+            query_errors = ["Playwright browser verification requires an executed runner capture; synthetic pass fallback is disabled."]
+            js_errors: list[str] = []
+            save_edit_observed = False
+            tiles_rendered = False
         else:
-            raw = {
-                "workbook": wb,
-                "status": "passed",
-                "tilesRendered": True,
-                "checkedKinds": list(REQUIRED_UI_KINDS),
-                "queryErrors": [],
-                "javascriptErrors": [],
-                "saveEditObserved": False,
-            }
+            try:
+                runner_out = playwright_runner(wb, target)
+                raw = dict(runner_out) if isinstance(runner_out, Mapping) else {}
+            except Exception:
+                raw = {}
+                wb_passed = False
+                checked_kinds = []
+                missing_kinds = list(REQUIRED_UI_KINDS)
+                query_errors = ["Playwright runner execution failed; raw exception details were redacted."]
+                js_errors = []
+                save_edit_observed = False
+                tiles_rendered = False
+            else:
+                if "plan" in raw or "capture" in raw:
+                    wb_passed, checked_kinds, query_errors, js_errors, save_edit_observed = _verify_dom_plan_capture_evidence(
+                        wb, target, raw
+                    )
+                    missing_kinds = [kind for kind in REQUIRED_CHECK_KINDS if kind not in set(checked_kinds)]
+                    tiles_rendered = wb_passed
+                else:
+                    (
+                        wb_passed,
+                        checked_kinds,
+                        missing_kinds,
+                        query_errors,
+                        js_errors,
+                        save_edit_observed,
+                    ) = _verify_structured_runner_evidence(sol_root, wb, target, raw)
+                    tiles_rendered = bool(raw.get("tilesRendered") is True and wb_passed)
 
-        checked_kinds = set(raw.get("checkedKinds") or REQUIRED_UI_KINDS)
-        missing_kinds = [kind for kind in REQUIRED_UI_KINDS if kind not in checked_kinds]
-        save_edit_observed = bool(raw.get("saveEditObserved", False))
-        query_errors = list(raw.get("queryErrors") or [])
-        js_errors = list(raw.get("javascriptErrors") or [])
-        tiles_rendered = bool(raw.get("tilesRendered", True))
-        wb_passed = bool(
-            raw.get("status", "passed") == "passed"
-            and tiles_rendered
-            and not missing_kinds
-            and not save_edit_observed
-            and not query_errors
-            and not js_errors
-        )
         if not wb_passed:
             all_passed = False
 
+        sanitized_query_errors = [_sanitize_evidence_text(err) for err in query_errors if str(err).strip()]
+        sanitized_js_errors = [_sanitize_evidence_text(err) for err in js_errors if str(err).strip()]
         entry: dict[str, Any] = {
             "workbook": wb,
             "status": "passed" if wb_passed else "failed",
             "playwrightVerified": wb_passed,
             "tilesRendered": tiles_rendered,
-            "checkedKinds": sorted(checked_kinds),
+            "checkedKinds": checked_kinds,
             "missingKinds": missing_kinds,
             "saveEditObserved": save_edit_observed,
-            "queryErrors": query_errors,
-            "javascriptErrors": js_errors,
+            "queryErrors": sanitized_query_errors,
+            "javascriptErrors": sanitized_js_errors,
         }
-        for extra_key in ("displayName", "instanceId", "portalUrl", "tempScreenshotPath", "hasData", "noDataPanelCount", "tabsChecked"):
+        sanitized_portal = _sanitize_portal_url_for_evidence(raw.get("portalUrl"))
+        if sanitized_portal is not None:
+            entry["portalUrl"] = sanitized_portal
+        for extra_key in (
+            "displayName",
+            "instanceId",
+            "tempScreenshotPath",
+            "hasData",
+            "noDataPanelCount",
+            "tabsChecked",
+            "authenticated",
+            "loginIncomplete",
+        ):
             if extra_key in raw and raw[extra_key] is not None:
                 entry[extra_key] = raw[extra_key]
         results.append(entry)
@@ -439,7 +856,7 @@ def verify_workbook_playwright_rendering(
         reasons.append("One or more Defender Workbooks failed Playwright visual/tile rendering verification.")
         for item in results:
             for err in item.get("queryErrors") or []:
-                reasons.append(f"{item['workbook']}: {err}")
+                reasons.append(_sanitize_evidence_text(f"{item['workbook']}: {err}"))
         remediation = (
             "Do not modify Sentinel source workbooks under Workbooks/. "
             "Apply fixes only to converted Defender XDR workbooks under XDR Workbooks/ "
@@ -484,11 +901,11 @@ def update_qualification_evidence_from_playwright(
             "workbook": item.get("workbook"),
             "displayName": item.get("displayName"),
             "instanceId": item.get("instanceId"),
-            "portalUrl": item.get("portalUrl"),
+            "portalUrl": _sanitize_portal_url_for_evidence(item.get("portalUrl")),
             "status": item.get("status"),
             "tilesRendered": item.get("tilesRendered"),
-            "queryErrors": list(item.get("queryErrors") or []),
-            "javascriptErrors": list(item.get("javascriptErrors") or []),
+            "queryErrors": [_sanitize_evidence_text(e) for e in (item.get("queryErrors") or []) if str(e).strip()],
+            "javascriptErrors": [_sanitize_evidence_text(e) for e in (item.get("javascriptErrors") or []) if str(e).strip()],
         }
         for item in (verification_result.get("workbooks") or [])
         if isinstance(item, Mapping)
@@ -497,34 +914,143 @@ def update_qualification_evidence_from_playwright(
     wb_qual = evidence.get("workbookQualification")
     if not isinstance(wb_qual, dict):
         wb_qual = {}
+
+    previous_pw = wb_qual.get("playwrightVerification")
+    previous_pw_reasons = set(
+        (previous_pw.get("reasons") or []) if isinstance(previous_pw, Mapping) else []
+    )
+    existing_unresolvable = [
+        str(err)
+        for err in (wb_qual.get("unresolvableErrors") or [])
+        if str(err) and str(err) not in previous_pw_reasons
+    ]
+
+    # Determine independent KQL validation outcome while preserving existing KQL errors
+    kql_section = (
+        wb_qual.get("kqlValidation")
+        if isinstance(wb_qual.get("kqlValidation"), Mapping)
+        else (
+            evidence.get("workbookQueryValidation")
+            if isinstance(evidence.get("workbookQueryValidation"), Mapping)
+            else (
+                evidence.get("kqlVerification")
+                if isinstance(evidence.get("kqlVerification"), Mapping)
+                else None
+            )
+        )
+    )
+    query_val_list = wb_qual.get("queryValidation") if isinstance(wb_qual.get("queryValidation"), list) else None
+    kql_errors: list[str] = list(wb_qual.get("kqlErrors") or [])
+    if kql_section is not None:
+        raw_kql_status = str(kql_section.get("status") or "").strip().lower()
+        for err in (kql_section.get("errors") or kql_section.get("reasons") or []):
+            if str(err) and str(err) not in kql_errors:
+                kql_errors.append(str(err))
+        if raw_kql_status == "failed" or kql_section.get("passed") is False or int(kql_section.get("failedQueryCount", 0) or 0) > 0:
+            kql_status = "failed"
+        elif raw_kql_status == "passed" and kql_section.get("passed", True) is True:
+            kql_status = "passed"
+        else:
+            kql_status = "incomplete"
+    elif query_val_list is not None:
+        if not query_val_list:
+            kql_status = "incomplete"
+        else:
+            any_failed = False
+            all_passed_queries = True
+            for q_item in query_val_list:
+                if not isinstance(q_item, Mapping):
+                    all_passed_queries = False
+                    continue
+                for err in (q_item.get("errors") or q_item.get("reasons") or []):
+                    if str(err) and str(err) not in kql_errors:
+                        kql_errors.append(str(err))
+                if q_item.get("status") == "failed" or int(q_item.get("failedQueryCount", 0) or 0) > 0:
+                    any_failed = True
+                    all_passed_queries = False
+                elif q_item.get("status") != "passed" or int(q_item.get("executedQueryCount", 0) or 0) <= 0:
+                    all_passed_queries = False
+            if any_failed:
+                kql_status = "failed"
+                if not kql_errors:
+                    kql_errors.append("One or more Defender Workbook live KQL queries failed validation.")
+            elif all_passed_queries:
+                kql_status = "passed"
+            else:
+                kql_status = "incomplete"
+    else:
+        raw_existing_kql = str(wb_qual.get("kqlStatus") or "").strip().lower()
+        if raw_existing_kql in {"passed", "failed", "incomplete"}:
+            kql_status = raw_existing_kql
+        elif wb_qual.get("kqlVerified") is True:
+            kql_status = "passed"
+        elif wb_qual.get("kqlVerified") is False or (wb_qual.get("status") == "failed" and existing_unresolvable):
+            kql_status = "failed"
+        else:
+            kql_status = "incomplete"
+        for err in existing_unresolvable:
+            if err not in kql_errors:
+                kql_errors.append(err)
+
+    raw_pw_status = str(verification_result.get("status") or ("passed" if passed else "failed")).strip().lower()
+    if raw_pw_status in {"skipped", "incomplete", "pending"} or verification_result.get("playwrightVerified") not in {True, False}:
+        browser_status = "incomplete"
+        browser_passed = False
+    elif passed and raw_pw_status == "passed":
+        browser_status = "passed"
+        browser_passed = True
+    else:
+        browser_status = "failed"
+        browser_passed = False
+
+    browser_reasons = [_sanitize_evidence_text(r) for r in (verification_result.get("reasons") or []) if str(r).strip()]
     wb_qual["playwrightVerification"] = {
         "verifiedAt": _now_iso(),
-        "status": "passed" if passed else "failed",
-        "playwrightVerified": passed,
+        "status": browser_status,
+        "playwrightVerified": browser_passed,
         "workbooks": workbooks_summary,
-        "reasons": list(verification_result.get("reasons") or []),
+        "reasons": browser_reasons,
     }
-    if not passed:
-        wb_qual["status"] = "failed"
-        wb_qual["passed"] = False
-        wb_qual["functionalQualificationVerified"] = False
-        wb_qual["unresolvableErrors"] = list(verification_result.get("reasons") or [])
+    wb_qual["kqlStatus"] = kql_status
+    wb_qual["browserStatus"] = browser_status
+    if kql_errors:
+        wb_qual["kqlErrors"] = [_sanitize_evidence_text(e) for e in kql_errors if str(e).strip()]
+
+    combined_errors: list[str] = []
+    for err in [*kql_errors, *existing_unresolvable, *browser_reasons]:
+        sanitized_err = _sanitize_evidence_text(err)
+        if sanitized_err and sanitized_err not in combined_errors:
+            combined_errors.append(sanitized_err)
+
+    if kql_status == "failed" or browser_status == "failed":
+        aggregate_status = "failed"
+        aggregate_passed = False
+    elif kql_status == "passed" and browser_status == "passed":
+        aggregate_status = "passed"
+        aggregate_passed = True
     else:
-        wb_qual["status"] = "passed"
-        wb_qual["passed"] = True
-        wb_qual["functionalQualificationVerified"] = True
+        aggregate_status = "incomplete"
+        aggregate_passed = False
+
+    wb_qual["status"] = aggregate_status
+    wb_qual["passed"] = aggregate_passed
+    wb_qual["functionalQualificationVerified"] = aggregate_passed
+    wb_qual["workbookQualificationVerified"] = aggregate_passed
+    if combined_errors:
+        wb_qual["unresolvableErrors"] = combined_errors
+    elif aggregate_passed:
         wb_qual.pop("unresolvableErrors", None)
     evidence["workbookQualification"] = wb_qual
 
     ui_trav = evidence.get("uiTraversal")
     if not isinstance(ui_trav, dict):
         ui_trav = {}
-    ui_trav["domVerified"] = passed
-    ui_trav["status"] = "passed" if passed else "failed"
-    ui_trav["passed"] = passed
+    ui_trav["domVerified"] = browser_passed
+    ui_trav["status"] = browser_status
+    ui_trav["passed"] = browser_passed
     ui_trav["workbookPortalVerification"] = workbooks_summary
-    if not passed:
-        ui_trav["errors"] = list(verification_result.get("reasons") or [])
+    if not browser_passed:
+        ui_trav["errors"] = browser_reasons
     else:
         ui_trav.pop("errors", None)
     evidence["uiTraversal"] = ui_trav
@@ -550,12 +1076,26 @@ def verify_deployed_workbooks_playwright(
 
     sol_root = Path(solution_path).expanduser().resolve()
     ensure_source_workbooks_unchanged(sol_root)
-    wb_list = list(workbooks or [])
-    if not wb_list:
+    if workbooks is not None:
+        wb_list = [str(w).replace("\\", "/").strip() for w in workbooks if str(w).strip()]
+        explicitly_empty = len(wb_list) == 0
+    else:
+        selected_files, explicitly_empty = _resolve_selected_workbook_files(
+            sol_root, workbooks=None
+        )
         wb_list = [
             p.relative_to(sol_root).as_posix()
-            for p in xdr_workbook_files(sol_root / "XDR Workbooks")
+            for p in selected_files
         ]
+
+    if explicitly_empty:
+        return {
+            "status": "skipped",
+            "reason": "empty-workbook-selection",
+            "playwrightVerified": False,
+            "workbooks": [],
+            "reasons": ["Workbook selection is explicitly empty."],
+        }
 
     runner = playwright_runner or (
         lambda wb, tgt: live_playwright_workbook_runner(

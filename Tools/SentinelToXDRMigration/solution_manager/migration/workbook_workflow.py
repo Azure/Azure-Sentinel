@@ -1613,39 +1613,51 @@ def audit_private_config_and_support_export(
         export_files_checked: list[str] = []
         exposed_in_exports: list[dict[str, str]] = []
         evidence_root = root / "Evidence"
-        export_dirs: list[Path] = []
+        export_files_to_scan: list[Path] = []
         if effective_run_id and (evidence_root / effective_run_id).is_dir():
-            export_dirs.append(evidence_root / effective_run_id)
+            export_files_to_scan.extend(sorted((evidence_root / effective_run_id).rglob("*")))
         elif evidence_root.is_dir():
-            export_dirs.extend(sorted(p for p in evidence_root.iterdir() if p.is_dir()))
+            for child in sorted(evidence_root.iterdir()):
+                if child.is_dir():
+                    export_files_to_scan.extend(sorted(child.rglob("*")))
+        if evidence_root.is_dir():
+            for top_file in sorted(evidence_root.iterdir()):
+                if top_file.is_file() and not top_file.is_symlink() and top_file not in export_files_to_scan:
+                    export_files_to_scan.append(top_file)
 
         uuid_pattern = re.compile(
             r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
             re.IGNORECASE,
         )
-        for export_dir in export_dirs:
-            for file_path in sorted(export_dir.rglob("*")):
-                if not file_path.is_file() or file_path.is_symlink():
-                    continue
-                rel = file_path.relative_to(root).as_posix()
-                export_files_checked.append(rel)
-                try:
-                    content = file_path.read_text(encoding="utf-8-sig")
-                except Exception:
-                    continue
-                for id_kind, id_value in sorted(private_identifiers.items()):
-                    if len(id_value) >= 4 and id_value.casefold() in content.casefold():
-                        exposed_in_exports.append({
-                            "file": rel,
-                            "identifierKind": id_kind,
-                        })
-                for match in uuid_pattern.findall(content):
-                    for id_kind in ("tenantId", "subscriptionId", "workspaceCustomerId"):
-                        expected = private_identifiers.get(id_kind)
-                        if expected and match.casefold() == expected.casefold():
-                            entry = {"file": rel, "identifierKind": id_kind}
-                            if entry not in exposed_in_exports:
-                                exposed_in_exports.append(entry)
+        secret_param_pattern = re.compile(
+            r"(?i)\b(access_token|id_token|refresh_token|client_secret|client-secret)\s*=\s*(?!\[REDACTED\])[^\s&#\"']+"
+        )
+        for file_path in export_files_to_scan:
+            if not file_path.is_file() or file_path.is_symlink():
+                continue
+            rel = file_path.relative_to(root).as_posix()
+            export_files_checked.append(rel)
+            try:
+                content = file_path.read_text(encoding="utf-8-sig")
+            except Exception:
+                continue
+            for id_kind, id_value in sorted(private_identifiers.items()):
+                if len(id_value) >= 4 and id_value.casefold() in content.casefold():
+                    exposed_in_exports.append({
+                        "file": rel,
+                        "identifierKind": id_kind,
+                    })
+            for match in uuid_pattern.findall(content):
+                for id_kind in ("tenantId", "subscriptionId", "workspaceCustomerId"):
+                    expected = private_identifiers.get(id_kind)
+                    if expected and match.casefold() == expected.casefold():
+                        entry = {"file": rel, "identifierKind": id_kind}
+                        if entry not in exposed_in_exports:
+                            exposed_in_exports.append(entry)
+            if secret_param_pattern.search(content):
+                entry = {"file": rel, "identifierKind": "urlSecretParameter"}
+                if entry not in exposed_in_exports:
+                    exposed_in_exports.append(entry)
 
         private_config_isolated = not exposed_in_exports
         return {

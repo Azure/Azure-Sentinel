@@ -8,14 +8,24 @@ from pathlib import Path
 
 from sentinel_xdr_migration.workbook_deployment import (
     WORKBOOK_DEPLOYMENT_ENDPOINT,
+    WorkbookDeploymentApprovalError,
     _validate_workbook_deployment_token,
+    _verify_workbook_readback,
+    approve_workbook_deployment,
     deploy_workbooks,
     graph_workbook_payload,
+    revoke_workbook_deployment_approval,
     xdr_workbook_files,
 )
 from sentinel_xdr_migration.workbook_playwright import (
     extract_dom_workbook_errors,
     verify_deployed_workbooks_playwright,
+)
+from solution_manager.cli import main as cli_main
+from solution_manager.migration.catalog import (
+    SECURITY_ALERT_COMPAT_ALIAS_EXPRESSIONS,
+    SECURITY_ALERT_DIRECT_COLUMN_MAP,
+    convert_security_alert_incident_query,
 )
 
 TARGET = {
@@ -233,6 +243,7 @@ class WorkbookDeploymentTests(unittest.TestCase):
                     ],
                 ) as graph_req,
             ):
+                approve_workbook_deployment(root, target=TARGET)
                 report = deploy_workbooks(root)
 
             self.assertEqual(report["status"], "passed")
@@ -283,6 +294,7 @@ class WorkbookDeploymentTests(unittest.TestCase):
                     ],
                 ),
             ):
+                approve_workbook_deployment(root, target=TARGET)
                 report = deploy_workbooks(root)
 
             self.assertEqual(report["status"], "failed")
@@ -297,24 +309,41 @@ class WorkbookDeploymentTests(unittest.TestCase):
     def test_real_repo_xdr_workbook_generates_valid_graph_payload(self) -> None:
         repo_root = Path(__file__).resolve().parents[3]
         jira_workbooks = repo_root / "Solutions" / "AtlassianJiraAudit" / "XDR Workbooks"
-        files = xdr_workbook_files(jira_workbooks)
-        self.assertEqual(len(files), 1)
-        doc = json.loads(files[0].read_text(encoding="utf-8"))
-        instance_id, payload, metadata = graph_workbook_payload(
-            doc,
-            package_context={
-                "packageId": "azuresentinel.azure-sentinel-solution-atlassianjiraaudit",
-                "packageVersion": "3.2.2",
-            },
-        )
-        self.assertEqual(instance_id, "9220a213-5c34-5e86-91f3-53dcd1c1f07c")
-        self.assertEqual(metadata["contentId"], "4c268806-7fba-5251-98b0-67e130bbcd07")
-        self.assertEqual(payload["name"], "AtlassianJiraAudit")
+        if jira_workbooks.exists():
+            files = xdr_workbook_files(jira_workbooks)
+            self.assertEqual(len(files), 1)
+            doc = json.loads(files[0].read_text(encoding="utf-8"))
+            instance_id, payload, metadata = graph_workbook_payload(
+                doc,
+                package_context={
+                    "packageId": "azuresentinel.azure-sentinel-solution-atlassianjiraaudit",
+                    "packageVersion": "3.2.2",
+                },
+            )
+            self.assertEqual(instance_id, "9220a213-5c34-5e86-91f3-53dcd1c1f07c")
+            self.assertEqual(metadata["contentId"], "4c268806-7fba-5251-98b0-67e130bbcd07")
+            self.assertEqual(payload["name"], "AtlassianJiraAudit")
+        else:
+            syslog_file = (
+                repo_root / "Solutions" / "Syslog" / "XDR Workbooks" / "LinuxMachines.json"
+            )
+            self.assertTrue(syslog_file.is_file())
+            doc = json.loads(syslog_file.read_text(encoding="utf-8"))
+            instance_id, payload, metadata = graph_workbook_payload(
+                doc,
+                package_context={
+                    "packageId": "azuresentinel.azure-sentinel-solution-syslog",
+                    "packageVersion": "3.2.2",
+                },
+            )
+            self.assertEqual(instance_id, "8ff41788-a734-508e-b111-410e16adc89a")
+            self.assertEqual(metadata["contentId"], "86af6d5b-c5cd-520c-a27a-e0a19411bf1d")
+            self.assertEqual(payload["name"], "LinuxMachines")
         self.assertNotIn("xdrMetadata", payload["content"])
         self.assertEqual(payload["content"]["version"], "Notebook/1.0")
         self.assertEqual(
             payload["content"]["contentProvenance"]["contentId"],
-            "4c268806-7fba-5251-98b0-67e130bbcd07",
+            metadata["contentId"],
         )
 
     def test_extract_dom_workbook_errors_detects_kql_and_panel_errors(self) -> None:
@@ -356,7 +385,25 @@ class WorkbookDeploymentTests(unittest.TestCase):
                     "displayName": "LinuxMachines",
                     "instanceId": INSTANCE_ID,
                     "status": "passed",
+                    "authenticated": True,
+                    "portalUrl": "https://security.microsoft.com/workbooks",
+                    "observedTenantId": TARGET["tenantId"],
+                    "observedWorkspaceResourceId": TARGET["workspaceResourceId"],
+                    "observedWorkbookId": INSTANCE_ID,
+                    "observedWorkbookName": "LinuxMachines",
                     "tilesRendered": True,
+                    "renderedDataRows": [{"row": 1, "count": 42}],
+                    "performedInteractions": [
+                        {
+                            "id": "param-select",
+                            "kind": "parameters",
+                            "action": "select",
+                            "selector": "#time-range",
+                            "assertions": [
+                                {"selector": "#tile-1", "kind": "text", "expected": "42", "actual": "42"}
+                            ],
+                        }
+                    ],
                     "queryErrors": [],
                     "javascriptErrors": [],
                     "saveEditObserved": False,
@@ -369,6 +416,11 @@ class WorkbookDeploymentTests(unittest.TestCase):
             ev_doc = json.loads(ev_path.read_text(encoding="utf-8"))
             self.assertTrue(ev_doc["uiTraversal"]["domVerified"])
             self.assertEqual(ev_doc["uiTraversal"]["status"], "passed")
+            # Without KQL verification evidence, overall workbookQualification stays incomplete (not falsely passed)
+            self.assertEqual(ev_doc["workbookQualification"]["browserStatus"], "passed")
+            self.assertEqual(ev_doc["workbookQualification"]["kqlStatus"], "incomplete")
+            self.assertEqual(ev_doc["workbookQualification"]["status"], "incomplete")
+            self.assertFalse(ev_doc["workbookQualification"]["passed"])
             self.assertEqual(list((root / "Evidence").glob("*.png")), [])
 
             # 2. Unresolvable panel error marks qualification-evidence.json as failed with exact error
@@ -380,7 +432,24 @@ class WorkbookDeploymentTests(unittest.TestCase):
                     "displayName": "AtlassianJiraAudit",
                     "instanceId": INSTANCE_ID,
                     "status": "failed",
+                    "authenticated": True,
+                    "portalUrl": "https://security.microsoft.com/workbooks",
+                    "observedTenantId": TARGET["tenantId"],
+                    "observedWorkspaceResourceId": TARGET["workspaceResourceId"],
+                    "observedWorkbookId": INSTANCE_ID,
                     "tilesRendered": True,
+                    "renderedDataRows": [{"row": 1}],
+                    "performedInteractions": [
+                        {
+                            "id": "param-select",
+                            "kind": "parameters",
+                            "action": "select",
+                            "selector": "#time-range",
+                            "assertions": [
+                                {"selector": "#tile-1", "kind": "text", "expected": "ok", "actual": "ok"}
+                            ],
+                        }
+                    ],
                     "queryErrors": [
                         "SemanticalError: union column 'EventCreationTime' type mismatch"
                     ],
@@ -401,6 +470,729 @@ class WorkbookDeploymentTests(unittest.TestCase):
                     for err in ev_doc_fail["workbookQualification"]["unresolvableErrors"]
                 )
             )
+
+    def test_deploy_workbooks_rejects_missing_stale_revoked_and_out_of_scope_approval(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Solutions" / "TestSolution"
+            wb_dir = root / "XDR Workbooks"
+            wb_dir.mkdir(parents=True)
+            self.write_package_context(root)
+            wb_a = wb_dir / "WorkbookA.json"
+            wb_a.write_text(json.dumps(workbook_document(display_name="Workbook A")), encoding="utf-8")
+
+            with (
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment.require_locked_target",
+                    return_value=TARGET,
+                ),
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._workbook_deployment_token",
+                    return_value="sample-token",
+                ),
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._graph_request",
+                ) as graph_req,
+            ):
+                # 1. Locked target alone is NOT approval -> rejects missing approval
+                with self.assertRaisesRegex(
+                    WorkbookDeploymentApprovalError,
+                    "Exact-scope workbook deployment approval is required",
+                ):
+                    deploy_workbooks(root)
+                self.assertEqual(graph_req.call_count, 0)
+
+                # 2. Stale approval (payload digest changed after approval) -> rejected
+                approve_workbook_deployment(root, target=TARGET, run_id="run-1")
+                wb_a.write_text(
+                    json.dumps(workbook_document(display_name="Workbook A Mutated")),
+                    encoding="utf-8",
+                )
+                with self.assertRaisesRegex(WorkbookDeploymentApprovalError, "stale"):
+                    deploy_workbooks(root, run_id="run-1")
+                self.assertEqual(graph_req.call_count, 0)
+
+                # 3. Run ID mismatch -> rejected
+                approve_workbook_deployment(root, target=TARGET, run_id="run-1")
+                with self.assertRaisesRegex(WorkbookDeploymentApprovalError, "out of scope for current run"):
+                    deploy_workbooks(root, run_id="run-2")
+                self.assertEqual(graph_req.call_count, 0)
+
+                # 4. Out-of-scope workbook added after single-workbook approval -> rejected
+                second_id = "22222222-5c34-5e86-91f3-53dcd1c1f07c"
+                second_cid = "33333333-32ca-5b45-a169-d2df36ac2a4e"
+                wb_b = wb_dir / "WorkbookB.json"
+                wb_b.write_text(
+                    json.dumps(
+                        workbook_document(
+                            content_id=second_cid,
+                            instance_id=second_id,
+                            display_name="Workbook B",
+                        )
+                    ),
+                    encoding="utf-8",
+                )
+                with self.assertRaisesRegex(WorkbookDeploymentApprovalError, "out of scope for the selected workbooks"):
+                    deploy_workbooks(root, run_id="run-1")
+                self.assertEqual(graph_req.call_count, 0)
+
+                # 5. Revoked approval -> rejected
+                approve_workbook_deployment(root, target=TARGET, run_id="run-1")
+                revoke_workbook_deployment_approval(root)
+                with self.assertRaisesRegex(WorkbookDeploymentApprovalError, "revoked or withdrawn"):
+                    deploy_workbooks(root, run_id="run-1")
+                self.assertEqual(graph_req.call_count, 0)
+
+                # 6. Per-write approval enforcement: revoking after first workbook write blocks second write
+                approve_workbook_deployment(root, target=TARGET, run_id="run-1")
+                _, payload_a, _ = graph_workbook_payload(
+                    json.loads(wb_a.read_text(encoding="utf-8")),
+                    package_context={"packageId": "testpublisher.test-sentinel", "packageVersion": "3.2.2"},
+                )
+                readback_a = {
+                    "id": INSTANCE_ID,
+                    "name": payload_a["name"],
+                    "content": payload_a["content"],
+                }
+
+                def side_effect_revoke_after_first(method, url, token, body=None):
+                    if method == "PATCH":
+                        return 201, readback_a
+                    if method == "GET":
+                        revoke_workbook_deployment_approval(root)
+                        return 200, readback_a
+                    raise AssertionError(f"Unexpected call: {method} {url}")
+
+                graph_req.side_effect = side_effect_revoke_after_first
+                with self.assertRaisesRegex(WorkbookDeploymentApprovalError, "revoked or withdrawn"):
+                    deploy_workbooks(root, run_id="run-1")
+                # Only 2 Graph calls (PATCH + GET for WorkbookA); WorkbookB never wrote!
+                self.assertEqual(graph_req.call_count, 2)
+
+    def test_explicit_empty_selection_performs_no_writes_or_verification(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Solutions" / "TestSolution"
+            wb_dir = root / "XDR Workbooks"
+            wb_dir.mkdir(parents=True)
+            self.write_package_context(root)
+            (wb_dir / "AtlassianJiraAudit.json").write_text(
+                json.dumps(workbook_document()), encoding="utf-8"
+            )
+
+            with (
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment.require_locked_target",
+                    return_value=TARGET,
+                ),
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._graph_request",
+                ) as graph_req,
+            ):
+                report = deploy_workbooks(root, workbooks=[])
+                self.assertEqual(report["status"], "skipped")
+                self.assertEqual(report["reason"], "empty-workbook-selection")
+                self.assertEqual(report["workbookCount"], 0)
+                self.assertEqual(report["deployed"], 0)
+                self.assertEqual(report["results"], [])
+                self.assertEqual(graph_req.call_count, 0)
+
+            runner_mock = mock.Mock()
+            pw_report = verify_deployed_workbooks_playwright(
+                root,
+                target=TARGET,
+                workbooks=[],
+                playwright_runner=runner_mock,
+            )
+            self.assertEqual(pw_report["status"], "skipped")
+            self.assertEqual(pw_report["reason"], "empty-workbook-selection")
+            self.assertFalse(pw_report["playwrightVerified"])
+            self.assertEqual(pw_report["workbooks"], [])
+            self.assertEqual(runner_mock.call_count, 0)
+
+    def test_browser_verification_rejects_unfinished_login_empty_iframe_and_unperformed_interactions(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Solutions" / "TestSolution"
+            wb_dir = root / "XDR Workbooks"
+            wb_dir.mkdir(parents=True)
+            (wb_dir / "AtlassianJiraAudit.json").write_text(
+                json.dumps(workbook_document()), encoding="utf-8"
+            )
+
+            base_valid = {
+                "displayName": "Atlassian Jira Audit",
+                "instanceId": INSTANCE_ID,
+                "status": "passed",
+                "authenticated": True,
+                "portalUrl": "https://security.microsoft.com/workbooks",
+                "observedTenantId": TARGET["tenantId"],
+                "observedWorkspaceResourceId": TARGET["workspaceResourceId"],
+                "observedWorkbookId": INSTANCE_ID,
+                "tilesRendered": True,
+                "renderedDataRows": [{"row": 1, "value": "ok"}],
+                "performedInteractions": [
+                    {
+                        "id": "param-1",
+                        "kind": "parameters",
+                        "action": "select",
+                        "selector": "#time-range",
+                        "assertions": [
+                            {"selector": "#tile-1", "kind": "text", "expected": "ok", "actual": "ok"}
+                        ],
+                    }
+                ],
+                "queryErrors": [],
+                "javascriptErrors": [],
+                "saveEditObserved": False,
+            }
+
+            # 1. Unfinished login (authenticated=False or login interstitial or non-portal hostname)
+            for invalid_auth in (
+                {**base_valid, "authenticated": False},
+                {**base_valid, "domSnippets": ["Sign in to your account"]},
+                {**base_valid, "portalUrl": "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"},
+            ):
+                res = verify_deployed_workbooks_playwright(
+                    root,
+                    target=TARGET,
+                    playwright_runner=lambda wb, _tgt, payload=invalid_auth: {**payload, "workbook": wb},
+                )
+                self.assertEqual(res["status"], "failed")
+                self.assertFalse(res["playwrightVerified"])
+
+            # 2. Iframe containing only 'No results found' without emptyDataAssertions -> rejected
+            empty_iframe_res = verify_deployed_workbooks_playwright(
+                root,
+                target=TARGET,
+                playwright_runner=lambda wb, _tgt: {
+                    **base_valid,
+                    "workbook": wb,
+                    "renderedDataRows": [],
+                    "domSnippets": ["No results found"],
+                },
+            )
+            self.assertEqual(empty_iframe_res["status"], "failed")
+            self.assertFalse(empty_iframe_res["playwrightVerified"])
+            self.assertTrue(
+                any("no results" in r.lower() or "emptydataassertions" in r.lower() for r in empty_iframe_res["reasons"])
+            )
+
+            # 3. Expected empty data WITH verified emptyDataAssertions -> accepted
+            expected_empty_res = verify_deployed_workbooks_playwright(
+                root,
+                target=TARGET,
+                playwright_runner=lambda wb, _tgt: {
+                    **base_valid,
+                    "workbook": wb,
+                    "renderedDataRows": [],
+                    "domSnippets": ["No results found"],
+                    "emptyDataAssertions": [
+                        {"selector": "#empty-banner", "kind": "count", "expected": 0, "actual": 0}
+                    ],
+                },
+            )
+            self.assertEqual(expected_empty_res["status"], "passed")
+            self.assertTrue(expected_empty_res["playwrightVerified"])
+
+            # 4. Unperformed interactions or missing/mismatched interaction assertions -> rejected
+            for bad_interactions in (
+                [],
+                [{"id": "param-1", "kind": "parameters", "action": "select", "selector": "#p", "performed": False, "assertions": [{"selector": "#t", "kind": "text", "expected": "a", "actual": "a"}]}],
+                [{"id": "param-1", "kind": "parameters", "action": "select", "selector": "#p", "assertions": []}],
+                [{"id": "param-1", "kind": "parameters", "action": "select", "selector": "#p", "assertions": [{"selector": "#t", "kind": "text", "expected": "a", "actual": "b"}]}],
+            ):
+                bad_int_res = verify_deployed_workbooks_playwright(
+                    root,
+                    target=TARGET,
+                    playwright_runner=lambda wb, _tgt, interactions=bad_interactions: {
+                        **base_valid,
+                        "workbook": wb,
+                        "performedInteractions": interactions,
+                    },
+                )
+                self.assertEqual(bad_int_res["status"], "failed")
+                self.assertFalse(bad_int_res["playwrightVerified"])
+
+    def test_kql_failure_is_preserved_when_browser_ui_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Solutions" / "TestSolution"
+            wb_dir = root / "XDR Workbooks"
+            ev_dir = root / "Evidence"
+            wb_dir.mkdir(parents=True)
+            ev_dir.mkdir(parents=True)
+            (wb_dir / "AtlassianJiraAudit.json").write_text(
+                json.dumps(workbook_document()), encoding="utf-8"
+            )
+
+            ev_path = ev_dir / "qualification-evidence.json"
+            kql_error = "SemanticalError: Failed to resolve table or column expression named 'MissingTable_CL'"
+            ev_path.write_text(
+                json.dumps(
+                    {
+                        "solution": "TestSolution",
+                        "kqlVerification": {
+                            "status": "failed",
+                            "passed": False,
+                            "executedQueryCount": 4,
+                            "failedQueryCount": 1,
+                            "errors": [kql_error],
+                        },
+                        "workbookQualification": {
+                            "status": "failed",
+                            "passed": False,
+                            "unresolvableErrors": [kql_error],
+                        },
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+
+            res = verify_deployed_workbooks_playwright(
+                root,
+                target=TARGET,
+                playwright_runner=lambda wb, _tgt: {
+                    "workbook": wb,
+                    "displayName": "Atlassian Jira Audit",
+                    "instanceId": INSTANCE_ID,
+                    "status": "passed",
+                    "authenticated": True,
+                    "portalUrl": "https://security.microsoft.com/workbooks",
+                    "observedTenantId": TARGET["tenantId"],
+                    "observedWorkspaceResourceId": TARGET["workspaceResourceId"],
+                    "observedWorkbookId": INSTANCE_ID,
+                    "tilesRendered": True,
+                    "renderedDataRows": [{"row": 1}],
+                    "performedInteractions": [
+                        {
+                            "id": "param-1",
+                            "kind": "parameters",
+                            "action": "select",
+                            "selector": "#time-range",
+                            "assertions": [
+                                {"selector": "#tile-1", "kind": "text", "expected": "ok", "actual": "ok"}
+                            ],
+                        }
+                    ],
+                    "queryErrors": [],
+                    "javascriptErrors": [],
+                    "saveEditObserved": False,
+                },
+            )
+            self.assertEqual(res["status"], "passed")
+            self.assertTrue(res["playwrightVerified"])
+
+            updated_ev = json.loads(ev_path.read_text(encoding="utf-8"))
+            self.assertEqual(updated_ev["uiTraversal"]["status"], "passed")
+            self.assertTrue(updated_ev["uiTraversal"]["domVerified"])
+            self.assertEqual(updated_ev["kqlVerification"]["status"], "failed")
+            self.assertEqual(updated_ev["workbookQualification"]["kqlStatus"], "failed")
+            self.assertEqual(updated_ev["workbookQualification"]["browserStatus"], "passed")
+            self.assertEqual(updated_ev["workbookQualification"]["status"], "failed")
+            self.assertFalse(updated_ev["workbookQualification"]["passed"])
+            self.assertIn(kql_error, updated_ev["workbookQualification"]["unresolvableErrors"])
+
+    def test_readback_rejects_empty_content_absent_provenance_and_mismatched_fields(self) -> None:
+        doc = workbook_document()
+        _, expected_payload, _ = graph_workbook_payload(
+            doc,
+            package_context={"packageId": "testpublisher.test-sentinel", "packageVersion": "3.2.2"},
+        )
+        valid_readback = {
+            "id": INSTANCE_ID,
+            "name": expected_payload["name"],
+            "content": json.loads(json.dumps(expected_payload["content"])),
+        }
+        content_ok, prov_ok = _verify_workbook_readback(
+            valid_readback,
+            expected_instance_id=INSTANCE_ID,
+            expected_payload=expected_payload,
+        )
+        self.assertTrue(content_ok)
+        self.assertTrue(prov_ok)
+
+        for mutated_readback in (
+            # Empty content object
+            {"id": INSTANCE_ID, "name": expected_payload["name"], "content": {}},
+            # Empty items array
+            {
+                "id": INSTANCE_ID,
+                "name": expected_payload["name"],
+                "content": {**expected_payload["content"], "items": []},
+            },
+            # Absent contentProvenance
+            {
+                "id": INSTANCE_ID,
+                "name": expected_payload["name"],
+                "content": {k: v for k, v in expected_payload["content"].items() if k != "contentProvenance"},
+            },
+            # Empty contentProvenance
+            {
+                "id": INSTANCE_ID,
+                "name": expected_payload["name"],
+                "content": {**expected_payload["content"], "contentProvenance": {}},
+            },
+            # Mismatched provenance contentId
+            {
+                "id": INSTANCE_ID,
+                "name": expected_payload["name"],
+                "content": {
+                    **expected_payload["content"],
+                    "contentProvenance": {
+                        **expected_payload["content"]["contentProvenance"],
+                        "contentId": "00000000-0000-4000-8000-000000000000",
+                    },
+                },
+            },
+            # Mismatched workbook id
+            {**valid_readback, "id": "00000000-0000-4000-8000-000000000000"},
+            # Mismatched workbook name
+            {**valid_readback, "name": "Different Workbook"},
+            # Mutated items payload
+            {
+                "id": INSTANCE_ID,
+                "name": expected_payload["name"],
+                "content": {
+                    **expected_payload["content"],
+                    "items": [{"type": 1, "content": {"json": "tampered"}}],
+                },
+            },
+            # Unexpected extra key in content
+            {
+                "id": INSTANCE_ID,
+                "name": expected_payload["name"],
+                "content": {
+                    **expected_payload["content"],
+                    "unexpectedExtraKey": "tampered",
+                },
+            },
+        ):
+            bad_content_ok, bad_prov_ok = _verify_workbook_readback(
+                mutated_readback,
+                expected_instance_id=INSTANCE_ID,
+                expected_payload=expected_payload,
+            )
+            self.assertFalse(bool(bad_content_ok and bad_prov_ok))
+
+    def test_approval_rejects_secret_tokens_and_evidence_redacts_urls_and_tokens(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Solutions" / "TestSolution"
+            wb_dir = root / "XDR Workbooks"
+            wb_dir.mkdir(parents=True)
+            self.write_package_context(root)
+            (wb_dir / "AtlassianJiraAudit.json").write_text(
+                json.dumps(workbook_document()), encoding="utf-8"
+            )
+
+            for secret_ref in (
+                "https://portal.azure.com/#access_token=SECRET_TOKEN_VALUE",
+                "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+                "client_secret=super-secret-value",
+                "encoded%20secret",
+            ):
+                with self.assertRaises(ValueError):
+                    approve_workbook_deployment(
+                        root,
+                        target=TARGET,
+                        reference=secret_ref,
+                    )
+
+            res = verify_deployed_workbooks_playwright(
+                root,
+                target=TARGET,
+                playwright_runner=lambda wb, _tgt: {
+                    "workbook": wb,
+                    "displayName": "Atlassian Jira Audit",
+                    "instanceId": INSTANCE_ID,
+                    "status": "failed",
+                    "authenticated": True,
+                    "portalUrl": "https://security.microsoft.com/workbooks?access_token=LEAKED_URL_TOKEN",
+                    "tilesRendered": False,
+                    "queryErrors": [
+                        "Request failed for user alice@contoso.com with Bearer eyJ0eXAiOiJKV1Qi and client_secret=LEAKED_CLIENT_SECRET"
+                    ],
+                    "javascriptErrors": ["token=LEAKED_JS_TOKEN"],
+                },
+            )
+            self.assertEqual(res["status"], "failed")
+            ev_text = (root / "Evidence" / "qualification-evidence.json").read_text(encoding="utf-8")
+            self.assertNotIn("LEAKED_URL_TOKEN", ev_text)
+            self.assertNotIn("LEAKED_CLIENT_SECRET", ev_text)
+            self.assertNotIn("LEAKED_JS_TOKEN", ev_text)
+            self.assertNotIn("eyJ0eXAiOiJKV1Qi", ev_text)
+            self.assertNotIn("alice@contoso.com", ev_text)
+
+    def test_cli_deploy_and_verify_workbooks_exit_nonzero_on_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Solutions" / "TestSolution"
+            wb_dir = root / "XDR Workbooks"
+            wb_dir.mkdir(parents=True)
+            self.write_package_context(root)
+            (wb_dir / "AtlassianJiraAudit.json").write_text(
+                json.dumps(workbook_document()), encoding="utf-8"
+            )
+
+            # 1. deploy-workbooks --no-workbooks returns nonzero (status == skipped)
+            with mock.patch(
+                "sentinel_xdr_migration.workbook_deployment.require_locked_target",
+                return_value=TARGET,
+            ):
+                rc_empty = cli_main(["deploy-workbooks", "--solution", str(root), "--no-workbooks"])
+            self.assertEqual(rc_empty, 1)
+
+            # 2. deploy-workbooks with failed readback returns nonzero (1)
+            bad_readback = {
+                "id": INSTANCE_ID,
+                "name": "Wrong Name",
+                "content": {"version": "Notebook/1.0", "items": []},
+            }
+            with (
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment.require_locked_target",
+                    return_value=TARGET,
+                ),
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._workbook_deployment_token",
+                    return_value="sample-token",
+                ),
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._graph_request",
+                    side_effect=[(200, bad_readback), (200, bad_readback)],
+                ),
+            ):
+                approve_workbook_deployment(root, target=TARGET)
+                rc_fail = cli_main(["deploy-workbooks", "--solution", str(root)])
+            self.assertEqual(rc_fail, 1)
+
+            # 3. verify-workbooks-playwright returns nonzero (1) when verification fails
+            with mock.patch(
+                "solution_manager.qualification.workbook_playwright.verify_deployed_workbooks_playwright",
+                return_value={"status": "failed", "playwrightVerified": False},
+            ):
+                rc_pw_fail = cli_main(["verify-workbooks-playwright", "--solution", str(root)])
+            self.assertEqual(rc_pw_fail, 1)
+
+    def test_cli_plan_review_revoke_and_deploy_workbooks_flow(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Solutions" / "TestSolution"
+            wb_dir = root / "XDR Workbooks"
+            wb_dir.mkdir(parents=True)
+            self.write_package_context(root)
+            doc = workbook_document()
+            (wb_dir / "AtlassianJiraAudit.json").write_text(
+                json.dumps(doc), encoding="utf-8"
+            )
+            doc_two = workbook_document(
+                content_id="99999999-9999-4999-8999-999999999999",
+                instance_id="88888888-8888-4888-8888-888888888888",
+                display_name="Second Workbook",
+            )
+            (wb_dir / "SecondWorkbook.json").write_text(
+                json.dumps(doc_two), encoding="utf-8"
+            )
+            _, expected_payload, _ = graph_workbook_payload(
+                doc,
+                package_context={
+                    "packageId": "testpublisher.test-sentinel",
+                    "packageVersion": "3.2.2",
+                },
+            )
+            valid_readback = {
+                "id": INSTANCE_ID,
+                "name": expected_payload["name"],
+                "content": json.loads(json.dumps(expected_payload["content"])),
+            }
+
+            with mock.patch(
+                "sentinel_xdr_migration.workbook_deployment.require_locked_target",
+                return_value=TARGET,
+            ):
+                # 1. Explicit empty selection via --no-workbooks plans 0 workbooks
+                buf_empty = io.StringIO()
+                with redirect_stdout(buf_empty):
+                    rc_plan_empty = cli_main(
+                        ["plan-workbook-deployment", "--solution", str(root), "--no-workbooks"]
+                    )
+                self.assertEqual(rc_plan_empty, 0)
+                empty_plan = json.loads(buf_empty.getvalue())
+                self.assertEqual(empty_plan["selectedWorkbooks"], [])
+                self.assertEqual(empty_plan["workbooks"], [])
+
+                # 2. Plan scoped to a single workbook via CLI
+                buf_plan = io.StringIO()
+                with redirect_stdout(buf_plan):
+                    rc_plan = cli_main(
+                        [
+                            "plan-workbook-deployment",
+                            "--solution",
+                            str(root),
+                            "--workbook",
+                            "AtlassianJiraAudit",
+                        ]
+                    )
+                self.assertEqual(rc_plan, 0)
+                plan_out = json.loads(buf_plan.getvalue())
+                scope_sha = plan_out["scopeSha256"]
+                self.assertEqual(
+                    plan_out["selectedWorkbooks"],
+                    ["XDR Workbooks/AtlassianJiraAudit.json"],
+                )
+
+                # 3. Stale/mismatched scope hash is rejected by CLI review with nonzero exit code
+                rc_stale = cli_main(
+                    [
+                        "review-workbook-deployment",
+                        "--solution",
+                        str(root),
+                        "--expected-scope-sha256",
+                        "deadbeef",
+                        "--actor",
+                        "tester@contoso.com",
+                        "--reference",
+                        "CLI-TEST-STALE",
+                        "--decision",
+                        "approved",
+                    ]
+                )
+                self.assertEqual(rc_stale, 2)
+
+                # 4. Declined decision records unapproved receipt and blocks deploy-workbooks
+                buf_declined = io.StringIO()
+                with redirect_stdout(buf_declined):
+                    rc_declined = cli_main(
+                        [
+                            "review-workbook-deployment",
+                            "--solution",
+                            str(root),
+                            "--expected-scope-sha256",
+                            scope_sha,
+                            "--actor",
+                            "tester@contoso.com",
+                            "--reference",
+                            "CLI-TEST-DECLINE",
+                            "--decision",
+                            "declined",
+                        ]
+                    )
+                self.assertEqual(rc_declined, 0)
+                declined_receipt = json.loads(buf_declined.getvalue())
+                self.assertFalse(declined_receipt["approved"])
+                self.assertEqual(declined_receipt["status"], "rejected")
+
+                with mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._graph_request"
+                ) as graph_declined:
+                    rc_deploy_declined = cli_main(
+                        [
+                            "deploy-workbooks",
+                            "--solution",
+                            str(root),
+                            "--workbook",
+                            "AtlassianJiraAudit",
+                        ]
+                    )
+                self.assertEqual(rc_deploy_declined, 2)
+                graph_declined.assert_not_called()
+
+                # 5. Approved CLI review using plan scopeSha256 (inferring saved plan workbook selection)
+                buf_approved = io.StringIO()
+                with redirect_stdout(buf_approved):
+                    rc_approved = cli_main(
+                        [
+                            "review-workbook-deployment",
+                            "--solution",
+                            str(root),
+                            "--expected-scope-sha256",
+                            scope_sha,
+                            "--actor",
+                            "tester@contoso.com",
+                            "--reference",
+                            "CLI-TEST-APPROVE",
+                            "--decision",
+                            "approved",
+                        ]
+                    )
+                self.assertEqual(rc_approved, 0)
+                approved_receipt = json.loads(buf_approved.getvalue())
+                self.assertTrue(approved_receipt["approved"])
+                self.assertEqual(approved_receipt["scopeSha256"], scope_sha)
+
+                # Out-of-scope deploy (omitting --workbook when only 1 of 2 was approved) fails with nonzero exit code
+                with mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._graph_request"
+                ) as graph_oos:
+                    rc_deploy_oos = cli_main(["deploy-workbooks", "--solution", str(root)])
+                self.assertEqual(rc_deploy_oos, 2)
+                graph_oos.assert_not_called()
+
+                # Matching exact-scope CLI deploy succeeds with exit code 0
+                with (
+                    mock.patch(
+                        "sentinel_xdr_migration.workbook_deployment._workbook_deployment_token",
+                        return_value="sample-token",
+                    ),
+                    mock.patch(
+                        "sentinel_xdr_migration.workbook_deployment._graph_request",
+                        side_effect=[(200, valid_readback), (200, valid_readback)],
+                    ) as graph_ok,
+                ):
+                    rc_deploy_ok = cli_main(
+                        [
+                            "deploy-workbooks",
+                            "--solution",
+                            str(root),
+                            "--workbook",
+                            "AtlassianJiraAudit",
+                        ]
+                    )
+                self.assertEqual(rc_deploy_ok, 0)
+                self.assertEqual(graph_ok.call_count, 2)
+
+                # 6. Revoke approval via CLI and confirm subsequent deploy is blocked
+                buf_revoke = io.StringIO()
+                with redirect_stdout(buf_revoke):
+                    rc_revoke = cli_main(
+                        [
+                            "revoke-workbook-deployment",
+                            "--solution",
+                            str(root),
+                            "--actor",
+                            "tester@contoso.com",
+                            "--reference",
+                            "CLI-TEST-REVOKE",
+                        ]
+                    )
+                self.assertEqual(rc_revoke, 0)
+                revoked_receipt = json.loads(buf_revoke.getvalue())
+                self.assertTrue(revoked_receipt["revoked"])
+                self.assertFalse(revoked_receipt["approved"])
+
+                with mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._graph_request"
+                ) as graph_revoked:
+                    rc_deploy_revoked = cli_main(
+                        [
+                            "deploy-workbooks",
+                            "--solution",
+                            str(root),
+                            "--workbook",
+                            "AtlassianJiraAudit",
+                        ]
+                    )
+                self.assertEqual(rc_deploy_revoked, 2)
+                graph_revoked.assert_not_called()
+
+    def test_alert_type_is_not_globally_aliased_to_category(self) -> None:
+        self.assertNotIn("AlertType", SECURITY_ALERT_DIRECT_COLUMN_MAP)
+        self.assertNotIn("AlertType", SECURITY_ALERT_COMPAT_ALIAS_EXPRESSIONS)
+        rewritten, _notes, _renamed = convert_security_alert_incident_query(
+            "SecurityAlert | where AlertType == 'VendorSpecificAlertCode' | project AlertName, AlertType"
+        )
+        self.assertIn("AlertType", rewritten)
+        self.assertNotIn("AlertType = Category", rewritten)
 
     def test_blocks_when_sentinel_source_workbook_is_modified(self) -> None:
         import hashlib

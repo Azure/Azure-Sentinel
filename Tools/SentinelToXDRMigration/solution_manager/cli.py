@@ -501,11 +501,74 @@ def main(argv: list[str] | None = None) -> int:
         choices=["azure-cli", "device-code", "browser"],
         default="azure-cli",
     )
+    workbook_deployment_plan_parser = subparsers.add_parser(
+        "plan-workbook-deployment",
+        help="Persist a deterministic local exact-scope Defender XDR Workbook deployment plan; performs no cloud calls.",
+    )
+    workbook_deployment_plan_parser.add_argument("--solution", required=True)
+    workbook_deployment_plan_parser.add_argument(
+        "--workbook",
+        action="append",
+        help="Optional relative workbook path or stem; repeat to select multiple.",
+    )
+    workbook_deployment_plan_parser.add_argument(
+        "--no-workbooks",
+        action="store_true",
+        help="Explicitly pass an empty workbook selection ([]).",
+    )
+    workbook_deployment_review_parser = subparsers.add_parser(
+        "review-workbook-deployment",
+        help="Record or decline exact-scope approval for Defender XDR Workbook deployment bound to the current scope Sha256.",
+    )
+    workbook_deployment_review_parser.add_argument("--solution", required=True)
+    workbook_deployment_review_parser.add_argument(
+        "--expected-scope-sha256",
+        "--scope-sha256",
+        "--expected-plan-sha256",
+        dest="expected_scope_sha256",
+        required=True,
+        help="Exact scopeSha256 from plan-workbook-deployment.",
+    )
+    workbook_deployment_review_parser.add_argument("--actor", required=True)
+    workbook_deployment_review_parser.add_argument("--reference", required=True)
+    workbook_deployment_review_parser.add_argument(
+        "--decision",
+        required=True,
+        choices=["approved", "declined"],
+        help="Explicit review decision (approved or declined).",
+    )
+    workbook_deployment_review_parser.add_argument(
+        "--workbook",
+        action="append",
+        help="Optional relative workbook path or stem; repeat to select multiple.",
+    )
+    workbook_deployment_review_parser.add_argument(
+        "--no-workbooks",
+        action="store_true",
+        help="Explicitly pass an empty workbook selection ([]).",
+    )
+    workbook_deployment_revoke_parser = subparsers.add_parser(
+        "revoke-workbook-deployment",
+        help="Revoke existing Defender XDR Workbook deployment approval for the solution.",
+    )
+    workbook_deployment_revoke_parser.add_argument("--solution", required=True)
+    workbook_deployment_revoke_parser.add_argument("--actor", required=True)
+    workbook_deployment_revoke_parser.add_argument("--reference", required=True)
     workbook_deployment_parser = subparsers.add_parser(
         "deploy-workbooks",
         help="Create or replace generated Defender XDR Workbooks through Microsoft Graph beta.",
     )
     workbook_deployment_parser.add_argument("--solution", required=True)
+    workbook_deployment_parser.add_argument(
+        "--workbook",
+        action="append",
+        help="Optional relative workbook path or stem; repeat to select multiple.",
+    )
+    workbook_deployment_parser.add_argument(
+        "--no-workbooks",
+        action="store_true",
+        help="Explicitly pass an empty workbook selection ([]).",
+    )
     workbook_playwright_parser = subparsers.add_parser(
         "verify-workbooks-playwright",
         help=(
@@ -518,6 +581,11 @@ def main(argv: list[str] | None = None) -> int:
         "--workbook",
         action="append",
         help="Optional relative workbook path (e.g. 'XDR Workbooks/LinuxMachines.json'); defaults to all XDR Workbooks.",
+    )
+    workbook_playwright_parser.add_argument(
+        "--no-workbooks",
+        action="store_true",
+        help="Explicitly pass an empty workbook selection ([]).",
     )
     workbook_playwright_parser.add_argument("--tenant-id")
     workbook_playwright_parser.add_argument("--headless", action="store_true")
@@ -1357,9 +1425,16 @@ def main(argv: list[str] | None = None) -> int:
             "workbook-dependency-plan",
             "workbook-review",
             "pr-qualify",
+            "plan-workbook-deployment",
+            "review-workbook-deployment",
+            "revoke-workbook-deployment",
+            "deploy-workbooks",
             "verify-workbooks-playwright",
         }
-        if getattr(args, "solution", None) and args.command not in isolated_permission_commands:
+        if getattr(args, "solution", None) and (
+            args.command not in isolated_permission_commands
+            or (args.run_id and args.run_id in list_runs(args.solution))
+        ):
             selection = select_run(args.solution, args.run_id)
         # Read-only status and migration planning must not initialize or change artifacts.
         if args.command not in {"migrate-reports", "workflow-status", "workflow-status-reminder", "workflow-execution-owner", "workflow-forward-approval", "workflow-next", "workflow-init", "workflow-runs", "workflow-verify-same-version-content-rebuild", "export-evidence", "preflight-deployment", "plan-deployment", "review-deployment-plan", "plan-runtime-query-consent", "confirm-primary-lab-setting", "review-runtime-query-consent", "revoke-lab-runtime-query-consent", "check-runtime-query-consent", "coordinator-enroll", "coordinator-status", "coordinator-reconcile", "coordinator-event", "coordinator-claim", "coordinator-heartbeat", "coordinator-ack", "review-packet", "consolidated-review-plan", *isolated_permission_commands} and not (
@@ -1626,21 +1701,72 @@ def main(argv: list[str] | None = None) -> int:
                 graph_client_id=args.workbooks_client_id,
                 azure_config_dir=args.azure_config_dir,
             )
+        elif args.command == "plan-workbook-deployment":
+            from solution_manager.qualification.workbook_deployment import (
+                plan_workbook_deployment_scope,
+            )
+
+            wb_selection = (
+                []
+                if getattr(args, "no_workbooks", False)
+                else getattr(args, "workbook", None)
+            )
+            result = plan_workbook_deployment_scope(
+                args.solution,
+                workbooks=wb_selection,
+                run_id=args.run_id,
+                persist=True,
+            )
+        elif args.command == "review-workbook-deployment":
+            from solution_manager.qualification.workbook_deployment import (
+                approve_workbook_deployment,
+            )
+
+            wb_selection = (
+                []
+                if getattr(args, "no_workbooks", False)
+                else getattr(args, "workbook", None)
+            )
+            result = approve_workbook_deployment(
+                args.solution,
+                actor=args.actor,
+                reference=args.reference,
+                expected_scope_sha256=args.expected_scope_sha256,
+                workbooks=wb_selection,
+                run_id=args.run_id,
+                approved=args.decision == "approved",
+            )
+        elif args.command == "revoke-workbook-deployment":
+            from solution_manager.qualification.workbook_deployment import (
+                revoke_workbook_deployment_approval,
+            )
+
+            result = revoke_workbook_deployment_approval(
+                args.solution,
+                actor=args.actor,
+                reference=args.reference,
+            )
         elif args.command == "deploy-workbooks":
             from solution_manager.qualification.workbook_deployment import (
                 deploy_workbooks,
             )
 
-            result = deploy_workbooks(args.solution)
+            wb_selection = [] if getattr(args, "no_workbooks", False) else getattr(args, "workbook", None)
+            result = deploy_workbooks(
+                args.solution,
+                workbooks=wb_selection,
+                run_id=args.run_id,
+            )
         elif args.command == "verify-workbooks-playwright":
             from solution_manager.qualification.workbook_playwright import (
                 verify_deployed_workbooks_playwright,
             )
 
             target = {"tenantId": args.tenant_id} if args.tenant_id else None
+            wb_selection = [] if getattr(args, "no_workbooks", False) else args.workbook
             result = verify_deployed_workbooks_playwright(
                 args.solution,
-                workbooks=args.workbook,
+                workbooks=wb_selection,
                 target=target,
                 headless=bool(args.headless),
                 wait_seconds=int(args.wait_seconds),
@@ -2233,6 +2359,15 @@ def main(argv: list[str] | None = None) -> int:
     ):
         return 1
     if args.command in ("deploy", "deploy-analytic-rules") and result["failed"]:
+        return 1
+    if args.command == "deploy-workbooks" and (
+        result.get("failed") or result.get("status") not in {"passed", "not_applicable"}
+    ):
+        return 1
+    if args.command == "verify-workbooks-playwright" and (
+        result.get("status") not in {"passed", "not_applicable"}
+        or result.get("playwrightVerified") not in {True, "not_applicable"}
+    ):
         return 1
     if args.command == "plan-arm-template-acceptance-batch" and result.get(
         "status"

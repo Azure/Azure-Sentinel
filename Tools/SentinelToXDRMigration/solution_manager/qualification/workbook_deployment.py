@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -14,7 +14,13 @@ import sys
 from typing import Any
 import urllib.parse
 
-from solution_manager.core.artifacts import artifact_path, write_json_artifact
+from solution_manager.core.artifacts import (
+    artifact_path,
+    existing_artifact_path,
+    report_directory,
+    requested_run_id,
+    write_json_artifact,
+)
 from solution_manager.core.onboarding import (
     GRAPH_CLIENT_ID,
     _load_auth_record,
@@ -50,11 +56,31 @@ WORKBOOK_READ_SCOPE = "https://graph.microsoft.com/Workbooks.Read.All"
 WORKBOOK_DEPLOYMENT_ENDPOINT = (
     "https://graph.microsoft.com/beta/security/workbooks"
 )
+WORKBOOK_DEPLOYMENT_OPERATION = "deploy-workbooks"
+WORKBOOK_DEPLOYMENT_PLAN_FILE = "workbook-deployment-plan.json"
+WORKBOOK_DEPLOYMENT_APPROVAL_FILE = "workbook-deployment-approval.json"
 WORKBOOK_AUTH_RECORD_NAME = "workbooks-auth-record.json"
 WORKBOOK_TOKEN_CACHE_NAME = "sentinel_xdr_migration_workbooks"
 _GUID_PATTERN = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 )
+_TARGET_IDENTITY_KEYS = (
+    "tenantId",
+    "subscriptionId",
+    "workspaceResourceId",
+    "workspaceCustomerId",
+)
+
+
+def _canonical_sha256(value: Any) -> str:
+    return hashlib.sha256(
+        json.dumps(
+            value,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
+    ).hexdigest()
 
 
 def xdr_workbook_files(directory: str | Path) -> list[Path]:
@@ -367,25 +393,55 @@ def _verify_workbook_readback(
     expected_instance_id: str,
     expected_payload: dict[str, Any],
 ) -> tuple[bool, bool]:
-    if not isinstance(verified, dict):
+    if not isinstance(verified, dict) or not isinstance(expected_payload, dict):
         return False, False
     returned_id = str(verified.get("id") or "").strip()
-    if returned_id.casefold() != expected_instance_id.casefold():
+    expected_id = str(expected_instance_id or "").strip()
+    if not returned_id or not expected_id or returned_id.casefold() != expected_id.casefold():
         return False, False
-    if verified.get("name") != expected_payload.get("name"):
+    expected_name = expected_payload.get("name")
+    if not isinstance(expected_name, str) or not expected_name.strip() or verified.get("name") != expected_name:
         return False, False
     content = verified.get("content")
-    if not isinstance(content, dict) or content.get("version") != "Notebook/1.0":
+    expected_content = expected_payload.get("content")
+    if (
+        not isinstance(content, dict)
+        or not content
+        or not isinstance(expected_content, dict)
+        or not expected_content
+    ):
         return False, False
-    if not isinstance(content.get("items"), list):
+    if (
+        content.get("version") != "Notebook/1.0"
+        or content.get("version") != expected_content.get("version")
+    ):
         return False, False
-    expected_provenance = (expected_payload.get("content") or {}).get(
-        "contentProvenance"
-    )
+    items = content.get("items")
+    expected_items = expected_content.get("items")
+    if (
+        not isinstance(items, list)
+        or not items
+        or not isinstance(expected_items, list)
+        or not expected_items
+        or items != expected_items
+    ):
+        return False, False
+    if (
+        content.get("isLocked") != expected_content.get("isLocked")
+        or content.get("fallbackResourceIds") != expected_content.get("fallbackResourceIds")
+    ):
+        return False, False
+    expected_provenance = expected_content.get("contentProvenance")
     actual_provenance = content.get("contentProvenance")
     provenance_verified = (
-        actual_provenance is None or actual_provenance == expected_provenance
+        isinstance(expected_provenance, dict)
+        and bool(expected_provenance)
+        and isinstance(actual_provenance, dict)
+        and bool(actual_provenance)
+        and actual_provenance == expected_provenance
     )
+    if content != expected_content:
+        return False, False
     return True, provenance_verified
 
 
@@ -394,7 +450,7 @@ def ensure_source_workbooks_unchanged(
     *,
     files: list[Path] | None = None,
 ) -> None:
-    """Verify Sentinel source workbooks under Workbooks/ have not been modified after conversion."""
+    """Verify Sentinel source workbooks under Workbooks have not been modified after conversion."""
     root = Path(solution).expanduser().resolve()
     wb_files = (
         list(files)
@@ -490,9 +546,539 @@ def ensure_source_workbooks_unchanged(
             )
 
 
+class WorkbookDeploymentApprovalError(ValueError):
+    """Raised when workbook deployment approval is missing, stale, revoked, or out of scope."""
+
+
+def _current_workflow_run_id(root: Path) -> str:
+    state_path = existing_artifact_path(root, "workflow-state.json")
+    if state_path is not None and state_path.is_file():
+        state = _read_json(state_path)
+        run_id = state.get("runId")
+        if isinstance(run_id, str) and run_id.strip():
+            return run_id.strip()
+    selected = requested_run_id(root)
+    if isinstance(selected, str) and selected.strip():
+        return selected.strip()
+    return "default"
+
+
+def _normalized_target_binding(target: Mapping[str, Any]) -> dict[str, str]:
+    if not isinstance(target, Mapping):
+        raise WorkbookDeploymentApprovalError(
+            "Target context must be a mapping for workbook deployment approval."
+        )
+    normalized: dict[str, str] = {}
+    for key in _TARGET_IDENTITY_KEYS:
+        value = target.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise WorkbookDeploymentApprovalError(
+                f"Target context is missing required field '{key}'."
+            )
+        normalized[key] = value.strip()
+    return normalized
+
+
+def _resolve_selected_workbook_files(
+    root: Path,
+    *,
+    workbooks: Sequence[str | Path] | None = None,
+) -> tuple[list[Path], bool]:
+    output = root / "XDR Workbooks"
+    all_files = xdr_workbook_files(output)
+    ensure_source_workbooks_unchanged(root, files=all_files)
+
+    if workbooks is not None:
+        if isinstance(workbooks, (str, Path)):
+            raw_selection: list[str | Path] = [workbooks]
+        else:
+            raw_selection = list(workbooks)
+        if not raw_selection:
+            return [], True
+        return _filter_workbook_files(
+            root,
+            all_files,
+            raw_selection,
+            error_message="selected XDR Workbook files not found in XDR Workbooks",
+        ), False
+
+    from solution_manager.packaging.packaging_selection import (
+        current_applied_package_selection,
+    )
+
+    applied_selection = current_applied_package_selection(root)
+    if applied_selection is not None:
+        selection = applied_selection["plan"].get("selection") or {}
+        if "xdrWorkbooks" in selection and isinstance(
+            selection.get("xdrWorkbooks"), list
+        ):
+            selected_list = selection["xdrWorkbooks"]
+            if not selected_list:
+                return [], True
+            return _filter_workbook_files(
+                root,
+                all_files,
+                selected_list,
+                error_message="current applied package selection has missing XDR Workbook files",
+            ), False
+
+    return all_files, False
+
+
+def _filter_workbook_files(
+    root: Path,
+    all_files: list[Path],
+    selected_values: Sequence[str | Path],
+    *,
+    error_message: str,
+) -> list[Path]:
+    by_rel_posix: dict[str, Path] = {}
+    by_name: dict[str, Path] = {}
+    by_stem: dict[str, Path] = {}
+    for path in all_files:
+        rel_posix = path.relative_to(root).as_posix().casefold()
+        by_rel_posix[rel_posix] = path
+        by_name[path.name.casefold()] = path
+        by_stem[path.stem.casefold()] = path
+
+    resolved: list[Path] = []
+    seen: set[Path] = set()
+    missing: list[str] = []
+    for raw in selected_values:
+        candidate = str(raw).strip().replace("\\", "/")
+        key = candidate.casefold()
+        matched = (
+            by_rel_posix.get(key)
+            or by_name.get(key)
+            or by_stem.get(key)
+        )
+        if matched is None:
+            missing.append(str(raw))
+        elif matched not in seen:
+            seen.add(matched)
+            resolved.append(matched)
+
+    if missing:
+        raise ValueError(f"{error_message}: {', '.join(missing)}")
+    return sorted(resolved, key=lambda item: item.relative_to(root).as_posix().casefold())
+
+
+def _build_workbook_scope_entry(
+    root: Path,
+    path: Path,
+    *,
+    package_context: dict[str, Any] | None,
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    raw_bytes = path.read_bytes()
+    file_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+    document = json.loads(raw_bytes.decode("utf-8-sig"))
+    instance_id, payload, metadata = graph_workbook_payload(
+        document, package_context=package_context
+    )
+    encoded_id = urllib.parse.quote(instance_id, safe="")
+    item_url = f"{WORKBOOK_DEPLOYMENT_ENDPOINT}/{encoded_id}"
+    entry = {
+        "file": path.relative_to(root).as_posix(),
+        "instanceId": instance_id,
+        "contentId": metadata["contentId"],
+        "displayName": metadata["displayName"],
+        "fileSha256": file_sha256,
+        "payloadSha256": _canonical_sha256(payload),
+        "endpoint": item_url,
+        "httpMethod": "PATCH",
+    }
+    return entry, payload, metadata
+
+
+def _build_workbook_deployment_scope(
+    root: Path,
+    *,
+    files: Sequence[Path],
+    target: Mapping[str, Any],
+    package_context: dict[str, Any] | None = None,
+    run_id: str | None = None,
+) -> dict[str, Any]:
+    if package_context is None:
+        from solution_manager.authoring.dependencies import solution_package_context
+
+        package_context = solution_package_context(root)
+
+    entries: list[dict[str, Any]] = []
+    for path in files:
+        entry, _, _ = _build_workbook_scope_entry(
+            root, path, package_context=package_context
+        )
+        entries.append(entry)
+
+    resolved_run_id = (
+        run_id.strip()
+        if isinstance(run_id, str) and run_id.strip()
+        else _current_workflow_run_id(root)
+    )
+    scope_core = {
+        "schemaVersion": "1.0",
+        "runId": resolved_run_id,
+        "operation": WORKBOOK_DEPLOYMENT_OPERATION,
+        "target": _normalized_target_binding(target),
+        "workbooks": entries,
+    }
+    scope_sha256 = _canonical_sha256(scope_core)
+    return {
+        **scope_core,
+        "scopeSha256": scope_sha256,
+    }
+
+
+def plan_workbook_deployment_scope(
+    solution: str | Path,
+    *,
+    workbooks: Sequence[str | Path] | None = None,
+    target: Mapping[str, Any] | None = None,
+    run_id: str | None = None,
+    persist: bool = True,
+) -> dict[str, Any]:
+    """Build and optionally persist the exact-scope workbook deployment plan for approval."""
+    root = Path(solution).expanduser().resolve()
+    resolved_target = dict(target) if target is not None else require_locked_target(root)
+    files, explicitly_empty = _resolve_selected_workbook_files(
+        root, workbooks=workbooks
+    )
+    if not explicitly_empty and not files:
+        output = root / "XDR Workbooks"
+        raise ValueError(f"no generated XDR Workbook JSON files found under {output}")
+    scope = _build_workbook_deployment_scope(
+        root,
+        files=files,
+        target=resolved_target,
+        run_id=run_id,
+    )
+    plan = {
+        **scope,
+        "generatedAt": datetime.now(timezone.utc).isoformat(),
+        "solution": str(root),
+        "selectionEmpty": explicitly_empty,
+        "selectedWorkbooks": [
+            str(item.get("file") or "")
+            for item in scope.get("workbooks") or []
+            if isinstance(item, Mapping) and str(item.get("file") or "").strip()
+        ],
+    }
+    if persist:
+        plan_path = report_directory(root, create=True) / WORKBOOK_DEPLOYMENT_PLAN_FILE
+        write_json_artifact(root, plan_path, plan)
+        plan["planPath"] = str(plan_path)
+    return plan
+
+
+_METADATA_SECRET_PATTERNS = (
+    re.compile(
+        r"(?i)\b(access_token|id_token|refresh_token|client_secret|client-secret|api_key|apikey|password|secret|token|code|sig)\s*[=:]"
+    ),
+    re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+"),
+    re.compile(r"%[0-9A-Fa-f]{2}"),
+)
+
+
+def _validate_non_secret_metadata(value: Any, field_name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{field_name} is required.")
+    cleaned = value.strip()
+    if len(cleaned) > 512 or any(ch in cleaned for ch in ("\r", "\n", "\x00")):
+        raise ValueError(f"{field_name} contains invalid control characters or exceeds maximum length.")
+    if any(pattern.search(cleaned) for pattern in _METADATA_SECRET_PATTERNS):
+        raise ValueError(f"{field_name} must not contain tokens, secrets, or percent-encoded credentials.")
+    return cleaned
+
+
+def approve_workbook_deployment(
+    solution: str | Path,
+    *,
+    actor: str = "operator",
+    reference: str = "approved-workbook-deployment",
+    expected_scope_sha256: str | None = None,
+    workbooks: Sequence[str | Path] | None = None,
+    target: Mapping[str, Any] | None = None,
+    run_id: str | None = None,
+    approved: bool = True,
+) -> dict[str, Any]:
+    """Record exact-scope approval for deploying the selected XDR Workbooks to the locked target."""
+    cleaned_actor = _validate_non_secret_metadata(actor, "Approval actor")
+    cleaned_reference = _validate_non_secret_metadata(reference, "Approval reference")
+    root = Path(solution).expanduser().resolve()
+    effective_workbooks = workbooks
+    if effective_workbooks is None and expected_scope_sha256 is not None:
+        saved_plan_path = existing_artifact_path(root, WORKBOOK_DEPLOYMENT_PLAN_FILE)
+        if saved_plan_path is not None and saved_plan_path.is_file():
+            saved_plan = _read_json(saved_plan_path)
+            if (
+                isinstance(saved_plan, Mapping)
+                and saved_plan.get("scopeSha256") == expected_scope_sha256.strip()
+            ):
+                if saved_plan.get("selectionEmpty") is True:
+                    effective_workbooks = []
+                elif isinstance(saved_plan.get("workbooks"), list):
+                    effective_workbooks = [
+                        item["file"]
+                        for item in saved_plan["workbooks"]
+                        if isinstance(item, Mapping) and isinstance(item.get("file"), str)
+                    ]
+    plan = plan_workbook_deployment_scope(
+        root,
+        workbooks=effective_workbooks,
+        target=target,
+        run_id=run_id,
+        persist=False,
+    )
+    if not plan.get("workbooks"):
+        raise ValueError("Cannot approve workbook deployment for an empty workbook selection.")
+    if (
+        expected_scope_sha256 is not None
+        and expected_scope_sha256.strip() != plan["scopeSha256"]
+    ):
+        raise WorkbookDeploymentApprovalError(
+            "Workbook deployment approval is stale: expected_scope_sha256 does not match current workbook deployment scope."
+        )
+    report_dir = report_directory(root, create=True)
+    plan_path = report_dir / WORKBOOK_DEPLOYMENT_PLAN_FILE
+    write_json_artifact(root, plan_path, plan)
+    plan["planPath"] = str(plan_path)
+    approval_path = report_dir / WORKBOOK_DEPLOYMENT_APPROVAL_FILE
+    record = {
+        "schemaVersion": "1.0",
+        "status": "approved" if approved else "rejected",
+        "approved": bool(approved),
+        "revoked": False,
+        "approvedAt": datetime.now(timezone.utc).isoformat(),
+        "approvedBy": cleaned_actor,
+        "approvalReference": cleaned_reference,
+        "runId": plan["runId"],
+        "operation": WORKBOOK_DEPLOYMENT_OPERATION,
+        "target": deepcopy(plan["target"]),
+        "selectedWorkbooks": [item["file"] for item in plan["workbooks"]],
+        "workbooks": deepcopy(plan["workbooks"]),
+        "scopeSha256": plan["scopeSha256"],
+        "approvalPath": str(approval_path),
+    }
+    write_json_artifact(root, approval_path, record)
+    return record
+
+
+def revoke_workbook_deployment_approval(
+    solution: str | Path,
+    *,
+    actor: str = "operator",
+    reference: str = "revoked-workbook-deployment",
+) -> dict[str, Any]:
+    """Revoke any existing workbook deployment approval in the solution report directory."""
+    cleaned_actor = _validate_non_secret_metadata(actor, "Revocation actor")
+    cleaned_reference = _validate_non_secret_metadata(reference, "Revocation reference")
+    root = Path(solution).expanduser().resolve()
+    approval_path = (
+        report_directory(root, create=True) / WORKBOOK_DEPLOYMENT_APPROVAL_FILE
+    )
+    existing = _read_json(approval_path) if approval_path.is_file() else {}
+    record = {
+        **(existing if isinstance(existing, dict) else {}),
+        "schemaVersion": "1.0",
+        "status": "revoked",
+        "approved": False,
+        "revoked": True,
+        "revokedAt": datetime.now(timezone.utc).isoformat(),
+        "revokedBy": cleaned_actor,
+        "revocationReference": cleaned_reference,
+        "approvalPath": str(approval_path),
+    }
+    write_json_artifact(root, approval_path, record)
+    return record
+
+
+def _load_workbook_deployment_approval(
+    root: Path,
+    approval: Mapping[str, Any] | str | Path | None = None,
+) -> dict[str, Any]:
+    disk_path = existing_artifact_path(root, WORKBOOK_DEPLOYMENT_APPROVAL_FILE)
+    disk_record = (
+        _read_json(disk_path)
+        if disk_path is not None and disk_path.is_file()
+        else None
+    )
+    if isinstance(disk_record, Mapping):
+        disk_status = str(disk_record.get("status") or "").strip().lower()
+        if (
+            bool(disk_record.get("revoked"))
+            or bool(disk_record.get("withdrawn"))
+            or disk_status in {"revoked", "withdrawn"}
+        ):
+            raise WorkbookDeploymentApprovalError(
+                "Workbook deployment approval has been revoked or withdrawn."
+            )
+
+    if approval is None:
+        if isinstance(disk_record, Mapping) and disk_record:
+            return dict(disk_record)
+        raise WorkbookDeploymentApprovalError(
+            "Exact-scope workbook deployment approval is required before writing to Microsoft Graph; "
+            "locked target context alone is not deployment approval."
+        )
+    if isinstance(approval, (str, Path)):
+        approval_file = Path(approval).expanduser().resolve()
+        if not approval_file.is_file():
+            raise WorkbookDeploymentApprovalError(
+                f"Workbook deployment approval file not found: {approval_file}"
+            )
+        loaded = _read_json(approval_file)
+        if not isinstance(loaded, Mapping) or not loaded:
+            raise WorkbookDeploymentApprovalError(
+                f"Workbook deployment approval file is empty or invalid: {approval_file}"
+            )
+        return dict(loaded)
+    if isinstance(approval, Mapping) and approval:
+        return dict(approval)
+    raise WorkbookDeploymentApprovalError(
+        "Exact-scope workbook deployment approval is required before writing to Microsoft Graph; "
+        "locked target context alone is not deployment approval."
+    )
+
+
+def require_workbook_deployment_approval(
+    solution: str | Path,
+    *,
+    current_scope: Mapping[str, Any],
+    approval: Mapping[str, Any] | str | Path | None = None,
+    workbook_entry: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Validate that workbook deployment approval is present, current, unrevoked, and matches exact scope."""
+    root = Path(solution).expanduser().resolve()
+    record = _load_workbook_deployment_approval(root, approval)
+
+    status = str(record.get("status") or "").strip().lower()
+    if (
+        bool(record.get("revoked"))
+        or bool(record.get("withdrawn"))
+        or status in {"revoked", "withdrawn"}
+    ):
+        raise WorkbookDeploymentApprovalError(
+            "Workbook deployment approval has been revoked or withdrawn."
+        )
+    if record.get("approved") is not True or status != "approved":
+        raise WorkbookDeploymentApprovalError(
+            "Workbook deployment approval is not in an approved state."
+        )
+
+    approved_op = str(record.get("operation") or "").strip()
+    expected_op = str(current_scope.get("operation") or WORKBOOK_DEPLOYMENT_OPERATION).strip()
+    if approved_op != expected_op:
+        raise WorkbookDeploymentApprovalError(
+            f"Workbook deployment approval operation '{approved_op}' is out of scope for '{expected_op}'."
+        )
+
+    approved_run_id = str(record.get("runId") or "").strip()
+    expected_run_id = str(current_scope.get("runId") or "").strip()
+    if not approved_run_id or approved_run_id != expected_run_id:
+        raise WorkbookDeploymentApprovalError(
+            f"Workbook deployment approval runId '{approved_run_id}' is out of scope for current run '{expected_run_id}'."
+        )
+
+    approved_target_raw = record.get("target")
+    if not isinstance(approved_target_raw, Mapping):
+        raise WorkbookDeploymentApprovalError(
+            "Workbook deployment approval is missing target binding."
+        )
+    approved_target = _normalized_target_binding(approved_target_raw)
+    expected_target = _normalized_target_binding(current_scope.get("target") or {})
+    if approved_target != expected_target:
+        raise WorkbookDeploymentApprovalError(
+            "Workbook deployment approval target is out of scope for the current locked target."
+        )
+
+    approved_workbooks = record.get("workbooks")
+    expected_workbooks = current_scope.get("workbooks")
+    if (
+        not isinstance(approved_workbooks, list)
+        or not approved_workbooks
+        or not isinstance(expected_workbooks, list)
+        or not expected_workbooks
+    ):
+        raise WorkbookDeploymentApprovalError(
+            "Workbook deployment approval is missing approved workbook payload entries."
+        )
+
+    approved_by_file: dict[str, dict[str, Any]] = {}
+    for item in approved_workbooks:
+        if not isinstance(item, Mapping) or not isinstance(item.get("file"), str):
+            raise WorkbookDeploymentApprovalError(
+                "Workbook deployment approval contains an invalid workbook entry."
+            )
+        approved_by_file[item["file"]] = dict(item)
+
+    expected_by_file: dict[str, dict[str, Any]] = {}
+    for item in expected_workbooks:
+        if not isinstance(item, Mapping) or not isinstance(item.get("file"), str):
+            raise WorkbookDeploymentApprovalError(
+                "Current workbook deployment scope contains an invalid workbook entry."
+            )
+        expected_by_file[item["file"]] = dict(item)
+
+    if set(approved_by_file) != set(expected_by_file) or len(approved_workbooks) != len(expected_workbooks):
+        raise WorkbookDeploymentApprovalError(
+            "Workbook deployment approval is out of scope for the selected workbooks."
+        )
+
+    selected_workbooks_field = record.get("selectedWorkbooks")
+    if isinstance(selected_workbooks_field, list):
+        normalized_selected = [
+            str(item).strip().replace("\\", "/") for item in selected_workbooks_field
+        ]
+        if set(normalized_selected) != set(expected_by_file) or len(normalized_selected) != len(expected_by_file):
+            raise WorkbookDeploymentApprovalError(
+                "Workbook deployment approval selectedWorkbooks list is out of scope."
+            )
+
+    for rel_file, expected_item in expected_by_file.items():
+        approved_item = approved_by_file[rel_file]
+        for identity_key in ("instanceId", "contentId", "endpoint", "httpMethod"):
+            if approved_item.get(identity_key) != expected_item.get(identity_key):
+                raise WorkbookDeploymentApprovalError(
+                    f"Workbook deployment approval for '{rel_file}' is out of scope ({identity_key} mismatch)."
+                )
+        for digest_key in ("fileSha256", "payloadSha256", "displayName"):
+            if approved_item.get(digest_key) != expected_item.get(digest_key):
+                raise WorkbookDeploymentApprovalError(
+                    f"Workbook deployment approval is stale for '{rel_file}' ({digest_key} changed since approval)."
+                )
+
+    if record.get("scopeSha256") != current_scope.get("scopeSha256"):
+        raise WorkbookDeploymentApprovalError(
+            "Workbook deployment approval is stale: scopeSha256 does not match current deployment scope."
+        )
+
+    if workbook_entry is not None:
+        entry_file = str(workbook_entry.get("file") or "").strip()
+        if not entry_file or entry_file not in approved_by_file:
+            raise WorkbookDeploymentApprovalError(
+                f"Workbook '{entry_file}' is out of scope for the current deployment approval."
+            )
+        approved_item = approved_by_file[entry_file]
+        for identity_key in ("instanceId", "contentId", "endpoint", "httpMethod"):
+            if approved_item.get(identity_key) != workbook_entry.get(identity_key):
+                raise WorkbookDeploymentApprovalError(
+                    f"Workbook '{entry_file}' is out of scope before write ({identity_key} mismatch)."
+                )
+        for digest_key in ("fileSha256", "payloadSha256", "displayName"):
+            if approved_item.get(digest_key) != workbook_entry.get(digest_key):
+                raise WorkbookDeploymentApprovalError(
+                    f"Workbook deployment approval is stale before write for '{entry_file}' ({digest_key} mismatch)."
+                )
+
+    return record
+
+
 def deploy_workbooks(
     solution: str | Path,
     *,
+    workbooks: Sequence[str | Path] | None = None,
+    approval: Mapping[str, Any] | str | Path | None = None,
+    run_id: str | None = None,
     state_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """Create or replace generated XDR Workbooks through Microsoft Graph beta and verify via GET readback."""
@@ -502,47 +1088,65 @@ def deploy_workbooks(
     )
     target = require_locked_target(root)
     output = root / "XDR Workbooks"
-    files = xdr_workbook_files(output)
-    ensure_source_workbooks_unchanged(root, files=files)
-    from solution_manager.packaging.packaging_selection import (
-        current_applied_package_selection,
+    files, explicitly_empty = _resolve_selected_workbook_files(
+        root, workbooks=workbooks
     )
+    if explicitly_empty:
+        report = {
+            "generatedAt": datetime.now(timezone.utc).isoformat(),
+            "solution": str(root),
+            "endpoint": WORKBOOK_DEPLOYMENT_ENDPOINT,
+            "status": "skipped",
+            "reason": "empty-workbook-selection",
+            "selectionEmpty": True,
+            "writeAttempted": False,
+            "workbookCount": 0,
+            "deployed": 0,
+            "failed": 0,
+            "readbackReconciliation": {
+                "status": "not_applicable",
+                "httpMethod": "GET",
+                "readbackVerified": False,
+            },
+            "results": [],
+            "reportPath": str(report_path),
+        }
+        write_json_artifact(root, report_path, report)
+        return report
 
-    applied_selection = current_applied_package_selection(root)
-    if applied_selection is not None:
-        selected_list = (applied_selection["plan"].get("selection") or {}).get(
-            "xdrWorkbooks"
-        )
-        if isinstance(selected_list, list) and selected_list:
-            selected_paths = {
-                str(value).replace("\\", "/").casefold()
-                for value in selected_list
-            }
-            files_by_path = {
-                path.relative_to(root).as_posix().casefold(): path
-                for path in files
-            }
-            if not selected_paths.issubset(files_by_path):
-                raise ValueError(
-                    "current applied package selection has missing XDR Workbook files"
-                )
-            files = [files_by_path[path] for path in sorted(selected_paths)]
     if not files:
         raise ValueError(f"no generated XDR Workbook JSON files found under {output}")
 
     from solution_manager.authoring.dependencies import solution_package_context
 
     package_context = solution_package_context(root)
+    current_scope = _build_workbook_deployment_scope(
+        root,
+        files=files,
+        target=target,
+        package_context=package_context,
+        run_id=run_id,
+    )
+    require_workbook_deployment_approval(
+        root,
+        current_scope=current_scope,
+        approval=approval,
+    )
     token = _workbook_deployment_token(state_dir, tenant_id=target["tenantId"])
 
     def _deploy_one(path: Path) -> dict[str, Any]:
         try:
-            document = json.loads(path.read_text(encoding="utf-8-sig"))
-            instance_id, payload, metadata = graph_workbook_payload(
-                document, package_context=package_context
+            fresh_entry, payload, metadata = _build_workbook_scope_entry(
+                root, path, package_context=package_context
             )
-            encoded_id = urllib.parse.quote(instance_id, safe="")
-            item_url = f"{WORKBOOK_DEPLOYMENT_ENDPOINT}/{encoded_id}"
+            require_workbook_deployment_approval(
+                root,
+                current_scope=current_scope,
+                approval=approval,
+                workbook_entry=fresh_entry,
+            )
+            instance_id = fresh_entry["instanceId"]
+            item_url = fresh_entry["endpoint"]
             # Graph beta security/workbooks supports client-selected GUID upsert via PATCH
             # returning 201 Created (new) or 200 OK (replaced).
             response_status, response = _graph_request(
@@ -597,6 +1201,8 @@ def deploy_workbooks(
                 "contentProvenanceVerified": provenance_verified,
                 "error": error,
             }
+        except WorkbookDeploymentApprovalError:
+            raise
         except (OSError, ValueError, json.JSONDecodeError) as exc:
             return {
                 "file": str(path),
@@ -611,13 +1217,7 @@ def deploy_workbooks(
                 "error": {"message": str(exc)},
             }
 
-    if len(files) <= 1:
-        results = [_deploy_one(path) for path in files]
-    else:
-        with ThreadPoolExecutor(
-            max_workers=min(MAX_GRAPH_DEPLOY_WORKERS, len(files))
-        ) as pool:
-            results = list(pool.map(_deploy_one, files))
+    results = [_deploy_one(path) for path in files]
 
     succeeded = sum(1 for item in results if item["success"])
     failed = len(results) - succeeded
