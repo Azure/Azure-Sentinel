@@ -702,6 +702,24 @@ def test_qualification_checks_q01_q02_q03_q04_q05_q06_and_author_waivers(tmp_pat
     assert res_part_val["qualificationStatus"] == "Conditionally Qualified"
     assert res_part_val["migrationStatus"] == "Migration Verified"
 
+    # Verify E2E-Q05 and E2E-Q06 return HUMAN_REVIEW_REQUIRED (and Conditionally Qualified) when Playwright is not run
+    _write_json(sol / "mock.json", {"tables": {"AzureDiagnostics": [{"TimeGenerated": "2026-10-19T00:00:00Z"}]}})
+    no_pw_ev = _build_live_qualification_evidence()
+    no_pw_ev["uiTraversal"] = {
+        "playwrightNotRun": True,
+        "nonPlaywrightMitigationsPassed": True,
+    }
+    no_pw_ev["imageRendering"] = {
+        "playwrightNotRun": True,
+        "staticUrlsValidated": True,
+    }
+    res_no_pw = run_pr_qualification_checks(sol, qualification_evidence=no_pw_ev)
+    assert res_no_pw["checksById"]["E2E-Q05"]["status"] == "HUMAN_REVIEW_REQUIRED"
+    assert res_no_pw["checksById"]["E2E-Q05"]["reviewerActionRequired"] is True
+    assert res_no_pw["checksById"]["E2E-Q06"]["status"] == "HUMAN_REVIEW_REQUIRED"
+    assert res_no_pw["checksById"]["E2E-Q06"]["reviewerActionRequired"] is True
+    assert res_no_pw["qualificationStatus"] == "Conditionally Qualified"
+
 
 def test_real_solution_azure_ddos_protection_integration(tmp_path: Path) -> None:
     """Integration test against real repository solution Solutions/Azure DDoS Protection (legacy 2.0.4 + 3.2.2 copy)."""

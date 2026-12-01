@@ -383,14 +383,15 @@ def test_resumable_progression_across_all_5_stages_for_hybrid_solution():
                 "renderedDataRows": [{"row": 1, "value": "ok"}],
                 "performedInteractions": [
                     {
-                        "id": "filter-select",
-                        "kind": "parameters",
-                        "action": "select",
-                        "selector": "#time-range",
+                        "id": f"ui-{kind}",
+                        "kind": kind,
+                        "action": "verify",
+                        "selector": f"#wb-{kind}",
                         "assertions": [
-                            {"selector": "#tile-1", "kind": "text", "expected": "ok", "actual": "ok"}
+                            {"selector": f"#wb-{kind}", "kind": "text", "expected": "ok", "actual": "ok"}
                         ],
                     }
+                    for kind in ("open", "parameters", "tiles", "tabs", "conditional")
                 ],
                 "saveEditObserved": False,
                 "queryErrors": [],
@@ -507,14 +508,15 @@ def test_workbook_only_solution_like_aks_marks_rule_parity_not_applicable():
                 "renderedDataRows": [{"row": 1, "value": "ok"}],
                 "performedInteractions": [
                     {
-                        "id": "param-1",
-                        "kind": "parameters",
-                        "action": "select",
-                        "selector": "#cluster",
+                        "id": f"ui-{kind}",
+                        "kind": kind,
+                        "action": "verify",
+                        "selector": f"#wb-{kind}",
                         "assertions": [
-                            {"selector": "#tile-1", "kind": "text", "expected": "ok", "actual": "ok"}
+                            {"selector": f"#wb-{kind}", "kind": "text", "expected": "ok", "actual": "ok"}
                         ],
                     }
+                    for kind in ("open", "parameters", "tiles", "tabs", "conditional")
                 ],
                 "saveEditObserved": False,
                 "queryErrors": [],
@@ -1180,14 +1182,15 @@ def test_workbook_validation_modes_kql_only_and_playwright_short_circuit_on_kql_
                 "renderedDataRows": [{"row": 1, "value": "ok"}],
                 "performedInteractions": [
                     {
-                        "id": "param-1",
-                        "kind": "parameters",
-                        "action": "select",
-                        "selector": "#cluster",
+                        "id": f"ui-{kind}",
+                        "kind": kind,
+                        "action": "verify",
+                        "selector": f"#wb-{kind}",
                         "assertions": [
-                            {"selector": "#tile-1", "kind": "text", "expected": "ok", "actual": "ok"}
+                            {"selector": f"#wb-{kind}", "kind": "text", "expected": "ok", "actual": "ok"}
                         ],
                     }
+                    for kind in ("open", "parameters", "tiles", "tabs", "conditional")
                 ],
                 "saveEditObserved": False,
                 "queryErrors": [],

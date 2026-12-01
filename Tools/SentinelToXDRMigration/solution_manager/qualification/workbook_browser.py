@@ -653,11 +653,47 @@ def validate_browser_step_proofs(step: dict[str, Any], actual: dict[str, Any]) -
                 _fail("browser capture DOM observations did not match the exact expectations")
 
 
+def _validate_ui_capture(plan: dict[str, Any], capture: dict[str, Any]) -> None:
+    if not isinstance(capture, dict):
+        raise ValueError("workbook UI capture must be a complete result object")
+    readiness = capture.get("readiness") or {}
+    results = capture.get("steps")
+    if (
+        capture.get("target") != plan["target"] or capture.get("url") != plan["url"]
+        or readiness.get("tenantId") != plan["target"]["tenantId"]
+        or readiness.get("contentId") != plan["contentId"]
+        or readiness.get("instanceId") != plan["instanceId"]
+        or readiness.get("ready") is not True
+        or capture.get("queryErrors") != [] or capture.get("javascriptErrors") != []
+        or capture.get("saveEditObserved") is not False
+        or capture.get("backgroundActivityReview") != plan["backgroundActivityReview"]
+        or not isinstance(results, list) or len(results) != len(plan["steps"])
+    ):
+        raise ValueError("workbook UI capture has incomplete readiness, errors, or prohibited actions")
+    if plan.get("browserConfig") is not None:
+        for key in ("workspaceResourceId", "workspaceCustomerId"):
+            if key in plan["browserConfig"]["readiness"] and readiness.get(key) != plan["target"][key]:
+                raise ValueError("workbook UI capture has missing or mismatched observed workspace identity")
+    for expected, actual in zip(plan["steps"], results, strict=True):
+        if (
+            not isinstance(actual, dict)
+            or any(actual.get(key) != expected[key] for key in ("id", "kind"))
+            or actual.get("status") != "passed"
+            or not str(actual.get("evidence") or "").strip()
+        ):
+            raise ValueError("workbook UI capture has incomplete reviewed step evidence")
+        if plan.get("browserConfig") is not None:
+            validate_browser_step_proofs(expected, actual)
+
+
 def execute_workbook_browser(
     solution: str | Path, plan: dict[str, Any], *,
     read_consent: Callable[[], dict[str, Any]], storage_state: str | Path,
 ) -> dict[str, Any]:
-    from solution_manager.qualification import workbook_qualification as qualification
+    import importlib
+
+    qualification = importlib.import_module("solution_manager.qualification.workbook_qualification")
+
     def guard() -> None:
         qualification._check_consent(plan, read_consent())
         if qualification.current_workbook_ui_plan(solution, plan) != plan:

@@ -395,14 +395,15 @@ class WorkbookDeploymentTests(unittest.TestCase):
                     "renderedDataRows": [{"row": 1, "count": 42}],
                     "performedInteractions": [
                         {
-                            "id": "param-select",
-                            "kind": "parameters",
-                            "action": "select",
-                            "selector": "#time-range",
+                            "id": f"ui-{kind}",
+                            "kind": kind,
+                            "action": "verify",
+                            "selector": f"#wb-{kind}",
                             "assertions": [
-                                {"selector": "#tile-1", "kind": "text", "expected": "42", "actual": "42"}
+                                {"selector": f"#wb-{kind}", "kind": "text", "expected": "42", "actual": "42"}
                             ],
                         }
+                        for kind in ("open", "parameters", "tiles", "tabs", "conditional")
                     ],
                     "queryErrors": [],
                     "javascriptErrors": [],
@@ -441,14 +442,15 @@ class WorkbookDeploymentTests(unittest.TestCase):
                     "renderedDataRows": [{"row": 1}],
                     "performedInteractions": [
                         {
-                            "id": "param-select",
-                            "kind": "parameters",
-                            "action": "select",
-                            "selector": "#time-range",
+                            "id": f"ui-{kind}",
+                            "kind": kind,
+                            "action": "verify",
+                            "selector": f"#wb-{kind}",
                             "assertions": [
-                                {"selector": "#tile-1", "kind": "text", "expected": "ok", "actual": "ok"}
+                                {"selector": f"#wb-{kind}", "kind": "text", "expected": "ok", "actual": "ok"}
                             ],
                         }
+                        for kind in ("open", "parameters", "tiles", "tabs", "conditional")
                     ],
                     "queryErrors": [
                         "SemanticalError: union column 'EventCreationTime' type mismatch"
@@ -632,14 +634,15 @@ class WorkbookDeploymentTests(unittest.TestCase):
                 "renderedDataRows": [{"row": 1, "value": "ok"}],
                 "performedInteractions": [
                     {
-                        "id": "param-1",
-                        "kind": "parameters",
-                        "action": "select",
-                        "selector": "#time-range",
+                        "id": f"ui-{kind}",
+                        "kind": kind,
+                        "action": "verify",
+                        "selector": f"#wb-{kind}",
                         "assertions": [
-                            {"selector": "#tile-1", "kind": "text", "expected": "ok", "actual": "ok"}
+                            {"selector": f"#wb-{kind}", "kind": "text", "expected": "ok", "actual": "ok"}
                         ],
                     }
+                    for kind in ("open", "parameters", "tiles", "tabs", "conditional")
                 ],
                 "queryErrors": [],
                 "javascriptErrors": [],
@@ -765,14 +768,15 @@ class WorkbookDeploymentTests(unittest.TestCase):
                     "renderedDataRows": [{"row": 1}],
                     "performedInteractions": [
                         {
-                            "id": "param-1",
-                            "kind": "parameters",
-                            "action": "select",
-                            "selector": "#time-range",
+                            "id": f"ui-{kind}",
+                            "kind": kind,
+                            "action": "verify",
+                            "selector": f"#wb-{kind}",
                             "assertions": [
-                                {"selector": "#tile-1", "kind": "text", "expected": "ok", "actual": "ok"}
+                                {"selector": f"#wb-{kind}", "kind": "text", "expected": "ok", "actual": "ok"}
                             ],
                         }
+                        for kind in ("open", "parameters", "tiles", "tabs", "conditional")
                     ],
                     "queryErrors": [],
                     "javascriptErrors": [],
@@ -1193,6 +1197,149 @@ class WorkbookDeploymentTests(unittest.TestCase):
         )
         self.assertIn("AlertType", rewritten)
         self.assertNotIn("AlertType = Category", rewritten)
+
+    def test_runner_cannot_bypass_required_ui_kinds_and_data_connector_verification_is_read_only(self) -> None:
+        import struct
+        import zlib
+        from solution_manager.qualification.workbook_playwright import (
+            PORTAL_HOSTS,
+            REQUIRED_UI_KINDS,
+            save_sanitized_evidence_screenshot,
+            verify_data_connectors_playwright,
+        )
+
+        self.assertIn("security.microsoft.com", PORTAL_HOSTS)
+        self.assertIn("portal.azure.com", PORTAL_HOSTS)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Solutions" / "TestSolution"
+            wb_dir = root / "XDR Workbooks"
+            dc_dir = root / "Data Connectors"
+            wb_dir.mkdir(parents=True)
+            dc_dir.mkdir(parents=True)
+            (wb_dir / "AtlassianJiraAudit.json").write_text(
+                json.dumps(workbook_document()), encoding="utf-8"
+            )
+            (dc_dir / "AtlassianJiraAudit_Connector.json").write_text(
+                json.dumps({"id": "AtlassianJiraAudit", "title": "Atlassian Jira Audit"}),
+                encoding="utf-8",
+            )
+
+            # 1. Partial checkedKinds (omitting parameters/tabs/conditional) must FAIL
+            partial_res = verify_deployed_workbooks_playwright(
+                root,
+                target=TARGET,
+                playwright_runner=lambda wb, _tgt: {
+                    "workbook": wb,
+                    "displayName": "Atlassian Jira Audit",
+                    "instanceId": INSTANCE_ID,
+                    "status": "passed",
+                    "authenticated": True,
+                    "portalUrl": "https://security.microsoft.com/workbooks",
+                    "observedTenantId": TARGET["tenantId"],
+                    "observedWorkspaceResourceId": TARGET["workspaceResourceId"],
+                    "observedWorkbookId": INSTANCE_ID,
+                    "tilesRendered": True,
+                    "renderedDataRows": [{"row": 1}],
+                    "checkedKinds": ["open", "tiles"],
+                    "performedInteractions": [
+                        {
+                            "id": f"ui-{kind}",
+                            "kind": kind,
+                            "action": "verify",
+                            "selector": f"#wb-{kind}",
+                            "assertions": [
+                                {"selector": f"#wb-{kind}", "kind": "text", "expected": "ok", "actual": "ok"}
+                            ],
+                        }
+                        for kind in ("open", "tiles")
+                    ],
+                    "queryErrors": [],
+                    "javascriptErrors": [],
+                    "saveEditObserved": False,
+                },
+            )
+            self.assertEqual(partial_res["status"], "failed")
+            self.assertFalse(partial_res["playwrightVerified"])
+            self.assertEqual(
+                set(partial_res["workbooks"][0]["missingKinds"]),
+                {"parameters", "tabs", "conditional"},
+            )
+
+            # 2. Sanitized PNG screenshot strips tEXt metadata chunks and writes under Evidence/screenshots/
+            def _make_png_with_text_chunk(secret_text: bytes) -> bytes:
+                def _chunk(ctype: bytes, data: bytes) -> bytes:
+                    crc = zlib.crc32(ctype + data) & 0xFFFFFFFF
+                    return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", crc)
+
+                ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+                idat = zlib.compress(b"\x00\xff\x00\x00")
+                return (
+                    b"\x89PNG\r\n\x1a\n"
+                    + _chunk(b"IHDR", ihdr)
+                    + _chunk(b"tEXt", b"Author\x00" + secret_text)
+                    + _chunk(b"IDAT", idat)
+                    + _chunk(b"IEND", b"")
+                )
+
+            raw_png = _make_png_with_text_chunk(b"alice@contoso.com-secret-metadata")
+            rel_shot = save_sanitized_evidence_screenshot(root, raw_png, slug="workbook-AtlassianJiraAudit")
+            self.assertEqual(rel_shot, "Evidence/screenshots/workbook-AtlassianJiraAudit.png")
+            saved_bytes = (root / rel_shot).read_bytes()
+            self.assertNotIn(b"alice@contoso.com", saved_bytes)
+            self.assertNotIn(b"tEXt", saved_bytes)
+
+            # 3. Data Connector UI verification passes when read-only and fails if Connect mutation is observed
+            valid_dc_interactions = [
+                {
+                    "id": f"dc-{kind}",
+                    "kind": kind,
+                    "action": "inspect",
+                    "selector": f"#dc-{kind}",
+                    "assertions": [
+                        {"selector": f"#dc-{kind}", "kind": "text", "expected": "ok", "actual": "ok"}
+                    ],
+                }
+                for kind in ("open", "metadata", "logo", "instructions", "connectivity")
+            ]
+            dc_pass = verify_data_connectors_playwright(
+                root,
+                target=TARGET,
+                playwright_runner=lambda dc, _tgt: {
+                    "connector": dc,
+                    "status": "passed",
+                    "authenticated": True,
+                    "portalUrl": "https://portal.azure.com/#view/Microsoft_Azure_Security_Insights/DataConnectorsBlade",
+                    "logoNaturalWidth": 64,
+                    "performedInteractions": valid_dc_interactions,
+                    "screenshotBytes": raw_png,
+                    "queryErrors": [],
+                    "javascriptErrors": [],
+                },
+            )
+            self.assertEqual(dc_pass["status"], "passed")
+            self.assertTrue(dc_pass["playwrightVerified"])
+            self.assertTrue(dc_pass["readOnlyVerified"])
+            self.assertIn("Evidence/screenshots/connector-AtlassianJiraAudit_Connector.png", dc_pass["screenshots"])
+
+            dc_mutated = verify_data_connectors_playwright(
+                root,
+                target=TARGET,
+                playwright_runner=lambda dc, _tgt: {
+                    "connector": dc,
+                    "status": "passed",
+                    "authenticated": True,
+                    "portalUrl": "https://portal.azure.com/#view/Microsoft_Azure_Security_Insights/DataConnectorsBlade",
+                    "logoNaturalWidth": 64,
+                    "connectClicked": True,
+                    "performedInteractions": valid_dc_interactions,
+                    "queryErrors": [],
+                    "javascriptErrors": [],
+                },
+            )
+            self.assertEqual(dc_mutated["status"], "failed")
+            self.assertFalse(dc_mutated["playwrightVerified"])
+            self.assertFalse(dc_mutated["readOnlyVerified"])
 
     def test_blocks_when_sentinel_source_workbook_is_modified(self) -> None:
         import hashlib

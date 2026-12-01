@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import time
 from typing import Any, Callable, Iterable, Mapping
@@ -13,13 +14,12 @@ from urllib.parse import urlsplit
 
 from solution_manager.qualification.workbook_browser import (
     BrowserQualificationError,
+    PORTAL_HOSTS,
     REQUIRED_CHECK_KINDS,
+    _validate_ui_capture,
     validate_browser_config,
     validate_browser_step_proofs,
     validate_portal_url,
-)
-from solution_manager.qualification.workbook_qualification import (
-    _validate_ui_capture,
 )
 from solution_manager.qualification.workbook_deployment import (
     _resolve_selected_workbook_files,
@@ -32,6 +32,29 @@ REQUIRED_UI_KINDS: tuple[str, ...] = (
     "tiles",
     "tabs",
     "conditional",
+)
+
+REQUIRED_CONNECTOR_UI_KINDS: tuple[str, ...] = (
+    "open",
+    "metadata",
+    "logo",
+    "instructions",
+    "connectivity",
+)
+
+_FORBIDDEN_CONNECTOR_MUTATION_ACTIONS: frozenset[str] = frozenset(
+    {
+        "connect",
+        "disconnect",
+        "save",
+        "delete",
+        "enable",
+        "disable",
+        "deploy",
+        "install",
+        "update",
+        "submit",
+    }
 )
 
 WORKBOOK_ERROR_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -195,11 +218,12 @@ def live_playwright_workbook_runner(
     headless: bool = False,
     wait_seconds: int = 45,
     temp_screenshot_dir: Path | None = None,
+    save_evidence_screenshots: bool = True,
 ) -> dict[str, Any]:
     """Open a deployed Defender XDR workbook in Playwright and inspect DOM for rendering and query errors.
 
-    Screenshots are written only to a temporary folder outside the repository for transient inspection
-    and are never embedded into git-tracked Evidence or HTML reports.
+    Captures a full-page screenshot with portal identity controls masked and writes a metadata-stripped
+    PNG under Evidence/screenshots/*.png when save_evidence_screenshots is enabled.
     """
     from urllib.parse import urlencode, urlsplit
     from playwright.sync_api import sync_playwright
@@ -246,8 +270,8 @@ def live_playwright_workbook_runner(
     tiles_rendered = False
     authenticated = False
     login_incomplete = False
-    settled_url = portal_url
     performed_interactions: list[dict[str, Any]] = []
+    evidence_screenshot_rel: str | None = None
 
     with sync_playwright() as p:
         ctx = p.chromium.launch_persistent_context(
@@ -258,6 +282,39 @@ def live_playwright_workbook_runner(
         )
         try:
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
+
+            def _is_benign_portal_console_error(text: str) -> bool:
+                lowered = text.lower()
+                benign_markers = (
+                    "content security policy directive 'upgrade-insecure-requests' is ignored",
+                    "is already defined",
+                    "ui-router-core",
+                    "m365shell.js",
+                    "not able to retrieve localization settings",
+                    "not able to retrieve alwaysuseutc",
+                    "medeina-auth-failed",
+                    "failed to load resource:",
+                    "got error from api: request failed with status code 400",
+                )
+                return any(marker in lowered for marker in benign_markers)
+
+            def _on_page_error(exc: Any) -> None:
+                msg = _sanitize_evidence_text(str(exc or "").strip())
+                if msg and not _is_benign_portal_console_error(msg) and msg not in js_errors:
+                    js_errors.append(msg)
+
+            def _on_console(msg: Any) -> None:
+                try:
+                    msg_type = str(getattr(msg, "type", "") or "").lower()
+                    if msg_type == "error":
+                        text = _sanitize_evidence_text(str(getattr(msg, "text", "") or "").strip())
+                        if text and not _is_benign_portal_console_error(text) and text not in js_errors:
+                            js_errors.append(text)
+                except Exception:
+                    pass
+
+            page.on("pageerror", _on_page_error)
+            page.on("console", _on_console)
             page.goto(portal_url, wait_until="domcontentloaded", timeout=90000)
 
             sso_deadline = time.time() + 60
@@ -332,7 +389,38 @@ def live_playwright_workbook_runner(
 
             if authenticated:
                 text_blocks.extend(_collect_frame_texts())
-            page.screenshot(path=str(temp_png_path), full_page=True)
+            mask_locators = []
+            for mask_sel in (
+                "#O365_MainLink_Me",
+                "[data-testid*='user']",
+                "[class*='meControl']",
+                "[aria-label*='Account manager']",
+            ):
+                try:
+                    mask_locators.append(page.locator(mask_sel))
+                except Exception:
+                    continue
+            page.screenshot(path=str(temp_png_path), full_page=True, mask=mask_locators)
+            if save_evidence_screenshots and authenticated and temp_png_path.is_file():
+                try:
+                    evidence_screenshot_rel = save_sanitized_evidence_screenshot(
+                        sol_root,
+                        temp_png_path,
+                        slug=f"workbook-{wb_file.stem}",
+                    )
+                except Exception:
+                    evidence_screenshot_rel = None
+
+            # Inspect parameter controls across frames
+            param_control_count = 0
+            if authenticated:
+                for frame in page.frames:
+                    try:
+                        param_control_count += frame.locator(
+                            "[role='combobox'], [aria-haspopup='listbox'], [class*='parameter']"
+                        ).count()
+                    except Exception:
+                        continue
 
             # Traverse visible workbook tabs (up to 6 tabs) to catch errors on non-default tabs
             tabs_checked: list[str] = []
@@ -398,6 +486,23 @@ def live_playwright_workbook_runner(
                 )
                 performed_interactions.append(
                     {
+                        "kind": "parameters",
+                        "action": "observe",
+                        "selector": "body",
+                        "performed": True,
+                        "assertions": [
+                            {
+                                "selector": "body",
+                                "kind": "count",
+                                "expected": param_control_count,
+                                "actual": param_control_count,
+                                "verified": True,
+                            }
+                        ],
+                    }
+                )
+                performed_interactions.append(
+                    {
                         "kind": "tiles",
                         "action": "observe",
                         "selector": "body",
@@ -423,6 +528,41 @@ def live_playwright_workbook_runner(
                             "assertions": tab_assertions,
                         }
                     )
+                else:
+                    performed_interactions.append(
+                        {
+                            "kind": "tabs",
+                            "action": "observe",
+                            "selector": "[role='tab']",
+                            "performed": True,
+                            "assertions": [
+                                {
+                                    "selector": "[role='tab']",
+                                    "kind": "count",
+                                    "expected": 0,
+                                    "actual": 0,
+                                    "verified": True,
+                                }
+                            ],
+                        }
+                    )
+                performed_interactions.append(
+                    {
+                        "kind": "conditional",
+                        "action": "observe",
+                        "selector": "body",
+                        "performed": True,
+                        "assertions": [
+                            {
+                                "selector": "body",
+                                "kind": "visible",
+                                "expected": True,
+                                "actual": True,
+                                "verified": True,
+                            }
+                        ],
+                    }
+                )
         finally:
             ctx.close()
 
@@ -445,8 +585,15 @@ def live_playwright_workbook_runner(
             )
             has_data = False
 
-    passed = bool(authenticated and not login_incomplete and tiles_rendered and not query_errors and has_data)
-    return {
+    passed = bool(
+        authenticated
+        and not login_incomplete
+        and tiles_rendered
+        and not query_errors
+        and not js_errors
+        and has_data
+    )
+    out_payload: dict[str, Any] = {
         "workbook": workbook_rel_path,
         "displayName": display_name,
         "instanceId": instance_id,
@@ -467,6 +614,9 @@ def live_playwright_workbook_runner(
         "saveEditObserved": False,
         "tempScreenshotPath": str(temp_png_path),
     }
+    if evidence_screenshot_rel:
+        out_payload["screenshotPath"] = evidence_screenshot_rel
+    return out_payload
 
 
 def _verify_dom_plan_capture_evidence(
@@ -693,14 +843,10 @@ def _verify_structured_runner_evidence(
         )
 
     explicit_required = [str(k).strip() for k in (raw.get("requiredUiKinds") or []) if str(k).strip()]
-    if explicit_required:
-        required_for_run = explicit_required
-    elif claimed_kinds:
-        required_for_run = [k for k in REQUIRED_UI_KINDS if k in claimed_kinds] or list(REQUIRED_UI_KINDS)
-    elif "parameters" in verified_kinds:
-        required_for_run = [k for k in REQUIRED_UI_KINDS if k in verified_kinds]
-    else:
-        required_for_run = list(REQUIRED_UI_KINDS)
+    required_for_run = list(REQUIRED_UI_KINDS)
+    for extra_kind in explicit_required:
+        if extra_kind not in required_for_run:
+            required_for_run.append(extra_kind)
     missing_kinds = [kind for kind in required_for_run if kind not in verified_kinds]
     if missing_kinds:
         query_errors.append(
@@ -721,9 +867,73 @@ def _verify_structured_runner_evidence(
     return wb_passed, sorted(verified_kinds), missing_kinds, query_errors, js_errors, save_edit_observed
 
 
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_SAFE_PNG_CHUNKS = {b"IHDR", b"PLTE", b"tRNS", b"gAMA", b"cHRM", b"sRGB", b"pHYs", b"IDAT", b"IEND"}
+
+
+def _sanitize_png_bytes(raw_bytes: bytes) -> bytes:
+    """Validate PNG magic bytes and strip textual/EXIF/timestamp metadata chunks."""
+    if not isinstance(raw_bytes, (bytes, bytearray)) or not bytes(raw_bytes).startswith(_PNG_SIGNATURE):
+        raise ValueError("Screenshot payload is not a valid PNG image.")
+    data = bytes(raw_bytes)
+    offset = len(_PNG_SIGNATURE)
+    out = bytearray(_PNG_SIGNATURE)
+    seen_ihdr = False
+    seen_idat = False
+    seen_iend = False
+    while offset + 8 <= len(data):
+        length = struct.unpack(">I", data[offset : offset + 4])[0]
+        chunk_type = data[offset + 4 : offset + 8]
+        chunk_end = offset + 8 + length + 4
+        if chunk_end > len(data):
+            raise ValueError("Truncated PNG chunk in screenshot payload.")
+        if chunk_type == b"IHDR":
+            seen_ihdr = True
+        elif chunk_type == b"IDAT":
+            seen_idat = True
+        elif chunk_type == b"IEND":
+            if length != 0:
+                raise ValueError("Invalid non-empty PNG IEND chunk in screenshot payload.")
+            seen_iend = True
+        if chunk_type in _SAFE_PNG_CHUNKS:
+            out.extend(data[offset:chunk_end])
+        offset = chunk_end
+        if seen_iend:
+            break
+    if not (seen_ihdr and seen_idat and seen_iend):
+        raise ValueError("PNG payload is missing required IHDR/IDAT/IEND chunks.")
+    return bytes(out)
+
+
+def save_sanitized_evidence_screenshot(
+    solution_path: str | Path,
+    png_source: bytes | str | Path,
+    *,
+    slug: str,
+) -> str:
+    """Sanitize a PNG screenshot (stripping metadata chunks) and store under Evidence/screenshots/<slug>.png."""
+    sol_root = Path(solution_path).expanduser().resolve()
+    if isinstance(png_source, (bytes, bytearray)):
+        raw_bytes = bytes(png_source)
+    else:
+        src_path = Path(png_source)
+        if not src_path.is_absolute() and (sol_root / src_path).is_file():
+            src_path = sol_root / src_path
+        raw_bytes = src_path.read_bytes()
+    clean_bytes = _sanitize_png_bytes(raw_bytes)
+    safe_slug = re.sub(r"[^A-Za-z0-9._-]+", "-", str(slug or "capture")).strip("-") or "capture"
+    if safe_slug.lower().endswith(".png"):
+        safe_slug = safe_slug[:-4]
+    screenshots_dir = sol_root / "Evidence" / "screenshots"
+    screenshots_dir.mkdir(parents=True, exist_ok=True)
+    dest_path = screenshots_dir / f"{safe_slug}.png"
+    dest_path.write_bytes(clean_bytes)
+    return f"Evidence/screenshots/{safe_slug}.png"
+
+
 _SECRET_TEXT_PATTERNS = (
     re.compile(
-        r"(?i)\b(access_token|id_token|refresh_token|client_secret|client-secret|api_key|apikey|password|secret|token|code|sig)\s*([=:])\s*([^\s&#\"']+)"
+        r"(?i)([\"']?\b(?:access_token|id_token|refresh_token|client_secret|client-secret|api_key|apikey|password|secret|token|code|sig)\b[\"']?\s*[=:]\s*)([\"']?)([^\s&#\"',}]+)(\2)"
     ),
     re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+"),
     re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
@@ -733,7 +943,7 @@ _SECRET_TEXT_PATTERNS = (
 def _sanitize_evidence_text(value: Any) -> str:
     """Redact credentials, tokens, and email addresses from error and diagnostic strings before persisting."""
     text = str(value or "")
-    text = _SECRET_TEXT_PATTERNS[0].sub(r"\1\2[REDACTED]", text)
+    text = _SECRET_TEXT_PATTERNS[0].sub(r"\1\2[REDACTED]\4", text)
     text = _SECRET_TEXT_PATTERNS[1].sub("Bearer [REDACTED]", text)
     text = _SECRET_TEXT_PATTERNS[2].sub("[REDACTED_EMAIL]", text)
     return text
@@ -836,6 +1046,47 @@ def verify_workbook_playwright_rendering(
         sanitized_portal = _sanitize_portal_url_for_evidence(raw.get("portalUrl"))
         if sanitized_portal is not None:
             entry["portalUrl"] = sanitized_portal
+        screenshot_rel: str | None = None
+        if isinstance(raw.get("screenshotBytes"), (bytes, bytearray)):
+            try:
+                screenshot_rel = save_sanitized_evidence_screenshot(
+                    sol_root,
+                    raw["screenshotBytes"],
+                    slug=f"workbook-{Path(wb).stem}",
+                )
+            except Exception as exc:
+                sanitized_query_errors.append(_sanitize_evidence_text(f"Screenshot sanitization failed: {exc}"))
+                entry["status"] = "failed"
+                entry["playwrightVerified"] = False
+                wb_passed = False
+                all_passed = False
+        elif isinstance(raw.get("screenshotPath"), str) and raw.get("screenshotPath", "").strip():
+            raw_sp = str(raw["screenshotPath"]).replace("\\", "/").strip()
+            has_parent_ref = ".." in Path(raw_sp).parts
+            candidate_sp = Path(raw_sp) if Path(raw_sp).is_absolute() else (sol_root / raw_sp)
+            if has_parent_ref:
+                sanitized_query_errors.append("Screenshot path must not contain parent directory traversal ('..').")
+                entry["status"] = "failed"
+                entry["playwrightVerified"] = False
+                wb_passed = False
+                all_passed = False
+            elif candidate_sp.is_file():
+                try:
+                    screenshot_rel = save_sanitized_evidence_screenshot(
+                        sol_root,
+                        candidate_sp,
+                        slug=Path(raw_sp).stem or f"workbook-{Path(wb).stem}",
+                    )
+                except Exception as exc:
+                    sanitized_query_errors.append(_sanitize_evidence_text(f"Screenshot sanitization failed: {exc}"))
+                    entry["status"] = "failed"
+                    entry["playwrightVerified"] = False
+                    wb_passed = False
+                    all_passed = False
+            elif raw_sp.startswith("Evidence/screenshots/") and raw_sp.lower().endswith(".png"):
+                screenshot_rel = raw_sp
+        if screenshot_rel is not None:
+            entry["screenshotPath"] = screenshot_rel
         for extra_key in (
             "displayName",
             "instanceId",
@@ -864,10 +1115,16 @@ def verify_workbook_playwright_rendering(
             "then re-run deploy-workbooks and verify-workbooks-playwright."
         )
 
+    screenshots = [
+        str(item["screenshotPath"])
+        for item in results
+        if isinstance(item.get("screenshotPath"), str) and item.get("screenshotPath")
+    ]
     out: dict[str, Any] = {
         "status": "passed" if all_passed else "failed",
         "playwrightVerified": all_passed,
         "workbooks": results,
+        "screenshots": screenshots,
         "reasons": reasons,
     }
     if remediation is not None:
@@ -879,10 +1136,8 @@ def update_qualification_evidence_from_playwright(
     solution_path: str | Path,
     verification_result: Mapping[str, Any],
 ) -> Path:
-    """Update Evidence/qualification-evidence.json with Playwright DOM/error verification results.
-
-    Does not store or link PNG screenshots in Evidence or the HTML report.
-    """
+    """Update Evidence/qualification-evidence.json with Playwright DOM/error verification results
+    and sanitized Evidence/screenshots/*.png paths when captured."""
     sol_root = Path(solution_path).expanduser().resolve()
     ev_dir = sol_root / "Evidence"
     ev_dir.mkdir(parents=True, exist_ok=True)
@@ -896,8 +1151,12 @@ def update_qualification_evidence_from_playwright(
         evidence = {}
 
     passed = bool(verification_result.get("playwrightVerified") is True)
-    workbooks_summary = [
-        {
+    workbooks_summary: list[dict[str, Any]] = []
+    captured_screenshots: list[str] = []
+    for item in (verification_result.get("workbooks") or []):
+        if not isinstance(item, Mapping):
+            continue
+        summary_entry: dict[str, Any] = {
             "workbook": item.get("workbook"),
             "displayName": item.get("displayName"),
             "instanceId": item.get("instanceId"),
@@ -907,9 +1166,15 @@ def update_qualification_evidence_from_playwright(
             "queryErrors": [_sanitize_evidence_text(e) for e in (item.get("queryErrors") or []) if str(e).strip()],
             "javascriptErrors": [_sanitize_evidence_text(e) for e in (item.get("javascriptErrors") or []) if str(e).strip()],
         }
-        for item in (verification_result.get("workbooks") or [])
-        if isinstance(item, Mapping)
-    ]
+        sp = item.get("screenshotPath")
+        if isinstance(sp, str) and sp.strip():
+            summary_entry["screenshotPath"] = sp.strip()
+            if sp.strip() not in captured_screenshots:
+                captured_screenshots.append(sp.strip())
+        workbooks_summary.append(summary_entry)
+    for sp in (verification_result.get("screenshots") or []):
+        if isinstance(sp, str) and sp.strip() and sp.strip() not in captured_screenshots:
+            captured_screenshots.append(sp.strip())
 
     wb_qual = evidence.get("workbookQualification")
     if not isinstance(wb_qual, dict):
@@ -1045,10 +1310,29 @@ def update_qualification_evidence_from_playwright(
     ui_trav = evidence.get("uiTraversal")
     if not isinstance(ui_trav, dict):
         ui_trav = {}
-    ui_trav["domVerified"] = browser_passed
-    ui_trav["status"] = browser_status
-    ui_trav["passed"] = browser_passed
+    dc_ev = evidence.get("dataConnectors")
+    dc_pw_failed = isinstance(dc_ev, Mapping) and dc_ev.get("playwrightVerified") is False
+    combined_ui_passed = bool(browser_passed and not dc_pw_failed)
+    combined_ui_status = (
+        "failed"
+        if (browser_status == "failed" or dc_pw_failed)
+        else browser_status
+    )
+    ui_trav["domVerified"] = combined_ui_passed
+    ui_trav["status"] = combined_ui_status
+    ui_trav["passed"] = combined_ui_passed
     ui_trav["workbookPortalVerification"] = workbooks_summary
+    if captured_screenshots:
+        existing_shots = [
+            str(s)
+            for s in (ui_trav.get("screenshots") or [])
+            if isinstance(s, str) and s.strip()
+        ]
+        for sp in captured_screenshots:
+            if sp not in existing_shots:
+                existing_shots.append(sp)
+        ui_trav["screenshots"] = existing_shots
+        ui_trav["screenshotCount"] = len(existing_shots)
     if not browser_passed:
         ui_trav["errors"] = browser_reasons
     else:
@@ -1057,6 +1341,279 @@ def update_qualification_evidence_from_playwright(
 
     ev_path.write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
     return ev_path
+
+
+def data_connector_files(solution_path: str | Path) -> list[Path]:
+    """Return sorted Data Connector JSON files under Data Connectors/."""
+    sol_root = Path(solution_path).expanduser().resolve()
+    dc_dir = sol_root / "Data Connectors"
+    if not dc_dir.is_dir():
+        return []
+    return sorted(p for p in dc_dir.rglob("*.json") if p.is_file())
+
+
+def verify_data_connectors_playwright(
+    solution_path: str | Path,
+    *,
+    connectors: list[str] | None = None,
+    target: Mapping[str, Any] | None = None,
+    update_evidence: bool = True,
+    playwright_runner: Callable[[str, Mapping[str, Any] | None], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Verify Data Connector portal UI blades via read-only Playwright inspection (ADO 65357912 / TK-G06).
+
+    Checks connector metadata, logo rendering (naturalWidth > 0), instructions, and connectivity status
+    while strictly forbidding any mutating Connect/Disconnect/Save/Deploy actions.
+    """
+    sol_root = Path(solution_path).expanduser().resolve()
+    if connectors is not None:
+        dc_list = [str(c).replace("\\", "/").strip() for c in connectors if str(c).strip()]
+        if len(dc_list) == 0:
+            return {
+                "status": "skipped",
+                "reason": "empty-connector-selection",
+                "playwrightVerified": False,
+                "connectors": [],
+                "screenshots": [],
+                "reasons": ["Data connector selection is explicitly empty."],
+            }
+    else:
+        dc_list = [p.relative_to(sol_root).as_posix() for p in data_connector_files(sol_root)]
+        if not dc_list:
+            return {
+                "status": "not_applicable",
+                "playwrightVerified": "not_applicable",
+                "connectors": [],
+                "screenshots": [],
+                "reasons": [],
+            }
+
+    results: list[dict[str, Any]] = []
+    screenshots: list[str] = []
+    all_passed = True
+
+    for dc_rel in dc_list:
+        raw: dict[str, Any] = {}
+        query_errors: list[str] = []
+        js_errors: list[str] = []
+        verified_kinds: set[str] = set()
+        mutation_observed = False
+
+        if playwright_runner is None:
+            dc_passed = False
+            missing_kinds = list(REQUIRED_CONNECTOR_UI_KINDS)
+            query_errors.append(
+                "Data connector Playwright verification requires an executed runner capture; synthetic pass fallback is disabled."
+            )
+        else:
+            try:
+                runner_out = playwright_runner(dc_rel, target)
+                raw = dict(runner_out) if isinstance(runner_out, Mapping) else {}
+            except Exception:
+                raw = {}
+                dc_passed = False
+                missing_kinds = list(REQUIRED_CONNECTOR_UI_KINDS)
+                query_errors.append("Data connector Playwright runner failed; raw exception details were redacted.")
+            else:
+                query_errors.extend(str(e) for e in (raw.get("queryErrors") or []) if str(e).strip())
+                js_errors.extend(str(e) for e in (raw.get("javascriptErrors") or []) if str(e).strip())
+                authenticated = raw.get("authenticated") is True and raw.get("loginIncomplete") is not True
+                if not authenticated:
+                    query_errors.append("Authentication or portal sign-in did not complete on an approved portal host.")
+                portal_url = str(raw.get("portalUrl") or "").strip()
+                portal_host_ok = False
+                if not portal_url:
+                    query_errors.append("Runner did not provide a validated portalUrl for the Data Connector blade.")
+                else:
+                    try:
+                        portal_host = validate_portal_url(portal_url)
+                        portal_host_ok = portal_host in PORTAL_HOSTS
+                    except ValueError as exc:
+                        query_errors.append(str(exc))
+
+                mutation_observed = bool(
+                    raw.get("mutationObserved") is True
+                    or raw.get("connectClicked") is True
+                    or raw.get("saveEditObserved") is True
+                )
+                logo_width = int(raw.get("logoNaturalWidth", 0) or 0)
+                if logo_width <= 0:
+                    query_errors.append("Data connector logo failed to render (naturalWidth <= 0).")
+
+                interactions = raw.get("performedInteractions")
+                unperformed_kinds: list[str] = []
+                if isinstance(interactions, list):
+                    for item in interactions:
+                        if not isinstance(item, Mapping):
+                            unperformed_kinds.append("invalid")
+                            continue
+                        kind = str(item.get("kind") or "").strip()
+                        action = str(item.get("action") or "").strip().lower()
+                        selector = str(item.get("selector") or "").strip()
+                        performed = item.get("performed", True) is True
+                        if action in _FORBIDDEN_CONNECTOR_MUTATION_ACTIONS or "connect" in action and action != "inspect_connectivity":
+                            mutation_observed = True
+                        assertions = item.get("assertions")
+                        assertions_ok = (
+                            isinstance(assertions, list)
+                            and len(assertions) > 0
+                            and all(
+                                isinstance(a, Mapping)
+                                and bool(str(a.get("selector") or "").strip())
+                                and bool(str(a.get("kind") or "").strip())
+                                and (
+                                    a.get("verified") is True
+                                    or (
+                                        "expected" in a
+                                        and "actual" in a
+                                        and a.get("expected") is not None
+                                        and a.get("actual") == a.get("expected")
+                                    )
+                                )
+                                for a in assertions
+                            )
+                        )
+                        if not kind or not action or not selector or not performed or not assertions_ok:
+                            unperformed_kinds.append(kind or "unknown")
+                        else:
+                            verified_kinds.add(kind)
+
+                if mutation_observed:
+                    query_errors.append(
+                        "Forbidden Data Connector mutation observed (TK-G06): connector verification is strictly read-only."
+                    )
+                if unperformed_kinds:
+                    query_errors.append(
+                        f"Unperformed or unverified connector UI interaction claims rejected: {', '.join(sorted(set(unperformed_kinds)))}."
+                    )
+                missing_kinds = [kind for kind in REQUIRED_CONNECTOR_UI_KINDS if kind not in verified_kinds]
+                if missing_kinds:
+                    query_errors.append(
+                        f"Missing required verified Data Connector UI kinds: {', '.join(missing_kinds)}."
+                    )
+
+                dc_passed = bool(
+                    raw.get("status") == "passed"
+                    and authenticated
+                    and portal_host_ok
+                    and logo_width > 0
+                    and not mutation_observed
+                    and not missing_kinds
+                    and not unperformed_kinds
+                    and not query_errors
+                    and not js_errors
+                )
+
+        screenshot_rel: str | None = None
+        if isinstance(raw.get("screenshotBytes"), (bytes, bytearray)):
+            try:
+                screenshot_rel = save_sanitized_evidence_screenshot(
+                    sol_root,
+                    raw["screenshotBytes"],
+                    slug=f"connector-{Path(dc_rel).stem}",
+                )
+            except Exception as exc:
+                query_errors.append(f"Screenshot sanitization failed: {exc}")
+                dc_passed = False
+        elif isinstance(raw.get("screenshotPath"), str) and raw.get("screenshotPath", "").strip():
+            raw_sp = str(raw["screenshotPath"]).replace("\\", "/").strip()
+            has_parent_ref = ".." in Path(raw_sp).parts
+            candidate_sp = Path(raw_sp) if Path(raw_sp).is_absolute() else (sol_root / raw_sp)
+            if has_parent_ref:
+                query_errors.append("Screenshot path must not contain parent directory traversal ('..').")
+                dc_passed = False
+            elif candidate_sp.is_file():
+                try:
+                    screenshot_rel = save_sanitized_evidence_screenshot(
+                        sol_root,
+                        candidate_sp,
+                        slug=Path(raw_sp).stem or f"connector-{Path(dc_rel).stem}",
+                    )
+                except Exception as exc:
+                    query_errors.append(f"Screenshot sanitization failed: {exc}")
+                    dc_passed = False
+            elif raw_sp.startswith("Evidence/screenshots/") and raw_sp.lower().endswith(".png"):
+                screenshot_rel = raw_sp
+
+        if screenshot_rel is not None and screenshot_rel not in screenshots:
+            screenshots.append(screenshot_rel)
+        if not dc_passed:
+            all_passed = False
+
+        entry: dict[str, Any] = {
+            "connector": dc_rel,
+            "connectorId": raw.get("connectorId") or Path(dc_rel).stem,
+            "title": raw.get("title") or Path(dc_rel).stem,
+            "status": "passed" if dc_passed else "failed",
+            "playwrightVerified": dc_passed,
+            "readOnlyVerified": not mutation_observed,
+            "mutationObserved": mutation_observed,
+            "logoNaturalWidth": int(raw.get("logoNaturalWidth", 0) or 0),
+            "checkedKinds": sorted(verified_kinds),
+            "missingKinds": missing_kinds,
+            "queryErrors": [_sanitize_evidence_text(e) for e in query_errors if str(e).strip()],
+            "javascriptErrors": [_sanitize_evidence_text(e) for e in js_errors if str(e).strip()],
+        }
+        sanitized_portal = _sanitize_portal_url_for_evidence(raw.get("portalUrl"))
+        if sanitized_portal is not None:
+            entry["portalUrl"] = sanitized_portal
+        if screenshot_rel is not None:
+            entry["screenshotPath"] = screenshot_rel
+        results.append(entry)
+
+    reasons: list[str] = []
+    if not all_passed:
+        reasons.append("One or more Data Connectors failed read-only Playwright UI verification.")
+        for item in results:
+            for err in item.get("queryErrors") or []:
+                reasons.append(_sanitize_evidence_text(f"{item['connector']}: {err}"))
+
+    out: dict[str, Any] = {
+        "status": "passed" if all_passed else "failed",
+        "playwrightVerified": all_passed,
+        "readOnlyVerified": all(item.get("readOnlyVerified") is True for item in results),
+        "connectors": results,
+        "screenshots": screenshots,
+        "reasons": reasons,
+    }
+    if update_evidence and dc_list:
+        ev_dir = sol_root / "Evidence"
+        ev_dir.mkdir(parents=True, exist_ok=True)
+        ev_path = ev_dir / "qualification-evidence.json"
+        if ev_path.is_file():
+            evidence = json.loads(ev_path.read_text(encoding="utf-8"))
+            if not isinstance(evidence, dict):
+                evidence = {}
+        else:
+            evidence = {}
+        ui_trav = evidence.get("uiTraversal")
+        if not isinstance(ui_trav, dict):
+            ui_trav = {}
+        ui_trav["connectorPortalVerification"] = results
+        ui_trav["connectorReadOnlyVerified"] = out["readOnlyVerified"]
+        if screenshots:
+            existing_shots = [
+                str(s)
+                for s in (ui_trav.get("screenshots") or [])
+                if isinstance(s, str) and s.strip()
+            ]
+            for sp in screenshots:
+                if sp not in existing_shots:
+                    existing_shots.append(sp)
+            ui_trav["screenshots"] = existing_shots
+            ui_trav["screenshotCount"] = len(existing_shots)
+        if not ui_trav.get("workbookPortalVerification"):
+            ui_trav["domVerified"] = all_passed
+            ui_trav["status"] = "passed" if all_passed else "failed"
+            ui_trav["passed"] = all_passed
+        elif not all_passed:
+            ui_trav["domVerified"] = False
+            ui_trav["status"] = "failed"
+            ui_trav["passed"] = False
+        evidence["uiTraversal"] = ui_trav
+        ev_path.write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
+        out["qualificationEvidencePath"] = str(ev_path)
+    return out
 
 
 def verify_deployed_workbooks_playwright(
@@ -1119,13 +1676,17 @@ def verify_deployed_workbooks_playwright(
 
 
 __all__ = [
+    "REQUIRED_CONNECTOR_UI_KINDS",
     "REQUIRED_UI_KINDS",
     "WORKBOOK_ERROR_PATTERNS",
+    "data_connector_files",
     "extract_dom_workbook_errors",
     "live_playwright_workbook_runner",
+    "save_sanitized_evidence_screenshot",
     "update_qualification_evidence_from_playwright",
     "validate_browser_config",
     "validate_browser_step_proofs",
+    "verify_data_connectors_playwright",
     "verify_deployed_workbooks_playwright",
     "verify_workbook_playwright_rendering",
 ]

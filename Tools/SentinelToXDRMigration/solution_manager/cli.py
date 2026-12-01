@@ -110,11 +110,27 @@ def _public_cli_result(value, *, maintenance_review: bool = False):
         redact = maintenance_review or (
             value.get("format") == "workbook-maintenance-v1"
             and value.get("decision") == "accept"
+        ) or (
+            value.get("operation") in {"deploy-xdr-workbooks", "deploy-workbooks"}
+            and ("approvedBy" in value or "revokedBy" in value)
+        ) or (
+            value.get("status") == "revoked" and "revokedBy" in value
         )
         return {
             key: _public_cli_result(item, maintenance_review=key == "maintenanceReview")
             for key, item in value.items()
-            if not (redact and key in {"actor", "reference"})
+            if not (
+                redact
+                and key
+                in {
+                    "actor",
+                    "reference",
+                    "approvedBy",
+                    "approvalReference",
+                    "revokedBy",
+                    "revocationReference",
+                }
+            )
         }
     if isinstance(value, list):
         return [

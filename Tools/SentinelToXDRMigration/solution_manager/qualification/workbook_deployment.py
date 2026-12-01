@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
@@ -28,10 +27,7 @@ from solution_manager.core.onboarding import (
     _state_dir,
 )
 from solution_manager.core.target_context import require_locked_target
-from solution_manager.qualification.deployment import (
-    MAX_GRAPH_DEPLOY_WORKERS,
-    _graph_request,
-)
+from solution_manager.qualification.deployment import _graph_request
 from solution_manager.qualification.graph_auth import (
     credential_token_scope,
     validate_delegated_graph_claims,
@@ -770,7 +766,7 @@ def plan_workbook_deployment_scope(
     return plan
 
 
-_METADATA_SECRET_PATTERNS = (
+_DISALLOWED_METADATA_PATTERNS = (
     re.compile(
         r"(?i)\b(access_token|id_token|refresh_token|client_secret|client-secret|api_key|apikey|password|secret|token|code|sig)\s*[=:]"
     ),
@@ -779,14 +775,14 @@ _METADATA_SECRET_PATTERNS = (
 )
 
 
-def _validate_non_secret_metadata(value: Any, field_name: str) -> str:
+def _validate_operator_metadata(value: Any, field_name: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{field_name} is required.")
     cleaned = value.strip()
     if len(cleaned) > 512 or any(ch in cleaned for ch in ("\r", "\n", "\x00")):
         raise ValueError(f"{field_name} contains invalid control characters or exceeds maximum length.")
-    if any(pattern.search(cleaned) for pattern in _METADATA_SECRET_PATTERNS):
-        raise ValueError(f"{field_name} must not contain tokens, secrets, or percent-encoded credentials.")
+    if any(pattern.search(cleaned) for pattern in _DISALLOWED_METADATA_PATTERNS):
+        raise ValueError(f"{field_name} contains disallowed query-parameter or header formatting.")
     return cleaned
 
 
@@ -802,8 +798,8 @@ def approve_workbook_deployment(
     approved: bool = True,
 ) -> dict[str, Any]:
     """Record exact-scope approval for deploying the selected XDR Workbooks to the locked target."""
-    cleaned_actor = _validate_non_secret_metadata(actor, "Approval actor")
-    cleaned_reference = _validate_non_secret_metadata(reference, "Approval reference")
+    cleaned_actor = _validate_operator_metadata(actor, "Approval actor")
+    cleaned_reference = _validate_operator_metadata(reference, "Approval reference")
     root = Path(solution).expanduser().resolve()
     effective_workbooks = workbooks
     if effective_workbooks is None and expected_scope_sha256 is not None:
@@ -870,8 +866,8 @@ def revoke_workbook_deployment_approval(
     reference: str = "revoked-workbook-deployment",
 ) -> dict[str, Any]:
     """Revoke any existing workbook deployment approval in the solution report directory."""
-    cleaned_actor = _validate_non_secret_metadata(actor, "Revocation actor")
-    cleaned_reference = _validate_non_secret_metadata(reference, "Revocation reference")
+    cleaned_actor = _validate_operator_metadata(actor, "Revocation actor")
+    cleaned_reference = _validate_operator_metadata(reference, "Revocation reference")
     root = Path(solution).expanduser().resolve()
     approval_path = (
         report_directory(root, create=True) / WORKBOOK_DEPLOYMENT_APPROVAL_FILE
