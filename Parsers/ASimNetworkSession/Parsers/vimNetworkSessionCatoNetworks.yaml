@@ -2,7 +2,7 @@ Description: "Normalizes Cato Cloud events to the ASIM NetworkSession schema."
 Parser:
   Title: "Cato Cloud NetworkSession parser"
   Version: "3.1.0"
-  LastUpdated: "Nov 30, 2026"
+  LastUpdated: "Dec 01, 2026"
 Product:
   Name: "Cato Cloud"
 Normalization:
@@ -57,25 +57,28 @@ ParserParams:
   -
     Name: "disabled"
     Type: "bool"
-    Default: "false"
+    Default: false
   -
     Name: "pack"
     Type: "bool"
-    Default: "false"
+    Default: false
 ParserQuery: |-
   CatoNetworksEvents_CL
+  | where isnotnull(TimeGenerated)
+  | where isnull(starttime) or TimeGenerated >= starttime
+  | where isnull(endtime) or TimeGenerated <= endtime
   | where not(disabled)
   | where tostring(event_type) == 'Security'
   | where tostring(event_sub_type) in ('Internet Firewall', 'WAN Firewall', 'LAN Firewall', 'IPS', 'Suspicious Activity', 'Dynamic Prevention', 'DNS Protection')
+  | extend _CatoDstPort = toint(dest_port)
+  | extend DstPortNumber = iff(_CatoDstPort between (0 .. 65535), _CatoDstPort, int(null))
+  | where isnull(dstportnumber) or DstPortNumber == dstportnumber
   // The DCR replaces incoming epoch-millisecond time with the stored datetime.
   // Sentinel parsers use TimeGenerated; raw time and time_str are not event clocks here.
   | where tostring(event_sub_type) != "Flow"
   | where tostring(column_ifexists("source", "")) != "cato:hec:flows"
       and tostring(column_ifexists("sourcetype", "")) != "cato:hec:flows"
       and tostring(Type) != "cato:hec:flows"
-  | where isnotnull(TimeGenerated)
-  | where (isnull(starttime) or TimeGenerated >= starttime)
-      and (isnull(endtime) or TimeGenerated <= endtime)
   | extend _CatoCommonRawCount = event_count
   | extend _CatoCommonCountText = tostring(_CatoCommonRawCount),
       _CatoCommonCount = tolong(_CatoCommonRawCount)
@@ -126,19 +129,17 @@ ParserQuery: |-
       EventSchema = 'NetworkSession'
   | extend EventType = iff(_CatoFirewall, 'NetworkSession', 'IDS'),
       _CatoSrcIp = tostring(src_ip), _CatoDstIp = tostring(dest_ip),
-      _CatoDstPort = toint(dest_port), _CatoAction = tolower(tostring(action)),
+      _CatoAction = tolower(tostring(action)),
       _CatoSrcHost = tostring(configured_host_name)
   // Dictionary scopes apply to inherited fields as well as firewall fields.
   // Firewall Monitor is an allowed rule decision; an IDS Monitor is not.
   | extend SrcIpAddr = iff(isnotempty(parse_ipv6(_CatoSrcIp)) and _CatoSrcIp !contains '/', _CatoSrcIp, ''), DstIpAddr = iff(isnotempty(parse_ipv6(_CatoDstIp)) and _CatoDstIp !contains '/', _CatoDstIp, ''),
-      DstPortNumber = iff(_CatoDstPort between (0 .. 65535), _CatoDstPort, int(null)),
       DvcAction = case(_CatoAction in ('allow', 'allowed') or (_CatoFirewall and _CatoAction == 'monitor'), 'Allow', _CatoAction in ('block', 'blocked', 'deny', 'denied'), 'Deny', _CatoAction == 'drop', 'Drop', _CatoAction == 'drop icmp', 'Drop ICMP', _CatoAction == 'reset', 'Reset', _CatoAction == 'reset source', 'Reset Source', _CatoAction == 'reset destination', 'Reset Destination', _CatoAction == 'encrypt', 'Encrypt', _CatoAction == 'decrypt', 'Decrypt', _CatoAction == 'vpnroute', 'VPNroute', ''),
       ThreatName = iff(EventType == 'IDS', tostring(threat_name), ''), ThreatId = iff(EventType == 'IDS', tostring(signature_id), '')
   | where isnotempty(SrcIpAddr) or isnotempty(DstIpAddr)
   | where _CatoFirewall or isnotempty(ThreatName) or isnotempty(ThreatId)
   | where array_length(srcipaddr_has_any_prefix) == 0 or has_any_ipv4_prefix(SrcIpAddr, srcipaddr_has_any_prefix)
   | where array_length(dstipaddr_has_any_prefix) == 0 or has_any_ipv4_prefix(DstIpAddr, dstipaddr_has_any_prefix)
-  | where isnull(dstportnumber) or DstPortNumber == dstportnumber
   | where isempty(tostring(dvcaction)) or tostring(dvcaction) == '[]' or DvcAction in~ (dvcaction)
   | extend EventResult = case(DvcAction in ('Deny', 'Drop', 'Drop ICMP', 'Reset', 'Reset Source', 'Reset Destination'), 'Failure', isnotempty(DvcAction), 'Success', 'NA')
   | where isempty(eventresult) or eventresult == '*' or EventResult =~ eventresult

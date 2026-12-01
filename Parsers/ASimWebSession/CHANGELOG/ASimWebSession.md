@@ -1,5 +1,9 @@
 # Changelog for ASimWebSession.yaml
 
+## Version 0.5.11
+
+- (2026-12-01) Pass ASIM disable settings to the Cato source parser.
+
 ## Version 0.5.10
 
 - (2026-11-25) Add Cato Cloud WebSession parser to the source-agnostic parser - [PR #15671](https://github.com/Azure/Azure-Sentinel/pull/15671)

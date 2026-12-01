@@ -1,5 +1,9 @@
 # Changelog for ASimAuditEvent.yaml
 
+## Version 0.1.16
+
+- (2026-12-01) Pass ASIM disable settings to the Cato source parser.
+
 ## Version 0.1.15
 
 - (2026-11-25) Add Cato Cloud AuditEvent parser to the source-agnostic parser - [PR #15671](https://github.com/Azure/Azure-Sentinel/pull/15671)
