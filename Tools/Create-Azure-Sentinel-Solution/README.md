@@ -36,6 +36,15 @@ For creating solution packages with Template Spec Resource, please refer the ins
 
 ### Create Input File
 
+OAuth2 CCF pollers can use `{{parameterName}}` placeholders in string values
+under `auth.tokenEndpointQueryParameters`. Packaging binds these values to ARM
+parameters, including placeholders embedded in strings, while preserving literal
+values. Run the focused, dependency-free regression tests with:
+
+```powershell
+pwsh -NoProfile -File Tools\Create-Azure-Sentinel-Solution\tests\OAuthTokenParameters.Tests.ps1
+```
+
 Create an input file and place it in the path `C:\One\Azure-Sentinel\Tools\Create-Sentinel-Solution\input`.
 
 #### **Input File Format:**

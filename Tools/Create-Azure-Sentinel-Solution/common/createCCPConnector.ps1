@@ -1272,6 +1272,12 @@ function CreateRestApiPollerResourceProperties($armResource, $templateContentCon
 
         # TokenEndpoint placeholder 
         ProcessPropertyPlaceholders -armResource $armResource -templateContentConnections $templateContentConnections -isOnlyObjectCheck $false -propertyObject $armResource.properties.auth -propertyName 'TokenEndpoint' -isInnerObject $true -innerObjectName 'auth' -kindType $kindType -isSecret $true -isRequired $false -fileType $fileType -minLength 4 -isCreateArray $false
+
+        foreach ($tokenParameter in $armResource.properties.auth.tokenEndpointQueryParameters.PSObject.Properties) {
+            if ($tokenParameter.Value -is [string]) {
+                $tokenParameter.Value = Convert-ToParameterFormat -propValue $tokenParameter.Value
+            }
+        }
     }
     elseif ($armResource.properties.auth.type.ToLower() -eq 'basic') {
         # username
