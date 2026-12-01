@@ -23,7 +23,6 @@ from solution_manager.qualification.workbook_browser import (
 )
 from solution_manager.qualification.workbook_deployment import (
     _resolve_selected_workbook_files,
-    xdr_workbook_files,
 )
 
 REQUIRED_UI_KINDS: tuple[str, ...] = (
@@ -311,6 +310,7 @@ def live_playwright_workbook_runner(
                         if text and not _is_benign_portal_console_error(text) and text not in js_errors:
                             js_errors.append(text)
                 except Exception:
+                    # Ignore malformed console event payloads during best-effort inspection.
                     pass
 
             page.on("pageerror", _on_page_error)
@@ -931,7 +931,7 @@ def save_sanitized_evidence_screenshot(
     return f"Evidence/screenshots/{safe_slug}.png"
 
 
-_SECRET_TEXT_PATTERNS = (
+_REDACTION_TEXT_PATTERNS = (
     re.compile(
         r"(?i)([\"']?\b(?:access_token|id_token|refresh_token|client_secret|client-secret|api_key|apikey|password|secret|token|code|sig)\b[\"']?\s*[=:]\s*)([\"']?)([^\s&#\"',}]+)(\2)"
     ),
@@ -943,9 +943,9 @@ _SECRET_TEXT_PATTERNS = (
 def _sanitize_evidence_text(value: Any) -> str:
     """Redact credentials, tokens, and email addresses from error and diagnostic strings before persisting."""
     text = str(value or "")
-    text = _SECRET_TEXT_PATTERNS[0].sub(r"\1\2[REDACTED]\4", text)
-    text = _SECRET_TEXT_PATTERNS[1].sub("Bearer [REDACTED]", text)
-    text = _SECRET_TEXT_PATTERNS[2].sub("[REDACTED_EMAIL]", text)
+    text = _REDACTION_TEXT_PATTERNS[0].sub(r"\1\2[REDACTED]\4", text)
+    text = _REDACTION_TEXT_PATTERNS[1].sub("Bearer [REDACTED]", text)
+    text = _REDACTION_TEXT_PATTERNS[2].sub("[REDACTED_EMAIL]", text)
     return text
 
 

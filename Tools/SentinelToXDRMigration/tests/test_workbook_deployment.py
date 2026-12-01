@@ -1203,7 +1203,6 @@ class WorkbookDeploymentTests(unittest.TestCase):
         import zlib
         from solution_manager.qualification.workbook_playwright import (
             PORTAL_HOSTS,
-            REQUIRED_UI_KINDS,
             save_sanitized_evidence_screenshot,
             verify_data_connectors_playwright,
         )
