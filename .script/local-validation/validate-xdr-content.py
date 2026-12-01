@@ -1251,10 +1251,7 @@ def _validate_packaged_defender_workbooks(
 
     # If authored XDR Workbooks exist and all parsed as JSON, also run the full packaging verifier
     if expected_files and all(p in parsed_workbooks for p in expected_files):
-        zip_candidates = sorted(
-            (solution_root / "Package").glob("*.zip"),
-            key=lambda p: tuple(int(part) if part.isdigit() else -1 for part in p.stem.split(".")),
-        )
+        zip_candidates = sorted((solution_root / "Package").glob("*.zip"))
         if zip_candidates:
             try:
                 _verify_workbook_package(
