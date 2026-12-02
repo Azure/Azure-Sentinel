@@ -1340,6 +1340,159 @@ class WorkbookDeploymentTests(unittest.TestCase):
             self.assertFalse(dc_mutated["playwrightVerified"])
             self.assertFalse(dc_mutated["readOnlyVerified"])
 
+            # 4. Subsequent passing workbook Playwright update must NOT overwrite a failed Data Connector UI check
+            from solution_manager.qualification.workbook_playwright import (
+                REQUIRED_UI_KINDS,
+                _is_benign_portal_console_error,
+                live_playwright_data_connector_runner,
+                update_qualification_evidence_from_playwright,
+                verify_workbook_playwright_rendering,
+            )
+
+            def _passing_runner_payload(wb: str) -> dict:
+                return {
+                    "workbook": wb,
+                    "displayName": "Atlassian Jira Audit",
+                    "instanceId": INSTANCE_ID,
+                    "status": "passed",
+                    "authenticated": True,
+                    "portalUrl": "https://security.microsoft.com/workbooks",
+                    "observedTenantId": TARGET["tenantId"],
+                    "observedWorkspaceResourceId": TARGET["workspaceResourceId"],
+                    "observedWorkbookId": INSTANCE_ID,
+                    "tilesRendered": True,
+                    "renderedDataRows": [{"row": 1}],
+                    "performedInteractions": [
+                        {
+                            "id": f"ui-{kind}",
+                            "kind": kind,
+                            "action": "verify",
+                            "selector": f"#wb-{kind}",
+                            "assertions": [
+                                {
+                                    "selector": f"#wb-{kind}",
+                                    "kind": "text",
+                                    "expected": "ok",
+                                    "actual": "ok",
+                                }
+                            ],
+                        }
+                        for kind in ("open", "parameters", "tiles", "tabs", "conditional")
+                    ],
+                    "queryErrors": [],
+                    "javascriptErrors": [],
+                    "saveEditObserved": False,
+                }
+
+            wb_pass_result = verify_workbook_playwright_rendering(
+                root,
+                workbooks=["XDR Workbooks/AtlassianJiraAudit.json"],
+                target=TARGET,
+                playwright_runner=lambda wb, _tgt: _passing_runner_payload(wb),
+            )
+            self.assertEqual(wb_pass_result["status"], "passed")
+            wb_item = wb_pass_result["workbooks"][0]
+            self.assertTrue(wb_item["domVerified"])
+            self.assertEqual(wb_item["proofContract"], "playwright-dom-v1")
+            self.assertEqual(wb_item["portalHost"], "security.microsoft.com")
+            self.assertTrue(wb_item["workspaceObserved"])
+            self.assertEqual(wb_item["verifiedUiKinds"], sorted(REQUIRED_UI_KINDS))
+
+            ev_path = update_qualification_evidence_from_playwright(root, wb_pass_result)
+            persisted_ev = json.loads(ev_path.read_text(encoding="utf-8"))
+            wb_persisted = persisted_ev["uiTraversal"]["workbookPortalVerification"][0]
+            self.assertTrue(wb_persisted["domVerified"])
+            self.assertEqual(wb_persisted["proofContract"], "playwright-dom-v1")
+            self.assertEqual(wb_persisted["portalHost"], "security.microsoft.com")
+            self.assertTrue(wb_persisted["workspaceObserved"])
+            self.assertEqual(wb_persisted["verifiedUiKinds"], sorted(REQUIRED_UI_KINDS))
+            self.assertFalse(persisted_ev["dataConnectors"]["playwrightVerified"])
+            self.assertEqual(persisted_ev["dataConnectors"]["status"], "failed")
+            self.assertFalse(persisted_ev["uiTraversal"]["passed"])
+            self.assertFalse(persisted_ev["uiTraversal"]["domVerified"])
+            self.assertEqual(persisted_ev["uiTraversal"]["status"], "failed")
+            self.assertTrue(persisted_ev["uiTraversal"]["errors"])
+
+            # 5. Console error filter must NOT suppress generic failed-to-load-resource or HTTP 400 errors
+            self.assertFalse(
+                _is_benign_portal_console_error(
+                    "Failed to load resource: the server responded with a status of 400 ()"
+                )
+            )
+            self.assertFalse(
+                _is_benign_portal_console_error(
+                    "Got error from API: Request failed with status code 400"
+                )
+            )
+            self.assertFalse(
+                _is_benign_portal_console_error(
+                    "Not able to retrieve AlwaysUseUTC from user settings",
+                    "https://reactblade.portal.azure.net/workbook.js",
+                )
+            )
+            self.assertTrue(
+                _is_benign_portal_console_error(
+                    "Not able to retrieve AlwaysUseUTC from user settings",
+                    "https://res.public.onecdn.static.microsoft/m365shell.js",
+                )
+            )
+
+            # 6. Assertions with expected != actual OR omitting expected/actual must fail even if verified=True is claimed
+            tampered_payload = _passing_runner_payload("XDR Workbooks/AtlassianJiraAudit.json")
+            tampered_payload["performedInteractions"][1]["assertions"] = [
+                {
+                    "selector": "[role='combobox']",
+                    "kind": "count",
+                    "expected": 2,
+                    "actual": 0,
+                    "verified": True,
+                }
+            ]
+            tampered_res = verify_workbook_playwright_rendering(
+                root,
+                workbooks=["XDR Workbooks/AtlassianJiraAudit.json"],
+                target=TARGET,
+                playwright_runner=lambda _wb, _tgt: tampered_payload,
+            )
+            self.assertEqual(tampered_res["status"], "failed")
+            self.assertIn("parameters", tampered_res["workbooks"][0]["missingKinds"])
+
+            missing_expected_payload = _passing_runner_payload("XDR Workbooks/AtlassianJiraAudit.json")
+            missing_expected_payload["performedInteractions"][1]["assertions"] = [
+                {
+                    "selector": "[role='combobox']",
+                    "kind": "visible",
+                    "verified": True,
+                }
+            ]
+            missing_expected_res = verify_workbook_playwright_rendering(
+                root,
+                workbooks=["XDR Workbooks/AtlassianJiraAudit.json"],
+                target=TARGET,
+                playwright_runner=lambda _wb, _tgt: missing_expected_payload,
+            )
+            self.assertEqual(missing_expected_res["status"], "failed")
+            self.assertIn("parameters", missing_expected_res["workbooks"][0]["missingKinds"])
+
+            nonexistent_shot_payload = _passing_runner_payload("XDR Workbooks/AtlassianJiraAudit.json")
+            nonexistent_shot_payload["screenshotPath"] = "Evidence/screenshots/does-not-exist.png"
+            nonexistent_shot_res = verify_workbook_playwright_rendering(
+                root,
+                workbooks=["XDR Workbooks/AtlassianJiraAudit.json"],
+                target=TARGET,
+                playwright_runner=lambda _wb, _tgt: nonexistent_shot_payload,
+            )
+            self.assertEqual(nonexistent_shot_res["status"], "failed")
+
+            # 7. live_playwright_data_connector_runner rejects paths outside solution root
+            self.assertTrue(callable(live_playwright_data_connector_runner))
+            with self.assertRaises(ValueError):
+                live_playwright_data_connector_runner(
+                    "../outside.json",
+                    TARGET,
+                    solution_root=root,
+                )
+
     def test_blocks_when_sentinel_source_workbook_is_modified(self) -> None:
         import hashlib
 

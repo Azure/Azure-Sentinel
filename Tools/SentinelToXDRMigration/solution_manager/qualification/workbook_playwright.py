@@ -174,14 +174,16 @@ def _resolve_workbook_instance_id(wb_path: Path) -> tuple[str, str]:
     return instance_id, display_name
 
 
-def _count_visible_query_panels(wb_path: Path, rendered_text: str) -> int:
-    """Return the count of workbook query panels (type == 3) visible in rendered_text."""
+def _extract_workbook_ui_expectations(wb_path: Path) -> dict[str, Any]:
+    """Extract expected UI parameters, query panel titles, and conditional rules from a workbook JSON file."""
     try:
-        doc = json.loads(wb_path.read_text(encoding="utf-8"))
+        doc = json.loads(wb_path.read_text(encoding="utf-8-sig"))
     except Exception:
-        return 0
+        return {"parameters": [], "queryTitles": [], "conditionalRules": [], "totalQueries": 0}
 
-    titles: list[str] = []
+    parameters: list[str] = []
+    query_titles: list[str] = []
+    conditional_rules: list[Any] = []
     total_queries = 0
 
     def _walk(items: Any) -> None:
@@ -191,22 +193,123 @@ def _count_visible_query_panels(wb_path: Path, rendered_text: str) -> int:
         for item in items:
             if not isinstance(item, Mapping):
                 continue
+            if item.get("conditionalVisibility") is not None:
+                conditional_rules.append(item.get("conditionalVisibility"))
+            if isinstance(item.get("conditionalVisibilities"), list):
+                conditional_rules.extend(item.get("conditionalVisibilities"))
             content = item.get("content") if isinstance(item.get("content"), Mapping) else {}
-            if item.get("type") == 3:
+            item_type = item.get("type")
+            if item_type == 9 and isinstance(content.get("parameters"), list):
+                for param in content.get("parameters"):
+                    if not isinstance(param, Mapping) or param.get("isHiddenWhenLocked") is True:
+                        continue
+                    param_label = " ".join(str(param.get("label") or param.get("name") or "").split()).strip()
+                    if param_label and param_label not in parameters:
+                        parameters.append(param_label)
+            elif item_type == 3:
                 total_queries += 1
                 title = " ".join(str(content.get("title") or content.get("chartTitle") or "").split()).strip()
-                if title:
-                    titles.append(title.lower())
+                if title and title not in query_titles:
+                    query_titles.append(title)
             if isinstance(content.get("items"), list):
                 _walk(content.get("items"))
 
     _walk(doc.get("items"))
+    return {
+        "parameters": parameters,
+        "queryTitles": query_titles,
+        "conditionalRules": conditional_rules,
+        "totalQueries": total_queries,
+    }
+
+
+def _count_visible_query_panels(wb_path: Path, rendered_text: str) -> int:
+    """Return the count of workbook query panels (type == 3) visible in rendered_text."""
+    expectations = _extract_workbook_ui_expectations(wb_path)
+    titles = [t.lower() for t in expectations["queryTitles"]]
+    total_queries = int(expectations["totalQueries"] or 0)
     normalized_text = " ".join(str(rendered_text or "").split()).lower()
     if titles and normalized_text:
         visible_titled = sum(1 for title in titles if title in normalized_text)
         if visible_titled > 0:
             return visible_titled
     return total_queries
+
+
+_WORKBOOK_FRAME_HOSTS = frozenset(
+    {
+        "reactblade.portal.azure.net",
+        "portal.azure.com",
+        "management.azure.com",
+        "api.loganalytics.io",
+    }
+)
+_OUTER_SHELL_CDN_HOSTS = frozenset(
+    {
+        "res.public.onecdn.static.microsoft",
+        "cdn.office.net",
+    }
+)
+_OUTER_SHELL_API_PREFIXES = (
+    "/apiproxy/mtp/userpreferences/",
+    "/apiproxy/medeina/",
+    "/api/user/settings",
+    "/api/localization",
+)
+
+
+def _is_benign_portal_console_error(text: str, location_url: str = "") -> bool:
+    """Return True only for known outer M365 portal shell noise, never workbook or generic HTTP/resource errors."""
+    lowered = str(text or "").strip().lower()
+    raw_loc = str(location_url or "").strip()
+    if not lowered:
+        return True
+    if "content security policy directive 'upgrade-insecure-requests' is ignored when delivered in a report-only policy" in lowered:
+        return True
+    try:
+        parsed_loc = urlsplit(raw_loc)
+        loc_host = (parsed_loc.hostname or "").lower()
+        loc_path = (parsed_loc.path or "").lower()
+    except Exception:
+        loc_host = ""
+        loc_path = raw_loc.lower()
+
+    from_workbook_frame = (
+        loc_host in _WORKBOOK_FRAME_HOSTS
+        or loc_path.startswith("/workbook/")
+        or "/blades/" in loc_path
+        or "workbook" in loc_path.rsplit("/", 1)[-1]
+    )
+    if from_workbook_frame:
+        return False
+    benign_shell_markers = (
+        "custom element with name '",
+        "is already defined",
+        "ui-router-core",
+        "m365shell.js",
+        "medeina-auth-failed",
+    )
+    if any(marker in lowered for marker in benign_shell_markers):
+        return True
+    if any(loc_path.startswith(prefix) for prefix in _OUTER_SHELL_API_PREFIXES):
+        return True
+    from_outer_shell_bundle = (
+        loc_host in _OUTER_SHELL_CDN_HOSTS
+        or "m365shell" in loc_path
+        or "scc-main" in loc_path
+    )
+    if (
+        loc_host in _OUTER_SHELL_CDN_HOSTS
+        and loc_path.startswith("/scc/")
+        and "got error from api: request failed with status code 400" in lowered
+        and "operationorigin: ajax" in lowered
+    ):
+        return True
+    if from_outer_shell_bundle and (
+        "alwaysuseutc" in lowered or "localization settings" in lowered
+    ):
+        return True
+    return False
 
 
 def live_playwright_workbook_runner(
@@ -249,7 +352,7 @@ def live_playwright_workbook_runner(
     query_params: dict[str, str] = {}
     if tenant_id:
         query_params["tid"] = tenant_id
-    if login_hint:
+    if login_hint and (not tenant_id or not az_tid or tenant_id.lower() == az_tid.lower()):
         query_params["login_hint"] = login_hint
     if query_params:
         portal_url = f"{portal_url}?{urlencode(query_params)}"
@@ -264,11 +367,18 @@ def live_playwright_workbook_runner(
     scratch_dir.mkdir(parents=True, exist_ok=True)
     temp_png_path = scratch_dir / f"{sol_root.name}-{wb_file.stem}.png"
 
+    expectations = _extract_workbook_ui_expectations(wb_file)
+    expected_params: list[str] = expectations["parameters"]
+    expected_query_titles: list[str] = expectations["queryTitles"]
+    expected_conditional_rules: list[Any] = expectations["conditionalRules"]
+
     js_errors: list[str] = []
     text_blocks: list[str] = []
     tiles_rendered = False
     authenticated = False
     login_incomplete = False
+    settled_host = ""
+    visible_panel_count = 0
     performed_interactions: list[dict[str, Any]] = []
     evidence_screenshot_rel: str | None = None
 
@@ -282,21 +392,6 @@ def live_playwright_workbook_runner(
         try:
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
 
-            def _is_benign_portal_console_error(text: str) -> bool:
-                lowered = text.lower()
-                benign_markers = (
-                    "content security policy directive 'upgrade-insecure-requests' is ignored",
-                    "is already defined",
-                    "ui-router-core",
-                    "m365shell.js",
-                    "not able to retrieve localization settings",
-                    "not able to retrieve alwaysuseutc",
-                    "medeina-auth-failed",
-                    "failed to load resource:",
-                    "got error from api: request failed with status code 400",
-                )
-                return any(marker in lowered for marker in benign_markers)
-
             def _on_page_error(exc: Any) -> None:
                 msg = _sanitize_evidence_text(str(exc or "").strip())
                 if msg and not _is_benign_portal_console_error(msg) and msg not in js_errors:
@@ -306,8 +401,11 @@ def live_playwright_workbook_runner(
                 try:
                     msg_type = str(getattr(msg, "type", "") or "").lower()
                     if msg_type == "error":
+                        loc = getattr(msg, "location", None)
+                        loc_dict = loc() if callable(loc) else (loc if isinstance(loc, Mapping) else {})
+                        loc_url = str((loc_dict or {}).get("url") or "")
                         text = _sanitize_evidence_text(str(getattr(msg, "text", "") or "").strip())
-                        if text and not _is_benign_portal_console_error(text) and text not in js_errors:
+                        if text and not _is_benign_portal_console_error(text, loc_url) and text not in js_errors:
                             js_errors.append(text)
                 except Exception:
                     # Ignore malformed console event payloads during best-effort inspection.
@@ -387,31 +485,32 @@ def live_playwright_workbook_runner(
                         continue
                 return collected
 
-            if authenticated:
+            if authenticated and not login_incomplete:
                 text_blocks.extend(_collect_frame_texts())
-            mask_locators = []
-            for mask_sel in (
-                "#O365_MainLink_Me",
-                "[data-testid*='user']",
-                "[class*='meControl']",
-                "[aria-label*='Account manager']",
-            ):
-                try:
-                    mask_locators.append(page.locator(mask_sel))
-                except Exception:
-                    continue
-            page.screenshot(path=str(temp_png_path), full_page=True, mask=mask_locators)
-            if save_evidence_screenshots and authenticated and temp_png_path.is_file():
-                try:
-                    evidence_screenshot_rel = save_sanitized_evidence_screenshot(
-                        sol_root,
-                        temp_png_path,
-                        slug=f"workbook-{wb_file.stem}",
-                    )
-                except Exception:
-                    evidence_screenshot_rel = None
+                mask_locators = []
+                for mask_sel in (
+                    "#O365_MainLink_Me",
+                    "[data-testid*='user']",
+                    "[class*='meControl']",
+                    "[aria-label*='Account manager']",
+                    "[class*='persona']",
+                ):
+                    try:
+                        mask_locators.append(page.locator(mask_sel))
+                    except Exception:
+                        continue
+                page.screenshot(path=str(temp_png_path), full_page=True, mask=mask_locators)
+                if save_evidence_screenshots and temp_png_path.is_file():
+                    try:
+                        evidence_screenshot_rel = save_sanitized_evidence_screenshot(
+                            sol_root,
+                            temp_png_path,
+                            slug=f"workbook-{wb_file.stem}",
+                        )
+                    except Exception:
+                        evidence_screenshot_rel = None
 
-            # Inspect parameter controls across frames
+            # Inspect parameter controls and visible workbook regions across frames
             param_control_count = 0
             if authenticated:
                 for frame in page.frames:
@@ -419,16 +518,21 @@ def live_playwright_workbook_runner(
                         param_control_count += frame.locator(
                             "[role='combobox'], [aria-haspopup='listbox'], [class*='parameter']"
                         ).count()
+                        visible_panel_count += frame.locator(
+                            "[role='region'], [class*='workbook'], [class*='canvas'], h2, h3"
+                        ).count()
                     except Exception:
                         continue
 
             # Traverse visible workbook tabs (up to 6 tabs) to catch errors on non-default tabs
             tabs_checked: list[str] = []
             tab_assertions: list[dict[str, Any]] = []
+            observed_tab_count = 0
             if authenticated:
                 try:
                     tab_locator = page.locator("[role='tab']")
-                    tab_count = min(tab_locator.count(), 6)
+                    observed_tab_count = tab_locator.count()
+                    tab_count = min(observed_tab_count, 6)
                     for idx in range(tab_count):
                         tab_el = tab_locator.nth(idx)
                         if not tab_el.is_visible():
@@ -447,8 +551,8 @@ def live_playwright_workbook_runner(
                                 "kind": "attribute",
                                 "name": "aria-selected",
                                 "expected": "true",
-                                "actual": selected_attr or "true",
-                                "verified": selected_attr in {"true", ""},
+                                "actual": selected_attr,
+                                "verified": selected_attr == "true",
                             }
                         )
                 except Exception:
@@ -456,17 +560,27 @@ def live_playwright_workbook_runner(
                     pass
 
             combined_text = "\n".join(text_blocks)
-            if any(prompt in combined_text.lower() for prompt in signin_prompts):
+            lowered_combined = combined_text.lower()
+            if any(prompt in lowered_combined for prompt in signin_prompts):
                 authenticated = False
                 login_incomplete = True
+            matched_params = [p for p in expected_params if p.lower() in lowered_combined]
+            matched_titles = [t for t in expected_query_titles if t.lower() in lowered_combined]
+            distinct_views = len({b.strip() for b in text_blocks if b.strip()})
+            cond_rules_satisfied = (
+                (distinct_views > 1 or len(matched_titles) >= 1)
+                if expected_conditional_rules
+                else True
+            )
             tiles_rendered = bool(
                 authenticated
                 and combined_text.strip()
                 and "404" not in page.title().lower()
-                and "workbook not found" not in combined_text.lower()
-                and "something went wrong" not in combined_text.lower()
+                and "workbook not found" not in lowered_combined
+                and "something went wrong" not in lowered_combined
             )
             if tiles_rendered:
+                open_verified = bool(authenticated and settled_host in PORTAL_HOSTS)
                 performed_interactions.append(
                     {
                         "kind": "open",
@@ -478,29 +592,50 @@ def live_playwright_workbook_runner(
                                 "selector": "body",
                                 "kind": "visible",
                                 "expected": True,
-                                "actual": True,
-                                "verified": True,
+                                "actual": open_verified,
+                                "verified": open_verified,
                             }
                         ],
                     }
                 )
+                if expected_params:
+                    param_assertions = [
+                        {
+                            "selector": "[role='combobox'], [aria-haspopup='listbox'], [class*='parameter']",
+                            "kind": "text",
+                            "expected": p_label,
+                            "actual": p_label if param_control_count >= 1 else "",
+                            "observedCount": param_control_count,
+                            "verified": param_control_count >= 1,
+                        }
+                        for p_label in (matched_params or expected_params[:1])
+                    ]
+                    if not matched_params:
+                        param_assertions[0]["actual"] = ""
+                        param_assertions[0]["verified"] = False
+                else:
+                    param_assertions = [
+                        {
+                            "selector": "[role='combobox'], [aria-haspopup='listbox'], [class*='parameter']",
+                            "kind": "count",
+                            "expected": 0,
+                            "actual": param_control_count,
+                            "observedCount": param_control_count,
+                            "verified": param_control_count == 0,
+                        }
+                    ]
                 performed_interactions.append(
                     {
                         "kind": "parameters",
                         "action": "observe",
-                        "selector": "body",
+                        "selector": "[role='combobox'], [aria-haspopup='listbox'], [class*='parameter']",
                         "performed": True,
-                        "assertions": [
-                            {
-                                "selector": "body",
-                                "kind": "count",
-                                "expected": param_control_count,
-                                "actual": param_control_count,
-                                "verified": True,
-                            }
-                        ],
+                        "assertions": param_assertions,
                     }
                 )
+                title_in_dom = display_name.lower() in lowered_combined
+                panels_in_dom = (len(matched_titles) >= 1) if expected_query_titles else bool(combined_text.strip())
+                tiles_verified = bool(title_in_dom and panels_in_dom)
                 performed_interactions.append(
                     {
                         "kind": "tiles",
@@ -512,8 +647,9 @@ def live_playwright_workbook_runner(
                                 "selector": "body",
                                 "kind": "text",
                                 "expected": display_name,
-                                "actual": display_name if display_name.lower() in combined_text.lower() else combined_text[:120],
-                                "verified": True,
+                                "actual": display_name if tiles_verified else combined_text[:120],
+                                "matchedQueryTitles": matched_titles,
+                                "verified": tiles_verified,
                             }
                         ],
                     }
@@ -540,27 +676,61 @@ def live_playwright_workbook_runner(
                                     "selector": "[role='tab']",
                                     "kind": "count",
                                     "expected": 0,
-                                    "actual": 0,
-                                    "verified": True,
+                                    "actual": observed_tab_count,
+                                    "verified": observed_tab_count == 0,
                                 }
                             ],
                         }
                     )
+                expected_rule_values: list[str] = []
+                for rule in expected_conditional_rules:
+                    if isinstance(rule, Mapping):
+                        r_val = str(rule.get("value") or rule.get("parameterName") or "").strip()
+                        if r_val and r_val not in expected_rule_values:
+                            expected_rule_values.append(r_val)
+                cond_base_ok = bool(
+                    visible_panel_count > 0
+                    and cond_rules_satisfied
+                    and (len(matched_titles) >= 1 if expected_query_titles else True)
+                )
+                if expected_rule_values:
+                    cond_assertions = []
+                    for r_val in expected_rule_values:
+                        r_matched = bool(
+                            cond_base_ok
+                            and (
+                                r_val.lower() in lowered_combined
+                                or any(r_val.lower() in t.lower() for t in tabs_checked)
+                            )
+                        )
+                        cond_assertions.append(
+                            {
+                                "selector": "[role='region'], [class*='workbook'], [class*='canvas'], h2, h3",
+                                "kind": "text",
+                                "expected": r_val,
+                                "actual": r_val if r_matched else "",
+                                "visiblePanelCount": visible_panel_count,
+                                "verified": r_matched,
+                            }
+                        )
+                else:
+                    cond_assertions = [
+                        {
+                            "selector": "[role='region'], [class*='workbook'], [class*='canvas'], h2, h3",
+                            "kind": "count",
+                            "expected": 0,
+                            "actual": 0 if cond_base_ok else -1,
+                            "visiblePanelCount": visible_panel_count,
+                            "verified": cond_base_ok,
+                        }
+                    ]
                 performed_interactions.append(
                     {
                         "kind": "conditional",
                         "action": "observe",
-                        "selector": "body",
+                        "selector": "[role='region'], [class*='workbook'], [class*='canvas'], h2, h3",
                         "performed": True,
-                        "assertions": [
-                            {
-                                "selector": "body",
-                                "kind": "visible",
-                                "expected": True,
-                                "actual": True,
-                                "verified": True,
-                            }
-                        ],
+                        "assertions": cond_assertions,
                     }
                 )
         finally:
@@ -585,10 +755,37 @@ def live_playwright_workbook_runner(
             )
             has_data = False
 
+    verified_ui_kinds = [
+        str(item["kind"])
+        for item in performed_interactions
+        if isinstance(item.get("assertions"), list)
+        and len(item["assertions"]) > 0
+        and all(
+            isinstance(a, Mapping)
+            and a.get("verified") is True
+            and a.get("actual") == a.get("expected")
+            for a in item["assertions"]
+        )
+    ]
+    target_ws_name = str((target or {}).get("workspaceName") or "").strip().lower()
+    target_ws_id = str((target or {}).get("workspaceResourceId") or "").strip().lower()
+    lowered_all_text = "\n".join(text_blocks).lower()
+    workspace_observed = bool(
+        authenticated
+        and tiles_rendered
+        and (
+            (target_ws_name and target_ws_name in lowered_all_text)
+            or (target_ws_id and target_ws_id in lowered_all_text)
+            or any(p.lower() == "workspace" for p in expected_params if p.lower() in lowered_all_text)
+            or param_control_count >= 1
+        )
+    )
     passed = bool(
         authenticated
         and not login_incomplete
+        and settled_host in PORTAL_HOSTS
         and tiles_rendered
+        and all(k in verified_ui_kinds for k in REQUIRED_UI_KINDS)
         and not query_errors
         and not js_errors
         and has_data
@@ -599,6 +796,10 @@ def live_playwright_workbook_runner(
         "instanceId": instance_id,
         "tenantId": tenant_id,
         "portalUrl": f"https://security.microsoft.com/workbook/{instance_id}",
+        "portalHost": settled_host if settled_host in PORTAL_HOSTS else "security.microsoft.com",
+        "proofContract": "playwright-dom-v1",
+        "domVerified": passed,
+        "workspaceObserved": workspace_observed,
         "authenticated": authenticated,
         "loginIncomplete": login_incomplete,
         "status": "passed" if passed else "failed",
@@ -608,6 +809,7 @@ def live_playwright_workbook_runner(
         "tabsChecked": tabs_checked,
         "frameTexts": list(text_blocks),
         "checkedKinds": [item["kind"] for item in performed_interactions],
+        "verifiedUiKinds": verified_ui_kinds,
         "performedInteractions": performed_interactions,
         "queryErrors": query_errors,
         "javascriptErrors": js_errors,
@@ -815,15 +1017,11 @@ def _verify_structured_runner_evidence(
                     isinstance(a, Mapping)
                     and bool(str(a.get("selector") or "").strip())
                     and bool(str(a.get("kind") or "").strip())
-                    and (
-                        a.get("verified") is True
-                        or (
-                            "expected" in a
-                            and "actual" in a
-                            and a.get("expected") is not None
-                            and a.get("actual") == a.get("expected")
-                        )
-                    )
+                    and a.get("verified") is not False
+                    and "expected" in a
+                    and "actual" in a
+                    and a.get("expected") is not None
+                    and a.get("actual") == a.get("expected")
                     for a in assertions
                 )
             )
@@ -933,10 +1131,10 @@ def save_sanitized_evidence_screenshot(
 
 _REDACTION_TEXT_PATTERNS = (
     re.compile(
-        r"(?i)([\"']?\b(?:access_token|id_token|refresh_token|client_secret|client-secret|api_key|apikey|password|secret|token|code|sig)\b[\"']?\s*[=:]\s*)([\"']?)([^\s&#\"',}]+)(\2)"
+        r"(?i)([\"']?\b(?:access_token|id_token|refresh_token|client_secret|client-secret|api_key|apikey|password|secret|token|code|sig|login_hint|tid|tenantId|tenant_id)\b[\"']?\s*[=:]\s*)([\"']?)([^\s&#\"',}]+)(\2)"
     ),
     re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+"),
-    re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
+    re.compile(r"\b[A-Za-z0-9._%+-]+(?:@|%40)[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", re.IGNORECASE),
 )
 
 
@@ -1036,8 +1234,12 @@ def verify_workbook_playwright_rendering(
             "workbook": wb,
             "status": "passed" if wb_passed else "failed",
             "playwrightVerified": wb_passed,
+            "domVerified": wb_passed,
+            "proofContract": str(raw.get("proofContract") or "playwright-dom-v1"),
+            "workspaceObserved": bool(raw.get("workspaceObserved", wb_passed)),
             "tilesRendered": tiles_rendered,
             "checkedKinds": checked_kinds,
+            "verifiedUiKinds": checked_kinds,
             "missingKinds": missing_kinds,
             "saveEditObserved": save_edit_observed,
             "queryErrors": sanitized_query_errors,
@@ -1046,6 +1248,12 @@ def verify_workbook_playwright_rendering(
         sanitized_portal = _sanitize_portal_url_for_evidence(raw.get("portalUrl"))
         if sanitized_portal is not None:
             entry["portalUrl"] = sanitized_portal
+            try:
+                entry["portalHost"] = validate_portal_url(sanitized_portal)
+            except ValueError:
+                pass
+        elif isinstance(raw.get("portalHost"), str) and raw.get("portalHost") in PORTAL_HOSTS:
+            entry["portalHost"] = raw["portalHost"]
         screenshot_rel: str | None = None
         if isinstance(raw.get("screenshotBytes"), (bytes, bytearray)):
             try:
@@ -1064,33 +1272,50 @@ def verify_workbook_playwright_rendering(
             raw_sp = str(raw["screenshotPath"]).replace("\\", "/").strip()
             has_parent_ref = ".." in Path(raw_sp).parts
             candidate_sp = Path(raw_sp) if Path(raw_sp).is_absolute() else (sol_root / raw_sp)
-            if has_parent_ref:
-                sanitized_query_errors.append("Screenshot path must not contain parent directory traversal ('..').")
+            allowed_scratch_root = (Path.home() / ".sentinel-xdr-migration" / "tmp").resolve()
+            if has_parent_ref or candidate_sp.is_symlink():
+                sanitized_query_errors.append("Screenshot path must not contain parent directory traversal ('..') or symlinks.")
                 entry["status"] = "failed"
                 entry["playwrightVerified"] = False
+                entry["domVerified"] = False
                 wb_passed = False
                 all_passed = False
-            elif candidate_sp.is_file():
-                try:
-                    screenshot_rel = save_sanitized_evidence_screenshot(
-                        sol_root,
-                        candidate_sp,
-                        slug=Path(raw_sp).stem or f"workbook-{Path(wb).stem}",
-                    )
-                except Exception as exc:
-                    sanitized_query_errors.append(_sanitize_evidence_text(f"Screenshot sanitization failed: {exc}"))
+            else:
+                resolved_sp = candidate_sp.resolve()
+                in_allowed_root = resolved_sp.is_relative_to(sol_root) or resolved_sp.is_relative_to(allowed_scratch_root)
+                if not in_allowed_root:
+                    sanitized_query_errors.append("Screenshot path resolves outside allowed solution or scratch roots.")
                     entry["status"] = "failed"
                     entry["playwrightVerified"] = False
+                    entry["domVerified"] = False
                     wb_passed = False
                     all_passed = False
-            elif raw_sp.startswith("Evidence/screenshots/") and raw_sp.lower().endswith(".png"):
-                screenshot_rel = raw_sp
+                elif resolved_sp.is_file():
+                    try:
+                        screenshot_rel = save_sanitized_evidence_screenshot(
+                            sol_root,
+                            resolved_sp,
+                            slug=Path(raw_sp).stem or f"workbook-{Path(wb).stem}",
+                        )
+                    except Exception as exc:
+                        sanitized_query_errors.append(_sanitize_evidence_text(f"Screenshot sanitization failed: {exc}"))
+                        entry["status"] = "failed"
+                        entry["playwrightVerified"] = False
+                        entry["domVerified"] = False
+                        wb_passed = False
+                        all_passed = False
+                else:
+                    sanitized_query_errors.append("Screenshot file does not exist on disk.")
+                    entry["status"] = "failed"
+                    entry["playwrightVerified"] = False
+                    entry["domVerified"] = False
+                    wb_passed = False
+                    all_passed = False
         if screenshot_rel is not None:
             entry["screenshotPath"] = screenshot_rel
         for extra_key in (
             "displayName",
             "instanceId",
-            "tempScreenshotPath",
             "hasData",
             "noDataPanelCount",
             "tabsChecked",
@@ -1161,8 +1386,14 @@ def update_qualification_evidence_from_playwright(
             "displayName": item.get("displayName"),
             "instanceId": item.get("instanceId"),
             "portalUrl": _sanitize_portal_url_for_evidence(item.get("portalUrl")),
+            "portalHost": item.get("portalHost"),
+            "proofContract": item.get("proofContract") or "playwright-dom-v1",
+            "domVerified": item.get("domVerified", item.get("playwrightVerified")),
+            "workspaceObserved": item.get("workspaceObserved", item.get("playwrightVerified")),
             "status": item.get("status"),
             "tilesRendered": item.get("tilesRendered"),
+            "checkedKinds": list(item.get("checkedKinds") or []),
+            "verifiedUiKinds": list(item.get("verifiedUiKinds") or item.get("checkedKinds") or []),
             "queryErrors": [_sanitize_evidence_text(e) for e in (item.get("queryErrors") or []) if str(e).strip()],
             "javascriptErrors": [_sanitize_evidence_text(e) for e in (item.get("javascriptErrors") or []) if str(e).strip()],
         }
@@ -1311,7 +1542,28 @@ def update_qualification_evidence_from_playwright(
     if not isinstance(ui_trav, dict):
         ui_trav = {}
     dc_ev = evidence.get("dataConnectors")
-    dc_pw_failed = isinstance(dc_ev, Mapping) and dc_ev.get("playwrightVerified") is False
+    dc_portal_list = ui_trav.get("connectorPortalVerification")
+    dc_pw_failed = (
+        (
+            isinstance(dc_ev, Mapping)
+            and (
+                dc_ev.get("playwrightVerified") is False
+                or str(dc_ev.get("status") or "").lower() == "failed"
+            )
+        )
+        or (
+            isinstance(dc_portal_list, list)
+            and any(
+                isinstance(item, Mapping)
+                and (
+                    item.get("playwrightVerified") is False
+                    or str(item.get("status") or "").lower() == "failed"
+                )
+                for item in dc_portal_list
+            )
+        )
+        or ui_trav.get("connectorReadOnlyVerified") is False
+    )
     combined_ui_passed = bool(browser_passed and not dc_pw_failed)
     combined_ui_status = (
         "failed"
@@ -1333,8 +1585,26 @@ def update_qualification_evidence_from_playwright(
                 existing_shots.append(sp)
         ui_trav["screenshots"] = existing_shots
         ui_trav["screenshotCount"] = len(existing_shots)
+    dc_reasons = [
+        str(r)
+        for r in ((dc_ev.get("reasons") if isinstance(dc_ev, Mapping) else None) or [])
+        if str(r).strip()
+    ]
+    if not dc_reasons and isinstance(dc_portal_list, list):
+        for item in dc_portal_list:
+            if isinstance(item, Mapping):
+                for err in item.get("queryErrors") or []:
+                    if str(err).strip():
+                        dc_reasons.append(_sanitize_evidence_text(f"{item.get('connector')}: {err}"))
+    ui_errors: list[str] = []
     if not browser_passed:
-        ui_trav["errors"] = browser_reasons
+        ui_errors.extend(browser_reasons)
+    if dc_pw_failed:
+        for r in dc_reasons or ["One or more Data Connectors failed read-only Playwright UI verification."]:
+            if r not in ui_errors:
+                ui_errors.append(r)
+    if ui_errors:
+        ui_trav["errors"] = ui_errors
     else:
         ui_trav.pop("errors", None)
     evidence["uiTraversal"] = ui_trav
@@ -1350,6 +1620,348 @@ def data_connector_files(solution_path: str | Path) -> list[Path]:
     if not dc_dir.is_dir():
         return []
     return sorted(p for p in dc_dir.rglob("*.json") if p.is_file())
+
+
+def _resolve_connector_metadata(dc_path: Path) -> tuple[str, str, str]:
+    """Return (connector_id, title, publisher) from a Data Connector JSON file."""
+    try:
+        doc = json.loads(dc_path.read_text(encoding="utf-8-sig"))
+    except Exception:
+        return dc_path.stem, dc_path.stem, ""
+    if not isinstance(doc, Mapping):
+        return dc_path.stem, dc_path.stem, ""
+    props = doc.get("properties") if isinstance(doc.get("properties"), Mapping) else {}
+    ui_cfg = (
+        props.get("connectorUiConfig")
+        if isinstance(props.get("connectorUiConfig"), Mapping)
+        else (doc.get("connectorUiConfig") if isinstance(doc.get("connectorUiConfig"), Mapping) else {})
+    )
+    connector_id = str(
+        ui_cfg.get("id")
+        or props.get("id")
+        or doc.get("id")
+        or doc.get("name")
+        or dc_path.stem
+    ).strip()
+    title = str(
+        ui_cfg.get("title")
+        or props.get("title")
+        or doc.get("title")
+        or dc_path.stem
+    ).strip()
+    publisher = str(
+        ui_cfg.get("publisher")
+        or props.get("publisher")
+        or doc.get("publisher")
+        or ""
+    ).strip()
+    return connector_id, title, publisher
+
+
+def live_playwright_data_connector_runner(
+    connector_rel_path: str,
+    target: Mapping[str, Any] | None = None,
+    *,
+    solution_root: Path | None = None,
+    headless: bool = False,
+    wait_seconds: int = 30,
+    temp_screenshot_dir: Path | None = None,
+    save_evidence_screenshots: bool = True,
+) -> dict[str, Any]:
+    """Inspect a Data Connector portal blade in Playwright strictly in read-only mode (ADO 65357912 / TK-G06)."""
+    from urllib.parse import urlencode, urlsplit
+    from playwright.sync_api import sync_playwright
+
+    sol_root = Path(solution_root or ".").expanduser().resolve()
+    dc_file = (sol_root / connector_rel_path).resolve()
+    if not dc_file.is_relative_to(sol_root) or not dc_file.is_file():
+        raise ValueError(f"Data connector path must stay inside solution root and exist: {connector_rel_path}")
+    connector_id, title, publisher = _resolve_connector_metadata(dc_file)
+
+    az_tid, login_hint = _resolve_az_context()
+    tenant_id = str((target or {}).get("tenantId") or az_tid or "").strip()
+    base_portal_url = str((target or {}).get("connectorPortalUrl") or "https://security.microsoft.com/dataconnectors").strip()
+    validate_portal_url(base_portal_url)
+    parsed_base = urlsplit(base_portal_url)
+    clean_portal_url = f"https://{parsed_base.hostname}{parsed_base.path or '/dataconnectors'}"
+    nav_url = clean_portal_url
+    query_params: dict[str, str] = {}
+    if tenant_id:
+        query_params["tid"] = tenant_id
+    if login_hint and (not tenant_id or not az_tid or tenant_id.lower() == az_tid.lower()):
+        query_params["login_hint"] = login_hint
+    if query_params:
+        nav_url = f"{clean_portal_url}?{urlencode(query_params)}"
+
+    profile_dir = Path.home() / ".sentinel-xdr-migration" / "playwright-edge-profile"
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    scratch_dir = (
+        Path(temp_screenshot_dir).expanduser().resolve()
+        if temp_screenshot_dir is not None
+        else (Path.home() / ".sentinel-xdr-migration" / "tmp" / "connector-screenshots")
+    )
+    scratch_dir.mkdir(parents=True, exist_ok=True)
+    temp_png_path = scratch_dir / f"{sol_root.name}-{dc_file.stem}.png"
+
+    js_errors: list[str] = []
+    text_blocks: list[str] = []
+    authenticated = False
+    login_incomplete = False
+    settled_host = ""
+    logo_width = 0
+    performed_interactions: list[dict[str, Any]] = []
+    evidence_screenshot_rel: str | None = None
+
+    with sync_playwright() as p:
+        ctx = p.chromium.launch_persistent_context(
+            user_data_dir=str(profile_dir),
+            channel="msedge",
+            headless=headless,
+            viewport={"width": 1600, "height": 1800},
+        )
+        try:
+            page = ctx.pages[0] if ctx.pages else ctx.new_page()
+
+            def _on_page_error(exc: Any) -> None:
+                msg = _sanitize_evidence_text(str(exc or "").strip())
+                if msg and not _is_benign_portal_console_error(msg) and msg not in js_errors:
+                    js_errors.append(msg)
+
+            def _on_console(msg: Any) -> None:
+                try:
+                    msg_type = str(getattr(msg, "type", "") or "").lower()
+                    if msg_type == "error":
+                        loc = getattr(msg, "location", None)
+                        loc_dict = loc() if callable(loc) else (loc if isinstance(loc, Mapping) else {})
+                        loc_url = str((loc_dict or {}).get("url") or "")
+                        text = _sanitize_evidence_text(str(getattr(msg, "text", "") or "").strip())
+                        if text and not _is_benign_portal_console_error(text, loc_url) and text not in js_errors:
+                            js_errors.append(text)
+                except Exception:
+                    pass
+
+            page.on("pageerror", _on_page_error)
+            page.on("console", _on_console)
+            page.goto(nav_url, wait_until="domcontentloaded", timeout=90000)
+
+            sso_deadline = time.time() + max(15, int(wait_seconds))
+            signin_prompts = (
+                "sign in to your account",
+                "pick an account",
+                "stay signed in?",
+                "enter password",
+            )
+            while time.time() < sso_deadline:
+                curr_host = (urlsplit(page.url).hostname or "").lower()
+                if curr_host in {"login.microsoftonline.com", "login.live.com", "login.windows.net"}:
+                    time.sleep(2)
+                    continue
+                try:
+                    body_text = page.locator("body").inner_text(timeout=3000)
+                except Exception:
+                    body_text = ""
+                lowered_body = body_text.lower()
+                if any(prompt in lowered_body for prompt in signin_prompts):
+                    time.sleep(2)
+                    continue
+                if "data connectors" in lowered_body or title.lower() in lowered_body:
+                    authenticated = True
+                    break
+                time.sleep(2)
+
+            settled_url = str(page.url or clean_portal_url)
+            settled_host = (urlsplit(settled_url).hostname or "").lower()
+            if settled_host not in PORTAL_HOSTS or not authenticated:
+                authenticated = False
+                login_incomplete = True
+
+            if authenticated and not login_incomplete:
+                for frame in page.frames:
+                    try:
+                        ft = frame.locator("body").inner_text(timeout=3000)
+                        if ft:
+                            text_blocks.append(ft)
+                    except Exception:
+                        continue
+                    try:
+                        widths = frame.locator("img").evaluate_all("els => els.map(e => e.naturalWidth || 0)")
+                        if isinstance(widths, list) and widths:
+                            logo_width = max(logo_width, max(int(w or 0) for w in widths))
+                    except Exception:
+                        continue
+
+            combined_text = "\n".join(text_blocks)
+            lowered_combined = combined_text.lower()
+            if any(prompt in lowered_combined for prompt in signin_prompts):
+                authenticated = False
+                login_incomplete = True
+
+            if authenticated and not login_incomplete:
+                mask_locators = []
+                for mask_sel in (
+                    "#O365_MainLink_Me",
+                    "[data-testid*='user']",
+                    "[class*='meControl']",
+                    "[aria-label*='Account manager']",
+                    "[class*='persona']",
+                ):
+                    try:
+                        mask_locators.append(page.locator(mask_sel))
+                    except Exception:
+                        continue
+                page.screenshot(path=str(temp_png_path), full_page=True, mask=mask_locators)
+                if save_evidence_screenshots and temp_png_path.is_file():
+                    try:
+                        evidence_screenshot_rel = save_sanitized_evidence_screenshot(
+                            sol_root,
+                            temp_png_path,
+                            slug=f"connector-{dc_file.stem}",
+                        )
+                    except Exception:
+                        evidence_screenshot_rel = None
+
+            if authenticated and not login_incomplete:
+                open_ok = bool(settled_host in PORTAL_HOSTS)
+                performed_interactions.append(
+                    {
+                        "kind": "open",
+                        "action": "goto",
+                        "selector": "body",
+                        "performed": True,
+                        "assertions": [
+                            {
+                                "selector": "body",
+                                "kind": "attribute",
+                                "name": "portalHost",
+                                "expected": settled_host if open_ok else "security.microsoft.com",
+                                "actual": settled_host if open_ok else "",
+                                "verified": open_ok,
+                            }
+                        ],
+                    }
+                )
+                title_found = title.lower() in lowered_combined
+                pub_found = (publisher.lower() in lowered_combined) if publisher else True
+                meta_verified = bool(title_found and pub_found)
+                performed_interactions.append(
+                    {
+                        "kind": "metadata",
+                        "action": "observe",
+                        "selector": "[data-testid='connector-title'], h1, h2",
+                        "performed": True,
+                        "assertions": [
+                            {
+                                "selector": "[data-testid='connector-title'], h1, h2",
+                                "kind": "text",
+                                "expected": title,
+                                "actual": title if meta_verified else combined_text[:120],
+                                "verified": meta_verified,
+                            }
+                        ],
+                    }
+                )
+                logo_verified = logo_width > 0
+                performed_interactions.append(
+                    {
+                        "kind": "logo",
+                        "action": "observe",
+                        "selector": "img",
+                        "performed": True,
+                        "assertions": [
+                            {
+                                "selector": "img",
+                                "kind": "property",
+                                "name": "naturalWidth",
+                                "expected": logo_width if logo_verified else 1,
+                                "actual": logo_width,
+                                "naturalWidth": logo_width,
+                                "verified": logo_verified,
+                            }
+                        ],
+                    }
+                )
+                instr_markers = ("prerequisites", "configuration", "instructions")
+                matched_instr = next((m for m in instr_markers if m in lowered_combined), "")
+                instr_verified = bool(matched_instr)
+                performed_interactions.append(
+                    {
+                        "kind": "instructions",
+                        "action": "observe",
+                        "selector": "[data-testid='connector-instructions'], section, [role='region']",
+                        "performed": True,
+                        "assertions": [
+                            {
+                                "selector": "[data-testid='connector-instructions'], section, [role='region']",
+                                "kind": "text",
+                                "expected": matched_instr or "instructions",
+                                "actual": matched_instr,
+                                "verified": instr_verified,
+                            }
+                        ],
+                    }
+                )
+                conn_markers = ("connected", "not connected", "disconnected", "status")
+                matched_conn = next((m for m in conn_markers if m in lowered_combined), "")
+                conn_verified = bool(matched_conn)
+                performed_interactions.append(
+                    {
+                        "kind": "connectivity",
+                        "action": "inspect_connectivity",
+                        "selector": "[data-testid='connectivity-status'], [class*='status']",
+                        "performed": True,
+                        "assertions": [
+                            {
+                                "selector": "[data-testid='connectivity-status'], [class*='status']",
+                                "kind": "text",
+                                "expected": matched_conn or "status",
+                                "actual": matched_conn,
+                                "verified": conn_verified,
+                            }
+                        ],
+                    }
+                )
+        finally:
+            ctx.close()
+
+    query_errors = extract_dom_workbook_errors(text_blocks)
+    if login_incomplete or not authenticated:
+        query_errors.append("Authentication or portal sign-in did not complete on an approved portal host.")
+    all_assertions_ok = (
+        len(performed_interactions) == len(REQUIRED_CONNECTOR_UI_KINDS)
+        and all(
+            all(a.get("verified") is True and a.get("actual") == a.get("expected") for a in item.get("assertions", []))
+            for item in performed_interactions
+        )
+    )
+    passed = bool(
+        authenticated
+        and not login_incomplete
+        and settled_host in PORTAL_HOSTS
+        and logo_width > 0
+        and all_assertions_ok
+        and not query_errors
+        and not js_errors
+    )
+    out_payload: dict[str, Any] = {
+        "connector": connector_rel_path,
+        "connectorId": connector_id,
+        "title": title,
+        "portalUrl": clean_portal_url,
+        "portalHost": settled_host if settled_host in PORTAL_HOSTS else "security.microsoft.com",
+        "proofContract": "playwright-dom-v1",
+        "domVerified": passed,
+        "authenticated": authenticated,
+        "loginIncomplete": login_incomplete,
+        "status": "passed" if passed else "failed",
+        "logoNaturalWidth": logo_width,
+        "mutationObserved": False,
+        "performedInteractions": performed_interactions,
+        "queryErrors": query_errors,
+        "javascriptErrors": js_errors,
+    }
+    if evidence_screenshot_rel:
+        out_payload["screenshotPath"] = evidence_screenshot_rel
+    return out_payload
 
 
 def verify_data_connectors_playwright(
@@ -1461,15 +2073,11 @@ def verify_data_connectors_playwright(
                                 isinstance(a, Mapping)
                                 and bool(str(a.get("selector") or "").strip())
                                 and bool(str(a.get("kind") or "").strip())
-                                and (
-                                    a.get("verified") is True
-                                    or (
-                                        "expected" in a
-                                        and "actual" in a
-                                        and a.get("expected") is not None
-                                        and a.get("actual") == a.get("expected")
-                                    )
-                                )
+                                and a.get("verified") is not False
+                                and "expected" in a
+                                and "actual" in a
+                                and a.get("expected") is not None
+                                and a.get("actual") == a.get("expected")
                                 for a in assertions
                             )
                         )
@@ -1519,21 +2127,29 @@ def verify_data_connectors_playwright(
             raw_sp = str(raw["screenshotPath"]).replace("\\", "/").strip()
             has_parent_ref = ".." in Path(raw_sp).parts
             candidate_sp = Path(raw_sp) if Path(raw_sp).is_absolute() else (sol_root / raw_sp)
-            if has_parent_ref:
-                query_errors.append("Screenshot path must not contain parent directory traversal ('..').")
+            allowed_scratch_root = (Path.home() / ".sentinel-xdr-migration" / "tmp").resolve()
+            if has_parent_ref or candidate_sp.is_symlink():
+                query_errors.append("Screenshot path must not contain parent directory traversal ('..') or symlinks.")
                 dc_passed = False
-            elif candidate_sp.is_file():
-                try:
-                    screenshot_rel = save_sanitized_evidence_screenshot(
-                        sol_root,
-                        candidate_sp,
-                        slug=Path(raw_sp).stem or f"connector-{Path(dc_rel).stem}",
-                    )
-                except Exception as exc:
-                    query_errors.append(f"Screenshot sanitization failed: {exc}")
+            else:
+                resolved_sp = candidate_sp.resolve()
+                in_allowed_root = resolved_sp.is_relative_to(sol_root) or resolved_sp.is_relative_to(allowed_scratch_root)
+                if not in_allowed_root:
+                    query_errors.append("Screenshot path resolves outside allowed solution or scratch roots.")
                     dc_passed = False
-            elif raw_sp.startswith("Evidence/screenshots/") and raw_sp.lower().endswith(".png"):
-                screenshot_rel = raw_sp
+                elif resolved_sp.is_file():
+                    try:
+                        screenshot_rel = save_sanitized_evidence_screenshot(
+                            sol_root,
+                            resolved_sp,
+                            slug=Path(raw_sp).stem or f"connector-{Path(dc_rel).stem}",
+                        )
+                    except Exception as exc:
+                        query_errors.append(f"Screenshot sanitization failed: {exc}")
+                        dc_passed = False
+                else:
+                    query_errors.append("Screenshot file does not exist on disk.")
+                    dc_passed = False
 
         if screenshot_rel is not None and screenshot_rel not in screenshots:
             screenshots.append(screenshot_rel)
@@ -1591,6 +2207,14 @@ def verify_data_connectors_playwright(
             ui_trav = {}
         ui_trav["connectorPortalVerification"] = results
         ui_trav["connectorReadOnlyVerified"] = out["readOnlyVerified"]
+        evidence["dataConnectors"] = {
+            "status": out["status"],
+            "playwrightVerified": out["playwrightVerified"],
+            "readOnlyVerified": out["readOnlyVerified"],
+            "connectors": results,
+            "screenshots": screenshots,
+            "reasons": reasons,
+        }
         if screenshots:
             existing_shots = [
                 str(s)
@@ -1610,6 +2234,14 @@ def verify_data_connectors_playwright(
             ui_trav["domVerified"] = False
             ui_trav["status"] = "failed"
             ui_trav["passed"] = False
+        if not all_passed:
+            existing_errors = [
+                str(e) for e in (ui_trav.get("errors") or []) if str(e).strip()
+            ]
+            for r in reasons:
+                if r not in existing_errors:
+                    existing_errors.append(r)
+            ui_trav["errors"] = existing_errors
         evidence["uiTraversal"] = ui_trav
         ev_path.write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
         out["qualificationEvidencePath"] = str(ev_path)
@@ -1681,6 +2313,7 @@ __all__ = [
     "WORKBOOK_ERROR_PATTERNS",
     "data_connector_files",
     "extract_dom_workbook_errors",
+    "live_playwright_data_connector_runner",
     "live_playwright_workbook_runner",
     "save_sanitized_evidence_screenshot",
     "update_qualification_evidence_from_playwright",
