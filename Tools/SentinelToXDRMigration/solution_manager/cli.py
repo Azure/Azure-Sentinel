@@ -589,7 +589,7 @@ def main(argv: list[str] | None = None) -> int:
         "verify-workbooks-playwright",
         help=(
             "Open deployed Defender XDR Workbooks in Playwright, check for panel/query errors, "
-            "and update Evidence/qualification-evidence.json without storing PNGs in Evidence."
+            "and update Evidence/qualification-evidence.json (storing sanitized PNGs under Evidence/screenshots/)."
         ),
     )
     workbook_playwright_parser.add_argument("--solution", required=True)

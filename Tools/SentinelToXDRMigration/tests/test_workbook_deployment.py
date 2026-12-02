@@ -1430,12 +1430,44 @@ class WorkbookDeploymentTests(unittest.TestCase):
                     "https://reactblade.portal.azure.net/workbook.js",
                 )
             )
+            self.assertFalse(
+                _is_benign_portal_console_error(
+                    "Not able to retrieve AlwaysUseUTC from user settings",
+                    "https://sub.reactblade.portal.azure.net/workbook.js",
+                )
+            )
             self.assertTrue(
                 _is_benign_portal_console_error(
                     "Not able to retrieve AlwaysUseUTC from user settings",
                     "https://res.public.onecdn.static.microsoft/m365shell.js",
                 )
             )
+
+            # 5b. Retrying verify_data_connectors_playwright with a passing runner recovers uiTraversal when workbooks already passed
+            dc_retry_res = verify_data_connectors_playwright(
+                root,
+                target=TARGET,
+                update_evidence=True,
+                playwright_runner=lambda dc_rel, _tgt: {
+                    "connector": dc_rel,
+                    "status": "passed",
+                    "authenticated": True,
+                    "portalUrl": "https://portal.azure.com/#blade/Microsoft_Azure_Security_Insights/DataConnectorsBlade",
+                    "logoNaturalWidth": 64,
+                    "mutationObserved": False,
+                    "screenshotBytes": raw_png,
+                    "performedInteractions": valid_dc_interactions,
+                    "queryErrors": [],
+                    "javascriptErrors": [],
+                },
+            )
+            self.assertEqual(dc_retry_res["status"], "passed")
+            recovered_ev = json.loads(ev_path.read_text(encoding="utf-8"))
+            self.assertEqual(recovered_ev["dataConnectors"]["status"], "passed")
+            self.assertTrue(recovered_ev["uiTraversal"]["passed"])
+            self.assertTrue(recovered_ev["uiTraversal"]["domVerified"])
+            self.assertEqual(recovered_ev["uiTraversal"]["status"], "passed")
+            self.assertNotIn("errors", recovered_ev["uiTraversal"])
 
             # 6. Assertions with expected != actual OR omitting expected/actual must fail even if verified=True is claimed
             tampered_payload = _passing_runner_payload("XDR Workbooks/AtlassianJiraAudit.json")
@@ -1483,6 +1515,19 @@ class WorkbookDeploymentTests(unittest.TestCase):
                 playwright_runner=lambda _wb, _tgt: nonexistent_shot_payload,
             )
             self.assertEqual(nonexistent_shot_res["status"], "failed")
+            self.assertFalse(nonexistent_shot_res["workbooks"][0]["domVerified"])
+
+            corrupt_bytes_payload = _passing_runner_payload("XDR Workbooks/AtlassianJiraAudit.json")
+            corrupt_bytes_payload["screenshotBytes"] = b"not-a-valid-png"
+            corrupt_bytes_res = verify_workbook_playwright_rendering(
+                root,
+                workbooks=["XDR Workbooks/AtlassianJiraAudit.json"],
+                target=TARGET,
+                playwright_runner=lambda _wb, _tgt: corrupt_bytes_payload,
+            )
+            self.assertEqual(corrupt_bytes_res["status"], "failed")
+            self.assertFalse(corrupt_bytes_res["workbooks"][0]["domVerified"])
+            self.assertFalse(corrupt_bytes_res["workbooks"][0]["workspaceObserved"])
 
             # 7. live_playwright_data_connector_runner rejects paths outside solution root
             self.assertTrue(callable(live_playwright_data_connector_runner))

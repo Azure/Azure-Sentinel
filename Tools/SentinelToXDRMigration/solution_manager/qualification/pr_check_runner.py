@@ -2777,7 +2777,7 @@ def _evaluate_qualification_checks(
                     isinstance(dc_ev, Mapping)
                     and (
                         dc_ev.get("playwrightVerified") is False
-                        or str(dc_ev.get("status") or "").strip().lower() == "failed"
+                        or str(dc_ev.get("status") or "").strip().lower() in {"failed", "incomplete", "blocked"}
                     )
                 )
                 or (
@@ -2786,7 +2786,7 @@ def _evaluate_qualification_checks(
                         isinstance(item, Mapping)
                         and (
                             item.get("playwrightVerified") is False
-                            or str(item.get("status") or "").strip().lower() == "failed"
+                            or str(item.get("status") or "").strip().lower() in {"failed", "incomplete", "blocked"}
                         )
                         for item in dc_verifications
                     )

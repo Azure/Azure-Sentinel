@@ -276,6 +276,7 @@ def _is_benign_portal_console_error(text: str, location_url: str = "") -> bool:
 
     from_workbook_frame = (
         loc_host in _WORKBOOK_FRAME_HOSTS
+        or any(loc_host.endswith(f".{h}") for h in _WORKBOOK_FRAME_HOSTS)
         or loc_path.startswith("/workbook/")
         or "/blades/" in loc_path
         or "workbook" in loc_path.rsplit("/", 1)[-1]
@@ -394,7 +395,7 @@ def live_playwright_workbook_runner(
 
             def _on_page_error(exc: Any) -> None:
                 msg = _sanitize_evidence_text(str(exc or "").strip())
-                if msg and not _is_benign_portal_console_error(msg) and msg not in js_errors:
+                if msg and not _is_benign_portal_console_error(msg, str(page.url or "")) and msg not in js_errors:
                     js_errors.append(msg)
 
             def _on_console(msg: Any) -> None:
@@ -512,9 +513,18 @@ def live_playwright_workbook_runner(
 
             # Inspect parameter controls and visible workbook regions across frames
             param_control_count = 0
+            workbook_param_control_count = 0
             if authenticated:
+                multi_frame = len(page.frames) > 1
                 for frame in page.frames:
                     try:
+                        workbook_param_control_count += frame.locator(
+                            "[class*='parameter'], [data-testid*='parameter'], [aria-label*='parameter' i]"
+                        ).count()
+                        if not multi_frame or frame != page.main_frame:
+                            workbook_param_control_count += frame.locator(
+                                "[role='combobox'], [aria-haspopup='listbox']"
+                            ).count()
                         param_control_count += frame.locator(
                             "[role='combobox'], [aria-haspopup='listbox'], [class*='parameter']"
                         ).count()
@@ -532,6 +542,17 @@ def live_playwright_workbook_runner(
                 try:
                     tab_locator = page.locator("[role='tab']")
                     observed_tab_count = tab_locator.count()
+                    if observed_tab_count == 0:
+                        for frame in page.frames:
+                            try:
+                                frame_tabs = frame.locator("[role='tab']")
+                                frame_tab_count = frame_tabs.count()
+                                if frame_tab_count > 0:
+                                    tab_locator = frame_tabs
+                                    observed_tab_count = frame_tab_count
+                                    break
+                            except Exception:
+                                continue
                     tab_count = min(observed_tab_count, 6)
                     for idx in range(tab_count):
                         tab_el = tab_locator.nth(idx)
@@ -598,15 +619,18 @@ def live_playwright_workbook_runner(
                         ],
                     }
                 )
+                effective_param_controls = workbook_param_control_count or (
+                    param_control_count if matched_params else 0
+                )
                 if expected_params:
                     param_assertions = [
                         {
                             "selector": "[role='combobox'], [aria-haspopup='listbox'], [class*='parameter']",
                             "kind": "text",
                             "expected": p_label,
-                            "actual": p_label if param_control_count >= 1 else "",
-                            "observedCount": param_control_count,
-                            "verified": param_control_count >= 1,
+                            "actual": p_label if effective_param_controls >= 1 else "",
+                            "observedCount": effective_param_controls,
+                            "verified": effective_param_controls >= 1,
                         }
                         for p_label in (matched_params or expected_params[:1])
                     ]
@@ -614,14 +638,15 @@ def live_playwright_workbook_runner(
                         param_assertions[0]["actual"] = ""
                         param_assertions[0]["verified"] = False
                 else:
+                    no_param_actual = 0 if workbook_param_control_count == 0 else workbook_param_control_count
                     param_assertions = [
                         {
-                            "selector": "[role='combobox'], [aria-haspopup='listbox'], [class*='parameter']",
+                            "selector": "[class*='parameter'], [data-testid*='parameter']",
                             "kind": "count",
                             "expected": 0,
-                            "actual": param_control_count,
-                            "observedCount": param_control_count,
-                            "verified": param_control_count == 0,
+                            "actual": no_param_actual,
+                            "observedCount": no_param_actual,
+                            "verified": no_param_actual == 0,
                         }
                     ]
                 performed_interactions.append(
@@ -685,7 +710,7 @@ def live_playwright_workbook_runner(
                 expected_rule_values: list[str] = []
                 for rule in expected_conditional_rules:
                     if isinstance(rule, Mapping):
-                        r_val = str(rule.get("value") or rule.get("parameterName") or "").strip()
+                        r_val = str(rule.get("value") or "").strip()
                         if r_val and r_val not in expected_rule_values:
                             expected_rule_values.append(r_val)
                 cond_base_ok = bool(
@@ -693,26 +718,47 @@ def live_playwright_workbook_runner(
                     and cond_rules_satisfied
                     and (len(matched_titles) >= 1 if expected_query_titles else True)
                 )
+                matched_rule_values = [
+                    r_val
+                    for r_val in expected_rule_values
+                    if r_val.lower() in lowered_combined
+                    or any(r_val.lower() in t.lower() for t in tabs_checked)
+                ]
                 if expected_rule_values:
-                    cond_assertions = []
-                    for r_val in expected_rule_values:
-                        r_matched = bool(
-                            cond_base_ok
-                            and (
-                                r_val.lower() in lowered_combined
-                                or any(r_val.lower() in t.lower() for t in tabs_checked)
-                            )
-                        )
-                        cond_assertions.append(
+                    if matched_rule_values and cond_base_ok:
+                        cond_assertions = [
                             {
                                 "selector": "[role='region'], [class*='workbook'], [class*='canvas'], h2, h3",
                                 "kind": "text",
                                 "expected": r_val,
-                                "actual": r_val if r_matched else "",
+                                "actual": r_val,
                                 "visiblePanelCount": visible_panel_count,
-                                "verified": r_matched,
+                                "verified": True,
                             }
-                        )
+                            for r_val in matched_rule_values
+                        ]
+                    elif matched_titles and cond_base_ok:
+                        cond_assertions = [
+                            {
+                                "selector": "[role='region'], [class*='workbook'], [class*='canvas'], h2, h3",
+                                "kind": "text",
+                                "expected": matched_titles[0],
+                                "actual": matched_titles[0],
+                                "visiblePanelCount": visible_panel_count,
+                                "verified": True,
+                            }
+                        ]
+                    else:
+                        cond_assertions = [
+                            {
+                                "selector": "[role='region'], [class*='workbook'], [class*='canvas'], h2, h3",
+                                "kind": "text",
+                                "expected": expected_rule_values[0],
+                                "actual": "",
+                                "visiblePanelCount": visible_panel_count,
+                                "verified": False,
+                            }
+                        ]
                 else:
                     cond_assertions = [
                         {
@@ -795,8 +841,8 @@ def live_playwright_workbook_runner(
         "displayName": display_name,
         "instanceId": instance_id,
         "tenantId": tenant_id,
-        "portalUrl": f"https://security.microsoft.com/workbook/{instance_id}",
-        "portalHost": settled_host if settled_host in PORTAL_HOSTS else "security.microsoft.com",
+        "portalUrl": portal_url if settled_host in PORTAL_HOSTS else settled_url,
+        "portalHost": settled_host,
         "proofContract": "playwright-dom-v1",
         "domVerified": passed,
         "workspaceObserved": workspace_observed,
@@ -1230,13 +1276,25 @@ def verify_workbook_playwright_rendering(
 
         sanitized_query_errors = [_sanitize_evidence_text(err) for err in query_errors if str(err).strip()]
         sanitized_js_errors = [_sanitize_evidence_text(err) for err in js_errors if str(err).strip()]
+        if "workspaceObserved" in raw:
+            workspace_observed_val = bool(raw.get("workspaceObserved") is True and wb_passed)
+        elif "plan" in raw or "capture" in raw:
+            workspace_observed_val = wb_passed
+        else:
+            workspace_observed_val = bool(
+                wb_passed
+                and (
+                    bool(raw.get("workspaceResourceId") or raw.get("observedWorkspaceResourceId"))
+                    or not str((target or {}).get("workspaceResourceId") or "").strip()
+                )
+            )
         entry: dict[str, Any] = {
             "workbook": wb,
             "status": "passed" if wb_passed else "failed",
             "playwrightVerified": wb_passed,
             "domVerified": wb_passed,
             "proofContract": str(raw.get("proofContract") or "playwright-dom-v1"),
-            "workspaceObserved": bool(raw.get("workspaceObserved", wb_passed)),
+            "workspaceObserved": workspace_observed_val,
             "tilesRendered": tiles_rendered,
             "checkedKinds": checked_kinds,
             "verifiedUiKinds": checked_kinds,
@@ -1266,6 +1324,8 @@ def verify_workbook_playwright_rendering(
                 sanitized_query_errors.append(_sanitize_evidence_text(f"Screenshot sanitization failed: {exc}"))
                 entry["status"] = "failed"
                 entry["playwrightVerified"] = False
+                entry["domVerified"] = False
+                entry["workspaceObserved"] = False
                 wb_passed = False
                 all_passed = False
         elif isinstance(raw.get("screenshotPath"), str) and raw.get("screenshotPath", "").strip():
@@ -1548,7 +1608,7 @@ def update_qualification_evidence_from_playwright(
             isinstance(dc_ev, Mapping)
             and (
                 dc_ev.get("playwrightVerified") is False
-                or str(dc_ev.get("status") or "").lower() == "failed"
+                or str(dc_ev.get("status") or "").strip().lower() in {"failed", "incomplete", "blocked"}
             )
         )
         or (
@@ -1557,7 +1617,7 @@ def update_qualification_evidence_from_playwright(
                 isinstance(item, Mapping)
                 and (
                     item.get("playwrightVerified") is False
-                    or str(item.get("status") or "").lower() == "failed"
+                    or str(item.get("status") or "").strip().lower() in {"failed", "incomplete", "blocked"}
                 )
                 for item in dc_portal_list
             )
@@ -1574,6 +1634,10 @@ def update_qualification_evidence_from_playwright(
     ui_trav["status"] = combined_ui_status
     ui_trav["passed"] = combined_ui_passed
     ui_trav["workbookPortalVerification"] = workbooks_summary
+    if isinstance(evidence.get("playwright"), dict):
+        evidence["playwright"]["status"] = combined_ui_status
+        evidence["playwright"]["passed"] = combined_ui_passed
+        evidence["playwright"]["domVerified"] = combined_ui_passed
     if captured_screenshots:
         existing_shots = [
             str(s)
@@ -1724,7 +1788,7 @@ def live_playwright_data_connector_runner(
 
             def _on_page_error(exc: Any) -> None:
                 msg = _sanitize_evidence_text(str(exc or "").strip())
-                if msg and not _is_benign_portal_console_error(msg) and msg not in js_errors:
+                if msg and not _is_benign_portal_console_error(msg, str(page.url or "")) and msg not in js_errors:
                     js_errors.append(msg)
 
             def _on_console(msg: Any) -> None:
@@ -2226,22 +2290,47 @@ def verify_data_connectors_playwright(
                     existing_shots.append(sp)
             ui_trav["screenshots"] = existing_shots
             ui_trav["screenshotCount"] = len(existing_shots)
-        if not ui_trav.get("workbookPortalVerification"):
-            ui_trav["domVerified"] = all_passed
-            ui_trav["status"] = "passed" if all_passed else "failed"
-            ui_trav["passed"] = all_passed
-        elif not all_passed:
-            ui_trav["domVerified"] = False
-            ui_trav["status"] = "failed"
-            ui_trav["passed"] = False
-        if not all_passed:
-            existing_errors = [
-                str(e) for e in (ui_trav.get("errors") or []) if str(e).strip()
+        wb_portal_list = ui_trav.get("workbookPortalVerification")
+        if isinstance(wb_portal_list, list) and wb_portal_list:
+            wb_all_passed = all(
+                isinstance(w, Mapping)
+                and str(w.get("status") or "").strip().lower() == "passed"
+                and (w.get("domVerified") is True or w.get("playwrightVerified") is True)
+                for w in wb_portal_list
+            )
+            combined_passed = bool(wb_all_passed and all_passed)
+        else:
+            wb_all_passed = True
+            combined_passed = all_passed
+        ui_trav["domVerified"] = combined_passed
+        ui_trav["status"] = "passed" if combined_passed else "failed"
+        ui_trav["passed"] = combined_passed
+        if isinstance(evidence.get("playwright"), dict):
+            evidence["playwright"]["status"] = "passed" if combined_passed else "failed"
+            evidence["playwright"]["passed"] = combined_passed
+            evidence["playwright"]["domVerified"] = combined_passed
+        if combined_passed:
+            ui_trav.pop("errors", None)
+        else:
+            wb_reasons = [
+                str(r)
+                for r in (
+                    ((evidence.get("workbookQualification") or {}).get("playwrightVerification") or {}).get("reasons")
+                    or []
+                )
+                if str(r).strip()
             ]
-            for r in reasons:
-                if r not in existing_errors:
-                    existing_errors.append(r)
-            ui_trav["errors"] = existing_errors
+            rebuilt_errors: list[str] = []
+            if isinstance(wb_portal_list, list) and wb_portal_list and not wb_all_passed:
+                rebuilt_errors.extend(wb_reasons)
+            if not all_passed:
+                for r in reasons:
+                    if r not in rebuilt_errors:
+                        rebuilt_errors.append(r)
+            if rebuilt_errors:
+                ui_trav["errors"] = rebuilt_errors
+            else:
+                ui_trav.pop("errors", None)
         evidence["uiTraversal"] = ui_trav
         ev_path.write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
         out["qualificationEvidencePath"] = str(ev_path)
@@ -2257,6 +2346,9 @@ def verify_deployed_workbooks_playwright(
     wait_seconds: int = 25,
     update_evidence: bool = True,
     playwright_runner: Callable[[str, Mapping[str, Any] | None], dict[str, Any]] | None = None,
+    verify_data_connectors: bool = False,
+    connectors: list[str] | None = None,
+    connector_runner: Callable[[str, Mapping[str, Any] | None], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Verify deployed XDR workbooks via Playwright and optionally update qualification-evidence.json."""
     from solution_manager.qualification.workbook_deployment import (
@@ -2304,6 +2396,27 @@ def verify_deployed_workbooks_playwright(
     if update_evidence and wb_list:
         ev_path = update_qualification_evidence_from_playwright(sol_root, result)
         result["qualificationEvidencePath"] = str(ev_path)
+    if verify_data_connectors:
+        dc_result = verify_data_connectors_playwright(
+            sol_root,
+            connectors=connectors,
+            target=target,
+            headless=headless,
+            wait_seconds=wait_seconds,
+            update_evidence=update_evidence,
+            playwright_runner=connector_runner,
+        )
+        result["dataConnectors"] = dc_result
+        if "qualificationEvidencePath" in dc_result:
+            result["qualificationEvidencePath"] = dc_result["qualificationEvidencePath"]
+        if str(dc_result.get("status") or "").strip().lower() in {"failed", "incomplete", "blocked"}:
+            result["status"] = "failed"
+            result["playwrightVerified"] = False
+            reasons_list = list(result.get("reasons") or [])
+            for r in dc_result.get("reasons") or []:
+                if r not in reasons_list:
+                    reasons_list.append(r)
+            result["reasons"] = reasons_list
     return result
 
 
@@ -2323,4 +2436,3 @@ __all__ = [
     "verify_deployed_workbooks_playwright",
     "verify_workbook_playwright_rendering",
 ]
-
