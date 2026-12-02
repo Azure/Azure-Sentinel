@@ -832,7 +832,7 @@ Transformations applied:
 | `FirstSeenTime` | datetime | `activity.first_seen_ts` | `activity.first_seen_ts` | Start of the credential activity range. |
 | `LastSeenTime` | datetime | `activity.last_seen_ts` | `activity.last_seen_ts` | End of the credential activity range. |
 | `CredentialLogin` | string | `data.credential_login` | `data.credential.credential_login` | Login of the credential, usually an email address. |
-| `AccountName` | string | derived from login | derived from login | Derived: CredentialLogin before the @, for Sentinel Account entity mapping. |
+| `AccountName` | string | derived from login | derived from login | Derived: CredentialLogin before the @, for Microsoft Sentinel Account entity mapping. |
 | `AccountUPNSuffix` | string | derived from login | derived from login | Derived: CredentialLogin after the @. Empty when the login is not an email. |
 | `CredentialDomain` | string | `data.credential_domain` | `data.credential.credential_domain` | Domain of the credential login. |
 | `DetectionDomain` | string | `data.detection_domain` | `data.credential.detection_domain` | Monitored domain that caused this credential to be detected. |
@@ -841,9 +841,9 @@ Transformations applied:
 | `PasswordPlain` | string | `data.password.password_plain` | `data.credential.password.password_plain` | Plaintext password. Empty unless `StorePlaintextPasswords` is on, the account is entitled to plaintext for the credential's affiliation group, and Intel 471 holds the plaintext. |
 | `PasswordStrength` | string | `data.password.strength` | `data.credential.password.strength` | excellent, strong, medium, weak, poor or not_provided. |
 | `PasswordLength` | int | `data.password.complexity.length` | `data.credential.password.complexity.length` | Number of characters in the password. |
-| `PasswordEntropy` | real | `data.password.complexity.entropy` | `data.credential.password.complexity.entropy` | Password entropy. |
+| `PasswordEntropy` | real | `data.password.complexity.entropy` | `data.credential.password.complexity.entropy` | Entropy value from Intel 471's password complexity analysis. Higher means harder to guess. |
 | `PasswordScore` | real | `data.password.complexity.score` | `data.credential.password.complexity.score` | Password score, 0 to 1. |
-| `PasswordWeakness` | real | `data.password.complexity.weakness` | `data.credential.password.complexity.weakness` | Password weakness. |
+| `PasswordWeakness` | real | `data.password.complexity.weakness` | `data.credential.password.complexity.weakness` | Weakness value from Intel 471's password complexity analysis. |
 | `PasswordComplexity` | dynamic | `data.password.complexity` | `data.credential.password.complexity` | Full complexity object: per-character-class counts plus length, score, weakness, entropy. |
 | `AccessedDomain` | string | `data.accessed_domain` | `data.accessed_domain` | Domain the victim was logging in to when the credential was captured. |
 | `AccessedUrl` | string | `data.accessed_url` | `data.accessed_url` | URL the victim was logging in to. Deprecated on the credentials endpoint, where it mirrors AccessedDomain. |
