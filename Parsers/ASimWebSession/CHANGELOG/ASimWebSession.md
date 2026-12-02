@@ -1,5 +1,11 @@
 # Changelog for ASimWebSession.yaml
 
+## Version 0.5.10
+
+- (2026-12-01) Consume exact built-in and legacy watchlist keys and forward raw-event cutoffs to mapped source parsers.
+- Use the earliest valid CutoffTimeUtc; missing or malformed values retain full-exclusion precedence.
+- Keep normalized/native parser calls and existing query filters unchanged.
+
 ## Version 0.5.9
 
 - (2026-10-26) Add parser for Salesforce Real-Time Event Monitoring page view events - [PR #15437](https://github.com/Azure/Azure-Sentinel/pull/15437)

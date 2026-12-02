@@ -1,5 +1,9 @@
 # Changelog for vimUserManagementAWSCloudTrail.yaml
 
+## Version 0.1.2
+
+- (2026-12-01) Add optional cutofftime filtering on raw TimeGenerated before parsing; preserve existing arguments and output.
+
 ## Version 0.1.1
 
 - (2026-10-23) Remove the duplicate IAM lookup entry for UntagUser so each matching event produces one UserModified output row. - [PR #15413](https://github.com/Azure/Azure-Sentinel/pull/15413)

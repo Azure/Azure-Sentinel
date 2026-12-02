@@ -1,5 +1,11 @@
 # Changelog for ASimAuditEventAWSCloudTrail.yaml
 
+## Version 0.2.1
+
+- (2026-12-01) Consume exact built-in and legacy watchlist keys and forward raw-event cutoffs to mapped source parsers.
+- Use the earliest valid CutoffTimeUtc; missing or malformed values retain full-exclusion precedence.
+- Keep normalized/native parser calls and existing query filters unchanged.
+
 ## Version 0.2.0
 
 - (2026-11-02) Replace the monolithic EC2 query with a fuzzy union of the 16 EC2 action-family parsers. - [PR #15531](https://github.com/Azure/Azure-Sentinel/pull/15531)

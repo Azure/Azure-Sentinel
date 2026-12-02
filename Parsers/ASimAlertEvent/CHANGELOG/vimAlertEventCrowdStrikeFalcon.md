@@ -1,5 +1,9 @@
 # Changelog for vimAlertEventCrowdStrikeFalcon.yaml
 
+## Version 0.1.4
+
+- (2026-12-01) Add optional cutofftime filtering on raw TimeGenerated before parsing; preserve existing arguments and output.
+
 ## Version 0.1.3
 
 - (2026-11-06) Align query-time and ingestion-time parser output for data parity - [PR #15265]()

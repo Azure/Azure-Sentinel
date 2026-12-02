@@ -1,5 +1,11 @@
 # Changelog for imFileEvent.yaml
 
+## Version 0.2.5
+
+- (2026-12-01) Consume exact built-in and legacy watchlist keys and forward raw-event cutoffs to mapped source parsers.
+- Use the earliest valid CutoffTimeUtc; missing or malformed values retain full-exclusion precedence.
+- Keep normalized/native parser calls and existing query filters unchanged.
+
 ## Version 0.2.4
 
 - (2026-10-30) Add Salesforce Real-Time Event Monitoring FileEvent parser. - [PR #15514](https://github.com/Azure/Azure-Sentinel/pull/15514)

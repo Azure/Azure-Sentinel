@@ -1,7 +1,7 @@
 Parser:
   Title: File event ASIM parser
-  Version: "0.1.7"
-  LastUpdated: Oct 30, 2026
+  Version: '0.1.8'
+  LastUpdated: Dec 01, 2026
 Product:
   Name: Source agnostic
 Normalization:
@@ -42,7 +42,22 @@ Parsers:
   - _ASim_FileEvent_CrowdStrikeFalconDataReplicator
   - _ASim_FileEvent_SalesforceRealTimeEventMonitoring
 ParserQuery: |
-  let DisabledParsers=materialize(_GetWatchlist('ASimDisabledParsers') | where SearchKey in ('Any', 'ExcludeASimFileEvent') | extend SourceSpecificParser=column_ifexists('SourceSpecificParser','') | distinct SourceSpecificParser| where isnotempty(SourceSpecificParser));
+  let ParserExclusions=materialize(_GetWatchlist('ASimDisabledParsers')
+    | where SearchKey in ('Any', 'ExcludeASimFileEvent', 'Exclude_ASim_FileEvent')
+        or tostring(column_ifexists('CallerContext','')) in ('Any', 'ExcludeASimFileEvent', 'Exclude_ASim_FileEvent')
+    | extend SourceSpecificParser=tostring(column_ifexists('SourceSpecificParser','')),
+        CutoffTimeUtc=todatetime(tostring(column_ifexists('CutoffTimeUtc','')))
+    | extend SourceSpecificParser=case(
+        SourceSpecificParser == 'Exclude_ASim_FileEvent_AWSCloudTrail', 'ExcludeASimFileEventAWSCloudTrail',
+        SourceSpecificParser == 'Exclude_ASim_FileEvent_CrowdStrikeFalconDataReplicator', 'ExcludeASimFileEventCrowdStrikeFalconDataReplicator',
+        SourceSpecificParser == 'Exclude_ASim_FileEvent_SalesforceRealTimeEventMonitoring', 'ExcludeASimFileEventSalesforceRealTimeEventMonitoring',
+        SourceSpecificParser == 'Exclude_ASim_FileEvent', 'ExcludeASimFileEventBuiltIn',
+        SourceSpecificParser)
+    | extend IsCutoff=isnotnull(CutoffTimeUtc) and SourceSpecificParser in ('ExcludeASimFileEventAWSCloudTrail', 'ExcludeASimFileEventCrowdStrikeFalconDataReplicator', 'ExcludeASimFileEventSalesforceRealTimeEventMonitoring'));
+  let DisabledParsers=materialize(ParserExclusions | where not(IsCutoff) | distinct SourceSpecificParser| where isnotempty(SourceSpecificParser));
+  let GetParserCutoff = (source: string) {
+    toscalar(ParserExclusions | where IsCutoff and SourceSpecificParser == source | summarize min(CutoffTimeUtc))
+  };
   let ASimBuiltInDisabled=toscalar('ExcludeASimFileEventBuiltIn' in (DisabledParsers) or 'Any' in (DisabledParsers));
   let parser=(pack:bool=false){
   union isfuzzy=true
@@ -63,8 +78,8 @@ ParserQuery: |
     ASimFileEventSentinelOne(disabled=(ASimBuiltInDisabled or ('ExcludeASimFileEventSentinelOne' in (DisabledParsers) ))),
     ASimFileEventVMwareCarbonBlackCloud(disabled=(ASimBuiltInDisabled or ('ExcludeASimFileEventVMwareCarbonBlackCloud' in (DisabledParsers) ))),
     ASimFileEventGoogleWorkspace(disabled=(ASimBuiltInDisabled or ('ExcludeASimFileEventGoogleWorkspace' in (DisabledParsers) ))),
-    ASimFileEventAWSCloudTrail(disabled=(ASimBuiltInDisabled or ('ExcludeASimFileEventAWSCloudTrail' in (DisabledParsers) )), pack),
-    ASimFileEventCrowdStrikeFalconDataReplicator(disabled=(ASimBuiltInDisabled or ('ExcludeASimFileEventCrowdStrikeFalconDataReplicator' in (DisabledParsers))), pack=pack),
-    ASimFileEventSalesforceRealTimeEventMonitoring (disabled=(ASimBuiltInDisabled or ('ExcludeASimFileEventSalesforceRealTimeEventMonitoring' in (DisabledParsers))), pack=pack)
+    ASimFileEventAWSCloudTrail(disabled=(ASimBuiltInDisabled or ('ExcludeASimFileEventAWSCloudTrail' in (DisabledParsers) )), pack, cutofftime=GetParserCutoff('ExcludeASimFileEventAWSCloudTrail')),
+    ASimFileEventCrowdStrikeFalconDataReplicator(disabled=(ASimBuiltInDisabled or ('ExcludeASimFileEventCrowdStrikeFalconDataReplicator' in (DisabledParsers))), pack=pack, cutofftime=GetParserCutoff('ExcludeASimFileEventCrowdStrikeFalconDataReplicator')),
+    ASimFileEventSalesforceRealTimeEventMonitoring (disabled=(ASimBuiltInDisabled or ('ExcludeASimFileEventSalesforceRealTimeEventMonitoring' in (DisabledParsers))), pack=pack, cutofftime=GetParserCutoff('ExcludeASimFileEventSalesforceRealTimeEventMonitoring'))
     };
     parser (pack=pack)

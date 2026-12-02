@@ -1,7 +1,7 @@
 Parser:
   Title: Registry Event ASIM Parser
-  Version: "0.1.5"
-  LastUpdated: Sep 01, 2026
+  Version: '0.1.6'
+  LastUpdated: Dec 01, 2026
 Product:
   Name: Source Agnostic
 Normalization:
@@ -60,7 +60,20 @@ Parsers:
   - _Im_RegistryEvent_VMwareCarbonBlackCloud
   - _Im_RegistryEvent_TrendMicroVisionOne
 ParserQuery: |
-  let DisabledParsers=materialize(_GetWatchlist('ASimDisabledParsers') | where SearchKey in ('Any', 'ExcludevimRegistry') | extend SourceSpecificParser=column_ifexists('SourceSpecificParser','') | distinct SourceSpecificParser | where isnotempty(SourceSpecificParser));
+  let ParserExclusions=materialize(_GetWatchlist('ASimDisabledParsers')
+    | where SearchKey in ('Any', 'ExcludevimRegistry', 'Exclude_Im_RegistryEvent')
+        or tostring(column_ifexists('CallerContext','')) in ('Any', 'ExcludevimRegistry', 'Exclude_Im_RegistryEvent')
+    | extend SourceSpecificParser=tostring(column_ifexists('SourceSpecificParser','')),
+        CutoffTimeUtc=todatetime(tostring(column_ifexists('CutoffTimeUtc','')))
+    | extend SourceSpecificParser=case(
+        SourceSpecificParser == 'Exclude_Im_RegistryEvent_CrowdStrikeFalconDataReplicator', 'ExcludevimRegistryEventCrowdStrikeFalconDataReplicator',
+        SourceSpecificParser == 'Exclude_Im_RegistryEvent', 'ExcludevimRegistryEventBuiltIn',
+        SourceSpecificParser)
+    | extend IsCutoff=isnotnull(CutoffTimeUtc) and SourceSpecificParser in ('ExcludevimRegistryEventCrowdStrikeFalconDataReplicator'));
+  let DisabledParsers=materialize(ParserExclusions | where not(IsCutoff) | distinct SourceSpecificParser | where isnotempty(SourceSpecificParser));
+  let GetParserCutoff = (source: string) {
+    toscalar(ParserExclusions | where IsCutoff and SourceSpecificParser == source | summarize min(CutoffTimeUtc))
+  };
   let vimBuiltInDisabled=toscalar('ExcludevimRegistryEventBuiltIn' in (DisabledParsers) or 'Any' in (DisabledParsers));
   let parser = (
       starttime: datetime=datetime(null), 
@@ -85,6 +98,6 @@ ParserQuery: |
     vimRegistryEventNative (starttime = starttime, endtime = endtime, eventtype_in = eventtype_in, actorusername_has_any = actorusername_has_any, registrykey_has_any = registrykey_has_any, registryvalue_has_any = registryvalue_has_any, registrydata_has_any = registrydata_has_any, dvchostname_has_any= dvchostname_has_any, disabled=(vimBuiltInDisabled or('ExcludevimRegistryEventNative'   in (DisabledParsers) ))),
     vimRegistryEventVMwareCarbonBlackCloud(starttime = starttime, endtime = endtime, eventtype_in = eventtype_in, actorusername_has_any = actorusername_has_any, registrykey_has_any = registrykey_has_any, registryvalue_has_any = registryvalue_has_any, registryvaluedata_has_any = registrydata_has_any, dvchostname_has_any= dvchostname_has_any, disabled=(vimBuiltInDisabled or('ExcludevimRegistryEventVMwareCarbonBlackCloud'   in (DisabledParsers) ))),
     vimRegistryEventTrendMicroVisionOne (starttime=starttime, endtime=endtime, eventtype_in=eventtype_in, actorusername_has_any=actorusername_has_any, registrykey_has_any=registrykey_has_any, registryvalue_has_any=registryvalue_has_any, registryvaluedata_has_any=registrydata_has_any, dvchostname_has_any=dvchostname_has_any, disabled= (vimBuiltInDisabled or('ExcludevimRegistryEventTrendMicroVisionOne' in (DisabledParsers) ))),
-    vimRegistryEventCrowdStrikeFalconDataReplicator (starttime=starttime, endtime=endtime, eventtype_in=eventtype_in, actorusername_has_any=actorusername_has_any, registrykey_has_any=registrykey_has_any, registryvalue_has_any=registryvalue_has_any, registrydata_has_any=registrydata_has_any, dvchostname_has_any=dvchostname_has_any, disabled= (vimBuiltInDisabled or('ExcludevimRegistryEventCrowdStrikeFalconDataReplicator' in (DisabledParsers) )), pack=pack)
+    vimRegistryEventCrowdStrikeFalconDataReplicator (starttime=starttime, endtime=endtime, eventtype_in=eventtype_in, actorusername_has_any=actorusername_has_any, registrykey_has_any=registrykey_has_any, registryvalue_has_any=registryvalue_has_any, registrydata_has_any=registrydata_has_any, dvchostname_has_any=dvchostname_has_any, disabled= (vimBuiltInDisabled or('ExcludevimRegistryEventCrowdStrikeFalconDataReplicator' in (DisabledParsers) )), pack=pack, cutofftime=GetParserCutoff('ExcludevimRegistryEventCrowdStrikeFalconDataReplicator'))
     };
     parser(starttime = starttime, endtime = endtime, eventtype_in = eventtype_in, actorusername_has_any = actorusername_has_any, registrykey_has_any = registrykey_has_any, registryvalue_has_any = registryvalue_has_any, registrydata_has_any = registrydata_has_any, dvchostname_has_any= dvchostname_has_any, pack=pack)

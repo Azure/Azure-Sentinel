@@ -1,7 +1,7 @@
 Parser:
   Title: Email Event ASIM parser
-  Version: '1.0.6'
-  LastUpdated: Nov 04, 2026
+  Version: '1.0.7'
+  LastUpdated: Dec 01, 2026
 Product:
   Name: Source agnostic
 Normalization:
@@ -31,20 +31,39 @@ ParserParams:
     Type: bool
     Default: false
 ParserQuery: |
-  let DisabledParsers=materialize(_GetWatchlist('ASimDisabledParsers') | where SearchKey in ('Any', 'ExcludeASimEmailEvent') | extend SourceSpecificParser=column_ifexists('SourceSpecificParser','') | distinct SourceSpecificParser| where isnotempty(SourceSpecificParser));
+  let ParserExclusions=materialize(_GetWatchlist('ASimDisabledParsers')
+    | where SearchKey in ('Any', 'ExcludeASimEmailEvent', 'Exclude_ASim_EmailEvent')
+        or tostring(column_ifexists('CallerContext','')) in ('Any', 'ExcludeASimEmailEvent', 'Exclude_ASim_EmailEvent')
+    | extend SourceSpecificParser=tostring(column_ifexists('SourceSpecificParser','')),
+        CutoffTimeUtc=todatetime(tostring(column_ifexists('CutoffTimeUtc','')))
+    | extend SourceSpecificParser=case(
+        SourceSpecificParser == 'Exclude_ASim_EmailEvent_ProofpointPODMailLog', 'ExcludeASimEmailEventProofpointPODMailLog',
+        SourceSpecificParser == 'Exclude_ASim_EmailEvent_ProofpointPODMessage', 'ExcludeASimEmailEventProofpointPODMessage',
+        SourceSpecificParser == 'Exclude_ASim_EmailEvent_ProofpointTAPBlocked', 'ExcludeASimEmailEventProofpointTAPBlocked',
+        SourceSpecificParser == 'Exclude_ASim_EmailEvent_ProofpointTAPClicksBlocked', 'ExcludeASimEmailEventProofpointTAPClicksBlocked',
+        SourceSpecificParser == 'Exclude_ASim_EmailEvent_ProofpointTAPClicksPermitted', 'ExcludeASimEmailEventProofpointTAPClicksPermitted',
+        SourceSpecificParser == 'Exclude_ASim_EmailEvent_ProofpointTAPDelivered', 'ExcludeASimEmailEventProofpointTAPDelivered',
+        SourceSpecificParser == 'Exclude_ASim_EmailEvent', 'ExcludeASimEmailEvent',
+        SourceSpecificParser)
+    | extend IsCutoff=isnotnull(CutoffTimeUtc) and SourceSpecificParser in ('ExcludeASimEmailEventProofpointPODMailLog', 'ExcludeASimEmailEventProofpointPODMessage', 'ExcludeASimEmailEventProofpointTAPBlocked', 'ExcludeASimEmailEventProofpointTAPClicksBlocked', 'ExcludeASimEmailEventProofpointTAPClicksPermitted', 'ExcludeASimEmailEventProofpointTAPDelivered'));
+  let DisabledParsers=materialize(ParserExclusions | where not(IsCutoff) | distinct SourceSpecificParser| where isnotempty(SourceSpecificParser));
+  let GetParserCutoff = (source: string) {
+    toscalar(ParserExclusions | where IsCutoff and SourceSpecificParser == source | summarize min(CutoffTimeUtc))
+  };
   let ASimBuiltInDisabled=toscalar('ExcludeASimEmailEvent' in (DisabledParsers) or 'Any' in (DisabledParsers));
   let parser=(pack:bool=false){
   union isfuzzy=true
     vimEmailEventEmpty,
     ASimEmailEventNative(disabled=(ASimBuiltInDisabled or ('ExcludeASimEmailEventNative' in (DisabledParsers))), pack=pack),
-    ASimEmailEventProofpointPODMessage(disabled=ASimBuiltInDisabled or ('ExcludeASimEmailEventProofpointPODMessage' in (DisabledParsers)), pack=pack),
-    ASimEmailEventProofpointPODMailLog(pack=pack, disabled=(ASimBuiltInDisabled or ('ExcludeASimEmailEventProofpointPODMailLog' in (DisabledParsers)))),
+    ASimEmailEventProofpointPODMessage(disabled=ASimBuiltInDisabled or ('ExcludeASimEmailEventProofpointPODMessage' in (DisabledParsers)), pack=pack, cutofftime=GetParserCutoff('ExcludeASimEmailEventProofpointPODMessage')),
+    ASimEmailEventProofpointPODMailLog(pack=pack, disabled=(ASimBuiltInDisabled or ('ExcludeASimEmailEventProofpointPODMailLog' in (DisabledParsers))), cutofftime=GetParserCutoff('ExcludeASimEmailEventProofpointPODMailLog')),
     ASimEmailEventMicrosoftDefenderOffice365(disabled=(ASimBuiltInDisabled or ('ExcludeASimEmailEventMicrosoftDefenderOffice365' in (DisabledParsers))), pack=pack),
-    ASimEmailEventProofpointTAPDelivered(disabled=ASimBuiltInDisabled or ('ExcludeASimEmailEventProofpointTAPDelivered' in (DisabledParsers)), pack=pack),
-    ASimEmailEventProofpointTAPBlocked(disabled=ASimBuiltInDisabled or ('ExcludeASimEmailEventProofpointTAPBlocked' in (DisabledParsers)), pack=pack),
-    ASimEmailEventProofpointTAPClicksPermitted(disabled=ASimBuiltInDisabled or ('ExcludeASimEmailEventProofpointTAPClicksPermitted' in (DisabledParsers)), pack=pack),
+    ASimEmailEventProofpointTAPDelivered(disabled=ASimBuiltInDisabled or ('ExcludeASimEmailEventProofpointTAPDelivered' in (DisabledParsers)), pack=pack, cutofftime=GetParserCutoff('ExcludeASimEmailEventProofpointTAPDelivered')),
+    ASimEmailEventProofpointTAPBlocked(disabled=ASimBuiltInDisabled or ('ExcludeASimEmailEventProofpointTAPBlocked' in (DisabledParsers)), pack=pack, cutofftime=GetParserCutoff('ExcludeASimEmailEventProofpointTAPBlocked')),
+    ASimEmailEventProofpointTAPClicksPermitted(disabled=ASimBuiltInDisabled or ('ExcludeASimEmailEventProofpointTAPClicksPermitted' in (DisabledParsers)), pack=pack, cutofftime=GetParserCutoff('ExcludeASimEmailEventProofpointTAPClicksPermitted')),
     ASimEmailEventProofpointTAPClicksBlocked(
       disabled=ASimBuiltInDisabled or ('ExcludeASimEmailEventProofpointTAPClicksBlocked' in (DisabledParsers)),
-      pack=pack)
+      pack=pack,
+      cutofftime=GetParserCutoff('ExcludeASimEmailEventProofpointTAPClicksBlocked'))
   };
   parser (pack=pack)

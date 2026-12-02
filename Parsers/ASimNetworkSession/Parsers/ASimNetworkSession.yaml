@@ -1,7 +1,7 @@
 Parser:
   Title: Network Session ASIM parser
-  Version: '0.7.8'
-  LastUpdated: Nov 26, 2026
+  Version: '0.7.9'
+  LastUpdated: Dec 01, 2026
 Product:
   Name: Source agnostic
 Normalization:
@@ -66,7 +66,22 @@ ParserParams:
     Type: bool
     Default: false
 ParserQuery: |
-  let DisabledParsers=materialize(_GetWatchlist('ASimDisabledParsers') | where SearchKey in ('Any', 'ExcludeASimNetworkSession') | extend SourceSpecificParser=column_ifexists('SourceSpecificParser','') | distinct SourceSpecificParser);
+  let ParserExclusions=materialize(_GetWatchlist('ASimDisabledParsers')
+    | where SearchKey in ('Any', 'ExcludeASimNetworkSession', 'Exclude_ASim_NetworkSession')
+        or tostring(column_ifexists('CallerContext','')) in ('Any', 'ExcludeASimNetworkSession', 'Exclude_ASim_NetworkSession')
+    | extend SourceSpecificParser=tostring(column_ifexists('SourceSpecificParser','')),
+        CutoffTimeUtc=todatetime(tostring(column_ifexists('CutoffTimeUtc','')))
+    | extend SourceSpecificParser=case(
+        SourceSpecificParser == 'Exclude_ASim_NetworkSession_AWSVPC', 'ExcludeASimNetworkSessionAWSVPC',
+        SourceSpecificParser == 'Exclude_ASim_NetworkSession_CrowdStrikeFalconDataReplicator', 'ExcludeASimNetworkSessionCrowdStrikeFalconDataReplicator',
+        SourceSpecificParser == 'Exclude_ASim_NetworkSession_FortinetFortiGate', 'ExcludeASimNetworkSessionFortinetFortiGate',
+        SourceSpecificParser == 'Exclude_ASim_NetworkSession', 'ExcludeASimNetworkSession',
+        SourceSpecificParser)
+    | extend IsCutoff=isnotnull(CutoffTimeUtc) and SourceSpecificParser in ('ExcludeASimNetworkSessionAWSVPC', 'ExcludeASimNetworkSessionCrowdStrikeFalconDataReplicator', 'ExcludeASimNetworkSessionFortinetFortiGate'));
+  let DisabledParsers=materialize(ParserExclusions | where not(IsCutoff) | distinct SourceSpecificParser);
+  let GetParserCutoff = (source: string) {
+    toscalar(ParserExclusions | where IsCutoff and SourceSpecificParser == source | summarize min(CutoffTimeUtc))
+  };
   let ASimBuiltInDisabled=toscalar('ExcludeASimNetworkSession' in (DisabledParsers) or 'Any' in (DisabledParsers)); 
   let NetworkSessionsGeneric=(pack:bool=false){
   union isfuzzy=true
@@ -79,7 +94,7 @@ ParserQuery: |
     , ASimNetworkSessionMicrosoftSecurityEventFirewall (ASimBuiltInDisabled or ('ExcludeASimNetworkSessionMicrosoftSecurityEventFirewall'      in (DisabledParsers) ))
     , ASimNetworkSessionPaloAltoCEF                   (ASimBuiltInDisabled or ('ExcludeASimNetworkSessionPaloAltoCEF'      in (DisabledParsers) ))
     , ASimNetworkSessionVMConnection                  (ASimBuiltInDisabled or ('ExcludeASimNetworkSessionVMConnection'      in (DisabledParsers) ))
-    , ASimNetworkSessionAWSVPC                        (ASimBuiltInDisabled or ('ExcludeASimNetworkSessionAWSVPC'      in (DisabledParsers) ))
+    , ASimNetworkSessionAWSVPC                        (ASimBuiltInDisabled or ('ExcludeASimNetworkSessionAWSVPC'      in (DisabledParsers) ), cutofftime=GetParserCutoff('ExcludeASimNetworkSessionAWSVPC'))
     , ASimNetworkSessionAWSGuardDuty                  (disabled=(ASimBuiltInDisabled or ('ExcludeASimNetworkSessionAWSGuardDuty' in (DisabledParsers) )), pack=pack)
     , ASimNetworkSessionAzureFirewall                 (ASimBuiltInDisabled or ('ExcludeASimNetworkSessionAzureFirewall'      in (DisabledParsers) ))
     , ASimNetworkSessionAzureNSG                      (ASimBuiltInDisabled or ('ExcludeASimNetworkSessionAzureNSG'      in (DisabledParsers) ))
@@ -87,7 +102,7 @@ ParserQuery: |
     , ASimNetworkSessionCiscoMeraki                   (ASimBuiltInDisabled or ('ExcludeASimNetworkSessionCiscoMeraki'      in (DisabledParsers) ))
     , ASimNetworkSessionCiscoMerakiSyslog             (ASimBuiltInDisabled or ('ExcludeASimNetworkSessionCiscoMerakiSyslog'      in (DisabledParsers) ))
     , ASimNetworkSessionAppGateSDP                    (ASimBuiltInDisabled or ('ExcludeASimNetworkSessionAppGateSDP'      in (DisabledParsers) ))
-    , ASimNetworkSessionFortinetFortiGate             (ASimBuiltInDisabled or ('ExcludeASimNetworkSessionFortinetFortiGate'      in (DisabledParsers) ))
+    , ASimNetworkSessionFortinetFortiGate             (ASimBuiltInDisabled or ('ExcludeASimNetworkSessionFortinetFortiGate'      in (DisabledParsers) ), cutofftime=GetParserCutoff('ExcludeASimNetworkSessionFortinetFortiGate'))
     , ASimNetworkSessionCorelightZeek                 (ASimBuiltInDisabled or ('ExcludeASimNetworkSessionCorelightZeek'      in (DisabledParsers) ))
     , ASimNetworkSessionCheckPointFirewall            (ASimBuiltInDisabled or ('ExcludeASimNetworkSessionCheckPointFirewall'      in (DisabledParsers) ))
     , ASimNetworkSessionCiscoASA                      (ASimBuiltInDisabled or ('ExcludeASimNetworkSessionCiscoASA'      in (DisabledParsers) ))
@@ -103,7 +118,7 @@ ParserQuery: |
     , ASimNetworkSessionBarracudaCEF                  (ASimBuiltInDisabled or ('ExcludeASimNetworkSessionBarracudaCEF'      in (DisabledParsers) ))
     , ASimNetworkSessionCiscoFirepower                (ASimBuiltInDisabled or ('ExcludeASimNetworkSessionCiscoFirepower'      in (DisabledParsers) ))
     , ASimNetworkSessionCrowdStrikeFalconHost         (ASimBuiltInDisabled or ('ExcludeASimNetworkSessionCrowdStrikeFalconHost'      in (DisabledParsers) ))
-    , ASimNetworkSessionCrowdStrikeFalconDataReplicator (disabled=(ASimBuiltInDisabled or ('ExcludeASimNetworkSessionCrowdStrikeFalconDataReplicator' in (DisabledParsers))), pack=pack)
+    , ASimNetworkSessionCrowdStrikeFalconDataReplicator (disabled=(ASimBuiltInDisabled or ('ExcludeASimNetworkSessionCrowdStrikeFalconDataReplicator' in (DisabledParsers))), pack=pack, cutofftime=GetParserCutoff('ExcludeASimNetworkSessionCrowdStrikeFalconDataReplicator'))
     , ASimNetworkSessionVMwareCarbonBlackCloud        (ASimBuiltInDisabled or ('ExcludeASimNetworkSessionVMwareCarbonBlackCloud'      in (DisabledParsers) ))
     , ASimNetworkSessionPaloAltoCortexDataLake        (ASimBuiltInDisabled or ('ExcludeASimNetworkSessionPaloAltoCortexDataLake'      in (DisabledParsers) ))
     , ASimNetworkSessionSonicWallFirewall             (ASimBuiltInDisabled or ('ExcludeASimNetworkSessionSonicWallFirewall'      in (DisabledParsers) ))

@@ -1,5 +1,11 @@
 # Changelog for imDns.yaml
 
+## Version 0.5.8
+
+- (2026-12-01) Consume exact built-in and legacy watchlist keys and forward raw-event cutoffs to mapped source parsers.
+- Use the earliest valid CutoffTimeUtc; missing or malformed values retain full-exclusion precedence.
+- Keep normalized/native parser calls and existing query filters unchanged.
+
 ## Version 0.5.7
 
 - (2026-10-23) Added the CrowdStrike Falcon Data Replicator DNS filtering parser, forwarding all DNS filters, the disable-watchlist setting, and `pack` - [PR #15417](https://github.com/Azure/Azure-Sentinel/pull/15417)

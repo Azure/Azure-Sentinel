@@ -1,7 +1,7 @@
 Parser:
   Title: Audit Event ASIM unifying parser for AWS CloudTrail activity
-  Version: '0.2.0'
-  LastUpdated: Nov 02, 2026
+  Version: '0.2.1'
+  LastUpdated: Dec 01, 2026
 Product:
   Name: AWS CloudTrail
 Normalization:
@@ -44,25 +44,54 @@ ParserParams:
     Type: bool
     Default: false
 ParserQuery: |
-  let DisabledParsers=materialize(_GetWatchlist('ASimDisabledParsers') | where SearchKey in ('Any', 'ExcludeASimAuditEvent') | extend SourceSpecificParser=column_ifexists('SourceSpecificParser','') | distinct SourceSpecificParser);
+  let ParserExclusions=materialize(_GetWatchlist('ASimDisabledParsers')
+    | where SearchKey in ('Any', 'ExcludeASimAuditEvent', 'Exclude_ASim_AuditEvent_AWSCloudTrail', 'ExcludeASimAuditEventAWSCloudTrail', 'Exclude_ASim_AuditEvent')
+        or tostring(column_ifexists('CallerContext','')) in ('Any', 'ExcludeASimAuditEvent', 'Exclude_ASim_AuditEvent_AWSCloudTrail', 'ExcludeASimAuditEventAWSCloudTrail', 'Exclude_ASim_AuditEvent')
+    | extend SourceSpecificParser=tostring(column_ifexists('SourceSpecificParser','')),
+        CutoffTimeUtc=todatetime(tostring(column_ifexists('CutoffTimeUtc','')))
+    | extend SourceSpecificParser=case(
+        SourceSpecificParser == 'Exclude_ASim_AuditEvent_AWSCloudTrailEC2AccountAndInfrastructure', 'ExcludeASimAuditEventAWSCloudTrailEC2AccountAndInfrastructure',
+        SourceSpecificParser == 'Exclude_ASim_AuditEvent_AWSCloudTrailEC2CapacityAndReservations', 'ExcludeASimAuditEventAWSCloudTrailEC2CapacityAndReservations',
+        SourceSpecificParser == 'Exclude_ASim_AuditEvent_AWSCloudTrailEC2EBS', 'ExcludeASimAuditEventAWSCloudTrailEC2EBS',
+        SourceSpecificParser == 'Exclude_ASim_AuditEvent_AWSCloudTrailEC2FleetAndSpot', 'ExcludeASimAuditEventAWSCloudTrailEC2FleetAndSpot',
+        SourceSpecificParser == 'Exclude_ASim_AuditEvent_AWSCloudTrailEC2IPAM', 'ExcludeASimAuditEventAWSCloudTrailEC2IPAM',
+        SourceSpecificParser == 'Exclude_ASim_AuditEvent_AWSCloudTrailEC2IPAMRouting', 'ExcludeASimAuditEventAWSCloudTrailEC2IPAMRouting',
+        SourceSpecificParser == 'Exclude_ASim_AuditEvent_AWSCloudTrailEC2ImagesAndImportExport', 'ExcludeASimAuditEventAWSCloudTrailEC2ImagesAndImportExport',
+        SourceSpecificParser == 'Exclude_ASim_AuditEvent_AWSCloudTrailEC2Instances', 'ExcludeASimAuditEventAWSCloudTrailEC2Instances',
+        SourceSpecificParser == 'Exclude_ASim_AuditEvent_AWSCloudTrailEC2InterfacesAndAddresses', 'ExcludeASimAuditEventAWSCloudTrailEC2InterfacesAndAddresses',
+        SourceSpecificParser == 'Exclude_ASim_AuditEvent_AWSCloudTrailEC2LaunchAndAccess', 'ExcludeASimAuditEventAWSCloudTrailEC2LaunchAndAccess',
+        SourceSpecificParser == 'Exclude_ASim_AuditEvent_AWSCloudTrailEC2PrivateConnectivity', 'ExcludeASimAuditEventAWSCloudTrailEC2PrivateConnectivity',
+        SourceSpecificParser == 'Exclude_ASim_AuditEvent_AWSCloudTrailEC2SecurityAndObservability', 'ExcludeASimAuditEventAWSCloudTrailEC2SecurityAndObservability',
+        SourceSpecificParser == 'Exclude_ASim_AuditEvent_AWSCloudTrailEC2TransitGateway', 'ExcludeASimAuditEventAWSCloudTrailEC2TransitGateway',
+        SourceSpecificParser == 'Exclude_ASim_AuditEvent_AWSCloudTrailEC2TransitGatewayRouting', 'ExcludeASimAuditEventAWSCloudTrailEC2TransitGatewayRouting',
+        SourceSpecificParser == 'Exclude_ASim_AuditEvent_AWSCloudTrailEC2VPCCoreAndRouting', 'ExcludeASimAuditEventAWSCloudTrailEC2VPCCoreAndRouting',
+        SourceSpecificParser == 'Exclude_ASim_AuditEvent_AWSCloudTrailEC2VerifiedAccess', 'ExcludeASimAuditEventAWSCloudTrailEC2VerifiedAccess',
+        SourceSpecificParser == 'Exclude_ASim_AuditEvent_AWSCloudTrail', 'ExcludeASimAuditEventAWSCloudTrail',
+        SourceSpecificParser == 'Exclude_ASim_AuditEvent', 'ExcludeASimAuditEventBuiltIn',
+        SourceSpecificParser)
+    | extend IsCutoff=isnotnull(CutoffTimeUtc) and SourceSpecificParser in ('ExcludeASimAuditEventAWSCloudTrailEC2AccountAndInfrastructure', 'ExcludeASimAuditEventAWSCloudTrailEC2CapacityAndReservations', 'ExcludeASimAuditEventAWSCloudTrailEC2EBS', 'ExcludeASimAuditEventAWSCloudTrailEC2FleetAndSpot', 'ExcludeASimAuditEventAWSCloudTrailEC2IPAM', 'ExcludeASimAuditEventAWSCloudTrailEC2IPAMRouting', 'ExcludeASimAuditEventAWSCloudTrailEC2ImagesAndImportExport', 'ExcludeASimAuditEventAWSCloudTrailEC2Instances', 'ExcludeASimAuditEventAWSCloudTrailEC2InterfacesAndAddresses', 'ExcludeASimAuditEventAWSCloudTrailEC2LaunchAndAccess', 'ExcludeASimAuditEventAWSCloudTrailEC2PrivateConnectivity', 'ExcludeASimAuditEventAWSCloudTrailEC2SecurityAndObservability', 'ExcludeASimAuditEventAWSCloudTrailEC2TransitGateway', 'ExcludeASimAuditEventAWSCloudTrailEC2TransitGatewayRouting', 'ExcludeASimAuditEventAWSCloudTrailEC2VPCCoreAndRouting', 'ExcludeASimAuditEventAWSCloudTrailEC2VerifiedAccess'));
+  let DisabledParsers=materialize(ParserExclusions | where not(IsCutoff) | distinct SourceSpecificParser);
+  let GetParserCutoff = (source: string) {
+    toscalar(ParserExclusions | where IsCutoff and SourceSpecificParser == source | summarize min(CutoffTimeUtc))
+  };
   let BuiltInDisabled=disabled or toscalar('ExcludeASimAuditEventBuiltIn' in (DisabledParsers) or 'ExcludeASimAuditEventAWSCloudTrail' in (DisabledParsers) or 'Any' in (DisabledParsers));
   union isfuzzy=true
-    ASimAuditEventAWSCloudTrailEC2Instances(disabled=(BuiltInDisabled or ('ExcludeASimAuditEventAWSCloudTrailEC2Instances' in (DisabledParsers))), pack=pack),
-    ASimAuditEventAWSCloudTrailEC2LaunchAndAccess(disabled=(BuiltInDisabled or ('ExcludeASimAuditEventAWSCloudTrailEC2LaunchAndAccess' in (DisabledParsers))), pack=pack),
-    ASimAuditEventAWSCloudTrailEC2CapacityAndReservations(disabled=(BuiltInDisabled or ('ExcludeASimAuditEventAWSCloudTrailEC2CapacityAndReservations' in (DisabledParsers))), pack=pack),
-    ASimAuditEventAWSCloudTrailEC2FleetAndSpot(disabled=(BuiltInDisabled or ('ExcludeASimAuditEventAWSCloudTrailEC2FleetAndSpot' in (DisabledParsers))), pack=pack),
-    ASimAuditEventAWSCloudTrailEC2ImagesAndImportExport(disabled=(BuiltInDisabled or ('ExcludeASimAuditEventAWSCloudTrailEC2ImagesAndImportExport' in (DisabledParsers))), pack=pack),
-    ASimAuditEventAWSCloudTrailEC2EBS(disabled=(BuiltInDisabled or ('ExcludeASimAuditEventAWSCloudTrailEC2EBS' in (DisabledParsers))), pack=pack),
-    ASimAuditEventAWSCloudTrailEC2VPCCoreAndRouting(disabled=(BuiltInDisabled or ('ExcludeASimAuditEventAWSCloudTrailEC2VPCCoreAndRouting' in (DisabledParsers))), pack=pack),
-    ASimAuditEventAWSCloudTrailEC2InterfacesAndAddresses(disabled=(BuiltInDisabled or ('ExcludeASimAuditEventAWSCloudTrailEC2InterfacesAndAddresses' in (DisabledParsers))), pack=pack),
-    ASimAuditEventAWSCloudTrailEC2SecurityAndObservability(disabled=(BuiltInDisabled or ('ExcludeASimAuditEventAWSCloudTrailEC2SecurityAndObservability' in (DisabledParsers))), pack=pack),
-    ASimAuditEventAWSCloudTrailEC2IPAM(disabled=(BuiltInDisabled or ('ExcludeASimAuditEventAWSCloudTrailEC2IPAM' in (DisabledParsers))), pack=pack),
-    ASimAuditEventAWSCloudTrailEC2IPAMRouting(disabled=(BuiltInDisabled or ('ExcludeASimAuditEventAWSCloudTrailEC2IPAMRouting' in (DisabledParsers))), pack=pack),
-    ASimAuditEventAWSCloudTrailEC2TransitGateway(disabled=(BuiltInDisabled or ('ExcludeASimAuditEventAWSCloudTrailEC2TransitGateway' in (DisabledParsers))), pack=pack),
-    ASimAuditEventAWSCloudTrailEC2TransitGatewayRouting(disabled=(BuiltInDisabled or ('ExcludeASimAuditEventAWSCloudTrailEC2TransitGatewayRouting' in (DisabledParsers))), pack=pack),
-    ASimAuditEventAWSCloudTrailEC2PrivateConnectivity(disabled=(BuiltInDisabled or ('ExcludeASimAuditEventAWSCloudTrailEC2PrivateConnectivity' in (DisabledParsers))), pack=pack),
-    ASimAuditEventAWSCloudTrailEC2VerifiedAccess(disabled=(BuiltInDisabled or ('ExcludeASimAuditEventAWSCloudTrailEC2VerifiedAccess' in (DisabledParsers))), pack=pack),
-    ASimAuditEventAWSCloudTrailEC2AccountAndInfrastructure(disabled=(BuiltInDisabled or ('ExcludeASimAuditEventAWSCloudTrailEC2AccountAndInfrastructure' in (DisabledParsers))), pack=pack)
+    ASimAuditEventAWSCloudTrailEC2Instances(disabled=(BuiltInDisabled or ('ExcludeASimAuditEventAWSCloudTrailEC2Instances' in (DisabledParsers))), pack=pack, cutofftime=GetParserCutoff('ExcludeASimAuditEventAWSCloudTrailEC2Instances')),
+    ASimAuditEventAWSCloudTrailEC2LaunchAndAccess(disabled=(BuiltInDisabled or ('ExcludeASimAuditEventAWSCloudTrailEC2LaunchAndAccess' in (DisabledParsers))), pack=pack, cutofftime=GetParserCutoff('ExcludeASimAuditEventAWSCloudTrailEC2LaunchAndAccess')),
+    ASimAuditEventAWSCloudTrailEC2CapacityAndReservations(disabled=(BuiltInDisabled or ('ExcludeASimAuditEventAWSCloudTrailEC2CapacityAndReservations' in (DisabledParsers))), pack=pack, cutofftime=GetParserCutoff('ExcludeASimAuditEventAWSCloudTrailEC2CapacityAndReservations')),
+    ASimAuditEventAWSCloudTrailEC2FleetAndSpot(disabled=(BuiltInDisabled or ('ExcludeASimAuditEventAWSCloudTrailEC2FleetAndSpot' in (DisabledParsers))), pack=pack, cutofftime=GetParserCutoff('ExcludeASimAuditEventAWSCloudTrailEC2FleetAndSpot')),
+    ASimAuditEventAWSCloudTrailEC2ImagesAndImportExport(disabled=(BuiltInDisabled or ('ExcludeASimAuditEventAWSCloudTrailEC2ImagesAndImportExport' in (DisabledParsers))), pack=pack, cutofftime=GetParserCutoff('ExcludeASimAuditEventAWSCloudTrailEC2ImagesAndImportExport')),
+    ASimAuditEventAWSCloudTrailEC2EBS(disabled=(BuiltInDisabled or ('ExcludeASimAuditEventAWSCloudTrailEC2EBS' in (DisabledParsers))), pack=pack, cutofftime=GetParserCutoff('ExcludeASimAuditEventAWSCloudTrailEC2EBS')),
+    ASimAuditEventAWSCloudTrailEC2VPCCoreAndRouting(disabled=(BuiltInDisabled or ('ExcludeASimAuditEventAWSCloudTrailEC2VPCCoreAndRouting' in (DisabledParsers))), pack=pack, cutofftime=GetParserCutoff('ExcludeASimAuditEventAWSCloudTrailEC2VPCCoreAndRouting')),
+    ASimAuditEventAWSCloudTrailEC2InterfacesAndAddresses(disabled=(BuiltInDisabled or ('ExcludeASimAuditEventAWSCloudTrailEC2InterfacesAndAddresses' in (DisabledParsers))), pack=pack, cutofftime=GetParserCutoff('ExcludeASimAuditEventAWSCloudTrailEC2InterfacesAndAddresses')),
+    ASimAuditEventAWSCloudTrailEC2SecurityAndObservability(disabled=(BuiltInDisabled or ('ExcludeASimAuditEventAWSCloudTrailEC2SecurityAndObservability' in (DisabledParsers))), pack=pack, cutofftime=GetParserCutoff('ExcludeASimAuditEventAWSCloudTrailEC2SecurityAndObservability')),
+    ASimAuditEventAWSCloudTrailEC2IPAM(disabled=(BuiltInDisabled or ('ExcludeASimAuditEventAWSCloudTrailEC2IPAM' in (DisabledParsers))), pack=pack, cutofftime=GetParserCutoff('ExcludeASimAuditEventAWSCloudTrailEC2IPAM')),
+    ASimAuditEventAWSCloudTrailEC2IPAMRouting(disabled=(BuiltInDisabled or ('ExcludeASimAuditEventAWSCloudTrailEC2IPAMRouting' in (DisabledParsers))), pack=pack, cutofftime=GetParserCutoff('ExcludeASimAuditEventAWSCloudTrailEC2IPAMRouting')),
+    ASimAuditEventAWSCloudTrailEC2TransitGateway(disabled=(BuiltInDisabled or ('ExcludeASimAuditEventAWSCloudTrailEC2TransitGateway' in (DisabledParsers))), pack=pack, cutofftime=GetParserCutoff('ExcludeASimAuditEventAWSCloudTrailEC2TransitGateway')),
+    ASimAuditEventAWSCloudTrailEC2TransitGatewayRouting(disabled=(BuiltInDisabled or ('ExcludeASimAuditEventAWSCloudTrailEC2TransitGatewayRouting' in (DisabledParsers))), pack=pack, cutofftime=GetParserCutoff('ExcludeASimAuditEventAWSCloudTrailEC2TransitGatewayRouting')),
+    ASimAuditEventAWSCloudTrailEC2PrivateConnectivity(disabled=(BuiltInDisabled or ('ExcludeASimAuditEventAWSCloudTrailEC2PrivateConnectivity' in (DisabledParsers))), pack=pack, cutofftime=GetParserCutoff('ExcludeASimAuditEventAWSCloudTrailEC2PrivateConnectivity')),
+    ASimAuditEventAWSCloudTrailEC2VerifiedAccess(disabled=(BuiltInDisabled or ('ExcludeASimAuditEventAWSCloudTrailEC2VerifiedAccess' in (DisabledParsers))), pack=pack, cutofftime=GetParserCutoff('ExcludeASimAuditEventAWSCloudTrailEC2VerifiedAccess')),
+    ASimAuditEventAWSCloudTrailEC2AccountAndInfrastructure(disabled=(BuiltInDisabled or ('ExcludeASimAuditEventAWSCloudTrailEC2AccountAndInfrastructure' in (DisabledParsers))), pack=pack, cutofftime=GetParserCutoff('ExcludeASimAuditEventAWSCloudTrailEC2AccountAndInfrastructure'))
   | extend 
     EventVendor = "AWS",
     EventProduct = "CloudTrail"

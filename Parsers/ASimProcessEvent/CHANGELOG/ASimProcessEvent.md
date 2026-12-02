@@ -1,5 +1,11 @@
 # Changelog for ASimProcessEvent.yaml
 
+## Version 0.1.6
+
+- (2026-12-01) Consume exact built-in and legacy watchlist keys and forward raw-event cutoffs to mapped source parsers.
+- Use the earliest valid CutoffTimeUtc; missing or malformed values retain full-exclusion precedence.
+- Keep normalized/native parser calls and existing query filters unchanged.
+
 ## Version 0.1.5
 
 - (2026-10-21) Added the CrowdStrike Falcon Endpoint Protection source parser to the ProcessEvent unifying parser - [PR #15391](https://github.com/Azure/Azure-Sentinel/pull/15391)

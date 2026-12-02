@@ -1,4 +1,8 @@
-# Changelog for vimWebSessionAWSWAF
+# Changelog for vimWebSessionAWSWAF.yaml
+
+## Version 0.1.1
+
+- (2026-12-01) Add optional cutofftime filtering on raw TimeGenerated before parsing; preserve existing arguments and output.
 
 ## Version 0.1.0
 

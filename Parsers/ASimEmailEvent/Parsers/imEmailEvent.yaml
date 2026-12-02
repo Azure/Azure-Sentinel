@@ -1,7 +1,7 @@
 Parser:
   Title: Email Event ASIM filtering parser
-  Version: '1.0.6'
-  LastUpdated: Nov 04, 2026
+  Version: '1.0.7'
+  LastUpdated: Dec 01, 2026
 Product:
   Name: Source agnostic
 Normalization:
@@ -58,7 +58,25 @@ ParserParams:
     Type: bool
     Default: false
 ParserQuery: |
-  let DisabledParsers=materialize(_GetWatchlist('ASimDisabledParsers') | where SearchKey in ('Any', 'ExcludeimEmailEvent') | extend SourceSpecificParser=column_ifexists('SourceSpecificParser','') | distinct SourceSpecificParser | where isnotempty(SourceSpecificParser));
+  let ParserExclusions=materialize(_GetWatchlist('ASimDisabledParsers')
+    | where SearchKey in ('Any', 'ExcludeimEmailEvent', 'Exclude_Im_EmailEvent')
+        or tostring(column_ifexists('CallerContext','')) in ('Any', 'ExcludeimEmailEvent', 'Exclude_Im_EmailEvent')
+    | extend SourceSpecificParser=tostring(column_ifexists('SourceSpecificParser','')),
+        CutoffTimeUtc=todatetime(tostring(column_ifexists('CutoffTimeUtc','')))
+    | extend SourceSpecificParser=case(
+        SourceSpecificParser == 'Exclude_Im_EmailEvent_ProofpointPODMailLog', 'ExcludevimEmailEventProofpointPODMailLog',
+        SourceSpecificParser == 'Exclude_Im_EmailEvent_ProofpointPODMessage', 'ExcludevimEmailEventProofpointPODMessage',
+        SourceSpecificParser == 'Exclude_Im_EmailEvent_ProofpointTAPBlocked', 'ExcludevimEmailEventProofpointTAPBlocked',
+        SourceSpecificParser == 'Exclude_Im_EmailEvent_ProofpointTAPClicksBlocked', 'ExcludevimEmailEventProofpointTAPClicksBlocked',
+        SourceSpecificParser == 'Exclude_Im_EmailEvent_ProofpointTAPClicksPermitted', 'ExcludevimEmailEventProofpointTAPClicksPermitted',
+        SourceSpecificParser == 'Exclude_Im_EmailEvent_ProofpointTAPDelivered', 'ExcludevimEmailEventProofpointTAPDelivered',
+        SourceSpecificParser == 'Exclude_Im_EmailEvent', 'ExcludeimEmailEvent',
+        SourceSpecificParser)
+    | extend IsCutoff=isnotnull(CutoffTimeUtc) and SourceSpecificParser in ('ExcludevimEmailEventProofpointPODMailLog', 'ExcludevimEmailEventProofpointPODMessage', 'ExcludevimEmailEventProofpointTAPBlocked', 'ExcludevimEmailEventProofpointTAPClicksBlocked', 'ExcludevimEmailEventProofpointTAPClicksPermitted', 'ExcludevimEmailEventProofpointTAPDelivered'));
+  let DisabledParsers=materialize(ParserExclusions | where not(IsCutoff) | distinct SourceSpecificParser | where isnotempty(SourceSpecificParser));
+  let GetParserCutoff = (source: string) {
+    toscalar(ParserExclusions | where IsCutoff and SourceSpecificParser == source | summarize min(CutoffTimeUtc))
+  };
   let imBuiltInDisabled=toscalar('ExcludeimEmailEvent' in (DisabledParsers) or 'Any' in (DisabledParsers));
   let parser=(
     starttime: datetime=datetime(null),
@@ -75,18 +93,19 @@ ParserQuery: |
   union isfuzzy=true
     vimEmailEventEmpty,
     vimEmailEventNative(starttime=starttime, endtime=endtime, ipaddr_has_any_prefix=ipaddr_has_any_prefix, emailfromaddress_has_any=emailfromaddress_has_any, emailrecipient_has_any=emailrecipient_has_any, emailsubject_has_any=emailsubject_has_any, emaildirection_in=emaildirection_in, emaildeliverylocation_in=emaildeliverylocation_in, eventresult=eventresult, disabled=(imBuiltInDisabled or ('ExcludevimEmailEventNative' in (DisabledParsers))), pack=pack),
-    vimEmailEventProofpointPODMessage(starttime=starttime, endtime=endtime, ipaddr_has_any_prefix=ipaddr_has_any_prefix, emailfromaddress_has_any=emailfromaddress_has_any, emailrecipient_has_any=emailrecipient_has_any, emailsubject_has_any=emailsubject_has_any, emaildirection_in=emaildirection_in, emaildeliverylocation_in=emaildeliverylocation_in, eventresult=eventresult, disabled=imBuiltInDisabled or ('ExcludevimEmailEventProofpointPODMessage' in (DisabledParsers)), pack=pack),
-    vimEmailEventProofpointPODMailLog(starttime=starttime, endtime=endtime, ipaddr_has_any_prefix=ipaddr_has_any_prefix, emailfromaddress_has_any=emailfromaddress_has_any, emailrecipient_has_any=emailrecipient_has_any, emailsubject_has_any=emailsubject_has_any, emaildirection_in=emaildirection_in, emaildeliverylocation_in=emaildeliverylocation_in, eventresult=eventresult, pack=pack, disabled=(imBuiltInDisabled or ('ExcludevimEmailEventProofpointPODMailLog' in (DisabledParsers)))),
+    vimEmailEventProofpointPODMessage(starttime=starttime, endtime=endtime, ipaddr_has_any_prefix=ipaddr_has_any_prefix, emailfromaddress_has_any=emailfromaddress_has_any, emailrecipient_has_any=emailrecipient_has_any, emailsubject_has_any=emailsubject_has_any, emaildirection_in=emaildirection_in, emaildeliverylocation_in=emaildeliverylocation_in, eventresult=eventresult, disabled=imBuiltInDisabled or ('ExcludevimEmailEventProofpointPODMessage' in (DisabledParsers)), pack=pack, cutofftime=GetParserCutoff('ExcludevimEmailEventProofpointPODMessage')),
+    vimEmailEventProofpointPODMailLog(starttime=starttime, endtime=endtime, ipaddr_has_any_prefix=ipaddr_has_any_prefix, emailfromaddress_has_any=emailfromaddress_has_any, emailrecipient_has_any=emailrecipient_has_any, emailsubject_has_any=emailsubject_has_any, emaildirection_in=emaildirection_in, emaildeliverylocation_in=emaildeliverylocation_in, eventresult=eventresult, pack=pack, disabled=(imBuiltInDisabled or ('ExcludevimEmailEventProofpointPODMailLog' in (DisabledParsers))), cutofftime=GetParserCutoff('ExcludevimEmailEventProofpointPODMailLog')),
     vimEmailEventMicrosoftDefenderOffice365(starttime=starttime, endtime=endtime, ipaddr_has_any_prefix=ipaddr_has_any_prefix, emailfromaddress_has_any=emailfromaddress_has_any, emailrecipient_has_any=emailrecipient_has_any, emailsubject_has_any=emailsubject_has_any, emaildirection_in=emaildirection_in, emaildeliverylocation_in=emaildeliverylocation_in, eventresult=eventresult, disabled=(imBuiltInDisabled or ('ExcludevimEmailEventMicrosoftDefenderOffice365' in (DisabledParsers))), pack=pack),
-    vimEmailEventProofpointTAPDelivered(starttime=starttime, endtime=endtime, ipaddr_has_any_prefix=ipaddr_has_any_prefix, emailfromaddress_has_any=emailfromaddress_has_any, emailrecipient_has_any=emailrecipient_has_any, emailsubject_has_any=emailsubject_has_any, emaildirection_in=emaildirection_in, emaildeliverylocation_in=emaildeliverylocation_in, eventresult=eventresult, disabled=imBuiltInDisabled or ('ExcludevimEmailEventProofpointTAPDelivered' in (DisabledParsers)), pack=pack),
-    vimEmailEventProofpointTAPBlocked(starttime=starttime, endtime=endtime, ipaddr_has_any_prefix=ipaddr_has_any_prefix, emailfromaddress_has_any=emailfromaddress_has_any, emailrecipient_has_any=emailrecipient_has_any, emailsubject_has_any=emailsubject_has_any, emaildirection_in=emaildirection_in, emaildeliverylocation_in=emaildeliverylocation_in, eventresult=eventresult, disabled=imBuiltInDisabled or ('ExcludevimEmailEventProofpointTAPBlocked' in (DisabledParsers)), pack=pack),
-    vimEmailEventProofpointTAPClicksPermitted(starttime=starttime, endtime=endtime, ipaddr_has_any_prefix=ipaddr_has_any_prefix, emailfromaddress_has_any=emailfromaddress_has_any, emailrecipient_has_any=emailrecipient_has_any, emailsubject_has_any=emailsubject_has_any, emaildirection_in=emaildirection_in, emaildeliverylocation_in=emaildeliverylocation_in, eventresult=eventresult, disabled=imBuiltInDisabled or ('ExcludevimEmailEventProofpointTAPClicksPermitted' in (DisabledParsers)), pack=pack),
+    vimEmailEventProofpointTAPDelivered(starttime=starttime, endtime=endtime, ipaddr_has_any_prefix=ipaddr_has_any_prefix, emailfromaddress_has_any=emailfromaddress_has_any, emailrecipient_has_any=emailrecipient_has_any, emailsubject_has_any=emailsubject_has_any, emaildirection_in=emaildirection_in, emaildeliverylocation_in=emaildeliverylocation_in, eventresult=eventresult, disabled=imBuiltInDisabled or ('ExcludevimEmailEventProofpointTAPDelivered' in (DisabledParsers)), pack=pack, cutofftime=GetParserCutoff('ExcludevimEmailEventProofpointTAPDelivered')),
+    vimEmailEventProofpointTAPBlocked(starttime=starttime, endtime=endtime, ipaddr_has_any_prefix=ipaddr_has_any_prefix, emailfromaddress_has_any=emailfromaddress_has_any, emailrecipient_has_any=emailrecipient_has_any, emailsubject_has_any=emailsubject_has_any, emaildirection_in=emaildirection_in, emaildeliverylocation_in=emaildeliverylocation_in, eventresult=eventresult, disabled=imBuiltInDisabled or ('ExcludevimEmailEventProofpointTAPBlocked' in (DisabledParsers)), pack=pack, cutofftime=GetParserCutoff('ExcludevimEmailEventProofpointTAPBlocked')),
+    vimEmailEventProofpointTAPClicksPermitted(starttime=starttime, endtime=endtime, ipaddr_has_any_prefix=ipaddr_has_any_prefix, emailfromaddress_has_any=emailfromaddress_has_any, emailrecipient_has_any=emailrecipient_has_any, emailsubject_has_any=emailsubject_has_any, emaildirection_in=emaildirection_in, emaildeliverylocation_in=emaildeliverylocation_in, eventresult=eventresult, disabled=imBuiltInDisabled or ('ExcludevimEmailEventProofpointTAPClicksPermitted' in (DisabledParsers)), pack=pack, cutofftime=GetParserCutoff('ExcludevimEmailEventProofpointTAPClicksPermitted')),
     vimEmailEventProofpointTAPClicksBlocked(
       starttime=starttime, endtime=endtime, ipaddr_has_any_prefix=ipaddr_has_any_prefix,
       emailfromaddress_has_any=emailfromaddress_has_any, emailrecipient_has_any=emailrecipient_has_any,
       emailsubject_has_any=emailsubject_has_any, emaildirection_in=emaildirection_in,
       emaildeliverylocation_in=emaildeliverylocation_in, eventresult=eventresult,
       disabled=imBuiltInDisabled or ('ExcludevimEmailEventProofpointTAPClicksBlocked' in (DisabledParsers)),
-      pack=pack)
+      pack=pack,
+      cutofftime=GetParserCutoff('ExcludevimEmailEventProofpointTAPClicksBlocked'))
   };
   parser (starttime=starttime, endtime=endtime, ipaddr_has_any_prefix=ipaddr_has_any_prefix, emailfromaddress_has_any=emailfromaddress_has_any, emailrecipient_has_any=emailrecipient_has_any, emailsubject_has_any=emailsubject_has_any, emaildirection_in=emaildirection_in, emaildeliverylocation_in=emaildeliverylocation_in, eventresult=eventresult, pack=pack)

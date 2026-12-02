@@ -1,5 +1,9 @@
 # Changelog for vimNetworkSessionFortinetFortiGate.yaml
 
+## Version 0.6.3
+
+- (2026-12-01) Add optional cutofftime filtering on raw TimeGenerated before parsing; preserve existing arguments and output.
+
 ## Version 0.6.2
 
 - (2026-10-28) Align emitted EventSchemaVersion with Normalization.Version 0.2.6 - [PR #15478](https://github.com/Azure/Azure-Sentinel/pull/15478)

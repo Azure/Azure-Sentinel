@@ -1,5 +1,11 @@
 # Changelog for vimAuditEventAWSCloudTrail.yaml
 
+## Version 0.2.1
+
+- (2026-12-01) Consume exact built-in and legacy watchlist keys and forward raw-event cutoffs to mapped source parsers.
+- Use the earliest valid CutoffTimeUtc; missing or malformed values retain full-exclusion precedence.
+- Keep normalized/native parser calls and existing query filters unchanged.
+
 ## Version 0.2.0
 
 - (2026-11-02) Replaced the monolithic query with a filtering fuzzy union of 16 EC2 action parsers covering 810 actions and AuditEvent schema 1.0.0. - [PR #15531](https://github.com/Azure/Azure-Sentinel/pull/15531)

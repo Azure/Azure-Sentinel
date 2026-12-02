@@ -1,5 +1,11 @@
 # Changelog for ASimRegistryEvent.yaml
 
+## Version 0.1.6
+
+- (2026-12-01) Consume exact built-in and legacy watchlist keys and forward raw-event cutoffs to mapped source parsers.
+- Use the earliest valid CutoffTimeUtc; missing or malformed values retain full-exclusion precedence.
+- Keep normalized/native parser calls and existing query filters unchanged.
+
 ## Version 0.1.5
 
 - (2026-10-08) Corrected the schema-level parser disable watchlist key - [PR #15291](https://github.com/Azure/Azure-Sentinel/pull/15291)

@@ -1,7 +1,7 @@
 Parser:
   Title: Audit event ASIM parser
-  Version: '0.1.14'
-  LastUpdated: Oct 30, 2026
+  Version: '0.1.15'
+  LastUpdated: Dec 01, 2026
 Product:
   Name: Source agnostic
 Normalization:
@@ -48,7 +48,21 @@ ParserParams:
     Type: bool
     Default: false
 ParserQuery: |
-  let DisabledParsers=materialize(_GetWatchlist('ASimDisabledParsers') | where SearchKey in ('Any', 'ExcludeASimAuditEvent') | extend SourceSpecificParser=column_ifexists('SourceSpecificParser','') | distinct SourceSpecificParser);
+  let ParserExclusions=materialize(_GetWatchlist('ASimDisabledParsers')
+    | where SearchKey in ('Any', 'ExcludeASimAuditEvent', 'Exclude_ASim_AuditEvent')
+        or tostring(column_ifexists('CallerContext','')) in ('Any', 'ExcludeASimAuditEvent', 'Exclude_ASim_AuditEvent')
+    | extend SourceSpecificParser=tostring(column_ifexists('SourceSpecificParser','')),
+        CutoffTimeUtc=todatetime(tostring(column_ifexists('CutoffTimeUtc','')))
+    | extend SourceSpecificParser=case(
+        SourceSpecificParser == 'Exclude_ASim_AuditEvent_CrowdStrikeFalconDataReplicator', 'ExcludeASimAuditEventCrowdStrikeFalconDataReplicator',
+        SourceSpecificParser == 'Exclude_ASim_AuditEvent_SalesforceRealTimeEventMonitoring', 'ExcludeASimAuditEventSalesforceRealTimeEventMonitoring',
+        SourceSpecificParser == 'Exclude_ASim_AuditEvent', 'ExcludeASimAuditEventBuiltIn',
+        SourceSpecificParser)
+    | extend IsCutoff=isnotnull(CutoffTimeUtc) and SourceSpecificParser in ('ExcludeASimAuditEventCrowdStrikeFalconDataReplicator', 'ExcludeASimAuditEventSalesforceRealTimeEventMonitoring'));
+  let DisabledParsers=materialize(ParserExclusions | where not(IsCutoff) | distinct SourceSpecificParser);
+  let GetParserCutoff = (source: string) {
+    toscalar(ParserExclusions | where IsCutoff and SourceSpecificParser == source | summarize min(CutoffTimeUtc))
+  };
   let BuiltInDisabled=toscalar('ExcludeASimAuditEventBuiltIn' in (DisabledParsers) or 'Any' in (DisabledParsers));
   union isfuzzy=true
     vimAuditEventEmpty,
@@ -65,7 +79,7 @@ ParserQuery: |
     ASimAuditEventVectraXDRAudit(BuiltInDisabled or ('ExcludeASimAuditEventVectraXDRAudit' in (DisabledParsers))),
     ASimAuditEventSentinelOne  (BuiltInDisabled or ('ExcludeASimAuditEventSentinelOne' in (DisabledParsers))),
     ASimAuditEventCrowdStrikeFalconHost(BuiltInDisabled or ('ExcludeASimAuditEventCrowdStrikeFalconHost' in (DisabledParsers))),
-    ASimAuditEventCrowdStrikeFalconDataReplicator(disabled=(BuiltInDisabled or ('ExcludeASimAuditEventCrowdStrikeFalconDataReplicator' in (DisabledParsers))), pack=pack),
+    ASimAuditEventCrowdStrikeFalconDataReplicator(disabled=(BuiltInDisabled or ('ExcludeASimAuditEventCrowdStrikeFalconDataReplicator' in (DisabledParsers))), pack=pack, cutofftime=GetParserCutoff('ExcludeASimAuditEventCrowdStrikeFalconDataReplicator')),
     ASimAuditEventVMwareCarbonBlackCloud(BuiltInDisabled or ('ExcludeASimAuditEventVMwareCarbonBlackCloud' in (DisabledParsers))),
     ASimAuditEventInfobloxBloxOne(BuiltInDisabled or ('ExcludeASimAuditEventInfobloxBloxOne' in (DisabledParsers))),
     ASimAuditEventIllumioSaaSCore(BuiltInDisabled or ('ExcludeASimAuditEventIllumioSaaSCore' in (DisabledParsers))),
@@ -76,4 +90,4 @@ ParserQuery: |
     ASimAuditEventAlibabaCloudActionTrail(BuiltInDisabled or ('ExcludeASimAuditEventAlibabaCloudActionTrail' in (DisabledParsers)), pack=pack),
     ASimAuditEventOracleOCI(BuiltInDisabled or ('ExcludeASimAuditEventOracleOCI' in (DisabledParsers)), pack=pack),
     ASimAuditEventSalesforceAuditTrail(BuiltInDisabled or ('ExcludeASimAuditEventSalesforceAuditTrail' in (DisabledParsers)), pack=pack),
-    ASimAuditEventSalesforceRealTimeEventMonitoring (disabled=(BuiltInDisabled or ('ExcludeASimAuditEventSalesforceRealTimeEventMonitoring' in (DisabledParsers))), pack=pack)
+    ASimAuditEventSalesforceRealTimeEventMonitoring (disabled=(BuiltInDisabled or ('ExcludeASimAuditEventSalesforceRealTimeEventMonitoring' in (DisabledParsers))), pack=pack, cutofftime=GetParserCutoff('ExcludeASimAuditEventSalesforceRealTimeEventMonitoring'))

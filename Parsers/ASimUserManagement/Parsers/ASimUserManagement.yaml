@@ -1,7 +1,7 @@
 Parser:
   Title: User Management ASIM parser
-  Version: '0.1.6'
-  LastUpdated: Oct 30, 2026
+  Version: '0.1.7'
+  LastUpdated: Dec 01, 2026
 Product:
   Name: Source agnostic
 Normalization:
@@ -33,10 +33,22 @@ ParserParams:
     Type: bool
     Default: false
 ParserQuery: |
-  let DisabledParsers=materialize(_GetWatchlist('ASimDisabledParsers')
-    | where SearchKey in ('Any', 'ExcludeASimUserManagement')
-    | extend SourceSpecificParser=column_ifexists('SourceSpecificParser', '')
-    | distinct SourceSpecificParser);
+  let ParserExclusions=materialize(_GetWatchlist('ASimDisabledParsers')
+    | where SearchKey in ('Any', 'ExcludeASimUserManagement', 'Exclude_ASim_UserManagement')
+        or tostring(column_ifexists('CallerContext','')) in ('Any', 'ExcludeASimUserManagement', 'Exclude_ASim_UserManagement')
+    | extend SourceSpecificParser=tostring(column_ifexists('SourceSpecificParser','')),
+        CutoffTimeUtc=todatetime(tostring(column_ifexists('CutoffTimeUtc','')))
+    | extend SourceSpecificParser=case(
+        SourceSpecificParser == 'Exclude_ASim_UserManagement_AWSCloudTrail', 'ExcludeASimUserManagementAWSCloudTrail',
+        SourceSpecificParser == 'Exclude_ASim_UserManagement_CrowdStrikeFalconDataReplicator', 'ExcludeASimUserManagementCrowdStrikeFalconDataReplicator',
+        SourceSpecificParser == 'Exclude_ASim_UserManagement_SalesforceRealTimeEventMonitoring', 'ExcludeASimUserManagementSalesforceRealTimeEventMonitoring',
+        SourceSpecificParser == 'Exclude_ASim_UserManagement', 'ExcludeASimUserManagement',
+        SourceSpecificParser)
+    | extend IsCutoff=isnotnull(CutoffTimeUtc) and SourceSpecificParser in ('ExcludeASimUserManagementAWSCloudTrail', 'ExcludeASimUserManagementCrowdStrikeFalconDataReplicator', 'ExcludeASimUserManagementSalesforceRealTimeEventMonitoring'));
+  let DisabledParsers=materialize(ParserExclusions | where not(IsCutoff) | distinct SourceSpecificParser);
+  let GetParserCutoff = (source: string) {
+    toscalar(ParserExclusions | where IsCutoff and SourceSpecificParser == source | summarize min(CutoffTimeUtc))
+  };
   let ASimBuiltInDisabled=toscalar('ExcludeASimUserManagement' in (DisabledParsers) or 'Any' in (DisabledParsers));
   let parser=(
       pack: bool=false
@@ -49,10 +61,10 @@ ParserQuery: |
           ASimUserManagementSentinelOne (ASimBuiltInDisabled or ('ExcludeASimUserManagementSentinelOne' in (DisabledParsers))),
           ASimUserManagementLinuxAuthpriv (ASimBuiltInDisabled or ('ExcludeASimUserManagementLinuxAuthpriv' in (DisabledParsers))),
           ASimUserManagementNative (ASimBuiltInDisabled or ('ExcludeASimUserManagementNative' in (DisabledParsers))),
-          ASimUserManagementAWSCloudTrail (ASimBuiltInDisabled or ('ExcludeASimUserManagementAWSCloudTrail' in (DisabledParsers)), pack=pack),
+          ASimUserManagementAWSCloudTrail (ASimBuiltInDisabled or ('ExcludeASimUserManagementAWSCloudTrail' in (DisabledParsers)), pack=pack, cutofftime=GetParserCutoff('ExcludeASimUserManagementAWSCloudTrail')),
           ASimUserManagementAlibabaCloudActionTrail (ASimBuiltInDisabled or ('ExcludeASimUserManagementAlibabaCloudActionTrail' in (DisabledParsers)), pack=pack),
-          ASimUserManagementCrowdStrikeFalconDataReplicator (disabled=(ASimBuiltInDisabled or ('ExcludeASimUserManagementCrowdStrikeFalconDataReplicator' in (DisabledParsers))), pack=pack),
-          ASimUserManagementSalesforceRealTimeEventMonitoring (disabled=(ASimBuiltInDisabled or ('ExcludeASimUserManagementSalesforceRealTimeEventMonitoring' in (DisabledParsers))), pack=pack)
+          ASimUserManagementCrowdStrikeFalconDataReplicator (disabled=(ASimBuiltInDisabled or ('ExcludeASimUserManagementCrowdStrikeFalconDataReplicator' in (DisabledParsers))), pack=pack, cutofftime=GetParserCutoff('ExcludeASimUserManagementCrowdStrikeFalconDataReplicator')),
+          ASimUserManagementSalesforceRealTimeEventMonitoring (disabled=(ASimBuiltInDisabled or ('ExcludeASimUserManagementSalesforceRealTimeEventMonitoring' in (DisabledParsers))), pack=pack, cutofftime=GetParserCutoff('ExcludeASimUserManagementSalesforceRealTimeEventMonitoring'))
   };
   parser (
       pack=pack

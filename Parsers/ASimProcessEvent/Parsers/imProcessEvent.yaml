@@ -1,7 +1,7 @@
 Parser:
   Title: Process Event filtering parser
-  Version: '0.1.5'
-  LastUpdated: Oct 21, 2026
+  Version: '0.1.6'
+  LastUpdated: Dec 01, 2026
 Product:
   Name: Source Agnostic
 Normalization:
@@ -84,7 +84,20 @@ Parsers:
 
 ParserQuery: |
   let Generic=(starttime:datetime=datetime(null), endtime:datetime=datetime(null), commandline_has_any:dynamic=dynamic([]), commandline_has_all:dynamic=dynamic([]), commandline_has_any_ip_prefix:dynamic=dynamic([]), actingprocess_has_any:dynamic=dynamic([]), targetprocess_has_any:dynamic=dynamic([]), parentprocess_has_any:dynamic=dynamic([]), actorusername_has:string='*', targetusername_has:string='*', dvcipaddr_has_any_prefix:dynamic=dynamic([]), dvchostname_has_any:dynamic=dynamic([]), hashes_has_any:dynamic=dynamic([]), eventtype:string='*'){
-  let DisabledParsers=materialize(_GetWatchlist('ASimDisabledParsers') | where SearchKey in ('Any', 'ExcludeimProcess') | extend SourceSpecificParser=column_ifexists('SourceSpecificParser','') | distinct SourceSpecificParser);
+  let ParserExclusions=materialize(_GetWatchlist('ASimDisabledParsers')
+    | where SearchKey in ('Any', 'ExcludeimProcess', 'Exclude_Im_ProcessEvent')
+        or tostring(column_ifexists('CallerContext','')) in ('Any', 'ExcludeimProcess', 'Exclude_Im_ProcessEvent')
+    | extend SourceSpecificParser=tostring(column_ifexists('SourceSpecificParser','')),
+        CutoffTimeUtc=todatetime(tostring(column_ifexists('CutoffTimeUtc','')))
+    | extend SourceSpecificParser=case(
+        SourceSpecificParser == 'Exclude_Im_ProcessEvent_CrowdStrikeFalconEndpointProtection', 'ExcludevimProcessEventCrowdStrikeFalconEndpointProtection',
+        SourceSpecificParser == 'Exclude_Im_ProcessEvent', 'ExcludevimProcessEventBuiltIn',
+        SourceSpecificParser)
+    | extend IsCutoff=isnotnull(CutoffTimeUtc) and SourceSpecificParser in ('ExcludevimProcessEventCrowdStrikeFalconEndpointProtection'));
+  let DisabledParsers=materialize(ParserExclusions | where not(IsCutoff) | distinct SourceSpecificParser);
+  let GetParserCutoff = (source: string) {
+    toscalar(ParserExclusions | where IsCutoff and SourceSpecificParser == source | summarize min(CutoffTimeUtc))
+  };
   let imBuiltInDisabled=toscalar('ExcludevimProcessEventBuiltIn' in (DisabledParsers) or 'Any' in (DisabledParsers)); 
   union isfuzzy=true
     vimProcessEmpty,
@@ -107,6 +120,6 @@ ParserQuery: |
     vimProcessCreateVMwareCarbonBlackCloud (starttime, endtime, commandline_has_any, commandline_has_all, commandline_has_any_ip_prefix, actingprocess_has_any, targetprocess_has_any, parentprocess_has_any, targetusername_has, dvcipaddr_has_any_prefix, dvchostname_has_any, eventtype, (imBuiltInDisabled or ('ExcludevimProcessCreateVMwareCarbonBlackCloud' in (DisabledParsers)))),
     vimProcessTerminateVMwareCarbonBlackCloud (starttime, endtime, commandline_has_any, commandline_has_all, commandline_has_any_ip_prefix, actingprocess_has_any, targetprocess_has_any, parentprocess_has_any, actorusername_has, dvcipaddr_has_any_prefix, dvchostname_has_any, eventtype, (imBuiltInDisabled or ('ExcludevimProcessTerminateVMwareCarbonBlackCloud' in (DisabledParsers)))),
     vimProcessCreateTrendMicroVisionOne (starttime, endtime, commandline_has_any, commandline_has_all, commandline_has_any_ip_prefix, actingprocess_has_any, targetprocess_has_any, parentprocess_has_any, actorusername_has, dvcipaddr_has_any_prefix, dvchostname_has_any, eventtype, (imBuiltInDisabled or ('ExcludevimProcessCreateTrendMicroVisionOne' in (DisabledParsers)))),
-    vimProcessEventCrowdStrikeFalconEndpointProtection (starttime=starttime, endtime=endtime, commandline_has_any=commandline_has_any, commandline_has_all=commandline_has_all, commandline_has_any_ip_prefix=commandline_has_any_ip_prefix, actingprocess_has_any=actingprocess_has_any, targetprocess_has_any=targetprocess_has_any, parentprocess_has_any=parentprocess_has_any, targetusername_has=targetusername_has, actorusername_has=actorusername_has, dvcipaddr_has_any_prefix=dvcipaddr_has_any_prefix, dvchostname_has_any=dvchostname_has_any, hashes_has_any=hashes_has_any, eventtype=eventtype, disabled=(imBuiltInDisabled or ('ExcludevimProcessEventCrowdStrikeFalconEndpointProtection' in (DisabledParsers))))
+    vimProcessEventCrowdStrikeFalconEndpointProtection (starttime=starttime, endtime=endtime, commandline_has_any=commandline_has_any, commandline_has_all=commandline_has_all, commandline_has_any_ip_prefix=commandline_has_any_ip_prefix, actingprocess_has_any=actingprocess_has_any, targetprocess_has_any=targetprocess_has_any, parentprocess_has_any=parentprocess_has_any, targetusername_has=targetusername_has, actorusername_has=actorusername_has, dvcipaddr_has_any_prefix=dvcipaddr_has_any_prefix, dvchostname_has_any=dvchostname_has_any, hashes_has_any=hashes_has_any, eventtype=eventtype, disabled=(imBuiltInDisabled or ('ExcludevimProcessEventCrowdStrikeFalconEndpointProtection' in (DisabledParsers))), cutofftime=GetParserCutoff('ExcludevimProcessEventCrowdStrikeFalconEndpointProtection'))
   };
   Generic(starttime=starttime, endtime=endtime, commandline_has_any=commandline_has_any, commandline_has_all=commandline_has_all, commandline_has_any_ip_prefix=commandline_has_any_ip_prefix, actingprocess_has_any=actingprocess_has_any, targetprocess_has_any=targetprocess_has_any, parentprocess_has_any=parentprocess_has_any,actorusername_has=actorusername_has, targetusername_has=targetusername_has, dvcipaddr_has_any_prefix=dvcipaddr_has_any_prefix, dvchostname_has_any=dvchostname_has_any, hashes_has_any=hashes_has_any, eventtype=eventtype)

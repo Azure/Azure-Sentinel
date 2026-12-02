@@ -18,5 +18,28 @@ For more information, see:
 | Source Types | [![Deploy Source Types Watchlist](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2FAzure%2FAzure-Sentinel%2Fmaster%2FASIM%2Fdeploy%2FWatchlists%2FASimSourceType.json) [![Deploy Source Types Watchlist](https://aka.ms/deploytoazuregovernbutton)](https://portal.azure.us/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2FAzure%2FAzure-Sentinel%2Fmaster%2FASIM%2Fdeploy%2FWatchlists%2FASimSourceType.json)|
 | Parser Exclusion | [![Deploy Parser Exclusion Watchlist](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2FAzure%2FAzure-Sentinel%2Fmaster%2FASIM%2Fdeploy%2FWatchlists%2FASimDisabledParsers.json) [![Deploy Parser Exclusion Watchlist](https://aka.ms/deploytoazuregovernbutton)](https://portal.azure.us/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2FAzure%2FAzure-Sentinel%2Fmaster%2FASIM%2Fdeploy%2FWatchlists%2FASimDisabledParsers.json) |
 
+## Raw-event cutoffs
 
+Query-time source parsers mapped by ingestion-time `QueryTimeParsers` metadata support an optional `cutofftime: datetime = datetime(null)` argument. Their updated unifying parsers read `CutoffTimeUtc` from the `ASimDisabledParsers` watchlist and forward it only to the matching raw source parser. Existing positional arguments, filtering parameters, and `pack` behavior are unchanged.
+
+Use the exact `BuiltInUnifiedParserName` and `BuiltInSourceSpecificParserName` from the ingestion-time mapping, prefixed with `Exclude`, for the watchlist fields. `CallerContext` is the watchlist search key. For example:
+
+| CallerContext | SourceSpecificParser | CutoffTimeUtc |
+|---|---|---|
+| `Exclude_ASim_Authentication` | `Exclude_ASim_Authentication_AWSCloudTrail` | `2026-12-01T18:00:00Z` |
+| `Exclude_Im_Authentication` | `Exclude_Im_Authentication_AWSCloudTrail` | `2026-12-01T18:00:00Z` |
+
+The non-filtering and filtering paths have separate rows. Legacy workspace exclusion keys remain supported in their existing caller contexts; a valid cutoff on a mapped source-specific row is also supported with those keys. `Any` caller-context rows apply to the relevant matching source parser. AWS EC2 action-family rows use the nested `Exclude_ASim_AuditEvent_AWSCloudTrail` or `Exclude_Im_AuditEvent_AWSCloudTrail` context and the exact leaf parser identity, not an exclusion of the CloudTrail parent.
+
+The cutoff is applied on raw `TimeGenerated`, before source parsing or normalization:
+
+- Events strictly before the cutoff remain eligible, including historical queries and events in a waiting period before a future cutoff.
+- Events at or after the cutoff are excluded. Existing query-range and other filters still apply independently.
+- Normalized-table/native parser calls do not receive the cutoff, so their entire requested time range remains eligible.
+- Multiple valid matching cutoffs use the earliest timestamp. A separate applicable full-exclusion row always takes precedence.
+- Missing, empty, or malformed cutoff values retain full-exclusion behavior rather than re-enabling a parser. `Any` source exclusions and whole-unifier exclusions remain full exclusions even if a timestamp is present.
+
+Only mapped raw source-specific parsers interpret the cutoff. Unmapped parsers retain their existing exclusion behavior. Do not substitute `ingestion_time()`, `_TimeReceived`, or automatic watchlist timestamps for `CutoffTimeUtc`. This is a single-boundary transition, not a history of ingestion periods or continuous deduplication.
+
+Deploy the updated source and unifying YAMLs together before using cutoff rows. The examples describe the repository templates and their exact built-in identities; they do not establish that these changes are already deployed in the service's built-in functions. Existing deployed functions and the legacy `ASIM_GetDisabledParsers` helper must not be assumed to support cutoffs.
 
