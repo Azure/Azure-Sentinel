@@ -1,0 +1,54 @@
+id: f6a480ad-4ace-4f47-98c5-348a1efe229d
+name: Malanta - TAXII connector stopped receiving Malanta data
+description: |
+  'Operational rule. Microsoft Sentinel's TAXII connector stores Malanta's identity object from every page it reads, so each poll of the Malanta collection leaves a row in ThreatIntelObjects, and Malanta publishes new indicator versions every day. This rule raises an incident when no Malanta page has been read for 24 hours (the connector is not polling or cannot reach the feed) or no new Malanta indicator version has been delivered for 72 hours (the feed or the connector is not delivering indicators). The threat intelligence database's periodic re-copies don't count as deliveries.
+  Investigation: open Threat Intelligence - TAXII in Data connectors, check the Malanta connector's status, API root, collection and API key, and check the workspace daily cap.'
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: ThreatIntelligenceTaxii
+    dataTypes:
+      - ThreatIntelIndicators
+      - ThreatIntelObjects
+queryFrequency: 6h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics: []
+relevantTechniques: []
+query: |
+  let pollGap = 24h;
+  let indicatorGap = 72h;
+  let MalantaIdentity = "identity--8c3c7b63-3f48-4a4a-8f11-2f3f7de9b0a1";
+  let lastPage = toscalar(ThreatIntelObjects | where TimeGenerated > ago(14d)
+      | where tostring(Data.type) == "identity" and tostring(Data.id) == MalantaIdentity and LastUpdateMethod == "TAXIIConnector"
+      | summarize max(TimeGenerated));
+  let lastIndicator = toscalar(ThreatIntelIndicators | where TimeGenerated > ago(14d)
+      | where tostring(Data.created_by_ref) == MalantaIdentity and LastUpdateMethod == "TAXIIConnector"
+      | summarize max(TimeGenerated));
+  print LastPageRead = lastPage, LastIndicatorDelivered = lastIndicator
+  | extend Problem = case(
+      isnull(LastPageRead) or LastPageRead < ago(pollGap), "No Malanta page read: the TAXII connector is not polling or cannot reach the feed",
+      isnull(LastIndicatorDelivered) or LastIndicatorDelivered < ago(indicatorGap), "The TAXII connector reads the feed, but no new Malanta indicators arrive",
+      "")
+  | where isnotempty(Problem)
+  // -1: no row at all in the last 14 days
+  | extend HoursSinceLastObject = iff(isnull(LastPageRead), -1, datetime_diff('hour', now(), LastPageRead)),
+           HoursSinceLastIndicator = iff(isnull(LastIndicatorDelivered), -1, datetime_diff('hour', now(), LastIndicatorDelivered))
+customDetails:
+  Problem: Problem
+  HoursNoData: HoursSinceLastObject
+  HoursNoIndicators: HoursSinceLastIndicator
+alertDetailsOverride:
+  alertDisplayNameFormat: 'Malanta feed: {{Problem}}'
+eventGroupingSettings:
+  aggregationKind: SingleAlert
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: P2D
+    matchingMethod: AllEntities
+version: 1.0.1
+kind: Scheduled
