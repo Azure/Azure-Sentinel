@@ -2,7 +2,7 @@
 
 ## Version 0.1.2
 
-- (2026-12-01) Add optional cutofftime filtering on raw TimeGenerated before parsing; preserve existing arguments and output.
+- (2026-12-01) Add optional cutofftime filtering on raw TimeGenerated before parsing; preserve existing arguments and output. - [PR #15854](https://github.com/Azure/Azure-Sentinel/pull/15854)
 - Honor disabled on the raw source so full exclusions take precedence over cutoffs.
 
 ## Version 0.1.1
