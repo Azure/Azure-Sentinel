@@ -1309,6 +1309,7 @@ def verify_workbook_playwright_rendering(
             try:
                 entry["portalHost"] = validate_portal_url(sanitized_portal)
             except ValueError:
+                # Portal URL validation error is already recorded in query_errors above.
                 pass
         elif isinstance(raw.get("portalHost"), str) and raw.get("portalHost") in PORTAL_HOSTS:
             entry["portalHost"] = raw["portalHost"]
@@ -1802,6 +1803,7 @@ def live_playwright_data_connector_runner(
                         if text and not _is_benign_portal_console_error(text, loc_url) and text not in js_errors:
                             js_errors.append(text)
                 except Exception:
+                    # Ignore malformed console event payloads during best-effort inspection.
                     pass
 
             page.on("pageerror", _on_page_error)
@@ -2397,14 +2399,21 @@ def verify_deployed_workbooks_playwright(
         ev_path = update_qualification_evidence_from_playwright(sol_root, result)
         result["qualificationEvidencePath"] = str(ev_path)
     if verify_data_connectors:
+        dc_runner = connector_runner or (
+            lambda dc, tgt: live_playwright_data_connector_runner(
+                dc,
+                tgt,
+                solution_root=sol_root,
+                headless=headless,
+                wait_seconds=wait_seconds,
+            )
+        )
         dc_result = verify_data_connectors_playwright(
             sol_root,
             connectors=connectors,
             target=target,
-            headless=headless,
-            wait_seconds=wait_seconds,
             update_evidence=update_evidence,
-            playwright_runner=connector_runner,
+            playwright_runner=dc_runner,
         )
         result["dataConnectors"] = dc_result
         if "qualificationEvidencePath" in dc_result:
