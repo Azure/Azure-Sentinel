@@ -2,7 +2,7 @@ Description: "Normalizes Cato Cloud events to the ASIM WebSession schema."
 Parser:
   Title: "Cato Cloud WebSession parser"
   Version: "3.1.0"
-  LastUpdated: "Dec 01, 2026"
+  LastUpdated: "Dec 02, 2026"
 Product:
   Name: "Cato Cloud"
 Normalization:
@@ -27,17 +27,13 @@ ParserParams:
     Type: "bool"
     Default: false
 ParserQuery: |-
-  let parser=(starttime:datetime=datetime(null), endtime:datetime=datetime(null), srcipaddr_has_any_prefix:dynamic=dynamic([]), ipaddr_has_any_prefix:dynamic=dynamic([]), url_has_any:dynamic=dynamic([]), httpuseragent_has_any:dynamic=dynamic([]), eventresultdetails_in:dynamic=dynamic([]), eventresult:string='*', eventresultdetails_has_any:dynamic=dynamic([]), disabled:bool=false, pack:bool=false){
+  let parser=(pack:bool=false, disabled:bool=false){
   CatoNetworksEvents_CL
   | where isnotnull(TimeGenerated)
-  | where isnull(starttime) or TimeGenerated >= starttime
-  | where isnull(endtime) or TimeGenerated <= endtime
   | where not(disabled)
   | where tostring(event_type) == 'Security'
   | extend HttpUserAgent = tostring(user_agent)
-  | where array_length(httpuseragent_has_any) == 0 or HttpUserAgent has_any (httpuseragent_has_any)
   | extend Url = tostring(url)
-  | where array_length(url_has_any) == 0 or Url has_any (url_has_any)
   | where Url matches regex @'(?i)^https?://[^/\s?#]+(?:[/?#]|$)' or Url matches regex @'^[^/:\s?#]+\.[^/:\s?#]+(?::[0-9]+)?(?:[/?#]|$)'
   | extend _CatoAppStack = parse_json(tostring(app_stack))
   | extend _CatoHttpApp = gettype(_CatoAppStack) == 'array' and set_has_element(_CatoAppStack, 'HTTP(S)')
@@ -105,14 +101,8 @@ ParserQuery: |-
       EventResult = case(_CatoHttpStatusScope and _CatoStatus between (100 .. 399), 'Success', _CatoHttpStatusScope and _CatoStatus between (400 .. 599), 'Failure', 'NA'),
       HttpReferrer = tostring(referer_url)
   | where isnotempty(HttpRequestMethod) or isnotempty(EventResultDetails)
-  | where array_length(eventresultdetails_in) == 0 or EventResultDetails in~ (eventresultdetails_in)
-  | where array_length(eventresultdetails_has_any) == 0 or EventResultDetails has_any (eventresultdetails_has_any)
-  | where isempty(eventresult) or eventresult == '*' or EventResult =~ eventresult
   | extend _CatoSrcIp = tostring(src_ip), _CatoDstIp = tostring(dest_ip)
   | extend SrcIpAddr = iff(_CatoNetworkScope and isnotempty(parse_ipv6(_CatoSrcIp)) and _CatoSrcIp !contains '/', _CatoSrcIp, ''), DstIpAddr = iff(_CatoNetworkScope and isnotempty(parse_ipv6(_CatoDstIp)) and _CatoDstIp !contains '/', _CatoDstIp, '')
-  | where array_length(srcipaddr_has_any_prefix) == 0 or has_any_ipv4_prefix(SrcIpAddr, srcipaddr_has_any_prefix)
-  | extend _CatoSrcMatch = has_any_ipv4_prefix(SrcIpAddr, ipaddr_has_any_prefix), _CatoDstMatch = has_any_ipv4_prefix(DstIpAddr, ipaddr_has_any_prefix)
-  | where array_length(ipaddr_has_any_prefix) == 0 or _CatoSrcMatch or _CatoDstMatch
   | extend _CatoSrcCountry = toupper(trim(@'\s+', tostring(src_country_code))),
       _CatoDstCountry = toupper(trim(@'\s+', tostring(dest_country_code)))
   | extend _CatoSrcNatIp = tostring(translated_client_ip), _CatoDstNatIp = tostring(translated_server_ip),
@@ -178,7 +168,7 @@ ParserQuery: |-
   | extend SrcDomainType = case(isempty(SrcDomain), '', _CatoSrcWindowsName, 'Windows', 'FQDN'),
       Src = SrcIpAddr, Dst = DstIpAddr, IpAddr = SrcIpAddr, User = SrcUsername,
       Rule = NetworkRuleName, HttpStatusCode = EventResultDetails, UserAgent = HttpUserAgent
-  | extend ASimMatchingIpAddr = case(array_length(ipaddr_has_any_prefix) == 0, '', _CatoSrcMatch and _CatoDstMatch, 'Both', _CatoSrcMatch, 'SrcIpAddr', 'DstIpAddr')
+  | extend ASimMatchingIpAddr = ''
   | extend AdditionalFields = iff(pack, bag_merge(AdditionalFields, iff(_CatoSubtype in ('Anti Malware', 'Apps Security', 'NG Anti Malware'), bag_pack('CatoFileHash', tostring(file_hash)), dynamic({}))), dynamic({}))
   | project-away _Cato*
   | extend AdditionalFields = iff(pack, bag_merge(AdditionalFields, pack_all(true)), dynamic({}))

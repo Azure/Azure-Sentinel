@@ -2,7 +2,7 @@ Description: "Normalizes Cato Cloud events to the ASIM NetworkSession schema."
 Parser:
   Title: "Cato Cloud NetworkSession parser"
   Version: "3.1.0"
-  LastUpdated: "Dec 01, 2026"
+  LastUpdated: "Dec 02, 2026"
 Product:
   Name: "Cato Cloud"
 Normalization:
@@ -27,17 +27,14 @@ ParserParams:
     Type: "bool"
     Default: false
 ParserQuery: |-
-  let parser=(starttime:datetime=datetime(null), endtime:datetime=datetime(null), srcipaddr_has_any_prefix:dynamic=dynamic([]), dstipaddr_has_any_prefix:dynamic=dynamic([]), ipaddr_has_any_prefix:dynamic=dynamic([]), dstportnumber:int=int(null), hostname_has_any:dynamic=dynamic([]), dvcaction:dynamic=dynamic([]), eventresult:string='*', disabled:bool=false, pack:bool=false){
+  let parser=(pack:bool=false, disabled:bool=false){
   CatoNetworksEvents_CL
   | where isnotnull(TimeGenerated)
-  | where isnull(starttime) or TimeGenerated >= starttime
-  | where isnull(endtime) or TimeGenerated <= endtime
   | where not(disabled)
   | where tostring(event_type) == 'Security'
   | where tostring(event_sub_type) in ('Internet Firewall', 'WAN Firewall', 'LAN Firewall', 'IPS', 'Suspicious Activity', 'Dynamic Prevention', 'DNS Protection')
   | extend _CatoDstPort = toint(dest_port)
   | extend DstPortNumber = iff(_CatoDstPort between (0 .. 65535), _CatoDstPort, int(null))
-  | where isnull(dstportnumber) or DstPortNumber == dstportnumber
   // The DCR replaces incoming epoch-millisecond time with the stored datetime.
   // Sentinel parsers use TimeGenerated; raw time and time_str are not event clocks here.
   | where tostring(event_sub_type) != "Flow"
@@ -103,17 +100,10 @@ ParserQuery: |-
       ThreatName = iff(EventType == 'IDS', tostring(threat_name), ''), ThreatId = iff(EventType == 'IDS', tostring(signature_id), '')
   | where isnotempty(SrcIpAddr) or isnotempty(DstIpAddr)
   | where _CatoFirewall or isnotempty(ThreatName) or isnotempty(ThreatId)
-  | where array_length(srcipaddr_has_any_prefix) == 0 or has_any_ipv4_prefix(SrcIpAddr, srcipaddr_has_any_prefix)
-  | where array_length(dstipaddr_has_any_prefix) == 0 or has_any_ipv4_prefix(DstIpAddr, dstipaddr_has_any_prefix)
-  | where isempty(tostring(dvcaction)) or tostring(dvcaction) == '[]' or DvcAction in~ (dvcaction)
   | extend EventResult = case(DvcAction in ('Deny', 'Drop', 'Drop ICMP', 'Reset', 'Reset Source', 'Reset Destination'), 'Failure', isnotempty(DvcAction), 'Success', 'NA')
-  | where isempty(eventresult) or eventresult == '*' or EventResult =~ eventresult
-  | extend _CatoSrcMatch = has_any_ipv4_prefix(SrcIpAddr, ipaddr_has_any_prefix), _CatoDstMatch = has_any_ipv4_prefix(DstIpAddr, ipaddr_has_any_prefix)
-  | where array_length(ipaddr_has_any_prefix) == 0 or _CatoSrcMatch or _CatoDstMatch
   | extend _CatoSrcDnsName = isnotempty(SrcIpAddr) and isempty(parse_ipv6(_CatoSrcHost)) and _CatoSrcHost matches regex @'^[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})*$',
       _CatoSrcWindowsName = isnotempty(SrcIpAddr) and _CatoSrcHost matches regex @'^[A-Za-z0-9-]{1,63}\\[A-Za-z0-9-]{1,63}$'
   | extend SrcHostname = case(_CatoSrcWindowsName, tostring(split(_CatoSrcHost, '\\')[1]), _CatoSrcDnsName, tostring(split(_CatoSrcHost, '.')[0]), '')
-  | where isempty(tostring(hostname_has_any)) or tostring(hostname_has_any) == '[]' or SrcHostname has_any (hostname_has_any)
   | extend _CatoSrcCountry = toupper(trim(@'\s+', tostring(src_country_code))),
       _CatoDstCountry = toupper(trim(@'\s+', tostring(dest_country_code)))
   | extend _CatoSrcNatIp = tostring(translated_client_ip), _CatoDstNatIp = tostring(translated_server_ip),
@@ -163,8 +153,7 @@ ParserQuery: |-
       NetworkProtocolVersion = iff((isnotempty(SrcIpAddr) and isnull(parse_ipv4(SrcIpAddr))) or (isnotempty(DstIpAddr) and isnull(parse_ipv4(DstIpAddr))), 'IPv6', 'IPv4')
   | extend SrcDomainType = case(isempty(SrcDomain), '', _CatoSrcWindowsName, 'Windows', 'FQDN'),
       Src = SrcIpAddr, Dst = DstIpAddr, IpAddr = SrcIpAddr, Rule = NetworkRuleName
-  | extend ASimMatchingIpAddr = case(array_length(ipaddr_has_any_prefix) == 0, '', _CatoSrcMatch and _CatoDstMatch, 'Both', _CatoSrcMatch, 'SrcIpAddr', 'DstIpAddr'),
-      ASimMatchingHostname = iff(isempty(tostring(hostname_has_any)) or tostring(hostname_has_any) == '[]', '', 'SrcHostname')
+  | extend ASimMatchingIpAddr = '', ASimMatchingHostname = ''
   | extend AdditionalFields = iff(pack, bag_merge(AdditionalFields, iff(_CatoSubtype in ('IPS', 'Suspicious Activity', 'Dynamic Prevention'), bag_pack('CatoUrl', tostring(full_path_url)), dynamic({}))), dynamic({}))
   | project-away _Cato*
   | extend AdditionalFields = iff(pack, bag_merge(AdditionalFields, pack_all(true)), dynamic({}))

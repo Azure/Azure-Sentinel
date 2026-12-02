@@ -2,7 +2,7 @@ Description: "Normalizes Cato Cloud events to the ASIM AuditEvent schema."
 Parser:
   Title: "Cato Cloud AuditEvent parser"
   Version: "3.1.0"
-  LastUpdated: "Dec 01, 2026"
+  LastUpdated: "Dec 02, 2026"
 Product:
   Name: "Cato Cloud"
 Normalization:
@@ -27,30 +27,18 @@ ParserParams:
     Type: "bool"
     Default: false
 ParserQuery: |-
-  let parser=(starttime:datetime=datetime(null), endtime:datetime=datetime(null), srcipaddr_has_any_prefix:dynamic=dynamic([]), eventtype_in:dynamic=dynamic([]), eventresult:string='*', actorusername_has_any:dynamic=dynamic([]), operation_has_any:dynamic=dynamic([]), object_has_any:dynamic=dynamic([]), newvalue_has_any:dynamic=dynamic([]), disabled:bool=false, pack:bool=false){
+  let parser=(pack:bool=false, disabled:bool=false){
   CatoNetworksEvents_CL
   | where isnotnull(TimeGenerated)
-  | where isnull(starttime) or TimeGenerated >= starttime
-  | where isnull(endtime) or TimeGenerated <= endtime
   | where not(disabled)
-  | where coalesce(array_length(srcipaddr_has_any_prefix), 0) == 0
-  | where coalesce(array_length(newvalue_has_any), 0) == 0
   | where tostring(event_type) == 'System'
       and tostring(event_sub_type) == 'Audit'
   | extend ActorUsername = tostring(vpn_user_email)
-  | where isempty(tostring(actorusername_has_any)) or array_length(actorusername_has_any) == 0
-      or ActorUsername has_any (actorusername_has_any)
   | extend Operation = tostring(action),
       Object = tostring(object_name)
   | where Operation in~ ('Created', 'Deleted', 'Modified') and isnotempty(trim(@'\s+', Object))
-  | where isempty(tostring(operation_has_any)) or array_length(operation_has_any) == 0
-      or Operation has_any (operation_has_any)
-  | where isempty(tostring(object_has_any)) or array_length(object_has_any) == 0
-      or Object has_any (object_has_any)
   | extend EventSchema = 'AuditEvent', EventResult = 'Success',
       EventType = case(Operation =~ 'Created', 'Create', Operation =~ 'Deleted', 'Delete', 'Set')
-  | where coalesce(array_length(eventtype_in), 0) == 0 or EventType in (eventtype_in)
-  | where isempty(eventresult) or eventresult == '*' or EventResult == eventresult
   // The DCR replaces incoming epoch-millisecond time with the stored datetime.
   // Sentinel parsers use TimeGenerated; raw time and time_str are not event clocks here.
   | where tostring(event_sub_type) != "Flow"

@@ -2,7 +2,7 @@ Description: "Normalizes Cato Cloud events to the ASIM AlertEvent schema."
 Parser:
   Title: "Cato Cloud AlertEvent parser"
   Version: "3.1.0"
-  LastUpdated: "Dec 01, 2026"
+  LastUpdated: "Dec 02, 2026"
 Product:
   Name: "Cato Cloud"
 Normalization:
@@ -27,16 +27,10 @@ ParserParams:
     Type: "bool"
     Default: false
 ParserQuery: |-
-  let parser=(starttime:datetime=datetime(null), endtime:datetime=datetime(null), ipaddr_has_any_prefix:dynamic=dynamic([]), hostname_has_any:dynamic=dynamic([]), username_has_any:dynamic=dynamic([]), attacktactics_has_any:dynamic=dynamic([]), attacktechniques_has_any:dynamic=dynamic([]), threatcategory_has_any:dynamic=dynamic([]), alertverdict_has_any:dynamic=dynamic([]), eventseverity_has_any:dynamic=dynamic([]), disabled:bool=false, pack:bool=false){
+  let parser=(pack:bool=false, disabled:bool=false){
   CatoNetworksEvents_CL
   | where isnotnull(TimeGenerated)
-  | where isnull(starttime) or TimeGenerated >= starttime
-  | where isnull(endtime) or TimeGenerated <= endtime
   | where not(disabled)
-  // These optional filter roles have no mapped normalized fields in the approved AlertEvent table.
-  | where isempty(tostring(attacktactics_has_any)) or tostring(attacktactics_has_any) == '[]'
-  | where isempty(tostring(attacktechniques_has_any)) or tostring(attacktechniques_has_any) == '[]'
-  | where isempty(tostring(eventseverity_has_any)) or tostring(eventseverity_has_any) == '[]'
   // The DCR replaces incoming epoch-millisecond time with the stored datetime.
   // Sentinel parsers use TimeGenerated; raw time and time_str are not event clocks here.
   | where tostring(event_sub_type) != "Flow"
@@ -120,7 +114,6 @@ ParserQuery: |-
       _CatoNetworkSrcScope = _CatoAntiMalware or _CatoSaasMalware or _CatoXdrUser or _CatoSystemAlert,
       _CatoNetworkDstScope = _CatoAntiMalware or _CatoSystemAlert
   | extend Username = iff(_CatoUserScope and gettype(user_name) == 'string', tostring(user_name), '')
-  | where isempty(tostring(username_has_any)) or tostring(username_has_any) == '[]' or Username has_any (username_has_any)
   | extend ThreatOriginalCategory = iff((_CatoEndpoint or _CatoXdrThreat or _CatoSystemAlert)
           and gettype(threat_type) == 'string', tostring(threat_type), '')
   | extend ThreatCategory = case(
@@ -133,18 +126,14 @@ ParserQuery: |-
           ThreatOriginalCategory =~ 'Spoofing', 'Spoofing',
           ThreatOriginalCategory =~ 'Security Policy Violation', 'Security Policy Violation',
           isempty(ThreatOriginalCategory), '', 'Unknown')
-  | where isempty(tostring(threatcategory_has_any)) or tostring(threatcategory_has_any) == '[]' or ThreatCategory has_any (threatcategory_has_any)
   | extend _CatoClassification = iff(_CatoSecurity and EventOriginalSubType == 'Email Security Alert'
           and gettype(classification) == 'string', tostring(classification), '')
   | extend AlertVerdict = case(_CatoClassification in~ ('FALSE_POSITIVE', 'False Positive'), 'False Positive',
           _CatoClassification in~ ('TRUE_POSITIVE', 'True Positive'), 'True Positive',
           _CatoClassification in~ ('BENIGN_POSITIVE', 'Benign Positive'), 'Benign Positive', '')
-  | where isempty(tostring(alertverdict_has_any)) or tostring(alertverdict_has_any) == '[]' or AlertVerdict has_any (alertverdict_has_any)
   | extend DvcHostname = iff(_CatoDeviceScope and gettype(device_name) == 'string', tostring(device_name), '')
-  | where isempty(tostring(hostname_has_any)) or tostring(hostname_has_any) == '[]' or DvcHostname has_any (hostname_has_any)
   | extend _CatoHostIp = iff(_CatoHostIpScope, tostring(host_ip), '')
   | extend DvcIpAddr = iff(_CatoHostIp !contains '/' and isnotempty(parse_ipv6(_CatoHostIp)), _CatoHostIp, '')
-  | where isempty(tostring(ipaddr_has_any_prefix)) or tostring(ipaddr_has_any_prefix) == '[]' or has_any_ipv4_prefix(DvcIpAddr, ipaddr_has_any_prefix)
   | extend EventSchema = 'AlertEvent', EventType = 'Alert',
       EventUid = _CatoEventId, EventOriginalUid = _CatoEventId,
       EventSubType = case(_CatoSecurity, 'Threat',
