@@ -16,10 +16,8 @@
           ]
         },
         "location": {
-          "metadata": {
-            "hidden": "Hiding location, we get it from the log analytics workspace"
-          },
-          "visible": false
+          "visible": true,
+          "toolTip": "Select the same Azure region as the Log Analytics workspace."
         },
         "resourceGroup": {
           "allowExisting": true
@@ -42,12 +40,21 @@
         "type": "Microsoft.Common.DropDown",
         "label": "Workspace",
         "placeholder": "Select a workspace",
-        "toolTip": "This dropdown will list only workspace that exists in the Resource Group selected",
+        "toolTip": "Choose a workspace in the selected resource group and Region.",
         "constraints": {
-          "allowedValues": "[map(filter(basics('getLAWorkspace').value, (filter) => contains(toLower(filter.id), toLower(resourceGroup().name))), (item) => parse(concat('{\"label\":\"', item.name, '\",\"value\":\"', item.name, '\"}')))]",
+          "allowedValues": "[map(filter(coalesce(basics('getLAWorkspace').value, parse('[]')), (item) => and(contains(toLower(item.id), concat('/resourcegroups/', toLower(coalesce(resourceGroup().name, '')), '/')), equals(toLower(item.location), toLower(coalesce(location(), ''))))), (item) => parse(concat('{\"label\":\"', item.name, '\",\"value\":\"', item.name, '\"}')))]",
           "required": true
         },
         "visible": true
+      },
+      {
+        "name": "noMatchingWorkspaceRegion",
+        "type": "Microsoft.Common.InfoBox",
+        "visible": "[and(not(empty(location())), not(empty(resourceGroup().name)), not(empty(basics('getLAWorkspace').value)), empty(filter(coalesce(basics('getLAWorkspace').value, parse('[]')), (item) => and(contains(toLower(item.id), concat('/resourcegroups/', toLower(coalesce(resourceGroup().name, '')), '/')), equals(toLower(item.location), toLower(coalesce(location(), '')))))))]",
+        "options": {
+          "icon": "Warning",
+          "text": "No Log Analytics workspaces in this resource group match the selected Region. Choose the Region where your workspace is located."
+        }
       }
     ],
     "steps": [
@@ -335,8 +342,8 @@
       }
     ],
     "outputs": {
-      "workspace-location": "[first(map(filter(basics('getLAWorkspace').value, (filter) => and(contains(toLower(filter.id), toLower(resourceGroup().name)),equals(filter.name,basics('workspace')))), (item) => item.location))]",
-      "location": "[first(map(filter(basics('getLAWorkspace').value, (filter) => and(contains(toLower(filter.id), toLower(resourceGroup().name)),equals(filter.name,basics('workspace')))), (item) => item.location))]",
+      "workspace-location": "[first(map(filter(coalesce(basics('getLAWorkspace').value, parse('[]')), (item) => and(contains(toLower(item.id), concat('/resourcegroups/', toLower(coalesce(resourceGroup().name, '')), '/')), equals(item.name, basics('workspace')))), (item) => item.location))]",
+      "location": "[location()]",
       "workspace": "[basics('workspace')]"
     }
   }
