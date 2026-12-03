@@ -1391,7 +1391,10 @@ def main(argv: list[str] | None = None) -> int:
                 if not isinstance(resolved_target, dict) or not resolved_target:
                     raise ValueError("--target must resolve to a non-empty JSON object")
             elif list_runs(args.solution) and existing_artifact_path(args.solution, "workflow-state.json").is_file():
-                resolved_target = require_locked_target(args.solution, materialize_missing=False)
+                try:
+                    resolved_target = require_locked_target(args.solution, materialize_missing=False)
+                except ValueError:
+                    resolved_target = None
 
             result = verify_data_connectors_ui(
                 args.solution,

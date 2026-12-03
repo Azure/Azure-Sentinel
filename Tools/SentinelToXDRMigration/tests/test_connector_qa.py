@@ -588,3 +588,65 @@ def test_cli_resolves_locked_target_from_qualification_workflow_state(tmp_path: 
     assert out["connectors"][0]["target"]["tenantId"] == tenant_id
     assert out["connectors"][0]["target"]["workspaceCustomerId"] == ws_customer_id
     assert Path(out["receiptPaths"][0]).parent == run_dir
+
+
+def test_cli_handles_unlocked_authoring_workflow_state_without_crashing(tmp_path: Path, capsys):
+    run_dir = create_run(tmp_path, run_id="run-authoring")
+    (run_dir / "workflow-state.json").write_text(
+        json.dumps(
+            {
+                "runId": "run-authoring",
+                "context": {
+                    "workflowProfile": "authoring",
+                    "targetContextLocked": False,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Without --target or --plan, CLI returns structured HUMAN_REVIEW_REQUIRED instead of crashing.
+    rc_review = cli_main(
+        [
+            "verify-data-connectors-ui",
+            "--solution",
+            str(tmp_path),
+            "--connector",
+            "ContosoCEF",
+            "--run-id",
+            "run-authoring",
+        ]
+    )
+    assert rc_review == 1
+    out_review = json.loads(capsys.readouterr().out)
+    assert out_review["status"] == STATUS_HUMAN_REVIEW_REQUIRED
+    assert Path(out_review["receiptPaths"][0]).parent == run_dir
+
+    # With --plan and --manual-approval-file, CLI falls back to loaded_plan["target"] and passes.
+    plan_target = {"tenantId": "tenant-plan-1", "workspaceId": "ws-plan-1"}
+    plan = _valid_plan("ContosoCEF", plan_target)
+    approval = _valid_manual_approval("ContosoCEF", plan_target, plan["planSha256"])
+    plan_file = tmp_path / "plan-authoring.json"
+    approval_file = tmp_path / "approval-authoring.json"
+    plan_file.write_text(json.dumps(plan), encoding="utf-8")
+    approval_file.write_text(json.dumps(approval), encoding="utf-8")
+
+    rc_plan = cli_main(
+        [
+            "verify-data-connectors-ui",
+            "--solution",
+            str(tmp_path),
+            "--plan",
+            str(plan_file),
+            "--manual-approval-file",
+            str(approval_file),
+            "--run-id",
+            "run-authoring",
+        ]
+    )
+    assert rc_plan == 0
+    out_plan = json.loads(capsys.readouterr().out)
+    assert out_plan["status"] == STATUS_PASSED
+    assert out_plan["connectors"][0]["target"] == plan_target
+    assert Path(out_plan["receiptPaths"][0]).parent == run_dir
+
