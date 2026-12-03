@@ -44,6 +44,13 @@ from solution_manager.qualification.table_schema_readiness import (
 from solution_manager.qualification.workbook_playwright import (
     verify_workbook_playwright_rendering,
 )
+from solution_manager.qualification.workbook_qualification import (
+    WORKBOOK_VALIDATION_MODES,
+    evaluate_workbook_contract_gate,
+    evaluate_workbook_qualification_outcome,
+    normalize_workbook_validation_mode,
+    validate_workbook_receipt_bindings,
+)
 
 QUALIFICATION_STAGES: tuple[str, ...] = (
     "preflight",
@@ -412,21 +419,7 @@ def evaluate_qualification_promotion_gate(state: Mapping[str, Any]) -> dict[str,
         wb_stage_contract = qual_stages["workbook_qualification"].get("workbookContractResult")
         if isinstance(wb_stage_contract, Mapping):
             contract_result = wb_stage_contract
-    contract_verified = False
-    if isinstance(contract_result, Mapping):
-        pw = contract_result.get("playwrightVerification")
-        kql_ok = contract_result.get("kqlStatus", "passed" if "kqlStatus" not in contract_result else None) == "passed"
-        browser_ok = contract_result.get("browserStatus", "passed" if "browserStatus" not in contract_result else None) == "passed"
-        contract_verified = bool(
-            contract_result.get("accepted") is True
-            and contract_result.get("status") == "passed"
-            and kql_ok
-            and browser_ok
-            and isinstance(pw, Mapping)
-            and pw.get("status") == "passed"
-            and pw.get("playwrightVerified") is True
-            and bool(pw.get("workbooks"))
-        )
+    contract_verified = evaluate_workbook_contract_gate(contract_result)
     if has_zero_workbooks and raw_wb_qual in (None, "not_applicable"):
         workbook_qualification_verified: bool | str = "not_applicable"
     elif isinstance(raw_wb_qual, bool):
@@ -436,14 +429,9 @@ def evaluate_qualification_promotion_gate(state: Mapping[str, Any]) -> dict[str,
         if has_zero_workbooks:
             workbook_qualification_verified = "not_applicable"
         else:
-            stage_kql_ok = wb_stage.get("kqlStatus", "passed" if "kqlStatus" not in wb_stage else None) == "passed"
-            stage_browser_ok = wb_stage.get("browserStatus", "passed" if "browserStatus" not in wb_stage else None) == "passed"
             workbook_qualification_verified = bool(
-                wb_stage.get("status") == "passed"
-                and wb_stage.get("functionalQualificationVerified") is True
-                and stage_kql_ok
-                and stage_browser_ok
-                and contract_verified
+                wb_stage.get("functionalQualificationVerified") is True
+                and evaluate_workbook_contract_gate(contract_result, wb_stage=wb_stage)
             )
     else:
         workbook_qualification_verified = "not_applicable" if has_zero_workbooks else False
@@ -1593,17 +1581,33 @@ class QualificationOrchestrator:
         counts = self.plan["expectedContentCounts"]
         has_workbooks = int(counts["workbooksCount"]) > 0
 
+        validation_mode = normalize_workbook_validation_mode(
+            getattr(
+                self,
+                "workbook_validation_mode",
+                "playwright" if getattr(self, "enable_playwright", True) else "kql-only",
+            )
+        )
         if not has_workbooks:
+            na_outcome = evaluate_workbook_qualification_outcome(
+                workbooks=[],
+                mode=validation_mode,
+                expected_workbook_count=0,
+            )
             stage.update(
                 {
-                    "status": "not_applicable",
+                    "status": na_outcome["status"],
                     "completedAt": _now_iso(),
-                    "workbookQualificationVerified": "not_applicable",
+                    "kqlStatus": na_outcome["kqlStatus"],
+                    "browserStatus": na_outcome["browserStatus"],
+                    "workbookContractResult": na_outcome,
+                    "workbookQualificationVerified": na_outcome["workbookQualificationVerified"],
                     "functionalQualificationVerified": bool(self.state.get("ruleParityVerified") is True),
-                    "reasons": [],
+                    "reasons": list(na_outcome["reasons"]),
                 }
             )
-            self.state["workbookQualificationVerified"] = "not_applicable"
+            self.state["workbookContractResult"] = na_outcome
+            self.state["workbookQualificationVerified"] = na_outcome["workbookQualificationVerified"]
             self.state["functionalQualificationVerified"] = bool(self.state.get("ruleParityVerified") is True)
             with using_run(self.solution_root, self.run_id):
                 audit = audit_private_config_and_support_export(self.solution_root, run_id=self.run_id)
@@ -1649,17 +1653,8 @@ class QualificationOrchestrator:
         inv = self.plan["inventory"]
         wb_paths = list(inv.get("defenderWorkbookPaths") or [])
         query_results: list[dict[str, Any]] = []
-        kql_errors: list[str] = []
 
-        if not wb_paths:
-            kql_status = "failed"
-            kql_errors.append("No converted Defender XDR Workbooks were found in inventory.")
-        elif self.workbook_query_runner is None:
-            kql_status = "incomplete"
-            kql_errors.append("Defender Workbook live KQL query runner was not provided.")
-        else:
-            any_kql_failed = False
-            any_kql_incomplete = False
+        if wb_paths and self.workbook_query_runner is not None:
             for wb_path in wb_paths:
                 try:
                     q_res = dict(self.workbook_query_runner(wb_path, self.plan["target"]))
@@ -1669,124 +1664,47 @@ class QualificationOrchestrator:
                         "status": "failed",
                         "reason": "query-provider-failed",
                     }
-                executed = q_res.get("executedQueryCount")
-                failed = q_res.get("failedQueryCount")
-                for err in (q_res.get("errors") or q_res.get("reasons") or []):
-                    if str(err) and str(err) not in kql_errors:
-                        kql_errors.append(str(err))
-                if (
-                    q_res.get("status") == "failed"
-                    or (type(failed) is int and failed > 0)
-                ):
-                    any_kql_failed = True
-                elif (
-                    q_res.get("status") != "passed"
-                    or q_res.get("workbook") != wb_path
-                    or type(executed) is not int
-                    or executed <= 0
-                    or type(failed) is not int
-                    or failed != 0
-                ):
-                    any_kql_incomplete = True
                 query_results.append(q_res)
-            if any_kql_failed:
-                kql_status = "failed"
-                if not kql_errors:
-                    kql_errors.append("One or more Defender Workbook live KQL queries failed validation.")
-            elif any_kql_incomplete:
-                kql_status = "incomplete"
-                if not kql_errors:
-                    kql_errors.append("Defender Workbook live KQL query validation is incomplete.")
-            else:
-                kql_status = "passed"
 
-        queries_ok = kql_status == "passed"
-
-        if not wb_paths:
-            pw_res = {
-                "status": "failed",
-                "playwrightVerified": False,
-                "workbooks": [],
-                "reasons": ["No converted Defender XDR Workbooks were found in inventory."],
-            }
-            browser_status = "failed"
-            pw_ok = False
-        elif not self.enable_playwright:
-            pw_res = {
-                "status": "skipped",
-                "reason": "kql-only-mode-selected",
-                "playwrightVerified": False,
-                "workbooks": [],
-                "reasons": ["Playwright UI verification was skipped (kql-only mode); full workbook qualification is incomplete."],
-            }
-            browser_status = "incomplete"
-            pw_ok = False
-        elif not queries_ok:
-            pw_res = {
-                "status": "skipped",
-                "reason": "kql-precondition-not-met",
-                "playwrightVerified": False,
-                "workbooks": [],
-                "reasons": [],
-            }
-            browser_status = "skipped"
-            pw_ok = False
-        elif self.playwright_runner is None:
-            pw_res = {
-                "status": "incomplete",
-                "reason": "playwright-runner-missing",
-                "playwrightVerified": False,
-                "workbooks": [],
-                "reasons": ["Playwright UI runner was not provided; workbook browser qualification is incomplete."],
-            }
-            browser_status = "incomplete"
-            pw_ok = False
-        else:
+        kql_precheck = evaluate_workbook_qualification_outcome(
+            workbooks=wb_paths,
+            mode="kql-only",
+            kql_runner_present=self.workbook_query_runner is not None,
+            query_results=query_results,
+            playwright_runner_present=False,
+            expected_workbook_count=int(counts["workbooksCount"]),
+        )
+        pw_res: dict[str, Any] | None = None
+        if (
+            wb_paths
+            and validation_mode == "playwright"
+            and kql_precheck["kqlStatus"] == "passed"
+            and self.playwright_runner is not None
+        ):
             pw_res = verify_workbook_playwright_rendering(
                 self.solution_root,
                 workbooks=wb_paths,
                 target=self.plan["target"],
                 playwright_runner=self.playwright_runner,
             )
-            pw_ok = bool(pw_res.get("playwrightVerified") is True and pw_res.get("status") == "passed")
-            browser_status = "passed" if pw_ok else "failed"
 
-        if kql_status == "failed" or browser_status == "failed":
-            aggregate_status = "failed"
-        elif kql_status == "passed" and browser_status == "passed":
-            aggregate_status = "passed"
-        else:
-            aggregate_status = "incomplete"
-
-        wb_verified = bool(aggregate_status == "passed" and queries_ok and pw_ok)
-        validation_mode = getattr(
-            self,
-            "workbook_validation_mode",
-            "playwright" if getattr(self, "enable_playwright", True) else "kql-only",
+        contract_result = evaluate_workbook_qualification_outcome(
+            workbooks=wb_paths,
+            mode=validation_mode,
+            kql_runner_present=self.workbook_query_runner is not None,
+            query_results=query_results,
+            playwright_runner_present=self.playwright_runner is not None,
+            playwright_result=pw_res,
+            expected_workbook_count=int(counts["workbooksCount"]),
         )
-        contract_result = {
-            "accepted": wb_verified,
-            "status": aggregate_status,
-            "kqlStatus": kql_status,
-            "browserStatus": browser_status,
-            "kqlErrors": list(kql_errors),
-            "workbookValidationMode": validation_mode,
-            "workbooks": wb_paths,
-            "queryValidation": query_results,
-            "playwrightVerification": pw_res,
-        }
+        aggregate_status = contract_result["status"]
+        kql_status = contract_result["kqlStatus"]
+        browser_status = contract_result["browserStatus"]
+        wb_verified = contract_result["workbookQualificationVerified"]
         functional_verified = bool(
-            wb_verified and self.state.get("ruleParityVerified") in {True, "not_applicable"}
+            wb_verified is True and self.state.get("ruleParityVerified") in {True, "not_applicable"}
         )
-
-        reasons: list[str] = []
-        for err in kql_errors:
-            if err not in reasons:
-                reasons.append(err)
-        if not pw_ok and browser_status != "skipped":
-            for err in (pw_res.get("reasons") or ["Playwright visual/tile rendering verification did not complete."]):
-                if err not in reasons:
-                    reasons.append(err)
+        reasons = list(contract_result["reasons"])
 
         with using_run(self.solution_root, self.run_id):
             audit = audit_private_config_and_support_export(self.solution_root, run_id=self.run_id)

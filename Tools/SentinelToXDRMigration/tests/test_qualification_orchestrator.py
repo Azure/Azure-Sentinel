@@ -374,6 +374,7 @@ def test_resumable_progression_across_all_5_stages_for_hybrid_solution():
                 "saveEditObserved": False,
                 "queryErrors": [],
                 "javascriptErrors": [],
+                "checkedKinds": ["open", "parameters", "tiles", "tabs", "conditional"],
             }
 
         # Step 1: Run up to deployment
@@ -479,6 +480,7 @@ def test_workbook_only_solution_like_aks_marks_rule_parity_not_applicable():
                 "saveEditObserved": False,
                 "queryErrors": [],
                 "javascriptErrors": [],
+                "checkedKinds": ["open", "parameters", "tiles", "tabs", "conditional"],
             },
         )
 
@@ -608,7 +610,11 @@ def test_evaluate_qualification_promotion_gate_pass_and_block_conditions():
         "playwrightVerification": {
             "status": "passed",
             "playwrightVerified": True,
-            "workbooks": [{"workbook": "XDR Workbooks/wb_1.json", "status": "passed"}],
+            "workbooks": [{
+                "workbook": "XDR Workbooks/wb_1.json",
+                "status": "passed",
+                "checkedKinds": ["open", "parameters", "tiles", "tabs", "conditional"],
+            }],
         },
     }
     # 1. Hybrid solution with all gates satisfied -> passes
