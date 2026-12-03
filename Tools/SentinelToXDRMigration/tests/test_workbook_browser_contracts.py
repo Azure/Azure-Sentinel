@@ -820,3 +820,29 @@ def test_workbook_modules_have_no_cyclic_imports():
 
     pw_imports = _imported_module_names(workbook_playwright)
     assert not any("workbook_browser" in name and "workbook_browser_contracts" not in name for name in pw_imports)
+
+
+def test_workbook_frame_url_restricts_external_hosts_for_portal_plans():
+    # Arbitrary external host is rejected for a non-localhost portal plan.
+    evil_plan = _iframe_plan(frame_url="https://evil.example.com/frame")
+    with pytest.raises(browser.BrowserQualificationError, match="approved portal host") as failure:
+        browser.validate_browser_config(evil_plan, evil_plan["browserConfig"])
+    assert "evil.example.com" not in str(failure.value)
+
+    # Approved portal hosts are accepted without being in network["requests"].
+    for portal_frame_url in (
+        "https://portal.azure.com/workbook-frame",
+        "https://security.microsoft.com/workbook-frame",
+    ):
+        portal_plan = _iframe_plan(frame_url=portal_frame_url)
+        browser.validate_browser_config(portal_plan, portal_plan["browserConfig"])
+
+    # A non-portal host explicitly present in the reviewed network["requests"] allowlist is accepted.
+    allowlisted_plan = _iframe_plan(frame_url="https://hosting.portal.azure.net/workbook-frame")
+    allowlisted_plan["browserConfig"]["network"]["requests"].append({
+        "url": "https://hosting.portal.azure.net/workbook-frame",
+        "methods": ["GET"],
+        "purpose": "asset",
+    })
+    browser.validate_browser_config(allowlisted_plan, allowlisted_plan["browserConfig"])
+
