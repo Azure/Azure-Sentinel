@@ -2,7 +2,7 @@
 
 ## Version 1.1.0
 
-- (2026-11-24) Declare publisher-provided `QueryTimeParsers` mappings using exact built-in unified and source-specific parser identities. - [PR #15849](https://github.com/Azure/Azure-Sentinel/pull/15849)
+- (2026-11-24) Declare publisher-provided `QueryTimeParsers` mappings using exact built-in unified and source-specific parser identities. - [PR #15875](https://github.com/Azure/Azure-Sentinel/pull/15875)
 - Map only the non-filtering path. The filtering source declares `_vim_FileEvent_AWSCloudTrail`, but the unified parser lists `_Im_FileEvent_AWSCloudTrail`; its identity remains unresolved.
 
 ## Version 1.0.0
