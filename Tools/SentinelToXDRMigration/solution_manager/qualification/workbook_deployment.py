@@ -66,6 +66,83 @@ _TARGET_IDENTITY_KEYS = (
     "workspaceResourceId",
     "workspaceCustomerId",
 )
+_SENSITIVE_DICT_KEYS = frozenset(
+    {
+        "access_token",
+        "accesstoken",
+        "refresh_token",
+        "refreshtoken",
+        "id_token",
+        "idtoken",
+        "client_secret",
+        "clientsecret",
+        "authorization",
+    }
+)
+_BEARER_TOKEN_PATTERN = re.compile(r"(?i)bearer\s+[A-Za-z0-9\-._~+/]+=*")
+_JWT_PATTERN = re.compile(
+    r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{4,})?\b"
+)
+_SECRET_KV_PATTERN = re.compile(
+    r'(?i)(["\']?(?:access_token|refresh_token|id_token|client_secret)["\']?'
+    r'\s*[:=]\s*["\']?)([^"\'\s&,;}\]]+)(["\']?)'
+)
+_AUTH_HEADER_KV_PATTERN = re.compile(
+    r'(?i)(["\']?authorization["\']?\s*[:=]\s*["\']?)'
+    r'(?!bearer\s+\[REDACTED\])([^"\'\s,;}\]]+)(["\']?)'
+)
+
+
+def _redact_sensitive_text(
+    text: str,
+    *,
+    active_tokens: Sequence[str | None] = (),
+) -> str:
+    """Scrub bearer tokens, JWTs, auth headers, and secret key-value pairs."""
+    cleaned = str(text or "")
+    for secret in active_tokens:
+        if isinstance(secret, str) and secret:
+            cleaned = cleaned.replace(secret, "[REDACTED]")
+    cleaned = _BEARER_TOKEN_PATTERN.sub("Bearer [REDACTED]", cleaned)
+    cleaned = _JWT_PATTERN.sub("[REDACTED]", cleaned)
+    cleaned = _SECRET_KV_PATTERN.sub(r"\1[REDACTED]\3", cleaned)
+    cleaned = _AUTH_HEADER_KV_PATTERN.sub(r"\1[REDACTED]\3", cleaned)
+    return cleaned
+
+
+def _redact_sensitive_value(
+    value: Any,
+    *,
+    active_tokens: Sequence[str | None] = (),
+) -> Any:
+    """Recursively redact sensitive tokens and headers in structured payloads."""
+    if isinstance(value, str):
+        return _redact_sensitive_text(value, active_tokens=active_tokens)
+    if isinstance(value, Mapping):
+        redacted: dict[str, Any] = {}
+        for key, item in value.items():
+            key_str = str(key)
+            if (
+                key_str.strip().casefold() in _SENSITIVE_DICT_KEYS
+                and item is not None
+            ):
+                redacted[key_str] = "[REDACTED]"
+            else:
+                redacted[key_str] = _redact_sensitive_value(
+                    item, active_tokens=active_tokens
+                )
+        return redacted
+    if isinstance(value, list):
+        return [
+            _redact_sensitive_value(item, active_tokens=active_tokens)
+            for item in value
+        ]
+    if isinstance(value, tuple):
+        return [
+            _redact_sensitive_value(item, active_tokens=active_tokens)
+            for item in value
+        ]
+    return value
 
 
 def _canonical_sha256(value: Any) -> str:
@@ -260,7 +337,15 @@ def _workbook_deployment_token(
         credential = _workbook_deployment_credential(
             state_root, tenant_id=tenant_id, client_id=client_id
         )
-        token = credential.get_token(WORKBOOK_DEPLOYMENT_SCOPE).token
+        try:
+            token = credential.get_token(WORKBOOK_DEPLOYMENT_SCOPE).token
+        except Exception as exc:
+            detail = _redact_sensitive_text(str(exc))
+            raise RuntimeError(
+                "Cached Defender Workbook token acquisition failed"
+                f" ({type(exc).__name__}: {detail}); run "
+                "`sentinel-xdr-migration setup-workbook-deployment` first"
+            ) from exc
     elif not require_record:
         if client_id != GRAPH_CLIENT_ID:
             raise RuntimeError(
@@ -273,11 +358,16 @@ def _workbook_deployment_token(
             ).get_token(
                 credential_token_scope("azure-cli", WORKBOOK_DEPLOYMENT_SCOPE)
             ).token
-        except Exception:
-            token = None
+        except Exception as exc:
+            detail = _redact_sensitive_text(str(exc))
+            raise RuntimeError(
+                "Azure CLI Defender Workbook token acquisition failed"
+                f" ({type(exc).__name__}: {detail}); run "
+                "`sentinel-xdr-migration setup-workbook-deployment --auth-method azure-cli` first"
+            ) from exc
     else:
         token = None
-    if token is None:
+    if not token:
         raise RuntimeError(
             "Defender Workbook deployment authentication is missing; run "
             "`sentinel-xdr-migration setup-workbook-deployment --auth-method azure-cli` first"
@@ -346,6 +436,7 @@ def setup_workbook_deployment_authentication(
         tenant_id=tenant_id,
         client_id=selected_client_id,
     )
+    access_token: str | None = None
     try:
         record = credential.authenticate(scopes=[WORKBOOK_DEPLOYMENT_SCOPE])
         access_token = credential.get_token(WORKBOOK_DEPLOYMENT_SCOPE).token
@@ -354,8 +445,11 @@ def setup_workbook_deployment_authentication(
             tenant_id=tenant_id or getattr(record, "tenant_id", None) or "",
         )
     except Exception as exc:
+        redacted = _redact_sensitive_text(
+            str(exc), active_tokens=(access_token,)
+        )
         raise RuntimeError(
-            f"Defender Workbook authentication failed: {exc}"
+            f"Defender Workbook authentication failed: {redacted}"
         ) from exc
     record_path = graph_auth_record_path(
         state_root,
@@ -1152,6 +1246,20 @@ def deploy_workbooks(
     token = _workbook_deployment_token(state_dir, tenant_id=target["tenantId"])
 
     def _deploy_one(path: Path) -> dict[str, Any]:
+        active_tokens = (token,)
+        fresh_entry: dict[str, Any] | None = None
+        metadata: dict[str, Any] | None = None
+        instance_id: str | None = None
+        write_attempted = False
+        patch_succeeded = False
+        patch_operation = "failed"
+        partial_write = False
+        response_status: int | None = None
+        readback_verified = False
+        readback_status_code: int | None = None
+        readback_error: dict[str, Any] | None = None
+        provenance_verified: bool | None = None
+        error: Any = None
         try:
             fresh_entry, payload, metadata = _build_workbook_scope_entry(
                 root, path, package_context=package_context
@@ -1166,44 +1274,88 @@ def deploy_workbooks(
             item_url = fresh_entry["endpoint"]
             # Graph beta security/workbooks supports client-selected GUID upsert via PATCH
             # returning 201 Created (new) or 200 OK (replaced).
+            write_attempted = True
             response_status, response = _graph_request(
                 "PATCH", item_url, token, payload
             )
             if response_status == 201:
-                operation = "created"
-                success = True
+                patch_operation = "created"
+                patch_succeeded = True
             elif response_status == 200:
-                operation = "updated"
-                success = True
+                patch_operation = "updated"
+                patch_succeeded = True
             else:
-                operation = "failed"
-                success = False
+                patch_operation = "failed"
+                patch_succeeded = False
+                raw_error = (
+                    response.get("error") if isinstance(response, dict) else None
+                )
+                if raw_error is not None:
+                    error = _redact_sensitive_value(
+                        raw_error, active_tokens=active_tokens
+                    )
+                else:
+                    error = _redact_sensitive_value(
+                        {
+                            "code": "WorkbookDeploymentFailed",
+                            "message": f"Graph PATCH failed with HTTP {response_status}",
+                            "response": response,
+                        },
+                        active_tokens=active_tokens,
+                    )
 
-            error = response.get("error") if isinstance(response, dict) else None
-            readback_verified = False
-            provenance_verified = None
-            if success:
-                verify_status, verified = _graph_request("GET", item_url, token)
-                content_ok, provenance_verified = _verify_workbook_readback(
-                    verified,
-                    expected_instance_id=instance_id,
-                    expected_payload=payload,
-                )
-                readback_verified = bool(
-                    verify_status == 200 and content_ok and provenance_verified
-                )
-                if not readback_verified:
-                    success = False
-                    operation = "failed"
-                    error = {
-                        "code": "WorkbookDeploymentVerificationFailed",
+            if patch_succeeded:
+                try:
+                    verify_status, verified = _graph_request("GET", item_url, token)
+                    readback_status_code = verify_status
+                    content_ok, provenance_verified = _verify_workbook_readback(
+                        verified,
+                        expected_instance_id=instance_id,
+                        expected_payload=payload,
+                    )
+                    readback_verified = bool(
+                        verify_status == 200 and content_ok and provenance_verified
+                    )
+                    if not readback_verified:
+                        partial_write = True
+                        readback_error = {
+                            "code": "WorkbookDeploymentVerificationFailed",
+                            "message": (
+                                "deployed Defender Workbook did not match its expected "
+                                "instanceId, displayName, Notebook/1.0 content, or provenance on GET readback"
+                            ),
+                            "statusCode": verify_status,
+                            "contentProvenanceVerified": provenance_verified,
+                        }
+                        if isinstance(verified, dict) and verified.get("error") is not None:
+                            readback_error["upstreamError"] = _redact_sensitive_value(
+                                verified.get("error"), active_tokens=active_tokens
+                            )
+                        error = readback_error
+                except (OSError, ValueError, json.JSONDecodeError) as exc:
+                    partial_write = True
+                    readback_verified = False
+                    redacted_exc = _redact_sensitive_text(
+                        str(exc), active_tokens=active_tokens
+                    )
+                    readback_error = {
+                        "code": "WorkbookDeploymentReadbackError",
                         "message": (
-                            "deployed Defender Workbook did not match its expected "
-                            "instanceId, displayName, Notebook/1.0 content, or provenance on GET readback"
+                            f"GET readback failed after PATCH {patch_operation}: "
+                            f"{redacted_exc}"
                         ),
-                        "statusCode": verify_status,
-                        "contentProvenanceVerified": provenance_verified,
+                        "exceptionType": type(exc).__name__,
                     }
+                    error = readback_error
+
+            success = bool(patch_succeeded and readback_verified)
+            status = "passed" if success else "failed"
+            redacted_error = _redact_sensitive_value(
+                error, active_tokens=active_tokens
+            )
+            redacted_readback_error = _redact_sensitive_value(
+                readback_error, active_tokens=active_tokens
+            )
 
             receipt_slug = re.sub(
                 r"[^A-Za-z0-9._-]+", "-", str(metadata["contentId"] or instance_id)
@@ -1224,13 +1376,18 @@ def deploy_workbooks(
                 "workbookSha256": fresh_entry["fileSha256"],
                 "payloadSha256": fresh_entry["payloadSha256"],
                 "scopeSha256": current_scope["scopeSha256"],
-                "operation": operation if success else "failed",
-                "status": "passed" if success and readback_verified else "failed",
+                "operation": patch_operation,
+                "status": status,
                 "statusCode": response_status,
+                "writeAttempted": write_attempted,
+                "patchSucceeded": patch_succeeded,
+                "partialWrite": partial_write,
                 "readbackVerified": readback_verified,
+                "readbackStatusCode": readback_status_code,
+                "readbackError": redacted_readback_error,
                 "contentProvenanceVerified": provenance_verified,
                 "portalUrl": f"https://security.microsoft.com/workbook/{instance_id}?tid={target['tenantId']}",
-                "error": error,
+                "error": redacted_error,
             }
             write_json_artifact(root, per_wb_receipt_path, per_wb_receipt)
 
@@ -1240,34 +1397,51 @@ def deploy_workbooks(
                 "contentId": metadata["contentId"],
                 "displayName": metadata["displayName"],
                 "portalUrl": f"https://security.microsoft.com/workbook/{instance_id}?tid={target['tenantId']}",
-                "operation": operation if success else "failed",
+                "operation": patch_operation,
+                "status": status,
                 "statusCode": response_status,
                 "success": success,
+                "writeAttempted": write_attempted,
+                "patchSucceeded": patch_succeeded,
+                "partialWrite": partial_write,
                 "readbackVerified": readback_verified,
+                "readbackStatusCode": readback_status_code,
+                "readbackError": redacted_readback_error,
                 "contentProvenanceVerified": provenance_verified,
                 "receiptPath": str(per_wb_receipt_path),
-                "error": error,
+                "error": redacted_error,
             }
         except WorkbookDeploymentApprovalError:
             raise
         except (OSError, ValueError, json.JSONDecodeError) as exc:
+            redacted_message = _redact_sensitive_text(
+                str(exc), active_tokens=active_tokens
+            )
             return {
                 "file": str(path),
-                "id": None,
-                "contentId": None,
-                "displayName": None,
-                "operation": "failed",
-                "statusCode": None,
+                "id": instance_id,
+                "contentId": metadata["contentId"] if metadata else None,
+                "displayName": metadata["displayName"] if metadata else None,
+                "operation": patch_operation,
+                "status": "failed",
+                "statusCode": response_status,
                 "success": False,
+                "writeAttempted": write_attempted,
+                "patchSucceeded": patch_succeeded,
+                "partialWrite": partial_write,
                 "readbackVerified": False,
+                "readbackStatusCode": readback_status_code,
+                "readbackError": None,
                 "contentProvenanceVerified": None,
-                "error": {"message": str(exc)},
+                "error": {"message": redacted_message},
             }
 
     results = [_deploy_one(path) for path in files]
 
     succeeded = sum(1 for item in results if item["success"])
     failed = len(results) - succeeded
+    partial_writes = sum(1 for item in results if item.get("partialWrite"))
+    write_attempted = any(item.get("writeAttempted") for item in results)
     all_readback_verified = bool(
         results and all(item.get("readbackVerified") for item in results)
     )
@@ -1276,8 +1450,10 @@ def deploy_workbooks(
         "solution": str(root),
         "endpoint": WORKBOOK_DEPLOYMENT_ENDPOINT,
         "status": "passed" if failed == 0 and all_readback_verified else "failed",
+        "writeAttempted": write_attempted,
         "deployed": succeeded,
         "failed": failed,
+        "partialWrites": partial_writes,
         "readbackReconciliation": {
             "status": "passed" if failed == 0 and all_readback_verified else "failed",
             "httpMethod": "GET",

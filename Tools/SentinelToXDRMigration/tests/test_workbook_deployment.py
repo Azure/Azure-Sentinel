@@ -11,11 +11,13 @@ from sentinel_xdr_migration.workbook_deployment import (
     WorkbookDeploymentApprovalError,
     _validate_workbook_deployment_token,
     _verify_workbook_readback,
+    _workbook_deployment_token,
     approve_workbook_deployment,
     deploy_workbooks,
     ensure_source_workbooks_unchanged,
     graph_workbook_payload,
     revoke_workbook_deployment_approval,
+    setup_workbook_deployment_authentication,
     xdr_workbook_files,
 )
 from solution_manager.cli import main as cli_main
@@ -921,6 +923,455 @@ class WorkbookDeploymentTests(unittest.TestCase):
             self.assertEqual(receipt["target"]["tenantId"], TARGET["tenantId"])
             self.assertTrue(receipt["readbackVerified"])
             self.assertTrue(receipt["workbookSha256"])
+
+    def test_workbook_deployment_token_preserves_and_redacts_az_credential_errors(
+        self,
+    ) -> None:
+        fake_jwt = (
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."
+            "eyJzdWIiOiIxMjM0NTY3ODkwIiwidGlkIjoiMTExMSJ9."
+            "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+        )
+        raw_error = (
+            "AADSTS700082: refresh token expired; "
+            f"Authorization: Bearer az-bearer-secret-123 "
+            f"access_token=az-access-secret-456 "
+            f"refresh_token=az-refresh-secret-789 "
+            f"jwt={fake_jwt}"
+        )
+
+        class _FailingAzCredential:
+            def get_token(self, *_args, **_kwargs):
+                raise RuntimeError(raw_error)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / "state"
+            state_dir.mkdir(parents=True)
+            with mock.patch(
+                "sentinel_xdr_migration.workbook_deployment.azure_cli_credential",
+                return_value=_FailingAzCredential(),
+            ):
+                with self.assertRaises(RuntimeError) as ctx:
+                    _workbook_deployment_token(
+                        state_dir,
+                        tenant_id=TARGET["tenantId"],
+                    )
+
+        message = str(ctx.exception)
+        self.assertIsInstance(ctx.exception.__cause__, RuntimeError)
+        self.assertIn("AADSTS700082", message)
+        self.assertIn("setup-workbook-deployment --auth-method azure-cli", message)
+        self.assertIn("[REDACTED]", message)
+        for leaked in (
+            "az-bearer-secret-123",
+            "az-access-secret-456",
+            "az-refresh-secret-789",
+            fake_jwt,
+        ):
+            self.assertNotIn(leaked, message)
+
+    def test_setup_auth_redacts_tokens_from_exception_messages(self) -> None:
+        active_token = "active-workbook-secret-token-xyz"
+        fake_jwt = (
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."
+            "eyJzdWIiOiJhdXRoLXVzZXIifQ."
+            "signaturePart1234567890"
+        )
+
+        class _FakeToken:
+            token = active_token
+
+        class _FakeRecord:
+            tenant_id = TARGET["tenantId"]
+            username = "tester@contoso.com"
+
+        class _FakeCredential:
+            def authenticate(self, **_kwargs):
+                return _FakeRecord()
+
+            def get_token(self, *_args, **_kwargs):
+                return _FakeToken()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / "state"
+            with (
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._workbook_deployment_credential",
+                    return_value=_FakeCredential(),
+                ),
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._validate_workbook_deployment_token",
+                    side_effect=RuntimeError(
+                        f"Token rejected for {active_token} "
+                        f"Authorization: Bearer bearer-secret-999 "
+                        f"access_token=acc-secret-111 refresh_token=ref-secret-222 "
+                        f"token={fake_jwt}"
+                    ),
+                ),
+            ):
+                with self.assertRaises(RuntimeError) as ctx:
+                    setup_workbook_deployment_authentication(
+                        tenant_id=TARGET["tenantId"],
+                        auth_method="device-code",
+                        state_dir=state_dir,
+                    )
+
+        message = str(ctx.exception)
+        self.assertIn("Defender Workbook authentication failed:", message)
+        self.assertIn("[REDACTED]", message)
+        for leaked in (
+            active_token,
+            "bearer-secret-999",
+            "acc-secret-111",
+            "ref-secret-222",
+            fake_jwt,
+        ):
+            self.assertNotIn(leaked, message)
+
+    def test_deploy_workbooks_redacts_tokens_in_graph_error_and_readback_receipts(
+        self,
+    ) -> None:
+        active_token = "active-deploy-secret-token-abc"
+        fake_jwt = (
+            "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9."
+            "eyJzdWIiOiJncmFwaC1kZXBsb3kifQ."
+            "sigValue9876543210"
+        )
+        secrets = (
+            active_token,
+            "graph-bearer-secret-111",
+            "graph-access-secret-222",
+            "graph-refresh-secret-333",
+            fake_jwt,
+        )
+
+        # Case 1: PATCH returns HTTP 401 with tokens/headers echoed in Graph error body
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Solutions" / "TestSolution"
+            wb_dir = root / "XDR Workbooks"
+            wb_dir.mkdir(parents=True)
+            self.write_package_context(root)
+            (wb_dir / "AtlassianJiraAudit.json").write_text(
+                json.dumps(workbook_document()), encoding="utf-8"
+            )
+            graph_401 = {
+                "error": {
+                    "code": "InvalidAuthenticationToken",
+                    "message": (
+                        f"Rejected {active_token} with Authorization: Bearer graph-bearer-secret-111 "
+                        f"jwt={fake_jwt} access_token=graph-access-secret-222 "
+                        f"refresh_token=graph-refresh-secret-333"
+                    ),
+                    "access_token": "graph-access-secret-222",
+                }
+            }
+            with (
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment.require_locked_target",
+                    return_value=TARGET,
+                ),
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._workbook_deployment_token",
+                    return_value=active_token,
+                ),
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._graph_request",
+                    return_value=(401, graph_401),
+                ),
+            ):
+                approve_workbook_deployment(root, target=TARGET)
+                report = deploy_workbooks(root)
+
+            report_text = Path(report["reportPath"]).read_text(encoding="utf-8")
+            per_wb_text = Path(report["results"][0]["receiptPath"]).read_text(
+                encoding="utf-8"
+            )
+            for serialized in (report_text, per_wb_text):
+                self.assertIn("[REDACTED]", serialized)
+                for leaked in secrets:
+                    self.assertNotIn(leaked, serialized)
+
+        # Case 2: PATCH succeeds (201), GET readback fails with HTTP 500 containing tokens
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Solutions" / "TestSolution"
+            wb_dir = root / "XDR Workbooks"
+            wb_dir.mkdir(parents=True)
+            self.write_package_context(root)
+            (wb_dir / "AtlassianJiraAudit.json").write_text(
+                json.dumps(workbook_document()), encoding="utf-8"
+            )
+            readback_500 = {
+                "error": {
+                    "code": "InternalServerError",
+                    "message": (
+                        f"Readback failed for {active_token} "
+                        f"Authorization: Bearer graph-bearer-secret-111 "
+                        f"access_token=graph-access-secret-222 "
+                        f"refresh_token=graph-refresh-secret-333 {fake_jwt}"
+                    ),
+                }
+            }
+            with (
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment.require_locked_target",
+                    return_value=TARGET,
+                ),
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._workbook_deployment_token",
+                    return_value=active_token,
+                ),
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._graph_request",
+                    side_effect=[(201, {"id": INSTANCE_ID}), (500, readback_500)],
+                ),
+            ):
+                approve_workbook_deployment(root, target=TARGET)
+                report = deploy_workbooks(root)
+
+            report_text = Path(report["reportPath"]).read_text(encoding="utf-8")
+            per_wb_text = Path(report["results"][0]["receiptPath"]).read_text(
+                encoding="utf-8"
+            )
+            for serialized in (report_text, per_wb_text):
+                self.assertIn("[REDACTED]", serialized)
+                for leaked in secrets:
+                    self.assertNotIn(leaked, serialized)
+
+        # Case 3: PATCH succeeds (200), GET readback raises OSError containing tokens
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Solutions" / "TestSolution"
+            wb_dir = root / "XDR Workbooks"
+            wb_dir.mkdir(parents=True)
+            self.write_package_context(root)
+            (wb_dir / "AtlassianJiraAudit.json").write_text(
+                json.dumps(workbook_document()), encoding="utf-8"
+            )
+            with (
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment.require_locked_target",
+                    return_value=TARGET,
+                ),
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._workbook_deployment_token",
+                    return_value=active_token,
+                ),
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._graph_request",
+                    side_effect=[
+                        (200, {"id": INSTANCE_ID}),
+                        OSError(
+                            f"TLS reset sending Authorization: Bearer graph-bearer-secret-111 "
+                            f"active={active_token} access_token=graph-access-secret-222 "
+                            f"refresh_token=graph-refresh-secret-333 {fake_jwt}"
+                        ),
+                    ],
+                ),
+            ):
+                approve_workbook_deployment(root, target=TARGET)
+                report = deploy_workbooks(root)
+
+            report_text = Path(report["reportPath"]).read_text(encoding="utf-8")
+            per_wb_text = Path(report["results"][0]["receiptPath"]).read_text(
+                encoding="utf-8"
+            )
+            for serialized in (report_text, per_wb_text):
+                self.assertIn("[REDACTED]", serialized)
+                for leaked in secrets:
+                    self.assertNotIn(leaked, serialized)
+
+    def test_deploy_workbooks_records_partial_write_on_readback_http_error_and_oserror(
+        self,
+    ) -> None:
+        # Case 1: PATCH returns 201 Created, GET readback returns HTTP 500
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Solutions" / "TestSolution"
+            wb_dir = root / "XDR Workbooks"
+            wb_dir.mkdir(parents=True)
+            self.write_package_context(root)
+            (wb_dir / "AtlassianJiraAudit.json").write_text(
+                json.dumps(workbook_document()), encoding="utf-8"
+            )
+            with (
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment.require_locked_target",
+                    return_value=TARGET,
+                ),
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._workbook_deployment_token",
+                    return_value="sample-token",
+                ),
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._graph_request",
+                    side_effect=[
+                        (201, {"id": INSTANCE_ID}),
+                        (500, {"error": {"code": "ServiceUnavailable", "message": "backend error"}}),
+                    ],
+                ),
+            ):
+                approve_workbook_deployment(root, target=TARGET)
+                report = deploy_workbooks(root)
+
+            self.assertEqual(report["status"], "failed")
+            self.assertTrue(report["writeAttempted"])
+            self.assertEqual(report["deployed"], 0)
+            self.assertEqual(report["failed"], 1)
+            self.assertEqual(report["partialWrites"], 1)
+            self.assertFalse(report["readbackReconciliation"]["readbackVerified"])
+
+            item = report["results"][0]
+            self.assertEqual(item["id"], INSTANCE_ID)
+            self.assertEqual(item["operation"], "created")
+            self.assertEqual(item["status"], "failed")
+            self.assertEqual(item["statusCode"], 201)
+            self.assertFalse(item["success"])
+            self.assertTrue(item["writeAttempted"])
+            self.assertTrue(item["patchSucceeded"])
+            self.assertTrue(item["partialWrite"])
+            self.assertFalse(item["readbackVerified"])
+            self.assertEqual(item["readbackStatusCode"], 500)
+            self.assertEqual(
+                item["readbackError"]["code"],
+                "WorkbookDeploymentVerificationFailed",
+            )
+
+            receipt = json.loads(Path(item["receiptPath"]).read_text(encoding="utf-8"))
+            self.assertEqual(receipt["operation"], "created")
+            self.assertEqual(receipt["status"], "failed")
+            self.assertTrue(receipt["writeAttempted"])
+            self.assertTrue(receipt["patchSucceeded"])
+            self.assertTrue(receipt["partialWrite"])
+            self.assertFalse(receipt["readbackVerified"])
+            self.assertEqual(receipt["readbackStatusCode"], 500)
+
+        # Case 2: PATCH returns 200 OK, GET readback raises OSError
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Solutions" / "TestSolution"
+            wb_dir = root / "XDR Workbooks"
+            wb_dir.mkdir(parents=True)
+            self.write_package_context(root)
+            (wb_dir / "AtlassianJiraAudit.json").write_text(
+                json.dumps(workbook_document()), encoding="utf-8"
+            )
+            with (
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment.require_locked_target",
+                    return_value=TARGET,
+                ),
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._workbook_deployment_token",
+                    return_value="sample-token",
+                ),
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._graph_request",
+                    side_effect=[
+                        (200, {"id": INSTANCE_ID}),
+                        OSError("connection reset by peer"),
+                    ],
+                ),
+            ):
+                approve_workbook_deployment(root, target=TARGET)
+                report = deploy_workbooks(root)
+
+            self.assertEqual(report["status"], "failed")
+            self.assertTrue(report["writeAttempted"])
+            self.assertEqual(report["deployed"], 0)
+            self.assertEqual(report["failed"], 1)
+            self.assertEqual(report["partialWrites"], 1)
+            self.assertFalse(report["readbackReconciliation"]["readbackVerified"])
+
+            item = report["results"][0]
+            self.assertEqual(item["id"], INSTANCE_ID)
+            self.assertEqual(item["contentId"], CONTENT_ID)
+            self.assertEqual(item["operation"], "updated")
+            self.assertEqual(item["status"], "failed")
+            self.assertEqual(item["statusCode"], 200)
+            self.assertFalse(item["success"])
+            self.assertTrue(item["writeAttempted"])
+            self.assertTrue(item["patchSucceeded"])
+            self.assertTrue(item["partialWrite"])
+            self.assertFalse(item["readbackVerified"])
+            self.assertIsNone(item["readbackStatusCode"])
+            self.assertEqual(
+                item["readbackError"]["code"],
+                "WorkbookDeploymentReadbackError",
+            )
+            self.assertEqual(item["readbackError"]["exceptionType"], "OSError")
+            self.assertIn("connection reset by peer", item["readbackError"]["message"])
+
+            receipt = json.loads(Path(item["receiptPath"]).read_text(encoding="utf-8"))
+            self.assertEqual(receipt["operation"], "updated")
+            self.assertEqual(receipt["status"], "failed")
+            self.assertTrue(receipt["writeAttempted"])
+            self.assertTrue(receipt["patchSucceeded"])
+            self.assertTrue(receipt["partialWrite"])
+            self.assertFalse(receipt["readbackVerified"])
+            self.assertEqual(
+                receipt["readbackError"]["code"],
+                "WorkbookDeploymentReadbackError",
+            )
+
+    def test_fake_transport_proves_zero_writes_on_locked_target_mismatch(self) -> None:
+        recorded_http_calls: list[tuple[str, str]] = []
+
+        def fake_urlopen(request, timeout=None):  # noqa: ARG001
+            recorded_http_calls.append((request.get_method(), request.full_url))
+            raise AssertionError(
+                f"Unexpected HTTP call during target mismatch: {request.get_method()} {request.full_url}"
+            )
+
+        mismatched_targets = (
+            ("tenantId", {**TARGET, "tenantId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"}),
+            ("subscriptionId", {**TARGET, "subscriptionId": "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff"}),
+            (
+                "workspaceResourceId",
+                {
+                    **TARGET,
+                    "workspaceResourceId": (
+                        "/subscriptions/22222222-3333-4444-8555-666666666666/"
+                        "resourceGroups/other-rg/providers/Microsoft.OperationalInsights/workspaces/other-ws"
+                    ),
+                },
+            ),
+            ("workspaceCustomerId", {**TARGET, "workspaceCustomerId": "cccccccc-dddd-4eee-8fff-000000000000"}),
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Solutions" / "TestSolution"
+            wb_dir = root / "XDR Workbooks"
+            wb_dir.mkdir(parents=True)
+            self.write_package_context(root)
+            (wb_dir / "AtlassianJiraAudit.json").write_text(
+                json.dumps(workbook_document()), encoding="utf-8"
+            )
+            approve_workbook_deployment(root, target=TARGET)
+
+            for field_name, wrong_target in mismatched_targets:
+                with (
+                    self.subTest(mismatched_field=field_name),
+                    mock.patch(
+                        "urllib.request.urlopen",
+                        side_effect=fake_urlopen,
+                    ),
+                    mock.patch(
+                        "sentinel_xdr_migration.workbook_deployment.require_locked_target",
+                        return_value=wrong_target,
+                    ),
+                    mock.patch(
+                        "sentinel_xdr_migration.workbook_deployment._workbook_deployment_token",
+                        return_value="sample-token",
+                    ),
+                ):
+                    with self.assertRaisesRegex(
+                        WorkbookDeploymentApprovalError,
+                        "target is out of scope for the current locked target",
+                    ):
+                        deploy_workbooks(root)
+
+        write_calls = [
+            call for call in recorded_http_calls if call[0] in {"PATCH", "POST", "PUT"}
+        ]
+        self.assertEqual(write_calls, [])
+        self.assertEqual(recorded_http_calls, [])
 
 if __name__ == "__main__":
     unittest.main()
