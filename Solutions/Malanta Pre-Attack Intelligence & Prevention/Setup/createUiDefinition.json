@@ -1,0 +1,434 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/0.1.2-preview/CreateUIDefinition.MultiVm.json#",
+  "handler": "Microsoft.Azure.CreateUIDef",
+  "version": "0.1.2-preview",
+  "parameters": {
+    "config": {
+      "isWizard": true,
+      "basics": {
+        "description": "**Malanta for Microsoft Sentinel: setup.** Run this after installing **Malanta Pre-Attack Intelligence & Prevention** from Microsoft Sentinel Content hub. Pick the resource group of your Microsoft Sentinel workspace: the Key Vault, the playbooks and the workbook are created there.",
+        "location": {
+          "label": "Location",
+          "toolTip": "Location for the Key Vault, the playbooks and the saved workbook"
+        }
+      }
+    },
+    "basics": [
+      {
+        "name": "workspaces",
+        "type": "Microsoft.Solutions.ArmApiControl",
+        "request": {
+          "method": "GET",
+          "path": "[concat(subscription().id, '/resourceGroups/', resourceGroup().name, '/providers/Microsoft.OperationalInsights/workspaces?api-version=2022-10-01')]"
+        }
+      },
+      {
+        "name": "workspace",
+        "type": "Microsoft.Common.DropDown",
+        "label": "Microsoft Sentinel workspace",
+        "toolTip": "A workspace in the selected resource group",
+        "constraints": {
+          "required": true,
+          "allowedValues": "[map(steps('basics').workspaces.value, (item) => parse(concat('{\"label\":\"', item.name, '\",\"value\":\"', item.name, '\"}')))]"
+        }
+      },
+      {
+        "name": "malantaApiKey",
+        "type": "Microsoft.Common.PasswordBox",
+        "label": {
+          "password": "Malanta API key",
+          "confirmPassword": "Confirm the API key"
+        },
+        "toolTip": "From your Malanta account team. Stored in Key Vault and in the TAXII connector.",
+        "constraints": {
+          "required": true
+        },
+        "options": {
+          "hideConfirmation": false
+        }
+      }
+    ],
+    "steps": [
+      {
+        "name": "feed",
+        "label": "Feed",
+        "elements": [
+          {
+            "name": "info",
+            "type": "Microsoft.Common.InfoBox",
+            "options": {
+              "style": "Info",
+              "text": "Adds Malanta's TAXII server to Microsoft Sentinel's Threat Intelligence - TAXII connector. Indicators land in Microsoft Sentinel threat intelligence and the Intel explorer."
+            }
+          },
+          {
+            "name": "deployTaxiiConnector",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "Add the Malanta TAXII server",
+            "defaultValue": true,
+            "toolTip": "Clear it if you added the server yourself, or when re-running this setup to change something else: saving the server entry again makes Microsoft Sentinel re-read the whole import window (duplicate, billable rows)."
+          },
+          {
+            "name": "taxiiFriendlyName",
+            "type": "Microsoft.Common.TextBox",
+            "label": "Name",
+            "defaultValue": "Malanta",
+            "toolTip": "Becomes the indicators' source in the Intel explorer",
+            "visible": "[steps('feed').deployTaxiiConnector]",
+            "constraints": {
+              "required": true,
+              "regex": "^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$",
+              "validationMessage": "1-64 letters, digits, spaces, dots, hyphens or underscores"
+            }
+          },
+          {
+            "name": "importIndicators",
+            "type": "Microsoft.Common.DropDown",
+            "label": "Import indicators",
+            "defaultValue": "At most one week old",
+            "toolTip": "How far back the first poll reaches. All available loads the whole feed (about 6 GB on the first day): check your workspace daily cap.",
+            "visible": "[steps('feed').deployTaxiiConnector]",
+            "constraints": {
+              "allowedValues": [
+                {
+                  "label": "At most one day old",
+                  "value": "AtMostOneDayOld"
+                },
+                {
+                  "label": "At most one week old",
+                  "value": "AtMostOneWeekOld"
+                },
+                {
+                  "label": "At most one month old",
+                  "value": "AtMostOneMonthOld"
+                },
+                {
+                  "label": "All available",
+                  "value": "AllAvailable"
+                }
+              ]
+            }
+          },
+          {
+            "name": "pollingFrequency",
+            "type": "Microsoft.Common.DropDown",
+            "label": "Polling frequency",
+            "defaultValue": "Once a day",
+            "toolTip": "Once a day is recommended: Malanta publishes once a day, and in testing, more frequent polls stored the same indicators again (see the solution README, Known limitations).",
+            "visible": "[steps('feed').deployTaxiiConnector]",
+            "constraints": {
+              "allowedValues": [
+                {
+                  "label": "Once an hour",
+                  "value": "OnceAnHour"
+                },
+                {
+                  "label": "Once a day",
+                  "value": "OnceADay"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "name": "playbooks",
+        "label": "Playbooks",
+        "elements": [
+          {
+            "name": "createKeyVault",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "Create a Key Vault for the API key",
+            "defaultValue": true,
+            "toolTip": "Clear it to use an existing vault in this resource group (Azure RBAC permission model)."
+          },
+          {
+            "name": "keyVaultName",
+            "type": "Microsoft.Common.TextBox",
+            "label": "Key Vault name",
+            "defaultValue": "",
+            "toolTip": "Leave empty for a generated name (new vault). Required for an existing vault.",
+            "constraints": {
+              "required": "[not(steps('playbooks').createKeyVault)]",
+              "regex": "^$|^(?!.*--)[a-zA-Z][a-zA-Z0-9-]{1,22}[a-zA-Z0-9]$",
+              "validationMessage": "3-24 letters, digits and single hyphens, starting with a letter and ending with a letter or digit"
+            }
+          },
+          {
+            "name": "deployEnrichIncident",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "Malanta-EnrichIncident: enrich Malanta incidents",
+            "defaultValue": true,
+            "toolTip": "Comments live Malanta details on each Malanta incident."
+          },
+          {
+            "name": "deployEnrichIndicator",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "Malanta-EnrichIndicator: the workbook's Look up",
+            "defaultValue": true,
+            "toolTip": "On-demand lookup of a domain or IP."
+          },
+          {
+            "name": "deployPreventiveResponse",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "Malanta-PreventiveResponse-MDE: preventive Defender for Endpoint indicators",
+            "defaultValue": true,
+            "toolTip": "Recommends, or with approval creates, Defender for Endpoint indicators."
+          },
+          {
+            "name": "responseMode",
+            "type": "Microsoft.Common.DropDown",
+            "label": "Response mode",
+            "defaultValue": "Recommend (comment only)",
+            "toolTip": "Recommend comments only; Approval acts when an analyst adds the Malanta-ApproveBlock tag; Auto acts on new incidents.",
+            "visible": "[steps('playbooks').deployPreventiveResponse]",
+            "constraints": {
+              "allowedValues": [
+                {
+                  "label": "Recommend (comment only)",
+                  "value": "Recommend"
+                },
+                {
+                  "label": "Approval (acts when an analyst adds the approval tag)",
+                  "value": "Approval"
+                },
+                {
+                  "label": "Auto (acts on new incidents)",
+                  "value": "Auto"
+                }
+              ]
+            }
+          },
+          {
+            "name": "responseDryRun",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "Dry run (nothing is created in Defender for Endpoint)",
+            "defaultValue": true,
+            "toolTip": "Keep it on until you have reviewed the playbook's comments.",
+            "visible": "[steps('playbooks').deployPreventiveResponse]"
+          },
+          {
+            "name": "mde",
+            "type": "Microsoft.Common.InfoBox",
+            "visible": "[steps('playbooks').deployPreventiveResponse]",
+            "options": {
+              "style": "Info",
+              "text": "The response playbook needs the Defender for Endpoint Ti.ReadWrite.All permission before it can act. After deployment, an Application Administrator, Cloud Application Administrator or Privileged Role Administrator (or a Global Administrator) runs one command in Cloud Shell, Grant-MdePermission.ps1; the deployment outputs give it."
+            }
+          },
+          {
+            "name": "tlpLevel",
+            "type": "Microsoft.Common.DropDown",
+            "label": "TLP level",
+            "defaultValue": "AMBER",
+            "toolTip": "Shown on playbook comments and stored with lookup results. Malanta intelligence is TLP:AMBER unless agreed otherwise.",
+            "constraints": {
+              "allowedValues": [
+                {
+                  "label": "CLEAR",
+                  "value": "CLEAR"
+                },
+                {
+                  "label": "WHITE",
+                  "value": "WHITE"
+                },
+                {
+                  "label": "GREEN",
+                  "value": "GREEN"
+                },
+                {
+                  "label": "AMBER",
+                  "value": "AMBER"
+                },
+                {
+                  "label": "AMBER+STRICT",
+                  "value": "AMBER+STRICT"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "name": "rules",
+        "label": "Rules, workbook and automation",
+        "elements": [
+          {
+            "name": "roleAssignments",
+            "type": "Microsoft.Solutions.ArmApiControl",
+            "request": {
+              "method": "GET",
+              "path": "[concat(subscription().id, '/resourceGroups/', resourceGroup().name, '/providers/Microsoft.Authorization/roleAssignments?api-version=2022-04-01&$filter=atScope()')]"
+            }
+          },
+          {
+            "name": "enableAnalyticsRules",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "Create the Malanta analytics rules, enabled",
+            "defaultValue": true,
+            "toolTip": "From the solution's rule templates."
+          },
+          {
+            "name": "saveWorkbook",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "Save the Malanta Pre-Attack Intelligence & Prevention workbook",
+            "defaultValue": true,
+            "toolTip": "Appears under Workbooks, My workbooks, ready to use."
+          },
+          {
+            "name": "createAutomationRules",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "Run the playbooks on Malanta incidents (automation rules)",
+            "defaultValue": true,
+            "toolTip": "Needs the analytics rules, and Microsoft Sentinel's permission to run playbooks in this resource group.",
+            "visible": "[steps('rules').enableAnalyticsRules]"
+          },
+          {
+            "name": "grantPlaybookPermission",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "Grant Microsoft Sentinel permission to run playbooks in this resource group",
+            "defaultValue": true,
+            "toolTip": "The same as Playbook permissions in the Microsoft Defender portal, on this resource group: Microsoft Sentinel Automation Contributor for Microsoft Sentinel's service principal (Azure Security Insights), and Logic App Contributor and Website Contributor for UnifiedActions, the Microsoft app that runs playbooks from the Defender portal. This form finds both for you. Needs Owner or User Access Administrator. If an admin already granted it (Playbook permissions), clear this and tick the next box."
+          },
+          {
+            "name": "sentinelSpNote",
+            "type": "Microsoft.Common.InfoBox",
+            "visible": "[steps('rules').grantPlaybookPermission]",
+            "options": {
+              "style": "Info",
+              "text": "Found automatically: the two sections below show Microsoft's own service principals in your Microsoft Entra ID, Azure Security Insights (Microsoft Sentinel) and UnifiedActions (runs playbooks from the Microsoft Defender portal). Nothing to change there: keep Select existing, and leave their password boxes empty (they aren't used)."
+            }
+          },
+          {
+            "name": "sentinelSp",
+            "type": "Microsoft.Common.ServicePrincipalSelector",
+            "visible": "[steps('rules').grantPlaybookPermission]",
+            "label": {
+              "principalId": "Microsoft Sentinel (Azure Security Insights)",
+              "password": "Not used by this setup (leave empty)",
+              "certificateThumbprint": "Not used by this setup",
+              "authenticationType": "Not used by this setup",
+              "sectionHeader": "Microsoft Sentinel's service principal: found automatically"
+            },
+            "toolTip": {
+              "principalId": "Microsoft Sentinel's own service principal, found in your Microsoft Entra ID. Keep it.",
+              "password": "Leave empty: Microsoft Sentinel's service principal needs no password here.",
+              "certificateThumbprint": "Not used by this setup",
+              "authenticationType": "Not used by this setup"
+            },
+            "defaultValue": {
+              "principalId": "98785600-1bb7-4fb9-b9fa-19afe2c8a360",
+              "name": "Azure Security Insights"
+            },
+            "constraints": {
+              "required": false,
+              "regex": "^$",
+              "validationMessage": "Leave this box empty: it isn't used."
+            },
+            "options": {
+              "hideCertificate": true
+            }
+          },
+          {
+            "name": "sentinelSpHelp",
+            "type": "Microsoft.Common.TextBlock",
+            "visible": "[and(steps('rules').grantPlaybookPermission, not(and(equals(steps('rules').sentinelSp.appId, '98785600-1bb7-4fb9-b9fa-19afe2c8a360'), equals(steps('rules').sentinelSp.newOrExisting, 'existing'), not(empty(steps('rules').sentinelSp.objectId)))))]",
+            "options": {
+              "text": "Azure Security Insights isn't selected above, so paste its object ID instead. Run this in Cloud Shell (the >_ button at the top of the portal): az ad sp show --id 98785600-1bb7-4fb9-b9fa-19afe2c8a360 --query id -o tsv",
+              "link": {
+                "label": "Open Cloud Shell",
+                "uri": "https://shell.azure.com"
+              }
+            }
+          },
+          {
+            "name": "sentinelSpManual",
+            "type": "Microsoft.Common.TextBox",
+            "label": "Object ID of Azure Security Insights (Microsoft Sentinel)",
+            "defaultValue": "",
+            "toolTip": "The result of: az ad sp show --id 98785600-1bb7-4fb9-b9fa-19afe2c8a360 --query id -o tsv. Or in the Microsoft Entra admin center: Enterprise applications, filter Application type = Microsoft Applications, Azure Security Insights, Object ID.",
+            "visible": "[and(steps('rules').grantPlaybookPermission, not(and(equals(steps('rules').sentinelSp.appId, '98785600-1bb7-4fb9-b9fa-19afe2c8a360'), equals(steps('rules').sentinelSp.newOrExisting, 'existing'), not(empty(steps('rules').sentinelSp.objectId)))))]",
+            "constraints": {
+              "required": "[and(steps('rules').grantPlaybookPermission, not(and(equals(steps('rules').sentinelSp.appId, '98785600-1bb7-4fb9-b9fa-19afe2c8a360'), equals(steps('rules').sentinelSp.newOrExisting, 'existing'), not(empty(steps('rules').sentinelSp.objectId)))))]",
+              "regex": "^$|^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+              "validationMessage": "An object ID, like 00000000-0000-0000-0000-000000000000"
+            }
+          },
+          {
+            "name": "defenderSp",
+            "type": "Microsoft.Common.ServicePrincipalSelector",
+            "visible": "[steps('rules').grantPlaybookPermission]",
+            "label": {
+              "principalId": "Microsoft Defender portal playbooks (UnifiedActions)",
+              "password": "Not used by this setup (leave empty)",
+              "certificateThumbprint": "Not used by this setup",
+              "authenticationType": "Not used by this setup",
+              "sectionHeader": "Service principal that runs playbooks from the Microsoft Defender portal: found automatically"
+            },
+            "toolTip": {
+              "principalId": "Microsoft's UnifiedActions service principal, found in your Microsoft Entra ID. Keep it.",
+              "password": "Leave empty: this service principal needs no password here.",
+              "certificateThumbprint": "Not used by this setup",
+              "authenticationType": "Not used by this setup"
+            },
+            "defaultValue": {
+              "principalId": "58131f34-bef7-4935-999e-0c16b96a1de9",
+              "name": "UnifiedActions"
+            },
+            "constraints": {
+              "required": false,
+              "regex": "^$",
+              "validationMessage": "Leave this box empty: it isn't used."
+            },
+            "options": {
+              "hideCertificate": true
+            }
+          },
+          {
+            "name": "defenderSpMissing",
+            "type": "Microsoft.Common.InfoBox",
+            "visible": "[and(steps('rules').grantPlaybookPermission, not(and(equals(steps('rules').defenderSp.appId, '58131f34-bef7-4935-999e-0c16b96a1de9'), equals(steps('rules').defenderSp.newOrExisting, 'existing'), not(empty(steps('rules').defenderSp.objectId)))))]",
+            "options": {
+              "style": "Info",
+              "text": "UnifiedActions isn't selected above, so this setup leaves its permission out; everything else still works. If the Defender portal later marks the playbooks Missing permissions: Microsoft Defender portal, Settings, Microsoft Sentinel, Playbook permissions, Configure."
+            }
+          },
+          {
+            "name": "playbookPermissionAlreadyGranted",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "Microsoft Sentinel already has permission to run playbooks here",
+            "defaultValue": false,
+            "toolTip": "Tick only if an admin already turned it on for this resource group (Settings, Microsoft Sentinel, Playbook permissions). The automation rules are then created without granting it.",
+            "visible": "[not(steps('rules').grantPlaybookPermission)]"
+          }
+        ]
+      }
+    ],
+    "outputs": {
+      "workspace": "[basics('workspace')]",
+      "location": "[location()]",
+      "malantaApiKey": "[basics('malantaApiKey')]",
+      "deployTaxiiConnector": "[steps('feed').deployTaxiiConnector]",
+      "taxiiFriendlyName": "[steps('feed').taxiiFriendlyName]",
+      "importIndicators": "[steps('feed').importIndicators]",
+      "pollingFrequency": "[steps('feed').pollingFrequency]",
+      "createKeyVault": "[steps('playbooks').createKeyVault]",
+      "keyVaultName": "[steps('playbooks').keyVaultName]",
+      "deployEnrichIncident": "[steps('playbooks').deployEnrichIncident]",
+      "deployEnrichIndicator": "[steps('playbooks').deployEnrichIndicator]",
+      "deployPreventiveResponse": "[steps('playbooks').deployPreventiveResponse]",
+      "responseMode": "[steps('playbooks').responseMode]",
+      "responseDryRun": "[steps('playbooks').responseDryRun]",
+      "tlpLevel": "[steps('playbooks').tlpLevel]",
+      "enableAnalyticsRules": "[steps('rules').enableAnalyticsRules]",
+      "saveWorkbook": "[steps('rules').saveWorkbook]",
+      "createAutomationRules": "[steps('rules').createAutomationRules]",
+      "grantPlaybookPermission": "[steps('rules').grantPlaybookPermission]",
+      "sentinelServicePrincipalObjectId": "[if(steps('rules').grantPlaybookPermission, if(and(equals(steps('rules').sentinelSp.appId, '98785600-1bb7-4fb9-b9fa-19afe2c8a360'), equals(steps('rules').sentinelSp.newOrExisting, 'existing'), not(empty(steps('rules').sentinelSp.objectId))), first(steps('rules').sentinelSp.objectId), steps('rules').sentinelSpManual), '')]",
+      "unifiedActionsServicePrincipalObjectId": "[if(and(steps('rules').grantPlaybookPermission, and(equals(steps('rules').defenderSp.appId, '58131f34-bef7-4935-999e-0c16b96a1de9'), equals(steps('rules').defenderSp.newOrExisting, 'existing'), not(empty(steps('rules').defenderSp.objectId)))), first(steps('rules').defenderSp.objectId), '')]",
+      "sentinelExistingRoles": "[if(steps('rules').grantPlaybookPermission, map(filter(coalesce(steps('rules').roleAssignments.value, parse('[]')), (a) => equals(toLower(a.properties.principalId), toLower(if(and(equals(steps('rules').sentinelSp.appId, '98785600-1bb7-4fb9-b9fa-19afe2c8a360'), equals(steps('rules').sentinelSp.newOrExisting, 'existing'), not(empty(steps('rules').sentinelSp.objectId))), first(steps('rules').sentinelSp.objectId), steps('rules').sentinelSpManual)))), (a) => toLower(last(split(a.properties.roleDefinitionId, '/')))), parse('[]'))]",
+      "unifiedActionsExistingRoles": "[if(and(steps('rules').grantPlaybookPermission, and(equals(steps('rules').defenderSp.appId, '58131f34-bef7-4935-999e-0c16b96a1de9'), equals(steps('rules').defenderSp.newOrExisting, 'existing'), not(empty(steps('rules').defenderSp.objectId)))), map(filter(coalesce(steps('rules').roleAssignments.value, parse('[]')), (a) => equals(toLower(a.properties.principalId), toLower(first(steps('rules').defenderSp.objectId)))), (a) => toLower(last(split(a.properties.roleDefinitionId, '/')))), parse('[]'))]",
+      "playbookPermissionAlreadyGranted": "[and(steps('rules').playbookPermissionAlreadyGranted, not(steps('rules').grantPlaybookPermission))]"
+    }
+  }
+}
