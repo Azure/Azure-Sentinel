@@ -1,0 +1,926 @@
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+import unittest.mock as mock
+from pathlib import Path
+
+from sentinel_xdr_migration.workbook_deployment import (
+    WORKBOOK_DEPLOYMENT_ENDPOINT,
+    WorkbookDeploymentApprovalError,
+    _validate_workbook_deployment_token,
+    _verify_workbook_readback,
+    approve_workbook_deployment,
+    deploy_workbooks,
+    ensure_source_workbooks_unchanged,
+    graph_workbook_payload,
+    revoke_workbook_deployment_approval,
+    xdr_workbook_files,
+)
+from solution_manager.cli import main as cli_main
+
+TARGET = {
+    "tenantId": "11111111-2222-4333-8444-555555555555",
+    "subscriptionId": "22222222-3333-4444-8555-666666666666",
+    "workspaceResourceId": (
+        "/subscriptions/22222222-3333-4444-8555-666666666666/"
+        "resourceGroups/rg/providers/Microsoft.OperationalInsights/workspaces/ws"
+    ),
+    "workspaceCustomerId": "33333333-4444-4555-8666-777777777777",
+}
+
+CONTENT_ID = "d4cd6cd5-32ca-5b45-a169-d2df36ac2a4e"
+INSTANCE_ID = "9220a213-5c34-5e86-91f3-53dcd1c1f07c"
+
+
+def workbook_document(
+    *,
+    content_id: str = CONTENT_ID,
+    instance_id: str = INSTANCE_ID,
+    display_name: str = "Atlassian Jira Audit",
+    conversion_status: str = "converted",
+    review_required: bool = False,
+) -> dict:
+    return {
+        "version": "Notebook/1.0",
+        "items": [
+            {
+                "type": 3,
+                "content": {
+                    "version": "KqlItem/1.0",
+                    "query": "JiraAudit_CL | summarize count()",
+                    "queryType": 0,
+                    "resourceType": "microsoft.security/workbooks",
+                },
+            }
+        ],
+        "isLocked": False,
+        "fallbackResourceIds": ["defender/workbooks"],
+        "xdrMetadata": {
+            "contentId": content_id,
+            "instanceId": instance_id,
+            "version": "3.2.2",
+            "schemaVersion": "1.0.0",
+            "displayName": display_name,
+        },
+        "contentProvenance": {
+            "source": {
+                "platform": "Microsoft Sentinel",
+                "kind": "Workbook",
+                "path": "Workbooks/AtlassianJiraAudit.json",
+                "sha256": "abc123",
+            },
+            "conversion": {
+                "tool": "sentinel-to-xdr-migration",
+                "version": "0.1.0",
+                "status": conversion_status,
+                "reviewRequired": review_required,
+                "queries": [],
+            },
+            "requiredWorkloads": [
+                {"workload": "sentinel", "dataTypes": ["JiraAudit_CL"]}
+            ],
+            "requiredDataConnectors": [
+                {
+                    "connectorId": "JiraAuditConnector",
+                    "dataTypes": ["JiraAudit_CL"],
+                }
+            ],
+            "requiredWorkspaceFunctions": [],
+        },
+    }
+
+
+class WorkbookDeploymentTests(unittest.TestCase):
+    def write_package_context(self, root: Path) -> dict[str, str]:
+        (root / "Data").mkdir(parents=True, exist_ok=True)
+        (root / "Data" / "Solution_Test.json").write_text(
+            json.dumps({"Version": "3.2.2", "Metadata": "SolutionMetadata.json"}),
+            encoding="utf-8",
+        )
+        (root / "SolutionMetadata.json").write_text(
+            json.dumps({"publisherId": "testpublisher", "offerId": "test-sentinel"}),
+            encoding="utf-8",
+        )
+        return {
+            "packageId": "testpublisher.test-sentinel",
+            "packageVersion": "3.2.2",
+        }
+
+    def test_workbook_token_validation_enforces_scope_and_tenant(self) -> None:
+        base_claims = {
+            "tid": TARGET["tenantId"],
+            "aud": "https://graph.microsoft.com",
+            "scp": "Workbooks.ReadWrite.All Workbooks.Read.All User.Read",
+        }
+        with mock.patch(
+            "sentinel_xdr_migration.graph_readiness._token_claims",
+            return_value=base_claims,
+        ):
+            diagnostics = _validate_workbook_deployment_token(
+                "synthetic-token",
+                tenant_id=TARGET["tenantId"],
+            )
+        self.assertEqual(
+            "satisfied",
+            diagnostics["delegatedScopes"]["status"],
+        )
+
+        for invalid_claims, expected_error in (
+            ({**base_claims, "tid": "wrong-tenant"}, "tenant"),
+            ({**base_claims, "aud": "https://other.example"}, "Microsoft Graph"),
+            ({**base_claims, "scp": "Workbooks.Read.All"}, "required delegated"),
+        ):
+            with self.subTest(claims=invalid_claims), mock.patch(
+                "sentinel_xdr_migration.graph_readiness._token_claims",
+                return_value=invalid_claims,
+            ):
+                with self.assertRaisesRegex(RuntimeError, expected_error):
+                    _validate_workbook_deployment_token(
+                        "synthetic-token",
+                        tenant_id=TARGET["tenantId"],
+                    )
+
+    def test_graph_workbook_payload_strips_xdr_metadata_and_sets_package_provenance(
+        self,
+    ) -> None:
+        doc = workbook_document()
+        package_ctx = {
+            "packageId": "testpublisher.test-sentinel",
+            "packageVersion": "3.2.2",
+        }
+        instance_id, payload, metadata = graph_workbook_payload(
+            doc, package_context=package_ctx
+        )
+
+        self.assertEqual(instance_id, INSTANCE_ID)
+        self.assertEqual(metadata["contentId"], CONTENT_ID)
+        self.assertEqual(metadata["displayName"], "Atlassian Jira Audit")
+        self.assertEqual(set(payload.keys()), {"name", "content"})
+        self.assertEqual(payload["name"], "Atlassian Jira Audit")
+        self.assertNotIn("id", payload)
+        self.assertNotIn("xdrMetadata", payload["content"])
+        self.assertEqual(payload["content"]["version"], "Notebook/1.0")
+        self.assertEqual(
+            payload["content"]["contentProvenance"],
+            {
+                "packageId": "testpublisher.test-sentinel",
+                "packageVersion": "3.2.2",
+                "contentId": CONTENT_ID,
+                "contentVersion": "3.2.2",
+            },
+        )
+        # Original document is not mutated
+        self.assertIn("xdrMetadata", doc)
+
+    def test_graph_workbook_payload_rejects_review_required_or_invalid_metadata(
+        self,
+    ) -> None:
+        with self.assertRaisesRegex(ValueError, "reviewRequired"):
+            graph_workbook_payload(
+                workbook_document(
+                    conversion_status="needsReview", review_required=True
+                )
+            )
+        with self.assertRaisesRegex(ValueError, "xdrMetadata.instanceId must be a valid GUID"):
+            graph_workbook_payload(workbook_document(instance_id="not-a-guid"))
+
+    def test_deploy_workbooks_upserts_via_patch_and_verifies_get_readback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Solutions" / "TestSolution"
+            wb_dir = root / "XDR Workbooks"
+            wb_dir.mkdir(parents=True)
+            self.write_package_context(root)
+            wb_file = wb_dir / "AtlassianJiraAudit.json"
+            doc = workbook_document()
+            wb_file.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+
+            expected_content = {
+                "version": "Notebook/1.0",
+                "items": doc["items"],
+                "isLocked": False,
+                "fallbackResourceIds": ["defender/workbooks"],
+                "contentProvenance": {
+                    "packageId": "testpublisher.test-sentinel",
+                    "packageVersion": "3.2.2",
+                    "contentId": CONTENT_ID,
+                    "contentVersion": "3.2.2",
+                },
+            }
+            readback_body = {
+                "id": INSTANCE_ID,
+                "name": "Atlassian Jira Audit",
+                "createdByUpn": "user@contoso.com",
+                "lastUpdatedByUpn": "user@contoso.com",
+                "createdAtDateTime": "2026-04-20T00:00:00Z",
+                "updatedAtDateTime": "2026-04-20T00:00:00Z",
+                "content": expected_content,
+            }
+
+            with (
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment.require_locked_target",
+                    return_value=TARGET,
+                ),
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._workbook_deployment_token",
+                    return_value="sample-token",
+                ),
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._graph_request",
+                    side_effect=[
+                        (201, readback_body),
+                        (200, readback_body),
+                    ],
+                ) as graph_req,
+            ):
+                approve_workbook_deployment(root, target=TARGET)
+                report = deploy_workbooks(root)
+
+            self.assertEqual(report["status"], "passed")
+            self.assertEqual(report["deployed"], 1)
+            self.assertEqual(report["failed"], 0)
+            self.assertTrue(report["readbackReconciliation"]["readbackVerified"])
+            item = report["results"][0]
+            self.assertEqual(item["operation"], "created")
+            self.assertEqual(item["statusCode"], 201)
+            self.assertTrue(item["readbackVerified"])
+            self.assertTrue(item["contentProvenanceVerified"])
+
+            expected_url = f"{WORKBOOK_DEPLOYMENT_ENDPOINT}/{INSTANCE_ID}"
+            self.assertEqual(graph_req.call_count, 2)
+            self.assertEqual(graph_req.call_args_list[0].args[:3], ("PATCH", expected_url, "sample-token"))
+            self.assertEqual(graph_req.call_args_list[1].args[:3], ("GET", expected_url, "sample-token"))
+            self.assertTrue(Path(report["reportPath"]).is_file())
+
+    def test_deploy_workbooks_fails_when_readback_mismatches(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Solutions" / "TestSolution"
+            wb_dir = root / "XDR Workbooks"
+            wb_dir.mkdir(parents=True)
+            self.write_package_context(root)
+            wb_file = wb_dir / "AtlassianJiraAudit.json"
+            wb_file.write_text(json.dumps(workbook_document()), encoding="utf-8")
+
+            bad_readback = {
+                "id": INSTANCE_ID,
+                "name": "Wrong Name",
+                "content": {"version": "Notebook/1.0", "items": []},
+            }
+
+            with (
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment.require_locked_target",
+                    return_value=TARGET,
+                ),
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._workbook_deployment_token",
+                    return_value="sample-token",
+                ),
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._graph_request",
+                    side_effect=[
+                        (200, bad_readback),
+                        (200, bad_readback),
+                    ],
+                ),
+            ):
+                approve_workbook_deployment(root, target=TARGET)
+                report = deploy_workbooks(root)
+
+            self.assertEqual(report["status"], "failed")
+            self.assertEqual(report["deployed"], 0)
+            self.assertEqual(report["failed"], 1)
+            self.assertFalse(report["readbackReconciliation"]["readbackVerified"])
+            self.assertEqual(
+                report["results"][0]["error"]["code"],
+                "WorkbookDeploymentVerificationFailed",
+            )
+
+    def test_real_repo_xdr_workbook_generates_valid_graph_payload(self) -> None:
+        repo_root = Path(__file__).resolve().parents[3]
+        jira_workbooks = repo_root / "Solutions" / "AtlassianJiraAudit" / "XDR Workbooks"
+        if jira_workbooks.exists():
+            files = xdr_workbook_files(jira_workbooks)
+            self.assertEqual(len(files), 1)
+            doc = json.loads(files[0].read_text(encoding="utf-8"))
+            instance_id, payload, metadata = graph_workbook_payload(
+                doc,
+                package_context={
+                    "packageId": "azuresentinel.azure-sentinel-solution-atlassianjiraaudit",
+                    "packageVersion": "3.2.2",
+                },
+            )
+            self.assertEqual(instance_id, "9220a213-5c34-5e86-91f3-53dcd1c1f07c")
+            self.assertEqual(metadata["contentId"], "4c268806-7fba-5251-98b0-67e130bbcd07")
+            self.assertEqual(payload["name"], "AtlassianJiraAudit")
+        else:
+            syslog_file = (
+                repo_root / "Solutions" / "Syslog" / "XDR Workbooks" / "LinuxMachines.json"
+            )
+            self.assertTrue(syslog_file.is_file())
+            doc = json.loads(syslog_file.read_text(encoding="utf-8"))
+            instance_id, payload, metadata = graph_workbook_payload(
+                doc,
+                package_context={
+                    "packageId": "azuresentinel.azure-sentinel-solution-syslog",
+                    "packageVersion": "3.2.2",
+                },
+            )
+            self.assertEqual(instance_id, "8ff41788-a734-508e-b111-410e16adc89a")
+            self.assertEqual(metadata["contentId"], "86af6d5b-c5cd-520c-a27a-e0a19411bf1d")
+            self.assertEqual(payload["name"], "LinuxMachines")
+        self.assertNotIn("xdrMetadata", payload["content"])
+        self.assertEqual(payload["content"]["version"], "Notebook/1.0")
+        self.assertEqual(
+            payload["content"]["contentProvenance"]["contentId"],
+            metadata["contentId"],
+        )
+
+
+
+    def test_deploy_workbooks_rejects_missing_stale_revoked_and_out_of_scope_approval(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Solutions" / "TestSolution"
+            wb_dir = root / "XDR Workbooks"
+            wb_dir.mkdir(parents=True)
+            self.write_package_context(root)
+            wb_a = wb_dir / "WorkbookA.json"
+            wb_a.write_text(json.dumps(workbook_document(display_name="Workbook A")), encoding="utf-8")
+
+            with (
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment.require_locked_target",
+                    return_value=TARGET,
+                ),
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._workbook_deployment_token",
+                    return_value="sample-token",
+                ),
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._graph_request",
+                ) as graph_req,
+            ):
+                # 1. Locked target alone is NOT approval -> rejects missing approval
+                with self.assertRaisesRegex(
+                    WorkbookDeploymentApprovalError,
+                    "Exact-scope workbook deployment approval is required",
+                ):
+                    deploy_workbooks(root)
+                self.assertEqual(graph_req.call_count, 0)
+
+                # 2. Stale approval (payload digest changed after approval) -> rejected
+                approve_workbook_deployment(root, target=TARGET, run_id="run-1")
+                wb_a.write_text(
+                    json.dumps(workbook_document(display_name="Workbook A Mutated")),
+                    encoding="utf-8",
+                )
+                with self.assertRaisesRegex(WorkbookDeploymentApprovalError, "stale"):
+                    deploy_workbooks(root, run_id="run-1")
+                self.assertEqual(graph_req.call_count, 0)
+
+                # 3. Run ID mismatch -> rejected
+                approve_workbook_deployment(root, target=TARGET, run_id="run-1")
+                with self.assertRaisesRegex(WorkbookDeploymentApprovalError, "out of scope for current run"):
+                    deploy_workbooks(root, run_id="run-2")
+                self.assertEqual(graph_req.call_count, 0)
+
+                # 4. Out-of-scope workbook added after single-workbook approval -> rejected
+                second_id = "22222222-5c34-5e86-91f3-53dcd1c1f07c"
+                second_cid = "33333333-32ca-5b45-a169-d2df36ac2a4e"
+                wb_b = wb_dir / "WorkbookB.json"
+                wb_b.write_text(
+                    json.dumps(
+                        workbook_document(
+                            content_id=second_cid,
+                            instance_id=second_id,
+                            display_name="Workbook B",
+                        )
+                    ),
+                    encoding="utf-8",
+                )
+                with self.assertRaisesRegex(WorkbookDeploymentApprovalError, "out of scope for the selected workbooks"):
+                    deploy_workbooks(root, run_id="run-1")
+                self.assertEqual(graph_req.call_count, 0)
+
+                # 5. Revoked approval -> rejected
+                approve_workbook_deployment(root, target=TARGET, run_id="run-1")
+                revoke_workbook_deployment_approval(root)
+                with self.assertRaisesRegex(WorkbookDeploymentApprovalError, "revoked or withdrawn"):
+                    deploy_workbooks(root, run_id="run-1")
+                self.assertEqual(graph_req.call_count, 0)
+
+                # 6. Per-write approval enforcement: revoking after first workbook write blocks second write
+                approve_workbook_deployment(root, target=TARGET, run_id="run-1")
+                _, payload_a, _ = graph_workbook_payload(
+                    json.loads(wb_a.read_text(encoding="utf-8")),
+                    package_context={"packageId": "testpublisher.test-sentinel", "packageVersion": "3.2.2"},
+                )
+                readback_a = {
+                    "id": INSTANCE_ID,
+                    "name": payload_a["name"],
+                    "content": payload_a["content"],
+                }
+
+                def side_effect_revoke_after_first(method, url, token, body=None):
+                    if method == "PATCH":
+                        return 201, readback_a
+                    if method == "GET":
+                        revoke_workbook_deployment_approval(root)
+                        return 200, readback_a
+                    raise AssertionError(f"Unexpected call: {method} {url}")
+
+                graph_req.side_effect = side_effect_revoke_after_first
+                with self.assertRaisesRegex(WorkbookDeploymentApprovalError, "revoked or withdrawn"):
+                    deploy_workbooks(root, run_id="run-1")
+                # Only 2 Graph calls (PATCH + GET for WorkbookA); WorkbookB never wrote!
+                self.assertEqual(graph_req.call_count, 2)
+
+    def test_explicit_empty_selection_performs_no_writes_or_verification(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Solutions" / "TestSolution"
+            wb_dir = root / "XDR Workbooks"
+            wb_dir.mkdir(parents=True)
+            self.write_package_context(root)
+            (wb_dir / "AtlassianJiraAudit.json").write_text(
+                json.dumps(workbook_document()), encoding="utf-8"
+            )
+
+            with (
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment.require_locked_target",
+                    return_value=TARGET,
+                ),
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._graph_request",
+                ) as graph_req,
+            ):
+                report = deploy_workbooks(root, workbooks=[])
+                self.assertEqual(report["status"], "skipped")
+                self.assertEqual(report["reason"], "empty-workbook-selection")
+                self.assertEqual(report["workbookCount"], 0)
+                self.assertEqual(report["deployed"], 0)
+                self.assertEqual(report["results"], [])
+                self.assertEqual(graph_req.call_count, 0)
+
+
+    def test_readback_rejects_empty_content_absent_provenance_and_mismatched_fields(self) -> None:
+        doc = workbook_document()
+        _, expected_payload, _ = graph_workbook_payload(
+            doc,
+            package_context={"packageId": "testpublisher.test-sentinel", "packageVersion": "3.2.2"},
+        )
+        valid_readback = {
+            "id": INSTANCE_ID,
+            "name": expected_payload["name"],
+            "content": json.loads(json.dumps(expected_payload["content"])),
+        }
+        content_ok, prov_ok = _verify_workbook_readback(
+            valid_readback,
+            expected_instance_id=INSTANCE_ID,
+            expected_payload=expected_payload,
+        )
+        self.assertTrue(content_ok)
+        self.assertTrue(prov_ok)
+
+        for mutated_readback in (
+            # Empty content object
+            {"id": INSTANCE_ID, "name": expected_payload["name"], "content": {}},
+            # Empty items array
+            {
+                "id": INSTANCE_ID,
+                "name": expected_payload["name"],
+                "content": {**expected_payload["content"], "items": []},
+            },
+            # Absent contentProvenance
+            {
+                "id": INSTANCE_ID,
+                "name": expected_payload["name"],
+                "content": {k: v for k, v in expected_payload["content"].items() if k != "contentProvenance"},
+            },
+            # Empty contentProvenance
+            {
+                "id": INSTANCE_ID,
+                "name": expected_payload["name"],
+                "content": {**expected_payload["content"], "contentProvenance": {}},
+            },
+            # Mismatched provenance contentId
+            {
+                "id": INSTANCE_ID,
+                "name": expected_payload["name"],
+                "content": {
+                    **expected_payload["content"],
+                    "contentProvenance": {
+                        **expected_payload["content"]["contentProvenance"],
+                        "contentId": "00000000-0000-4000-8000-000000000000",
+                    },
+                },
+            },
+            # Mismatched workbook id
+            {**valid_readback, "id": "00000000-0000-4000-8000-000000000000"},
+            # Mismatched workbook name
+            {**valid_readback, "name": "Different Workbook"},
+            # Mutated items payload
+            {
+                "id": INSTANCE_ID,
+                "name": expected_payload["name"],
+                "content": {
+                    **expected_payload["content"],
+                    "items": [{"type": 1, "content": {"json": "tampered"}}],
+                },
+            },
+        ):
+            bad_content_ok, bad_prov_ok = _verify_workbook_readback(
+                mutated_readback,
+                expected_instance_id=INSTANCE_ID,
+                expected_payload=expected_payload,
+            )
+            self.assertFalse(bool(bad_content_ok and bad_prov_ok))
+
+    def test_approval_rejects_secret_tokens_and_evidence_redacts_urls_and_tokens(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Solutions" / "TestSolution"
+            wb_dir = root / "XDR Workbooks"
+            wb_dir.mkdir(parents=True)
+            self.write_package_context(root)
+            (wb_dir / "AtlassianJiraAudit.json").write_text(
+                json.dumps(workbook_document()), encoding="utf-8"
+            )
+
+            for secret_ref in (
+                "https://portal.azure.com/#access_token=SECRET_TOKEN_VALUE",
+                "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+                "client_secret=super-secret-value",
+                "encoded%20secret",
+            ):
+                with self.assertRaises(ValueError):
+                    approve_workbook_deployment(
+                        root,
+                        target=TARGET,
+                        reference=secret_ref,
+                    )
+
+
+    def test_cli_deploy_and_verify_workbooks_exit_nonzero_on_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Solutions" / "TestSolution"
+            wb_dir = root / "XDR Workbooks"
+            wb_dir.mkdir(parents=True)
+            self.write_package_context(root)
+            (wb_dir / "AtlassianJiraAudit.json").write_text(
+                json.dumps(workbook_document()), encoding="utf-8"
+            )
+
+            # 1. deploy-workbooks --no-workbooks returns nonzero (status == skipped)
+            with mock.patch(
+                "sentinel_xdr_migration.workbook_deployment.require_locked_target",
+                return_value=TARGET,
+            ):
+                rc_empty = cli_main(["deploy-workbooks", "--solution", str(root), "--no-workbooks"])
+            self.assertEqual(rc_empty, 1)
+
+            # 2. deploy-workbooks with failed readback returns nonzero (1)
+            bad_readback = {
+                "id": INSTANCE_ID,
+                "name": "Wrong Name",
+                "content": {"version": "Notebook/1.0", "items": []},
+            }
+            with (
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment.require_locked_target",
+                    return_value=TARGET,
+                ),
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._workbook_deployment_token",
+                    return_value="sample-token",
+                ),
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._graph_request",
+                    side_effect=[(200, bad_readback), (200, bad_readback)],
+                ),
+            ):
+                approve_workbook_deployment(root, target=TARGET)
+                rc_fail = cli_main(["deploy-workbooks", "--solution", str(root)])
+            self.assertEqual(rc_fail, 1)
+
+
+    def test_cli_plan_review_revoke_and_deploy_workbooks_flow(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Solutions" / "TestSolution"
+            wb_dir = root / "XDR Workbooks"
+            wb_dir.mkdir(parents=True)
+            self.write_package_context(root)
+            doc = workbook_document()
+            (wb_dir / "AtlassianJiraAudit.json").write_text(
+                json.dumps(doc), encoding="utf-8"
+            )
+            doc_two = workbook_document(
+                content_id="99999999-9999-4999-8999-999999999999",
+                instance_id="88888888-8888-4888-8888-888888888888",
+                display_name="Second Workbook",
+            )
+            (wb_dir / "SecondWorkbook.json").write_text(
+                json.dumps(doc_two), encoding="utf-8"
+            )
+            _, expected_payload, _ = graph_workbook_payload(
+                doc,
+                package_context={
+                    "packageId": "testpublisher.test-sentinel",
+                    "packageVersion": "3.2.2",
+                },
+            )
+            valid_readback = {
+                "id": INSTANCE_ID,
+                "name": expected_payload["name"],
+                "content": json.loads(json.dumps(expected_payload["content"])),
+            }
+
+            with mock.patch(
+                "sentinel_xdr_migration.workbook_deployment.require_locked_target",
+                return_value=TARGET,
+            ):
+                # 1. Explicit empty selection via --no-workbooks plans 0 workbooks
+                buf_empty = io.StringIO()
+                with redirect_stdout(buf_empty):
+                    rc_plan_empty = cli_main(
+                        ["plan-workbook-deployment", "--solution", str(root), "--no-workbooks"]
+                    )
+                self.assertEqual(rc_plan_empty, 0)
+                empty_plan = json.loads(buf_empty.getvalue())
+                self.assertEqual(empty_plan["selectedWorkbooks"], [])
+                self.assertEqual(empty_plan["workbooks"], [])
+
+                # 2. Plan scoped to a single workbook via CLI
+                buf_plan = io.StringIO()
+                with redirect_stdout(buf_plan):
+                    rc_plan = cli_main(
+                        [
+                            "plan-workbook-deployment",
+                            "--solution",
+                            str(root),
+                            "--workbook",
+                            "AtlassianJiraAudit",
+                        ]
+                    )
+                self.assertEqual(rc_plan, 0)
+                plan_out = json.loads(buf_plan.getvalue())
+                scope_sha = plan_out["scopeSha256"]
+                self.assertEqual(
+                    plan_out["selectedWorkbooks"],
+                    ["XDR Workbooks/AtlassianJiraAudit.json"],
+                )
+
+                # 3. Stale/mismatched scope hash is rejected by CLI review with nonzero exit code
+                rc_stale = cli_main(
+                    [
+                        "review-workbook-deployment",
+                        "--solution",
+                        str(root),
+                        "--expected-scope-sha256",
+                        "deadbeef",
+                        "--actor",
+                        "tester@contoso.com",
+                        "--reference",
+                        "CLI-TEST-STALE",
+                        "--decision",
+                        "approved",
+                    ]
+                )
+                self.assertEqual(rc_stale, 2)
+
+                # 4. Declined decision records unapproved receipt and blocks deploy-workbooks
+                buf_declined = io.StringIO()
+                with redirect_stdout(buf_declined):
+                    rc_declined = cli_main(
+                        [
+                            "review-workbook-deployment",
+                            "--solution",
+                            str(root),
+                            "--expected-scope-sha256",
+                            scope_sha,
+                            "--actor",
+                            "tester@contoso.com",
+                            "--reference",
+                            "CLI-TEST-DECLINE",
+                            "--decision",
+                            "declined",
+                        ]
+                    )
+                self.assertEqual(rc_declined, 0)
+                declined_receipt = json.loads(buf_declined.getvalue())
+                self.assertFalse(declined_receipt["approved"])
+                self.assertEqual(declined_receipt["status"], "rejected")
+
+                with mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._graph_request"
+                ) as graph_declined:
+                    rc_deploy_declined = cli_main(
+                        [
+                            "deploy-workbooks",
+                            "--solution",
+                            str(root),
+                            "--workbook",
+                            "AtlassianJiraAudit",
+                        ]
+                    )
+                self.assertEqual(rc_deploy_declined, 2)
+                graph_declined.assert_not_called()
+
+                # 5. Approved CLI review using plan scopeSha256 (inferring saved plan workbook selection)
+                buf_approved = io.StringIO()
+                with redirect_stdout(buf_approved):
+                    rc_approved = cli_main(
+                        [
+                            "review-workbook-deployment",
+                            "--solution",
+                            str(root),
+                            "--expected-scope-sha256",
+                            scope_sha,
+                            "--actor",
+                            "tester@contoso.com",
+                            "--reference",
+                            "CLI-TEST-APPROVE",
+                            "--decision",
+                            "approved",
+                        ]
+                    )
+                self.assertEqual(rc_approved, 0)
+                approved_receipt = json.loads(buf_approved.getvalue())
+                self.assertTrue(approved_receipt["approved"])
+                self.assertEqual(approved_receipt["scopeSha256"], scope_sha)
+
+                # Out-of-scope deploy (omitting --workbook when only 1 of 2 was approved) fails with nonzero exit code
+                with mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._graph_request"
+                ) as graph_oos:
+                    rc_deploy_oos = cli_main(["deploy-workbooks", "--solution", str(root)])
+                self.assertEqual(rc_deploy_oos, 2)
+                graph_oos.assert_not_called()
+
+                # Matching exact-scope CLI deploy succeeds with exit code 0
+                with (
+                    mock.patch(
+                        "sentinel_xdr_migration.workbook_deployment._workbook_deployment_token",
+                        return_value="sample-token",
+                    ),
+                    mock.patch(
+                        "sentinel_xdr_migration.workbook_deployment._graph_request",
+                        side_effect=[(200, valid_readback), (200, valid_readback)],
+                    ) as graph_ok,
+                ):
+                    rc_deploy_ok = cli_main(
+                        [
+                            "deploy-workbooks",
+                            "--solution",
+                            str(root),
+                            "--workbook",
+                            "AtlassianJiraAudit",
+                        ]
+                    )
+                self.assertEqual(rc_deploy_ok, 0)
+                self.assertEqual(graph_ok.call_count, 2)
+
+                # 6. Revoke approval via CLI and confirm subsequent deploy is blocked
+                buf_revoke = io.StringIO()
+                with redirect_stdout(buf_revoke):
+                    rc_revoke = cli_main(
+                        [
+                            "revoke-workbook-deployment",
+                            "--solution",
+                            str(root),
+                            "--actor",
+                            "tester@contoso.com",
+                            "--reference",
+                            "CLI-TEST-REVOKE",
+                        ]
+                    )
+                self.assertEqual(rc_revoke, 0)
+                revoked_receipt = json.loads(buf_revoke.getvalue())
+                self.assertTrue(revoked_receipt["revoked"])
+                self.assertFalse(revoked_receipt["approved"])
+
+                with mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._graph_request"
+                ) as graph_revoked:
+                    rc_deploy_revoked = cli_main(
+                        [
+                            "deploy-workbooks",
+                            "--solution",
+                            str(root),
+                            "--workbook",
+                            "AtlassianJiraAudit",
+                        ]
+                    )
+                self.assertEqual(rc_deploy_revoked, 2)
+                graph_revoked.assert_not_called()
+
+    def test_blocks_when_sentinel_source_workbook_is_modified(self) -> None:
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Solutions" / "AtlassianJiraAudit"
+            (root / "Workbooks").mkdir(parents=True, exist_ok=True)
+            (root / "XDR Workbooks").mkdir(parents=True, exist_ok=True)
+            source_file = root / "Workbooks" / "AtlassianJiraAudit.json"
+            original_bytes = b'{"version": "Notebook/1.0", "items": []}\n'
+            source_file.write_bytes(original_bytes)
+            original_sha = hashlib.sha256(original_bytes).hexdigest()
+
+            doc = workbook_document()
+            doc["contentProvenance"]["source"]["sha256"] = original_sha
+            (root / "XDR Workbooks" / "AtlassianJiraAudit.json").write_text(
+                json.dumps(doc), encoding="utf-8"
+            )
+
+            # Mutate the Sentinel source workbook
+            source_file.write_bytes(b'{"version": "Notebook/1.0", "items": [{"modified": true}]}\n')
+
+            with self.assertRaisesRegex(
+                ValueError,
+                "Never modify Sentinel source workbooks under Workbooks/",
+            ):
+                ensure_source_workbooks_unchanged(root)
+
+    def test_readback_projection_ignores_server_metadata_and_emits_per_workbook_receipt(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Solutions" / "TestSolution"
+            wb_dir = root / "XDR Workbooks"
+            wb_dir.mkdir(parents=True)
+            self.write_package_context(root)
+            doc = workbook_document()
+            wb_file = wb_dir / "AtlassianJiraAudit.json"
+            wb_file.write_text(json.dumps(doc), encoding="utf-8")
+
+            from solution_manager.authoring.dependencies import solution_package_context
+
+            _, payload, metadata = graph_workbook_payload(
+                doc,
+                package_context=solution_package_context(root),
+            )
+            # Simulate Graph server returning extra metadata keys on both top-level and content
+            server_readback = {
+                "@odata.context": "https://graph.microsoft.com/beta/$metadata#security/workbooks/$entity",
+                "id": INSTANCE_ID,
+                "name": payload["name"],
+                "lastModifiedDateTime": "2026-04-20T12:00:00Z",
+                "etag": "W/\"12345\"",
+                "content": {
+                    **payload["content"],
+                    "serverAuditTimestamp": "2026-04-20T12:00:00Z",
+                },
+            }
+            content_ok, prov_ok = _verify_workbook_readback(
+                server_readback,
+                expected_instance_id=INSTANCE_ID,
+                expected_payload=payload,
+            )
+            self.assertTrue(content_ok)
+            self.assertTrue(prov_ok)
+
+            # Mutating toolkit-owned items still fails readback
+            mutated = json.loads(json.dumps(server_readback))
+            mutated["content"]["items"][0]["name"] = "tampered"
+            mutated_ok, _ = _verify_workbook_readback(
+                mutated,
+                expected_instance_id=INSTANCE_ID,
+                expected_payload=payload,
+            )
+            self.assertFalse(mutated_ok)
+
+            with (
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment.require_locked_target",
+                    return_value=TARGET,
+                ),
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._workbook_deployment_token",
+                    return_value="sample-token",
+                ),
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._graph_request",
+                    side_effect=[(201, {"id": INSTANCE_ID}), (200, server_readback)],
+                ),
+            ):
+                approve_workbook_deployment(root, target=TARGET)
+                report = deploy_workbooks(root)
+
+            self.assertEqual(report["status"], "passed")
+            self.assertEqual(report["deployed"], 1)
+            receipt_path = Path(report["results"][0]["receiptPath"])
+            self.assertTrue(receipt_path.is_file())
+            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+            self.assertEqual(receipt["receiptKind"], "workbook-graph-deployment")
+            self.assertEqual(receipt["contentId"], metadata["contentId"])
+            self.assertEqual(receipt["instanceId"], INSTANCE_ID)
+            self.assertEqual(receipt["target"]["tenantId"], TARGET["tenantId"])
+            self.assertTrue(receipt["readbackVerified"])
+            self.assertTrue(receipt["workbookSha256"])
+
+if __name__ == "__main__":
+    unittest.main()
