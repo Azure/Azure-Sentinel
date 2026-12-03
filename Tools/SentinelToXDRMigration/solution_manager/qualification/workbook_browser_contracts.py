@@ -14,6 +14,7 @@ REQUIRED_CHECK_KINDS = frozenset({
     "pickers", "dependent-refresh", "filters", "drill-down", "reload", "layout", "conditional-visibility",
 })
 OPTIONAL_CHECK_KINDS = frozenset({"data", "tabs", "reset"})
+PORTAL_HOSTS = frozenset({"security.microsoft.com", "portal.azure.com"})
 SUPPORTED_BROWSER_CHANNELS: tuple[str, ...] = ("chromium", "msedge", "chrome")
 
 
@@ -142,7 +143,7 @@ def validate_portal_url(value: Any) -> str:
     _url(value, None)
     parsed = urlsplit(value)
     if (
-        parsed.hostname not in {"security.microsoft.com", "portal.azure.com"}
+        parsed.hostname not in PORTAL_HOSTS
         or parsed.netloc not in {parsed.hostname, f"{parsed.hostname}:443"}
         or not parsed.path.strip("/") and not parsed.fragment.strip("/")
     ):
@@ -208,17 +209,6 @@ def validate_browser_config(plan: dict[str, Any], config: dict[str, Any]) -> Non
     network = config["network"]
     origin_parts = urlsplit(plan["url"])
     origin = origin_parts.scheme + "://" + origin_parts.netloc
-    if "workbookFrame" in config:
-        frame_cfg = config["workbookFrame"]
-        _keys(frame_cfg, set(), {"url", "selector", "sessionInShell"})
-        if not ("url" in frame_cfg or "selector" in frame_cfg):
-            _fail("workbook iframe configuration requires an exact reviewed url or selector")
-        if "selector" in frame_cfg:
-            _selector(frame_cfg["selector"])
-        if "url" in frame_cfg:
-            _url(frame_cfg["url"], origin if origin_parts.hostname in {"127.0.0.1", "localhost"} else None)
-        if "sessionInShell" in frame_cfg and type(frame_cfg["sessionInShell"]) is not bool:
-            _fail("workbook iframe sessionInShell must be a boolean")
     if not isinstance(network["navigationUrls"], list) or not 1 <= len(network["navigationUrls"]) <= 25:
         _fail("exact reviewed navigation URL allowlist is required")
     for url in network["navigationUrls"]:
@@ -236,6 +226,24 @@ def validate_browser_config(plan: dict[str, Any], config: dict[str, Any]) -> Non
             _fail("POST requires an explicit reviewed read-query classification")
     if not any(rule["url"] == plan["url"] and "GET" in rule["methods"] for rule in network["requests"]):
         _fail("initial document request is not approved")
+    if "workbookFrame" in config:
+        frame_cfg = config["workbookFrame"]
+        _keys(frame_cfg, set(), {"url", "selector", "sessionInShell"})
+        if not ("url" in frame_cfg or "selector" in frame_cfg):
+            _fail("workbook iframe configuration requires an exact reviewed url or selector")
+        if "selector" in frame_cfg:
+            _selector(frame_cfg["selector"])
+        if "url" in frame_cfg:
+            is_local = origin_parts.hostname in {"127.0.0.1", "localhost"}
+            _url(frame_cfg["url"], origin if is_local else None)
+            if not is_local:
+                allowed_frame_hosts = PORTAL_HOSTS | {
+                    urlsplit(rule["url"]).hostname for rule in network["requests"]
+                }
+                if urlsplit(frame_cfg["url"]).hostname not in allowed_frame_hosts:
+                    _fail("workbook iframe URL host must be an approved portal host or in the reviewed request allowlist")
+        if "sessionInShell" in frame_cfg and type(frame_cfg["sessionInShell"]) is not bool:
+            _fail("workbook iframe sessionInShell must be a boolean")
     if not plan.get("backgroundActivityReview", "").strip() or plan.get("saveEditAllowed") is not False:
         _fail("non-edit and background activity review are required")
     if not isinstance(plan["steps"], list) or not 7 <= len(plan["steps"]) <= 50:
