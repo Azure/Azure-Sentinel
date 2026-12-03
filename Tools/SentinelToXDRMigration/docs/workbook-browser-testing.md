@@ -1,6 +1,6 @@
 # Microsoft Sentinel workbook browser testing
 
-Use the [validate-sentinel-workbook-browser skill](../../../.github/skills/validate-sentinel-workbook-browser/SKILL.md)
+Follow the [canonical workbook Qualification workflow](../agent-workflows/end-to-end-migration.md#workbook-qualification-and-browser-qa)
 for workbook-specific browser QA. The primary test surface is the Microsoft
 Defender portal, `https://security.microsoft.com`, not the Defender for Cloud
 blade in the Azure portal. This workflow tests native Sentinel workbooks as

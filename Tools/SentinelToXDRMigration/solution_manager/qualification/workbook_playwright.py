@@ -4,42 +4,44 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from solution_manager.qualification.workbook_browser import (
+from solution_manager.core.target_context import require_locked_target
+from solution_manager.qualification.workbook_browser_contracts import (
     REQUIRED_CHECK_KINDS,
+    SUPPORTED_BROWSER_CHANNELS,
+    build_browser_adapter_options,
     validate_browser_config,
     validate_browser_step_proofs,
     validate_portal_url,
 )
 
-SUPPORTED_BROWSER_CHANNELS: tuple[str, ...] = ("chromium", "msedge", "chrome")
 REQUIRED_UI_KINDS: tuple[str, ...] = tuple(sorted(REQUIRED_CHECK_KINDS))
 
 
-def build_browser_adapter_options(
-    *,
-    browser_channel: str = "chromium",
-    headless: bool = True,
-    save_screenshots: bool = False,
-) -> dict[str, Any]:
-    """Build validated browser execution options for the workbook_browser.py adapter.
-
-    Screenshots are disabled by default; when explicitly opted in, callers must
-    write them only inside a private, Git-ignored, owner-only (0o700) evidence
-    directory created by ``prepare_private_browser_evidence``.
-    """
-    channel = str(browser_channel or "chromium").strip().lower()
-    if channel not in SUPPORTED_BROWSER_CHANNELS:
-        raise ValueError(
-            f"unsupported browser channel {browser_channel!r}; expected one of {SUPPORTED_BROWSER_CHANNELS}"
-        )
-    return {
-        "browserChannel": channel,
-        "headless": bool(headless),
-        "saveScreenshots": bool(save_screenshots),
-        "screenshotStoragePolicy": (
-            "private-untracked-owner-only" if save_screenshots else "disabled-by-default"
-        ),
-    }
+def _target_matches_locked(target: Mapping[str, Any] | None, locked: Mapping[str, Any]) -> bool:
+    if not isinstance(target, Mapping) or not target:
+        return False
+    for key in ("tenantId", "subscriptionId", "workspaceResourceId", "workspaceCustomerId"):
+        expected = locked.get(key)
+        if not isinstance(expected, str) or not expected.strip():
+            continue
+        actual = target.get(key)
+        if not isinstance(actual, str) or not actual.strip():
+            return False
+        if key == "workspaceResourceId":
+            if actual.strip().rstrip("/").casefold() != expected.strip().rstrip("/").casefold():
+                return False
+        elif actual.strip().casefold() != expected.strip().casefold():
+            return False
+    for key in ("resourceGroup", "workspaceName"):
+        expected = locked.get(key)
+        actual = target.get(key)
+        if (
+            isinstance(expected, str) and expected.strip()
+            and isinstance(actual, str) and actual.strip()
+            and actual.strip().casefold() != expected.strip().casefold()
+        ):
+            return False
+    return True
 
 
 def verify_workbook_playwright_rendering(
@@ -54,7 +56,7 @@ def verify_workbook_playwright_rendering(
     A runner returns ``{"plan": <versioned UI plan>, "capture": <DOM capture>}``.
     The existing workbook-ui-execute CLI owns browser execution and consent.
     """
-    _ = Path(solution_path).expanduser().resolve()
+    root = Path(solution_path).expanduser().resolve()
     wb_list = list(workbooks or [])
     if not wb_list:
         return {
@@ -62,6 +64,30 @@ def verify_workbook_playwright_rendering(
             "playwrightVerified": "not_applicable",
             "workbooks": [],
             "reasons": [],
+        }
+
+    try:
+        locked = require_locked_target(root, materialize_missing=False)
+    except Exception:
+        locked = None
+
+    if locked is None or not _target_matches_locked(target, locked):
+        failed_workbooks = [
+            {
+                "workbook": wb,
+                "status": "failed",
+                "playwrightVerified": False,
+                "tilesRendered": False,
+                "checkedKinds": [],
+                "reasons": ["locked-target-missing-or-mismatched"],
+            }
+            for wb in wb_list
+        ]
+        return {
+            "status": "failed",
+            "playwrightVerified": False,
+            "workbooks": failed_workbooks,
+            "reasons": ["Locked qualification target is missing or does not match the requested target."],
         }
 
     results: list[dict[str, Any]] = []

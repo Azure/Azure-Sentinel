@@ -396,7 +396,7 @@ def plan_workbook_ui(
     path = content_path(root, workbook)
     if path not in selected_workbook_references(root):
         raise ValueError("UI qualification requires an explicitly selected Defender workbook")
-    from solution_manager.qualification.workbook_browser import (
+    from solution_manager.qualification.workbook_browser_contracts import (
         OPTIONAL_CHECK_KINDS, REQUIRED_CHECK_KINDS, validate_portal_url,
     )
 
@@ -437,7 +437,7 @@ def plan_workbook_ui(
         "browserWideNoWriteSandbox": False,
     }
     if browser_config is not None:
-        from solution_manager.qualification.workbook_browser import validate_browser_config
+        from solution_manager.qualification.workbook_browser_contracts import validate_browser_config
 
         source = document["contentProvenance"]["source"]
         source_hash = _sha(content_path(root, source["path"]).read_bytes())
@@ -484,7 +484,7 @@ def _execute_workbook_ui(
     _check_consent(plan, read_consent())
     root = Path(solution).expanduser().resolve()
     if plan.get("browserConfig") is not None:
-        from solution_manager.qualification.workbook_browser import prepare_private_browser_evidence
+        from solution_manager.qualification.workbook_browser_contracts import prepare_private_browser_evidence
 
         prepare_private_browser_evidence(root)
     path = report_directory(root) / f"workbook-ui.{plan['contentId']}.json"
@@ -511,7 +511,7 @@ def _execute_workbook_ui(
     except Exception as exc:
         diagnostics = {}
         if plan.get("browserConfig") is not None:
-            from solution_manager.qualification.workbook_browser import BrowserQualificationError
+            from solution_manager.qualification.workbook_browser_contracts import BrowserQualificationError
 
             if isinstance(exc, BrowserQualificationError):
                 diagnostics["diagnosticEvents"] = getattr(exc, "diagnostic_events", [])
@@ -523,7 +523,7 @@ def _execute_workbook_ui(
             **diagnostics,
         })
         if plan.get("browserConfig") is not None:
-            from solution_manager.qualification.workbook_browser import BrowserQualificationError
+            from solution_manager.qualification.workbook_browser_contracts import BrowserQualificationError
 
             if not isinstance(exc, BrowserQualificationError):
                 raise BrowserQualificationError("browser provider or capture validation failed; no raw exception was retained") from None
@@ -578,7 +578,7 @@ def _validate_ui_capture(plan: dict[str, Any], capture: dict[str, Any]) -> None:
         ):
             raise ValueError("workbook UI capture has incomplete reviewed step evidence")
         if plan.get("browserConfig") is not None:
-            from solution_manager.qualification.workbook_browser import validate_browser_step_proofs
+            from solution_manager.qualification.workbook_browser_contracts import validate_browser_step_proofs
 
             validate_browser_step_proofs(expected, actual)
 
