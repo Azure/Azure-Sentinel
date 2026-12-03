@@ -1,0 +1,469 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/0.1.2-preview/CreateUIDefinition.MultiVm.json#",
+  "handler": "Microsoft.Azure.CreateUIDef",
+  "version": "0.1.2-preview",
+  "parameters": {
+    "config": {
+      "isWizard": false,
+      "basics": {
+        "description": "<img src=\"https://raw.githubusercontent.com/Azure/Azure-Sentinel/master/Logos/Malanta_Logo.svg\" width=\"75px\" height=\"75px\">\n\n**Note:** Please refer to the following before installing the solution: \n\n• Review the solution [Release Notes](https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/Malanta%20Pre-Attack%20Intelligence%20%26%20Prevention/ReleaseNotes.md)\n\n • There may be [known issues](https://aka.ms/sentinelsolutionsknownissues) pertaining to this Solution, please refer to them before installing.\n\nBefore an attack, adversaries acquire and stage infrastructure: MITRE ATT&CK Resource Development (TA0042). Malanta finds it as Indicators of Pre-Attack (IoPA). This solution matches them in Microsoft Sentinel and blocks them via Microsoft Defender for Endpoint, after analyst approval.\n\n**After installing,** run the [Malanta setup](https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/Malanta%20Pre-Attack%20Intelligence%20%26%20Prevention/Setup) to connect the feed and enable rules and playbooks.\n\n**Underlying Microsoft Technologies used:**\n\nThis solution takes a dependency on the following technologies, and some of these dependencies either may be in [Preview](https://azure.microsoft.com/support/legal/preview-supplemental-terms/) state or might result in additional ingestion or operational costs:\n\na. [Threat Intelligence - TAXII](https://learn.microsoft.com/azure/sentinel/connect-threat-intelligence-taxii)\n\nb. [Azure Logic Apps](https://learn.microsoft.com/azure/logic-apps/)\n\n**Parsers:** 8, **Workbooks:** 1, **Analytic Rules:** 8, **Hunting Queries:** 6, **Watchlists:** 1, **Playbooks:** 3\n\n[Learn more about Microsoft Sentinel](https://aka.ms/azuresentinel) | [Learn more about Solutions](https://aka.ms/azuresentinelsolutionsdoc)",
+        "subscription": {
+          "resourceProviders": [
+            "Microsoft.OperationsManagement/solutions",
+            "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+            "Microsoft.Insights/workbooks",
+            "Microsoft.Logic/workflows"
+          ]
+        },
+        "location": {
+          "metadata": {
+            "hidden": "Hiding location, we get it from the log analytics workspace"
+          },
+          "visible": false
+        },
+        "resourceGroup": {
+          "allowExisting": true
+        }
+      }
+    },
+    "basics": [
+      {
+        "name": "getLAWorkspace",
+        "type": "Microsoft.Solutions.ArmApiControl",
+        "toolTip": "This filters by workspaces that exist in the Resource Group selected",
+        "condition": "[greater(length(resourceGroup().name),0)]",
+        "request": {
+          "method": "GET",
+          "path": "[concat(subscription().id,'/providers/Microsoft.OperationalInsights/workspaces?api-version=2020-08-01')]"
+        }
+      },
+      {
+        "name": "workspace",
+        "type": "Microsoft.Common.DropDown",
+        "label": "Workspace",
+        "placeholder": "Select a workspace",
+        "toolTip": "This dropdown will list only workspace that exists in the Resource Group selected",
+        "constraints": {
+          "allowedValues": "[map(filter(basics('getLAWorkspace').value, (filter) => contains(toLower(filter.id), toLower(resourceGroup().name))), (item) => parse(concat('{\"label\":\"', item.name, '\",\"value\":\"', item.name, '\"}')))]",
+          "required": true
+        },
+        "visible": true
+      }
+    ],
+    "steps": [
+      {
+        "name": "contentSelection",
+        "label": "Content selection",
+        "elements": [
+          {
+            "name": "DeployAnalyticsRule",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "DeployAnalyticsRule",
+            "defaultValue": true,
+            "toolTip": "Deploy the Microsoft Sentinel analytic rules carried by this solution (ContentKind AnalyticsRule and its AnalyticsRuleTemplate registration face)."
+          },
+          {
+            "name": "DeployPlaybook",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "DeployPlaybook",
+            "defaultValue": true,
+            "toolTip": "Deploy the playbooks carried by this solution and the automation assets they depend on (PlaybookTemplate, AzureFunction, LogicAppsCustomConnector). These are never shipped independently of the playbook they serve."
+          },
+          {
+            "name": "DeployWorkbook",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "DeployWorkbook",
+            "defaultValue": true,
+            "toolTip": "Deploy the Microsoft Sentinel workbook content and its Content Hub registration carried by this solution (ContentKind Workbook and WorkbookTemplate)."
+          },
+          {
+            "name": "DeployHuntingQuery",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "DeployHuntingQuery",
+            "defaultValue": true,
+            "toolTip": "Deploy the Microsoft Sentinel hunting queries carried by this solution."
+          },
+          {
+            "name": "DeployParser",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "DeployParser",
+            "defaultValue": true,
+            "toolTip": "Deploy the parsers and their registrations carried by this solution."
+          },
+          {
+            "name": "DeployWatchlist",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "DeployWatchlist",
+            "defaultValue": true,
+            "toolTip": "Deploy the watchlists and their registrations carried by this solution."
+          }
+        ]
+      },
+      {
+        "name": "workbooks",
+        "label": "Workbooks",
+        "subLabel": {
+          "preValidation": "Configure the workbooks",
+          "postValidation": "Done"
+        },
+        "bladeTitle": "Workbooks",
+        "elements": [
+          {
+            "name": "workbooks-text",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "text": "This solution installs workbook(s) to help you gain insights into the telemetry collected in Microsoft Sentinel. After installing the solution, start using the workbook in Manage solution view."
+            }
+          },
+          {
+            "name": "workbooks-link",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "link": {
+                "label": "Learn more",
+                "uri": "https://docs.microsoft.com/azure/sentinel/tutorial-monitor-your-data"
+              }
+            }
+          },
+          {
+            "name": "workbook1",
+            "type": "Microsoft.Common.Section",
+            "label": "Malanta Pre-Attack Intelligence & Prevention",
+            "elements": [
+              {
+                "name": "workbook1-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Malanta pre-attack intelligence in Microsoft Sentinel: active indicators by classification and freshness, infrastructure clusters, source-provided actor labels, alerts and incidents from the Malanta analytics rules, feed health and ingestion volume, and outcome metrics."
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "analytics",
+        "label": "Analytics",
+        "subLabel": {
+          "preValidation": "Configure the analytics",
+          "postValidation": "Done"
+        },
+        "bladeTitle": "Analytics",
+        "elements": [
+          {
+            "name": "analytics-text",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "text": "This solution installs the following analytic rule templates. After installing the solution, create and enable analytic rules in Manage solution view."
+            }
+          },
+          {
+            "name": "analytics-link",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "link": {
+                "label": "Learn more",
+                "uri": "https://docs.microsoft.com/azure/sentinel/tutorial-detect-threats-custom?WT.mc_id=Portal-Microsoft_Azure_CreateUIDef"
+              }
+            }
+          },
+          {
+            "name": "analytic1",
+            "type": "Microsoft.Common.Section",
+            "label": "Malanta - TAXII connector stopped receiving Malanta data",
+            "elements": [
+              {
+                "name": "analytic1-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Operational rule. Microsoft Sentinel's TAXII connector stores Malanta's identity object from every page it reads, so each poll of the Malanta collection leaves a row in ThreatIntelObjects, and Malanta publishes new indicator versions every day. This rule raises an incident when no Malanta page has been read for 24 hours (the connector is not polling or cannot reach the feed) or no new Malanta indicator version has been delivered for 72 hours (the feed or the connector is not delivering indicators). The threat intelligence database's periodic re-copies don't count as deliveries.\nInvestigation: open Threat Intelligence - TAXII in Data connectors, check the Malanta connector's status, API root, collection and API key, and check the workspace daily cap."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic2",
+            "type": "Microsoft.Common.Section",
+            "label": "Malanta - Several domains of one Malanta cluster contacted",
+            "elements": [
+              {
+                "name": "analytic2-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Detects contact, in the last day, with two or more domains of the same Malanta infrastructure cluster, by any hosts in the organization (ASIM DNS and Microsoft Defender for Endpoint network events). One alert per cluster lists the domains and hosts involved as entities, so the incident graph shows them together; the cluster id and name are in the alert name and custom details. A cluster is an infrastructure grouping, not a threat actor.\nAn alert is raised only when at least one contact happened in the last hour, and alerts for the same cluster are grouped into one incident (custom detail ClusterKey), so a continuing campaign extends one incident.\nSeverity: High when a contacted domain is an IOPA indicator Malanta observed in the last 30 days, Low when all are stale, Medium otherwise.\nMITRE ATT&CK: the pre-attack origin, Acquire or Compromise Infrastructure (T1583/T1584); when a contacted domain is IOC (known malicious), also Stage Capabilities (T1608) and Application Layer Protocol (T1071, Command and Control).\nRequirement: Malanta's indicators and their cluster relationships in the workspace within the last 14 days. The threat intelligence database re-copies them every 7 to 10 days, so active clusters stay visible to this rule."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic3",
+            "type": "Microsoft.Common.Section",
+            "label": "Malanta - Defender for Endpoint connection with Malanta infrastructure",
+            "elements": [
+              {
+                "name": "analytic3-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Detects Microsoft Defender for Endpoint network events (DeviceNetworkEvents) with Malanta infrastructure: outbound connections to a domain, a parent domain, or an IP address that is an active Malanta indicator, and inbound connections a device accepted from such an IP address (InboundConnectionAccepted). Requires the Microsoft Defender XDR connector with device events streamed to the workspace.\nSeverity follows freshness: High for an outbound connection to an IOPA indicator Malanta observed in the last 30 days and for an accepted inbound connection from a fresh indicator, Low for indicators not observed for more than 180 days, Medium otherwise.\nMITRE ATT&CK: outbound alerts carry the pre-attack origin, Acquire or Compromise Infrastructure (T1583/T1584), plus Stage Capabilities (T1608) and Application Layer Protocol (T1071, Command and Control) for IOC indicators; inbound alerts carry Active Scanning (T1595, Reconnaissance) and T1583/T1584. IP matches (inbound, and outbound to an IP address) need Malanta's IP indicator feed, planned as a separate TAXII collection.\nIncidents: alerts for indicators of the same Malanta cluster are grouped into one incident (custom detail ClusterKey; an indicator without a cluster groups by itself).\nInvestigation: review the initiating process and account in the custom details and the device timeline in Microsoft Defender XDR. Contact is not by itself proof of command and control."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic4",
+            "type": "Microsoft.Common.Section",
+            "label": "Malanta - DNS query for an active Malanta domain",
+            "elements": [
+              {
+                "name": "analytic4-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Detects DNS queries (ASIM DNS) for a domain, or a subdomain of a domain, that Malanta flags as attack infrastructure. IoPA (Indicator of Pre-Attack, label IOPA) domains are infrastructure Malanta observed while an adversary was preparing it, before any attack is known; IOC domains are known malicious infrastructure.\nSeverity follows freshness: High for an IOPA domain Malanta observed in the last 30 days, Low for indicators not observed for more than 180 days, Medium otherwise.\nMITRE ATT&CK: every alert carries the pre-attack origin, Acquire or Compromise Infrastructure (T1583/T1584). For an IOC domain (known malicious), the alert also carries Stage Capabilities (T1608) and Application Layer Protocol (T1071, Command and Control).\nIncidents: alerts for domains of the same Malanta cluster are grouped into one incident (custom detail ClusterKey; an indicator without a cluster groups by itself), so the incident shows every host and domain involved. The addresses the domain resolved to in your DNS logs are attached as IP entities.\nInvestigation: check which process or user on the host made the query, whether the host connected to the resolved address, and the indicator's clusters and source-provided actor labels in the custom details. Actor labels are Malanta source labels, not an attribution of this event. Contact with the domain is not by itself proof of command and control."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic5",
+            "type": "Microsoft.Common.Section",
+            "label": "Malanta - Email containing a Malanta domain or URL",
+            "elements": [
+              {
+                "name": "analytic5-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Detects email (Microsoft Defender for Office 365, EmailEvents and EmailUrlInfo) that involves an active Malanta domain, or a parent of it, in one of three ways: a URL in the message (any direction), the sender domain of an inbound message, or the recipient domain of an outbound message. Requires the Microsoft Defender XDR connector with email events streamed to the workspace.\nMITRE ATT&CK follows direction and match: inbound mail maps to the pre-attack origin (Phishing for Information T1598, Acquire or Compromise Infrastructure T1583/T1584, Stage Capabilities T1608 for links) plus Initial Access (Phishing T1566); a link in internal mail to T1608 and Internal Spearphishing T1534; a link in outbound mail to Compromise Accounts T1586 (check the sending account); mail sent to a Malanta domain to T1598, T1583/T1584 and T1566.\nSeverity: High for mail sent to a Malanta domain and for a delivered or internal message with an IOPA domain Malanta observed in the last 30 days; Low for a link in outbound mail (often a user forwarding a report) and for stale indicators; Medium otherwise.\nIncidents: alerts for domains of the same Malanta cluster are grouped into one incident (custom detail ClusterKey; a domain without a cluster groups by itself).\nInvestigation: check whether the URL was clicked (UrlClickEvents), the recipients and the sender; for outbound mail, whether the sending account is compromised or the user is corresponding with a lookalike domain."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic6",
+            "type": "Microsoft.Common.Section",
+            "label": "Malanta - IoPA contact not blocked within 24 hours",
+            "elements": [
+              {
+                "name": "analytic6-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Preemption check for Mean Time to Preempt (MTTP). Raises an alert when a Malanta analytics rule first matched an IoPA (Indicator of Pre-Attack, label IOPA) in your logs 24 hours ago and the Malanta-PreventiveResponse-MDE playbook has not blocked it since: no live Microsoft Defender for Endpoint indicator with action Block (dry runs, and Audit or Warn indicators, don't count). Indicators whose alerts are in incidents closed as false or benign positive are left out. The alerts of one day are grouped into one incident.\nThe workbook's Outcomes tab reports MTTP: the time from Malanta's first observation of an indicator to its Defender block.\nInvestigation: review the open Malanta incidents for the listed indicators, then approve the block (tag Malanta-ApproveBlock) or close them with a classification. While the response playbook is in Recommend mode or dry run, or its MdeAction isn't Block, it never blocks, so every IoPA contact appears here."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic7",
+            "type": "Microsoft.Common.Section",
+            "label": "Malanta - Network or web session with Malanta infrastructure",
+            "elements": [
+              {
+                "name": "analytic7-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Detects network sessions and web sessions (ASIM) with Malanta infrastructure in either direction: outbound, when the destination domain (or a parent of it) or destination IP address is an active Malanta indicator; inbound, when the source IP address is one. IOPA (indicator of pre-attack) infrastructure was observed by Malanta while an adversary was preparing it; IOC infrastructure is known malicious.\nSeverity follows freshness: High for an outbound session to an IOPA indicator Malanta observed in the last 30 days, and for an accepted inbound session from a fresh indicator; Low for indicators not observed for more than 180 days; Medium otherwise.\nMITRE ATT&CK: outbound alerts carry the pre-attack origin, Acquire or Compromise Infrastructure (T1583/T1584), plus Stage Capabilities (T1608) and Application Layer Protocol (T1071, Command and Control) for IOC indicators; inbound alerts carry Active Scanning (T1595, Reconnaissance) and T1583/T1584. IP matches (inbound, and outbound to an IP address) need Malanta's IP indicator feed, planned as a separate TAXII collection.\nIncidents: alerts for indicators of the same Malanta cluster are grouped into one incident (custom detail ClusterKey; an indicator without a cluster groups by itself).\nInvestigation: check whether the session succeeded, which process or user started it, and the indicator's clusters and source-provided actor labels in the custom details. Contact is not by itself proof of command and control."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic8",
+            "type": "Microsoft.Common.Section",
+            "label": "Malanta - Sign-in from a Malanta-flagged IP address",
+            "elements": [
+              {
+                "name": "analytic8-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Detects Microsoft Entra ID sign-ins (interactive and non-interactive) from an IP address that is an active Malanta indicator. It needs Malanta's IP indicator feed, planned as a separate TAXII collection; with the domain feed alone it doesn't fire.\nSeverity follows freshness and the sign-in result: High for a successful sign-in from an IOPA address Malanta observed in the last 30 days, Low for stale indicators, Medium otherwise.\nMITRE ATT&CK: Valid Accounts (T1078, Initial Access) for the sign-in, and Acquire or Compromise Infrastructure (T1583/T1584) as the pre-attack origin of the source address.\nInvestigation: check the account's recent sign-ins, MFA details and the application, and whether the session was used afterwards."
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "huntingqueries",
+        "label": "Hunting Queries",
+        "bladeTitle": "Hunting Queries",
+        "elements": [
+          {
+            "name": "huntingqueries-text",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "text": "This solution installs the following hunting queries. After installing the solution, run these hunting queries to hunt for threats in Manage solution view. "
+            }
+          },
+          {
+            "name": "huntingqueries-link",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "link": {
+                "label": "Learn more",
+                "uri": "https://docs.microsoft.com/azure/sentinel/hunting"
+              }
+            }
+          },
+          {
+            "name": "huntingquery1",
+            "type": "Microsoft.Common.Section",
+            "label": "Malanta - Internal matches by source-provided actor label",
+            "elements": [
+              {
+                "name": "huntingquery1-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Groups internal DNS matches of the last 7 days by the apt: actor labels Malanta attaches to individual indicators. These labels are source-provided, indicator-level attribution; nothing here is inferred from cluster membership or co-hosting. DNS telemetry comes from the ASIM DNS parser (_Im_Dns). This hunting query depends on ThreatIntelligenceTaxii data connector (ThreatIntelIndicators Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery2",
+            "type": "Microsoft.Common.Section",
+            "label": "Malanta - Cluster expansion from an indicator seen internally",
+            "elements": [
+              {
+                "name": "huntingquery2-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Starts from Malanta domains queried internally in the last 7 days, follows their infrastructure clusters to the other domains in the same clusters, and shows whether those were also queried. A cluster is infrastructure grouped by Malanta, not a threat actor; shared membership is a lead to investigate, not attribution. DNS telemetry comes from the ASIM DNS parser (_Im_Dns). This hunting query depends on ThreatIntelligenceTaxii data connector (ThreatIntelIndicators Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery3",
+            "type": "Microsoft.Common.Section",
+            "label": "Malanta - Host querying several domains of one Malanta cluster",
+            "elements": [
+              {
+                "name": "huntingquery3-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Hosts that queried two or more domains belonging to the same Malanta infrastructure cluster in the last 7 days. Several domains from one cluster on one host is stronger evidence of contact with that infrastructure than a single match. DNS telemetry comes from the ASIM DNS parser (_Im_Dns). This hunting query depends on ThreatIntelligenceTaxii data connector (ThreatIntelIndicators Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery4",
+            "type": "Microsoft.Common.Section",
+            "label": "Malanta - Lead time between Malanta's first observation and first internal contact",
+            "elements": [
+              {
+                "name": "huntingquery4-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "For each Malanta domain queried internally in the last 30 days, the number of days between Malanta's first observation (FirstObserved) and the first internal query. Positive values mean Malanta observed the infrastructure before it reached the environment. DNS telemetry comes from the ASIM DNS parser (_Im_Dns). This hunting query depends on ThreatIntelligenceTaxii data connector (ThreatIntelIndicators Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery5",
+            "type": "Microsoft.Common.Section",
+            "label": "Malanta - Newly observed attack infrastructure",
+            "elements": [
+              {
+                "name": "huntingquery5-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Active Malanta indicators first observed by Malanta in the last 24 hours and 7 days, by classification and type. FirstObserved is Malanta's first observation of the infrastructure. This hunting query depends on ThreatIntelligenceTaxii data connector (ThreatIntelIndicators Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery6",
+            "type": "Microsoft.Common.Section",
+            "label": "Malanta - Retrospective matches for newly delivered indicators",
+            "elements": [
+              {
+                "name": "huntingquery6-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Matches indicators Malanta's feed delivered for the first time in the last 3 days against the last 30 days of DNS telemetry, and marks whether each internal query happened before or after Malanta delivered the indicator. Queries before delivery are candidates for past exposure. DNS telemetry comes from the ASIM DNS parser (_Im_Dns). This hunting query depends on ThreatIntelligenceTaxii data connector (ThreatIntelIndicators Parser or Table)"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "watchlists",
+        "label": "Watchlists",
+        "subLabel": {
+          "preValidation": "Configure the watchlists",
+          "postValidation": "Done"
+        },
+        "bladeTitle": "Watchlists",
+        "elements": [
+          {
+            "name": "watchlists-text",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "text": "Microsoft Sentinel watchlists enable the collection of data from external data sources for correlation with the events in your Microsoft Sentinel environment. Once created, you can use watchlists in your search, detection rules, threat hunting, and response playbooks. Watchlists are stored in your Microsoft Sentinel workspace as name-value pairs and are cached for optimal query performance and low latency. Once deployment is successful, the installed watchlists will be available in the Watchlists blade under 'My Watchlists'.",
+              "link": {
+                "label": "Learn more",
+                "uri": "https://aka.ms/sentinelwatchlists"
+              }
+            }
+          },
+          {
+            "name": "watchlist1",
+            "type": "Microsoft.Common.Section",
+            "label": "MalantaAllowlist",
+            "elements": [
+              {
+                "name": "watchlist1-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Exceptions for Malanta analytics rules and the response playbook: domains or IP addresses (Indicator column) that must never raise a Malanta alert or response action in this environment, with the reason, owner and an optional expiry date. Matching is exact on the normalized indicator (lowercase domain, no trailing dot)."
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "playbooks",
+        "label": "Playbooks",
+        "subLabel": {
+          "preValidation": "Configure the playbooks",
+          "postValidation": "Done"
+        },
+        "bladeTitle": "Playbooks",
+        "elements": [
+          {
+            "name": "playbooks-text",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "text": "This solution installs the Playbook templates to help implement your Security Orchestration, Automation and Response (SOAR) operations. After installing the solution, these will be deployed under Playbook Templates in the Automation blade in Microsoft Sentinel. They can be configured and managed from the Manage solution view in Content Hub."
+            }
+          },
+          {
+            "name": "playbooks-link",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "link": {
+                "label": "Learn more",
+                "uri": "https://docs.microsoft.com/azure/sentinel/tutorial-respond-threats-playbook?WT.mc_id=Portal-Microsoft_Azure_CreateUIDef"
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "outputs": {
+      "workspace-location": "[first(map(filter(basics('getLAWorkspace').value, (filter) => and(contains(toLower(filter.id), toLower(resourceGroup().name)),equals(filter.name,basics('workspace')))), (item) => item.location))]",
+      "location": "[location()]",
+      "workspace": "[basics('workspace')]",
+      "DeployAnalyticsRule": "[steps('contentSelection').DeployAnalyticsRule]",
+      "DeployPlaybook": "[steps('contentSelection').DeployPlaybook]",
+      "DeployWorkbook": "[steps('contentSelection').DeployWorkbook]",
+      "DeployHuntingQuery": "[steps('contentSelection').DeployHuntingQuery]",
+      "DeployParser": "[steps('contentSelection').DeployParser]",
+      "DeployWatchlist": "[steps('contentSelection').DeployWatchlist]"
+    }
+  }
+}

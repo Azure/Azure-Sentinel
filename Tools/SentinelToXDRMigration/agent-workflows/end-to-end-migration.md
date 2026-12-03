@@ -69,6 +69,8 @@ disabled-by-default, and exact-scope authorization gates remain in force.
 
 `Discovery -> Conversion -> Validation -> Packaging -> Report`
 
+Whenever an existing Analytic Rule (`Analytic Rules/*.yaml`) or Custom Detection (`XDR Detections/*.yaml`) is modified, its semantic patch version (`X.Y.Z` -> `X.Y.(Z+1)`) must be bumped, while unmodified rules and detections retain their existing version.
+
 Legacy offline Authoring does not require a tenant, workspace, deployment, mock
 ingestion, or alert-parity test. New capability-version-1 CLI runs use the
 candidate ARM lifecycle below; their default lab route requires an approved
@@ -87,10 +89,57 @@ not carried forward as a public exception.
 
 Portable structural validation of public content does not establish authoring
 acceptance. Authoring/apply/package operations require current hash-bound local
-review evidence. Explicit standalone reproduction against a selected published
+review evidence, or the explicitly approved published-content maintenance
+evidence below for unchanged published workbooks. Explicit standalone reproduction against a selected published
 Git commit can use public dependencies without private receipts; it is not a
 workflow approval and does not relax any candidate, official-check, environment
 authorization or qualification gate.
+
+#### Published-workbook maintenance
+
+For AR/CD-only maintenance with selected clean published workbooks, run
+`workbook-maintenance-plan --solution <path> --published-ref <full-commit-SHA>
+--repository-url <approved-published-repository-remote>`. This is read-only
+preflight. Present the repository, immutable commit, complete workbook selection,
+dependency snapshot and per-workbook acceptance classification to the user.
+A matching configured remote proves repository identity, not publication trust.
+Require explicit approval that this is the intended published baseline; never
+infer it from HEAD, a branch name, an arbitrary commit or successful Git lookup.
+Record the user's nonempty actor/reference and `decision: accept` in the exact
+plan, without editing its hashes or content classifications.
+
+Initialize a new workbook-capable run with
+`--workbook-maintenance-review <reviewed-plan.json>` (and explicit profile and
+normal budget/target options). Existing runs cannot acquire or change this
+approval. The run freezes public authored paths independently of removed source
+provenance. Conversion preserves these files, including their authored versions;
+it does not regenerate legacy proof or reconvert unrelated workbooks.
+
+`published-baseline` entries require identical canonical workbook content and
+unchanged parser/connector inventories at the approved commit. Changed/new
+workbooks or changed dependency inventories require current local authoring
+review (`local-review`). Current structural, identity and dependency checks
+always run; source/selection/dependency drift invalidates the plan. The current
+dependency comparison conservatively includes all solution parser/connector
+files, not only matching connector IDs. Legacy metadata cleanup remains an
+explicit separate reviewed content change, detected before conversion/package
+mutation. Never remove selected workbooks to get past preflight.
+
+The agent manages local plan/evidence files after approval; users should not
+calculate hashes or copy another author's private receipts. Baseline reuse
+satisfies only workbook input acceptance in this maintenance run. It is not
+new conversion evidence or runtime/provider qualification. Reports distinguish
+preserved content from converted content. All candidate, official-check,
+provider-contract and deployment authorization gates remain mandatory.
+
+Finalize approved AR edits and their patch versions before freezing a new
+full-inventory run. Generate final detection output with the deterministic
+converter (including any approved version action), then review its emitted
+`reviewScope`. Reapply decisions only to those exact final hashes; never bump
+source versions after review, hand-edit provenance hashes or clear stale review
+flags. Unchanged retries preserve the same review scope.
+
+#### Candidate generation and acceptance
 
 New CLI runs persist `workbookCapabilityVersion=1` and default to
 `armValidationMethod=lab-deployment`, in either explicitly selected profile.
@@ -269,6 +318,56 @@ package/content identity quartet to YAML. V3.1 packaging and actual Graph
 deployment resolve that quartet from package metadata and canonical content
 identity/version. Only full Content Hub registration includes dependencies.
 Preserve disabled status, source content and classification.
+
+#### AI-ready custom table and column description remediation (`VAL-TBL-01..03` & `QUAL-TBL-01..03`)
+
+Custom-log table schema readiness is an enforced, blocking acceptance gate across
+Validation (`VAL-TBL-01..03`), local/PR CI (`.script/dataConnectorValidator.ts`,
+`.script/SolutionValidations/solutionValidator.ts`, `.script/local-validation/validate.ts`,
+`.script/local-validation/validate-xdr-content.py`), and Qualification
+(`QUAL-TBL-01..03`). Microsoft-standard table configuration resources (defining
+only operational settings such as `plan`, `retentionInDays`, `totalRetentionInDays`,
+or `archiveRetentionInDays` without custom `properties.schema.columns` or a `_CL`
+suffix) are classified as `microsoft_standard_config` and exempt.
+
+When a solution defines authored custom `Microsoft.OperationalInsights/workspaces/tables`
+resources and `VAL-TBL-01`, `VAL-TBL-02`, or `VAL-TBL-03` fails on missing,
+empty, whitespace-only, placeholder, unresolved ARM expression, or drifted
+table/column descriptions:
+
+1. List the exact custom table names, source JSON paths, and custom column names
+   missing meaningful `properties.schema.description` or
+   `properties.schema.columns[].description` (standard Log Analytics system
+   columns such as `TimeGenerated`, `TenantId`, `Type`, `_ResourceId`, etc. are
+   exempt).
+2. Inspect local solution artifacts (DCR transform KQL, parsers, analytic rules,
+   sample data) and search official vendor documentation for the connector's
+   event schema. If official vendor documentation cannot be located, prompt the
+   author for a vendor documentation URL or schema reference instead of guessing.
+3. Present a proposed table and column description mapping to the author and
+   request explicit approval before writing changes to the source table JSON
+   files.
+4. After author approval, update the source table JSON definitions and re-run
+   `package-v3-1` so `Package/mainTemplate.json` preserves the table and column
+   descriptions identically without semantic drift (`VAL-TBL-03`). Unsupported
+   or unresolved ARM expressions fail closed on both sides.
+5. During Qualification (`QUAL-TBL-01..03`), `orchestrator.qualify()` wires
+   `runtime.collect_live_table_schema_readiness_evidence()` to verify complete
+   live schema evidence against the approved target workspace:
+   - Live ARM table GET readback (`?api-version=2025-02-01` with `2022-10-01`
+     fallback) matching expected tables, columns, and descriptions (`QUAL-TBL-01`).
+   - Microsoft Graph Security beta `getHuntingSchemaTables(workspaceId=<guid>)`
+     (unquoted `Edm.Guid`, complete `@odata.nextLink` pagination) exposing the
+     custom tables, columns, and descriptions (`QUAL-TBL-02`).
+   - Microsoft Graph Security beta
+     `getRunHuntingQuery(query='<escaped-kql>',timespan='P1D',workspaceId=<guid>)`
+     verifying the returned `schema` columns match the custom table (`QUAL-TBL-03`).
+   Simulated receipts, wrong-target workspace IDs, incomplete pagination, HTTP
+   200 without verification fields, and authorization failures fail closed.
+6. Where current, inspectable qualification evidence passes a check in
+   `SUBSTITUTABLE_MANUAL_CHECK_MAP`, the report records per-check
+   `manualReviewSubstitution` metadata for that specific manual check only (not
+   a blanket waiver of human review or other required approvals).
 
 #### Workbook dependency review
 

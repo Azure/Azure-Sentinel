@@ -1,9 +1,9 @@
 ---
 name: sentinel-xdr-rule-converter
-description: Convert every Microsoft Sentinel analytic rule in a solution into a Defender XDR Custom Detection YAML under the solution's XDR Detections folder.
+description: Convert Microsoft Sentinel analytic rules into Defender XDR Custom Detection YAML or author standalone native XDR Custom Detections under the solution's XDR Detections folder.
 ---
 
-# Convert Sentinel analytic rules to XDR Detection YAML
+# Convert or Author XDR Detection YAML
 
 Run the CLI from the repository root:
 
@@ -17,10 +17,37 @@ If the package is not installed, first run:
 python -m pip install -e Tools\SentinelToXDRMigration
 ```
 
+## Provenance modes: Sentinel-derived vs. Native XDR Custom Detections
+
+`Solutions/<Solution>/XDR Detections/*.yaml` supports two first-class authoring modes evaluated per file:
+
+1. **Sentinel-derived detections (batch-migrated from `Analytic Rules/*.yaml`)**:
+   - Populated by `sentinel-xdr-migration convert`.
+   - Must include both `contentProvenance.source` (including `id`, `path`, `version`, and `querySha256`) and `contentProvenance.conversion`, plus `requiredWorkloads` and `requiredDataConnectors`.
+   - Enforces `MIG-V01` (source Analytic Rule lookup and `querySha256` drift check) and AR↔CD parity checks.
+2. **Native / directly authored XDR Custom Detections (standalone)**:
+   - Authored directly under `Solutions/<Solution>/XDR Detections/*.yaml` and registered in `Solutions/<Solution>/Data/Solution_*.json` under `"XDR Detections"` without a source Sentinel `Analytic Rules/` YAML.
+   - Use `properties.id: xdr-<uuid>` with a newly generated lowercase/canonical GUID (matching `^xdr-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`).
+   - Omit `contentProvenance.source` (and `querySha256`) and `contentProvenance.conversion` (`source` and `conversion` must be provided together only for Sentinel-derived detections).
+   - Only `contentProvenance.requiredWorkloads` and `contentProvenance.requiredDataConnectors` are required (with `dependencyReviewRequired: false` allowed once dependencies are reviewed and populated).
+   - Per-file validation skips `MIG-V01` and AR↔CD parity and runs target structural validation, KQL validation (without Sentinel workspace parser aliases), runtime validation (when live), dependency validation, and V3.1 packaging checks.
+
+## Offline ISV `authoring` route (`arm-ttk`)
+
+Partners and authors creating or updating native XDR Custom Detections without live tenant, MCP, or Graph credentials can use the explicit offline ISV `authoring` workflow profile:
+
+```powershell
+sentinel-xdr-migration workflow-init --solution "<solution-path>" --workflow-profile authoring
+sentinel-xdr-migration validate --solution "<solution-path>"
+sentinel-xdr-migration package-v3-1 --solution "<solution-path>" --version-bump none
+```
+
+This offline `authoring` route runs target structural and KQL validation, V3.1 packaging (`createSolutionV3_1.ps1`), and `arm-ttk` template validation without requiring live tenant, MCP, or Graph authentication.
+
 ## Inputs
 
 - The path to one solution folder under `Solutions/`.
-- Optional table, function, and column mappings.
+- Optional table, function, and column mappings (for Sentinel-derived rule conversion).
 
 ## Workflow
 
@@ -44,6 +71,13 @@ python -m pip install -e Tools\SentinelToXDRMigration
    ```
 
 7. Do not overwrite conflicting generated files without explicit approval.
+   For maintenance, finalize approved source edits and patch versions before
+   freezing a full-inventory run. Complete deterministic conversion before
+   collecting review decisions against the emitted `reviewScope`; a source
+   version/metadata edit changes `sourceDocumentSha256` even with unchanged KQL.
+   Do not hand-edit hashes or apply a second version bump after review.
+   An approved workbook-maintenance run preserves selected public workbooks
+   without reconverting them during this detection conversion.
 8. Report:
    - converted count;
    - needs-review count;
@@ -76,17 +110,15 @@ normal errors and gates. Do not package or deploy content with unresolved
 review flags; query execution and preserved custom details do not prove entity
 correlation or alert parity.
 
-The converter must not modify `Analytic Rules` or `Package/mainTemplate.json`.
+The converter must not modify `Package/mainTemplate.json`, and must not modify `Analytic Rules` except to bump the top-level patch `version` when an already-tracked Analytic Rule has been modified and `--overwrite` is used.
 Generated detections must remain disabled.
 `XDR Detections` must contain detection YAML only.
 
-New detections receive an independent top-level `version: 3.1.0`; source
-Sentinel versions remain unchanged in `contentProvenance.source.version`.
+New detections receive an independent top-level `version` (defaulting to the solution's release version in `[3.1.0, 4.0.0)` or `3.1.0`); source
+Sentinel versions are preserved in `contentProvenance.source.version`.
 The XDR release must be a `major.minor.patch` string in `[3.1.0, 4.0.0)`.
-Regeneration preserves a valid existing XDR version for the same source rule,
-including with `--overwrite`. Invalid versions or mismatched source identities
+When reconverting with `--overwrite`, unmodified detections preserve their existing `version`, while modified Analytic Rules and modified Custom Detections automatically bump their patch version (`X.Y.Z` -> `X.Y.(Z+1)`). Invalid versions or mismatched source identities
 are conflicts and must not be silently reset. Older YAML without its own version
 fails validation/packaging; after reviewing manual edits and obtaining overwrite
 approval, reconvert with `--overwrite` to initialize `3.1.0`, or explicitly author
-the independent XDR version. Do not change schema/API versions or source AR
-versions to satisfy the XDR release bounds.
+the independent XDR version. Do not change schema/API versions to satisfy the XDR release bounds.

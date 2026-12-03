@@ -1,0 +1,154 @@
+id: 7c3e9b52-4d1a-4f6e-9a28-5b0d3c8e1f47
+name: Malanta - Several domains of one Malanta cluster contacted
+description: |
+  'Detects contact, in the last day, with two or more domains of the same Malanta infrastructure cluster, by any hosts in the organization (ASIM DNS and Microsoft Defender for Endpoint network events). One alert per cluster lists the domains and hosts involved as entities, so the incident graph shows them together; the cluster id and name are in the alert name and custom details. A cluster is an infrastructure grouping, not a threat actor.
+  An alert is raised only when at least one contact happened in the last hour, and alerts for the same cluster are grouped into one incident (custom detail ClusterKey), so a continuing campaign extends one incident.
+  Severity: High when a contacted domain is an IOPA indicator Malanta observed in the last 30 days, Low when all are stale, Medium otherwise.
+  MITRE ATT&CK: the pre-attack origin, Acquire or Compromise Infrastructure (T1583/T1584); when a contacted domain is IOC (known malicious), also Stage Capabilities (T1608) and Application Layer Protocol (T1071, Command and Control).
+  Requirement: Malanta's indicators and their cluster relationships in the workspace within the last 14 days. The threat intelligence database re-copies them every 7 to 10 days, so active clusters stay visible to this rule.'
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: ThreatIntelligenceTaxii
+    dataTypes:
+      - ThreatIntelIndicators
+      - ThreatIntelObjects
+queryFrequency: 1h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - ResourceDevelopment
+  - CommandAndControl
+relevantTechniques:
+  - T1583.001
+  - T1584.001
+  - T1608
+  - T1071
+query: |
+  let telemetryWindow = 1d;
+  let recentWindow = 1h;
+  // Events are matched by when they reached the workspace (ingestion_time()), so one logged late is still matched, once;
+  // TimeGenerated only bounds the scan to events up to <ingestionDelay> late.
+  let ingestionDelay = 1h;
+  let excludeStale = false;
+  // Indicator values are normalized like MalantaIndicators: lowercase, no trailing dot, IPv4-mapped IPv6 (how Defender
+  // for Endpoint logs IPv4 on dual-stack sockets) as IPv4, other IPv6 expanded.
+  let normalize = (v:string) {
+      let s = replace_regex(tolower(trim_end(@"\.", trim(@"\s", v))), @"^::ffff:(\d+\.\d+\.\d+\.\d+)$", @"\1");
+      iff(s contains ":", tostring(parse_ipv6(s)), s)
+  };
+  let allow = _GetWatchlist('MalantaAllowlist')
+      | where isempty(tostring(column_ifexists('ExpiresOn', ''))) or todatetime(tostring(column_ifexists('ExpiresOn', ''))) > now()
+      | project Allowed = normalize(tostring(column_ifexists('Indicator', '')));
+  let members = MalantaClusterMembership(14d)
+      | where MembershipActive
+      | join kind=inner (MalantaIndicators(14d)
+          | where Active and ObservableType == "domain"
+          | where not(excludeStale and Freshness == "stale")
+          | where NormalizedObservable !in (allow)
+          | project IndicatorStixId = StixId, Domain = NormalizedObservable, Classification, Freshness, ActorLabels) on IndicatorStixId
+      | project Domain, Classification, Freshness, ActorLabels, ClusterId, ClusterName;
+  let contacts = union isfuzzy=true
+      (_Im_Dns(starttime = ago(telemetryWindow + ingestionDelay), endtime = now())
+          | where isnotempty(DnsQuery)
+          | project TimeGenerated, Ingested = ingestion_time(), Name = DnsQuery, Host = tostring(coalesce(SrcHostname, SrcIpAddr)), Source = "DNS"),
+      (DeviceNetworkEvents
+          | where TimeGenerated > ago(telemetryWindow + ingestionDelay)
+          | where isnotempty(RemoteUrl)
+          | project TimeGenerated, Ingested = ingestion_time(), Name = iff(RemoteUrl contains "://", tostring(parse_url(RemoteUrl).Host), tostring(split(RemoteUrl, "/")[0])),
+                    Host = tostring(DeviceName), Source = "Defender")
+      | extend Name = trim_end(@"\.", tolower(Name))
+      // One row per name, host and source before expanding, so the expansion runs on distinct names, not on every event.
+      | summarize FirstTime = min(TimeGenerated), LastTime = max(TimeGenerated), LastIngested = max(Ingested) by Name, Host, Source
+      // Match the name and each parent (a.b.example.com -> b.example.com -> example.com); a bare TLD is skipped.
+      | extend NameLabels = split(Name, ".")
+      | mv-expand with_itemindex = LabelIndex NameLabel = NameLabels to typeof(string)
+      | where LabelIndex < array_length(NameLabels) - 1
+      | extend Candidate = strcat_array(array_slice(NameLabels, LabelIndex, -1), ".");
+  contacts
+  | join kind=inner members on $left.Candidate == $right.Domain
+  // One contact counts once per cluster: its most specific matching member (x.a.example.com matches a.example.com, not
+  // also example.com), so a single query can't make "several domains".
+  | summarize arg_min(LabelIndex, Domain, Classification, Freshness, ActorLabels, FirstTime, LastTime, LastIngested) by Name, Host, Source, ClusterId, ClusterName
+  | summarize FirstSeen = min(FirstTime), LastSeen = max(LastTime), LastArrived = max(LastIngested), DomainCount = dcount(Domain), HostCount = dcount(Host),
+      DomainSet = make_set(Domain, 20), HostSet = make_set(Host, 20), Sources = make_set(Source, 5), Classes = make_set(Classification, 5),
+      ActorSet = make_set(ActorLabels, 10), FreshIopa = countif(Freshness == "fresh" and Classification has "IOPA"),
+      NotStale = countif(Freshness != "stale"), AnyIoc = countif(Classification has "IOC") > 0
+      by ClusterId, ClusterName
+  // alert when a contact that completes the set reached the workspace since the last run
+  | where DomainCount >= 2 and LastArrived > ago(recentWindow)
+  | project-away LastArrived
+  | extend Domain1 = tostring(DomainSet[0]), Domain2 = tostring(DomainSet[1]), Domain3 = tostring(DomainSet[2]), Domain4 = tostring(DomainSet[3]),
+           Host1 = tostring(HostSet[0]), Host2 = tostring(HostSet[1]), Host3 = tostring(HostSet[2]),
+           Domains = tostring(DomainSet), Hosts = tostring(HostSet), Classifications = strcat_array(Classes, ","), Actors = tostring(ActorSet),
+           ClusterKey = ClusterId
+  // High when a contacted domain is itself a fresh IOPA; Low when every contacted domain is stale.
+  | extend AlertSeverity = case(FreshIopa > 0, "High", NotStale == 0, "Low", "Medium")
+  | extend AlertTactics = iff(AnyIoc, "ResourceDevelopment,CommandAndControl", "ResourceDevelopment"),
+           AlertTechniques = iff(AnyIoc, '["T1583","T1584","T1608","T1071"]', '["T1583","T1584"]')
+  | project-away AnyIoc, FreshIopa, NotStale
+  // Alert start = the first matching event (without TimeGenerated, Sentinel uses the start of the query period).
+  | extend TimeGenerated = FirstSeen
+entityMappings:
+  - entityType: DNS
+    fieldMappings:
+      - identifier: DomainName
+        columnName: Domain1
+  - entityType: DNS
+    fieldMappings:
+      - identifier: DomainName
+        columnName: Domain2
+  - entityType: DNS
+    fieldMappings:
+      - identifier: DomainName
+        columnName: Domain3
+  - entityType: DNS
+    fieldMappings:
+      - identifier: DomainName
+        columnName: Domain4
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: Host1
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: Host2
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: Host3
+customDetails:
+  ClusterId: ClusterId
+  ClusterName: ClusterName
+  ClusterKey: ClusterKey
+  DomainCount: DomainCount
+  Domains: Domains
+  HostCount: HostCount
+  Hosts: Hosts
+  Classifications: Classifications
+  ActorLabels: Actors
+  TelemetrySources: Sources
+alertDetailsOverride:
+  alertDisplayNameFormat: Malanta cluster {{ClusterName}} - {{DomainCount}} of its domains contacted
+  alertDescriptionFormat: |-
+    {{HostCount}} hosts contacted {{DomainCount}} domains of one Malanta infrastructure cluster ({{ClusterId}}) in the last day. Domains, hosts, classes and actor labels are in the custom details; a cluster is an infrastructure grouping, not an actor.
+  alertSeverityColumnName: AlertSeverity
+  alertTacticsColumnName: AlertTactics
+  alertDynamicProperties:
+    - alertProperty: Techniques
+      value: AlertTechniques
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: P1D
+    matchingMethod: Selected
+    groupByCustomDetails:
+      - ClusterKey
+version: 1.0.3
+kind: Scheduled
