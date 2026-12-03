@@ -15,6 +15,32 @@ from solution_manager.migration.workbook_workflow import enabled, selected_workb
 from solution_manager.qualification.workbook_playwright import REQUIRED_UI_KINDS
 
 WORKBOOK_VALIDATION_MODES: tuple[str, ...] = ("playwright", "kql-only")
+_TARGET_IDENTITY_KEYS: tuple[str, ...] = (
+    "tenantId",
+    "subscriptionId",
+    "workspaceResourceId",
+    "workspaceCustomerId",
+)
+
+
+def _targets_match(expected_target: Mapping[str, Any], receipt_target: Any) -> bool:
+    """Compare target identity keys when canonical keys are present; fail closed on missing/mismatched keys."""
+    if not isinstance(receipt_target, Mapping) or not receipt_target:
+        return False
+    if all(key in expected_target for key in _TARGET_IDENTITY_KEYS):
+        for key in _TARGET_IDENTITY_KEYS:
+            expected_val = expected_target.get(key)
+            actual_val = receipt_target.get(key)
+            if (
+                not isinstance(expected_val, str)
+                or not expected_val.strip()
+                or not isinstance(actual_val, str)
+                or not actual_val.strip()
+                or actual_val != expected_val
+            ):
+                return False
+        return True
+    return receipt_target == expected_target
 
 
 def normalize_workbook_validation_mode(mode: str | None) -> str:
@@ -66,19 +92,29 @@ def validate_workbook_receipt_bindings(
             continue
         if receipt.get("runId") != expected_run_id:
             errors.append(f"{kind}-receipt-run-id-mismatch")
-        if receipt.get("target") != expected_target:
+        if not _targets_match(expected_target, receipt.get("target")):
             errors.append(f"{kind}-receipt-target-mismatch")
         if receipt.get("contentId") != expected_content_id:
             errors.append(f"{kind}-receipt-content-id-mismatch")
         plan_sha = receipt.get("planSha256")
-        if not isinstance(plan_sha, str) or not plan_sha.strip():
+        if kind == "deployment" and plan_sha is None:
+            binding_sha = receipt.get("scopeSha256")
+        else:
+            binding_sha = plan_sha
+        if not isinstance(binding_sha, str) or not binding_sha.strip():
             errors.append(f"{kind}-receipt-plan-sha256-missing")
         else:
-            if expected_plan_sha is not None and plan_sha != expected_plan_sha:
+            if expected_plan_sha is not None and binding_sha != expected_plan_sha:
                 errors.append(f"{kind}-receipt-plan-sha256-mismatch")
             embedded_plan = receipt.get("plan")
-            if isinstance(embedded_plan, Mapping) and embedded_plan.get("planSha256") != plan_sha:
-                errors.append(f"{kind}-receipt-plan-sha256-mismatch")
+            if isinstance(embedded_plan, Mapping):
+                embedded_sha = (
+                    embedded_plan.get("scopeSha256")
+                    if kind == "deployment" and plan_sha is None and "planSha256" not in embedded_plan
+                    else embedded_plan.get("planSha256")
+                )
+                if embedded_sha != binding_sha:
+                    errors.append(f"{kind}-receipt-plan-sha256-mismatch")
         if expected_workbook_sha256 is not None:
             if kind == "deployment":
                 wb_sha = receipt.get("workbookSha256") or receipt.get("targetSha256")

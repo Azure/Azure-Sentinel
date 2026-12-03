@@ -764,6 +764,7 @@ class QualificationOrchestrator:
         table_schema_verifier: Callable[[Path, dict[str, Any]], dict[str, Any]] | None = None,
         enable_playwright: bool = True,
         workbook_validation_mode: str | None = None,
+        workbook_receipt_binding: Mapping[str, Any] | None = None,
     ) -> None:
         self.solution_root = Path(solution_path).expanduser().resolve()
         self._target_override = dict(target) if isinstance(target, Mapping) else None
@@ -787,6 +788,9 @@ class QualificationOrchestrator:
         self.workbook_query_runner = workbook_query_runner
         self.playwright_runner = playwright_runner
         self.table_schema_verifier = table_schema_verifier
+        self.workbook_receipt_binding = (
+            dict(workbook_receipt_binding) if isinstance(workbook_receipt_binding, Mapping) else None
+        )
         if workbook_validation_mode is not None:
             if workbook_validation_mode not in {"playwright", "kql-only"}:
                 raise ValueError(
@@ -1575,7 +1579,12 @@ class QualificationOrchestrator:
         self.state["alertLifecycle"] = alert_lifecycle
         return self._persist_state(self.state)
 
-    def run_workbook_qualification(self) -> dict[str, Any]:
+    def run_workbook_qualification(
+        self,
+        *,
+        receipt_binding: Mapping[str, Any] | None = None,
+        run_id: str | None = None,
+    ) -> dict[str, Any]:
         """Stage 5: Run live Defender Workbook query validation and optional Playwright UI rendering verification."""
         stage = self.state["qualificationStages"]["workbook_qualification"]
         counts = self.plan["expectedContentCounts"]
@@ -1688,6 +1697,16 @@ class QualificationOrchestrator:
                 playwright_runner=self.playwright_runner,
             )
 
+        raw_binding = receipt_binding if receipt_binding is not None else self.workbook_receipt_binding
+        effective_receipt_binding: dict[str, Any] | None = None
+        if isinstance(raw_binding, Mapping):
+            effective_receipt_binding = dict(raw_binding)
+            if run_id is not None:
+                effective_receipt_binding["expectedRunId"] = str(run_id)
+            else:
+                effective_receipt_binding.setdefault("expectedRunId", self.run_id)
+            effective_receipt_binding.setdefault("expectedTarget", dict(self.plan["target"]))
+
         contract_result = evaluate_workbook_qualification_outcome(
             workbooks=wb_paths,
             mode=validation_mode,
@@ -1696,6 +1715,7 @@ class QualificationOrchestrator:
             playwright_runner_present=self.playwright_runner is not None,
             playwright_result=pw_res,
             expected_workbook_count=int(counts["workbooksCount"]),
+            receipt_binding=effective_receipt_binding,
         )
         aggregate_status = contract_result["status"]
         kql_status = contract_result["kqlStatus"]
@@ -1795,6 +1815,7 @@ def run_qualification_pipeline(
     table_schema_verifier: Callable[[Path, dict[str, Any]], dict[str, Any]] | None = None,
     enable_playwright: bool = True,
     workbook_validation_mode: str | None = None,
+    workbook_receipt_binding: Mapping[str, Any] | None = None,
     stages: Iterable[str] | None = None,
     up_to_stage: str | None = None,
     resume: bool = True,
@@ -1819,6 +1840,7 @@ def run_qualification_pipeline(
         table_schema_verifier=table_schema_verifier,
         enable_playwright=enable_playwright,
         workbook_validation_mode=workbook_validation_mode,
+        workbook_receipt_binding=workbook_receipt_binding,
     )
     return orchestrator.run(stages=stages, up_to_stage=up_to_stage, resume=resume)
 
