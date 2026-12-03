@@ -3286,37 +3286,6 @@ function CheckJsonIsValid($solutionFolderBasePath) {
     }
 }
 
-function Enable-MatchingWorkspaceRegion($uiDefinition) {
-    $parameters = $uiDefinition.parameters
-    $parameters.config.basics.location = [pscustomobject]@{
-        visible = $true
-        toolTip = "Select the same Azure region as the Log Analytics workspace."
-    }
-
-    $workspaces = "coalesce(basics('getLAWorkspace').value, parse('[]'))"
-    $inSelectedGroup = "contains(toLower(item.id), concat('/resourcegroups/', toLower(coalesce(resourceGroup().name, '')), '/'))"
-    $inSelectedRegion = "equals(toLower(item.location), toLower(coalesce(location(), '')))"
-    $matching = "filter($workspaces, (item) => and($inSelectedGroup, $inSelectedRegion))"
-    $workspaceOption = @'
-parse(concat('{"label":"', item.name, '","value":"', item.name, '"}'))
-'@
-
-    $workspace = $parameters.basics | Where-Object { $_.name -eq "workspace" }
-    $workspace.toolTip = "Choose a workspace in the selected resource group and Region."
-    $workspace.constraints.allowedValues = "[map($matching, (item) => $workspaceOption)]"
-    $parameters.outputs.'workspace-location' = "[first(map(filter($workspaces, (item) => and($inSelectedGroup, equals(item.name, basics('workspace')))), (item) => item.location))]"
-
-    $parameters.basics += [pscustomobject]@{
-        name = "noMatchingWorkspaceRegion"
-        type = "Microsoft.Common.InfoBox"
-        visible = "[and(not(empty(location())), not(empty(resourceGroup().name)), not(empty(basics('getLAWorkspace').value)), empty($matching))]"
-        options = [pscustomobject]@{
-            icon = "Warning"
-            text = "No Log Analytics workspaces in this resource group match the selected Region. Choose the Region where your workspace is located."
-        }
-    }
-}
-
 function GeneratePackage(
     $solutionName,
     $contentToImport,
@@ -3327,10 +3296,6 @@ function GeneratePackage(
 ) {
     Assert-V31SolutionVersion -SolutionName $solutionName -Version $contentToImport.Version -CalculatedVersion $calculatedBuildPipelinePackageVersion
     Assert-V31VersionChecksPassed
-    if ($contentToImport.RequireMatchingWorkspaceRegion -eq $true) {
-        Enable-MatchingWorkspaceRegion -uiDefinition $global:baseCreateUiDefinition
-    }
-
     $packageSerializationDepth = $jsonConversionDepth
     if ($IncludeXdrDetections) {
         $xdrDetectionCount = Add-XdrCustomDetectionsToSolution -SolutionName $solutionName -ContentToImport $contentToImport -Template $global:baseMainTemplate
