@@ -6,11 +6,19 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import parse_qsl, urlsplit
 
 from solution_manager.core.artifacts import report_directory, write_json_artifact
 from solution_manager.core.content_paths import content_path
 from solution_manager.migration.workbook_workflow import enabled, selected_workbook_references, verify_inventory
+from solution_manager.qualification.workbook_browser import (
+    BrowserQualificationError,
+    OPTIONAL_CHECK_KINDS,
+    REQUIRED_CHECK_KINDS,
+    _validate_ui_capture,
+    prepare_private_browser_evidence,
+    validate_browser_config,
+    validate_portal_url,
+)
 
 
 def _sha(value: bytes) -> str:
@@ -397,30 +405,28 @@ def plan_workbook_ui(
     path = content_path(root, workbook)
     if path not in selected_workbook_references(root):
         raise ValueError("UI qualification requires an explicitly selected Defender workbook")
-    parsed = urlsplit(url)
+    portal = validate_portal_url(url)
     if (
-        parsed.scheme != "https" or parsed.hostname != "security.microsoft.com"
-        or parsed.username or parsed.password or parsed.port not in (None, 443)
-        or not parsed.path.strip("/")
-        or any(key.casefold() in {
-            "access_token", "token", "code", "sig", "signature", "client_secret",
-        } for key, _ in parse_qsl(parsed.query))
-    ):
-        raise ValueError("workbook UI requires an exact reviewed Defender portal HTTPS URL")
-    if (
-        set(readiness_selectors) != {"tenant", "workbook", "ready"}
-        or any(not value.strip() for value in readiness_selectors.values())
+        not isinstance(readiness_selectors, dict)
+        or not {"tenant", "workbook", "ready"} <= readiness_selectors.keys()
+        or readiness_selectors.keys() - {"tenant", "workbook", "ready", "workspace"}
+        or any(not isinstance(value, str) or not value.strip() for value in readiness_selectors.values())
         or not background_activity_review.strip()
     ):
         raise ValueError("UI readiness selectors and background/service-worker review are required")
-    required = {"pickers", "dependent-refresh", "filters", "drill-down", "reload", "layout", "conditional-visibility"}
+    kinds = {step.get("kind") for step in steps if isinstance(step, dict)}
     if (
-        {step.get("kind") for step in steps} != required
+        not isinstance(steps, list)
+        or any(not isinstance(step, dict) for step in steps)
+        or not REQUIRED_CHECK_KINDS <= kinds
+        or kinds - REQUIRED_CHECK_KINDS - OPTIONAL_CHECK_KINDS
         or any(not str(step.get("id") or "").strip() for step in steps)
         or len({step["id"] for step in steps}) != len(steps)
-        or any(step.get("action") not in {"observe", "select", "reload", "drill-down"} for step in steps)
+        or any(step.get("action") not in {"observe", "select", "click", "reload", "drill-down"} for step in steps)
     ):
         raise ValueError("UI plan must include every reviewed check and only permitted non-edit actions")
+    if (portal == "portal.azure.com" or kinds & OPTIONAL_CHECK_KINDS) and browser_config is None:
+        raise ValueError("Azure fallback and extended UI checks require a reviewed versioned browser configuration")
     document = json.loads(path.read_text(encoding="utf-8-sig"))
     plan = {
         "schemaVersion": "1.0.0",
@@ -439,8 +445,6 @@ def plan_workbook_ui(
         "browserWideNoWriteSandbox": False,
     }
     if browser_config is not None:
-        from solution_manager.qualification.workbook_browser import validate_browser_config
-
         source = document["contentProvenance"]["source"]
         source_hash = _sha(content_path(root, source["path"]).read_bytes())
         if source_hash != source["sha256"]:
@@ -486,8 +490,6 @@ def _execute_workbook_ui(
     _check_consent(plan, read_consent())
     root = Path(solution).expanduser().resolve()
     if plan.get("browserConfig") is not None:
-        from solution_manager.qualification.workbook_browser import prepare_private_browser_evidence
-
         prepare_private_browser_evidence(root)
     path = report_directory(root) / f"workbook-ui.{plan['contentId']}.json"
     running = {
@@ -513,17 +515,16 @@ def _execute_workbook_ui(
     except Exception as exc:
         diagnostics = {}
         if plan.get("browserConfig") is not None:
-            from solution_manager.qualification.workbook_browser import BrowserQualificationError
-
             if isinstance(exc, BrowserQualificationError):
                 diagnostics["diagnosticEvents"] = getattr(exc, "diagnostic_events", [])
-        elif capture is not None:
-            diagnostics["capture"] = capture
         write_json_artifact(root, path, {
             **running, "status": "failed",
             "error": "incomplete-or-failed-ui-capture",
             **diagnostics,
         })
+        if plan.get("browserConfig") is not None:
+            if not isinstance(exc, BrowserQualificationError):
+                raise BrowserQualificationError("browser provider or capture validation failed; no raw exception was retained") from None
         raise
     receipt = {
         "schemaVersion": "1.0.0",
@@ -543,37 +544,6 @@ def _execute_workbook_ui(
     }
     write_json_artifact(root, path, receipt)
     return {"status": "passed", "reportPath": str(path), "queryQualification": "separate"}
-
-
-def _validate_ui_capture(plan: dict[str, Any], capture: dict[str, Any]) -> None:
-    if not isinstance(capture, dict):
-        raise ValueError("workbook UI capture must be a complete result object")
-    readiness = capture.get("readiness") or {}
-    results = capture.get("steps")
-    if (
-        capture.get("target") != plan["target"] or capture.get("url") != plan["url"]
-        or readiness.get("tenantId") != plan["target"]["tenantId"]
-        or readiness.get("contentId") != plan["contentId"]
-        or readiness.get("instanceId") != plan["instanceId"]
-        or readiness.get("ready") is not True
-        or capture.get("queryErrors") != [] or capture.get("javascriptErrors") != []
-        or capture.get("saveEditObserved") is not False
-        or capture.get("backgroundActivityReview") != plan["backgroundActivityReview"]
-        or not isinstance(results, list) or len(results) != len(plan["steps"])
-    ):
-        raise ValueError("workbook UI capture has incomplete readiness, errors, or prohibited actions")
-    for expected, actual in zip(plan["steps"], results, strict=True):
-        if (
-            not isinstance(actual, dict)
-            or any(actual.get(key) != expected[key] for key in ("id", "kind"))
-            or actual.get("status") != "passed"
-            or not str(actual.get("evidence") or "").strip()
-        ):
-            raise ValueError("workbook UI capture has incomplete reviewed step evidence")
-        if plan.get("browserConfig") is not None:
-            from solution_manager.qualification.workbook_browser import validate_browser_step_proofs
-
-            validate_browser_step_proofs(expected, actual)
 
 
 def require_current_qualification(solution: str | Path, state: dict[str, Any]) -> None:

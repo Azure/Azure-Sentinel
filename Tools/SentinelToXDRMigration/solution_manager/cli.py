@@ -105,8 +105,43 @@ SUPPORTED_PYTHON_MIN = (3, 11)
 SUPPORTED_PYTHON_MAX_EXCLUSIVE = (3, 13)
 
 
+def _public_cli_result(value, *, maintenance_review: bool = False):
+    if isinstance(value, dict):
+        redact = maintenance_review or (
+            value.get("format") == "workbook-maintenance-v1"
+            and value.get("decision") == "accept"
+        ) or (
+            value.get("operation") in {"deploy-xdr-workbooks", "deploy-workbooks"}
+            and ("approvedBy" in value or "revokedBy" in value)
+        ) or (
+            value.get("status") == "revoked" and "revokedBy" in value
+        )
+        return {
+            key: _public_cli_result(item, maintenance_review=key == "maintenanceReview")
+            for key, item in value.items()
+            if not (
+                redact
+                and key
+                in {
+                    "actor",
+                    "reference",
+                    "approvedBy",
+                    "approvalReference",
+                    "revokedBy",
+                    "revocationReference",
+                }
+            )
+        }
+    if isinstance(value, list):
+        return [
+            _public_cli_result(item, maintenance_review=maintenance_review)
+            for item in value
+        ]
+    return value
+
+
 def _print(value: dict) -> None:
-    print(json.dumps(value, indent=2))
+    print(json.dumps(_public_cli_result(value), indent=2))
 
 
 def _key_values(values: list[str] | None) -> dict[str, str]:
@@ -184,6 +219,13 @@ def main(argv: list[str] | None = None) -> int:
         description="Convert Microsoft Sentinel analytic rules into XDR Custom Detection YAML."
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
+    maintenance = subparsers.add_parser(
+        "workbook-maintenance-plan",
+        help="Plan explicit published-workbook reuse for a new maintenance run; never approve automatically.",
+    )
+    maintenance.add_argument("--solution", required=True)
+    maintenance.add_argument("--published-ref", required=True, help="Full immutable published commit SHA.")
+    maintenance.add_argument("--repository-url", required=True, help="Published repository remote URL to review.")
     for command in ("workbook-publication-plan", "workbook-publication-clean", "workbook-publication-validate"):
         publication = subparsers.add_parser(command, help="Clean public workbook; retain local authoring evidence.")
         publication.add_argument("--solution", required=True)
@@ -456,6 +498,119 @@ def main(argv: list[str] | None = None) -> int:
         help="Create or update generated Custom Detections through Microsoft Graph beta.",
     )
     deployment.add_argument("--solution", required=True)
+    workbook_deployment_setup = subparsers.add_parser(
+        "setup-workbook-deployment",
+        help="Authenticate for Microsoft Graph Defender Workbook deployment.",
+    )
+    workbook_deployment_setup.add_argument("--tenant-id")
+    workbook_deployment_setup.add_argument("--solution", required=True)
+    workbook_deployment_setup.add_argument(
+        "--workbooks-client-id",
+        help="Public delegated Graph client ID for Defender Workbooks; the built-in client remains the default.",
+    )
+    workbook_deployment_setup.add_argument(
+        "--azure-config-dir",
+        help="Explicitly select and persist an isolated Azure CLI profile for this target.",
+    )
+    workbook_deployment_setup.add_argument(
+        "--auth-method",
+        choices=["azure-cli", "device-code", "browser"],
+        default="azure-cli",
+    )
+    workbook_deployment_plan_parser = subparsers.add_parser(
+        "plan-workbook-deployment",
+        help="Persist a deterministic local exact-scope Defender XDR Workbook deployment plan; performs no cloud calls.",
+    )
+    workbook_deployment_plan_parser.add_argument("--solution", required=True)
+    workbook_deployment_plan_parser.add_argument(
+        "--workbook",
+        action="append",
+        help="Optional relative workbook path or stem; repeat to select multiple.",
+    )
+    workbook_deployment_plan_parser.add_argument(
+        "--no-workbooks",
+        action="store_true",
+        help="Explicitly pass an empty workbook selection ([]).",
+    )
+    workbook_deployment_review_parser = subparsers.add_parser(
+        "review-workbook-deployment",
+        help="Record or decline exact-scope approval for Defender XDR Workbook deployment bound to the current scope Sha256.",
+    )
+    workbook_deployment_review_parser.add_argument("--solution", required=True)
+    workbook_deployment_review_parser.add_argument(
+        "--expected-scope-sha256",
+        "--scope-sha256",
+        "--expected-plan-sha256",
+        dest="expected_scope_sha256",
+        required=True,
+        help="Exact scopeSha256 from plan-workbook-deployment.",
+    )
+    workbook_deployment_review_parser.add_argument("--actor", required=True)
+    workbook_deployment_review_parser.add_argument("--reference", required=True)
+    workbook_deployment_review_parser.add_argument(
+        "--decision",
+        required=True,
+        choices=["approved", "declined"],
+        help="Explicit review decision (approved or declined).",
+    )
+    workbook_deployment_review_parser.add_argument(
+        "--workbook",
+        action="append",
+        help="Optional relative workbook path or stem; repeat to select multiple.",
+    )
+    workbook_deployment_review_parser.add_argument(
+        "--no-workbooks",
+        action="store_true",
+        help="Explicitly pass an empty workbook selection ([]).",
+    )
+    workbook_deployment_revoke_parser = subparsers.add_parser(
+        "revoke-workbook-deployment",
+        help="Revoke existing Defender XDR Workbook deployment approval for the solution.",
+    )
+    workbook_deployment_revoke_parser.add_argument("--solution", required=True)
+    workbook_deployment_revoke_parser.add_argument("--actor", required=True)
+    workbook_deployment_revoke_parser.add_argument("--reference", required=True)
+    workbook_deployment_parser = subparsers.add_parser(
+        "deploy-workbooks",
+        help="Create or replace generated Defender XDR Workbooks through Microsoft Graph beta.",
+    )
+    workbook_deployment_parser.add_argument("--solution", required=True)
+    workbook_deployment_parser.add_argument(
+        "--workbook",
+        action="append",
+        help="Optional relative workbook path or stem; repeat to select multiple.",
+    )
+    workbook_deployment_parser.add_argument(
+        "--no-workbooks",
+        action="store_true",
+        help="Explicitly pass an empty workbook selection ([]).",
+    )
+    workbook_playwright_parser = subparsers.add_parser(
+        "verify-workbooks-playwright",
+        help=(
+            "Open deployed Defender XDR Workbooks in Playwright, check for panel/query errors, "
+            "and update Evidence/qualification-evidence.json (storing sanitized PNGs under Evidence/screenshots/)."
+        ),
+    )
+    workbook_playwright_parser.add_argument("--solution", required=True)
+    workbook_playwright_parser.add_argument(
+        "--workbook",
+        action="append",
+        help="Optional relative workbook path (e.g. 'XDR Workbooks/LinuxMachines.json'); defaults to all XDR Workbooks.",
+    )
+    workbook_playwright_parser.add_argument(
+        "--no-workbooks",
+        action="store_true",
+        help="Explicitly pass an empty workbook selection ([]).",
+    )
+    workbook_playwright_parser.add_argument("--tenant-id")
+    workbook_playwright_parser.add_argument("--headless", action="store_true")
+    workbook_playwright_parser.add_argument("--wait-seconds", type=int, default=25)
+    workbook_playwright_parser.add_argument(
+        "--no-update-evidence",
+        action="store_true",
+        help="Do not update Evidence/qualification-evidence.json.",
+    )
     deployment_preflight = subparsers.add_parser(
         "preflight-deployment",
         help=(
@@ -823,6 +978,10 @@ def main(argv: list[str] | None = None) -> int:
     workflow_init.add_argument("--subscription-id")
     workflow_init.add_argument("--workspace-resource-id")
     workflow_init.add_argument("--workspace-customer-id")
+    workflow_init.add_argument(
+        "--workbook-maintenance-review",
+        help="Explicitly accepted workbook-maintenance-plan JSON for a new run; never changes an existing baseline.",
+    )
     workflow_init.add_argument(
         "--arm-validation-method", choices=["lab-deployment", "arm-ttk"],
         help="New runs default to lab-deployment; resumption never changes the selected method.",
@@ -1268,6 +1427,7 @@ def main(argv: list[str] | None = None) -> int:
     selection = None
     try:
         isolated_permission_commands = {
+            "workbook-maintenance-plan",
             "workbook-publication-plan", "workbook-publication-clean", "workbook-publication-validate",
             "workbook-update-plan",
             "workbook-update-review",
@@ -1281,15 +1441,28 @@ def main(argv: list[str] | None = None) -> int:
             "workbook-dependency-plan",
             "workbook-review",
             "pr-qualify",
+            "plan-workbook-deployment",
+            "review-workbook-deployment",
+            "revoke-workbook-deployment",
+            "deploy-workbooks",
+            "verify-workbooks-playwright",
         }
-        if getattr(args, "solution", None) and args.command not in isolated_permission_commands:
+        if getattr(args, "solution", None) and (
+            args.command not in isolated_permission_commands
+            or (args.run_id and args.run_id in list_runs(args.solution))
+        ):
             selection = select_run(args.solution, args.run_id)
         # Read-only status and migration planning must not initialize or change artifacts.
         if args.command not in {"migrate-reports", "workflow-status", "workflow-status-reminder", "workflow-execution-owner", "workflow-forward-approval", "workflow-next", "workflow-init", "workflow-runs", "workflow-verify-same-version-content-rebuild", "export-evidence", "preflight-deployment", "plan-deployment", "review-deployment-plan", "plan-runtime-query-consent", "confirm-primary-lab-setting", "review-runtime-query-consent", "revoke-lab-runtime-query-consent", "check-runtime-query-consent", "coordinator-enroll", "coordinator-status", "coordinator-reconcile", "coordinator-event", "coordinator-claim", "coordinator-heartbeat", "coordinator-ack", "review-packet", "consolidated-review-plan", *isolated_permission_commands} and not (
             args.command == "convert" and args.rule_id
         ):
             configure_logging(getattr(args, "solution", None))
-        if args.command in qualification_commands:
+        if args.command == "workbook-maintenance-plan":
+            from solution_manager.authoring.workbook_maintenance import plan_maintenance
+            result = plan_maintenance(
+                args.solution, public_ref=args.published_ref, repository_url=args.repository_url,
+            )
+        elif args.command in qualification_commands:
             result = dispatch_workbook_qualification(args)
         elif args.command == "coordinator-enroll":
             result = coordinator_enroll(
@@ -1529,6 +1702,92 @@ def main(argv: list[str] | None = None) -> int:
             )
         elif args.command == "deploy":
             result = deploy_solution(args.solution)
+        elif args.command == "setup-workbook-deployment":
+            from solution_manager.qualification.workbook_deployment import (
+                setup_workbook_deployment_authentication,
+            )
+
+            target = require_locked_target(
+                args.solution,
+                tenant_id=args.tenant_id,
+            )
+            result = setup_workbook_deployment_authentication(
+                tenant_id=target["tenantId"],
+                auth_method=args.auth_method,
+                graph_client_id=args.workbooks_client_id,
+                azure_config_dir=args.azure_config_dir,
+            )
+        elif args.command == "plan-workbook-deployment":
+            from solution_manager.qualification.workbook_deployment import (
+                plan_workbook_deployment_scope,
+            )
+
+            wb_selection = (
+                []
+                if getattr(args, "no_workbooks", False)
+                else getattr(args, "workbook", None)
+            )
+            result = plan_workbook_deployment_scope(
+                args.solution,
+                workbooks=wb_selection,
+                run_id=args.run_id,
+                persist=True,
+            )
+        elif args.command == "review-workbook-deployment":
+            from solution_manager.qualification.workbook_deployment import (
+                approve_workbook_deployment,
+            )
+
+            wb_selection = (
+                []
+                if getattr(args, "no_workbooks", False)
+                else getattr(args, "workbook", None)
+            )
+            result = approve_workbook_deployment(
+                args.solution,
+                actor=args.actor,
+                reference=args.reference,
+                expected_scope_sha256=args.expected_scope_sha256,
+                workbooks=wb_selection,
+                run_id=args.run_id,
+                approved=args.decision == "approved",
+            )
+        elif args.command == "revoke-workbook-deployment":
+            from solution_manager.qualification.workbook_deployment import (
+                revoke_workbook_deployment_approval,
+            )
+
+            result = revoke_workbook_deployment_approval(
+                args.solution,
+                actor=args.actor,
+                reference=args.reference,
+            )
+        elif args.command == "deploy-workbooks":
+            from solution_manager.qualification.workbook_deployment import (
+                deploy_workbooks,
+            )
+
+            wb_selection = [] if getattr(args, "no_workbooks", False) else getattr(args, "workbook", None)
+            result = deploy_workbooks(
+                args.solution,
+                workbooks=wb_selection,
+                run_id=args.run_id,
+            )
+        elif args.command == "verify-workbooks-playwright":
+            from solution_manager.qualification.workbook_playwright import (
+                verify_deployed_workbooks_playwright,
+            )
+
+            target = {"tenantId": args.tenant_id} if args.tenant_id else None
+            wb_selection = [] if getattr(args, "no_workbooks", False) else args.workbook
+            result = verify_deployed_workbooks_playwright(
+                args.solution,
+                workbooks=wb_selection,
+                target=target,
+                headless=bool(args.headless),
+                wait_seconds=int(args.wait_seconds),
+                update_evidence=not bool(args.no_update_evidence),
+            )
         elif args.command == "preflight-deployment":
             result = preflight_deployment(
                 args.solution,
@@ -1968,6 +2227,10 @@ def main(argv: list[str] | None = None) -> int:
                     or args.arm_validation_method is not None else None
                 ),
                 arm_validation_method=args.arm_validation_method,
+                workbook_maintenance_review=(
+                    _json_object_arg(args.workbook_maintenance_review, flag_name="--workbook-maintenance-review")
+                    if args.workbook_maintenance_review is not None else None
+                ),
             )
         elif args.command == "workflow-budget":
             result = budget_summary(args.solution, args.campaign_id)
@@ -2112,6 +2375,15 @@ def main(argv: list[str] | None = None) -> int:
     ):
         return 1
     if args.command in ("deploy", "deploy-analytic-rules") and result["failed"]:
+        return 1
+    if args.command == "deploy-workbooks" and (
+        result.get("failed") or result.get("status") not in {"passed", "not_applicable"}
+    ):
+        return 1
+    if args.command == "verify-workbooks-playwright" and (
+        result.get("status") not in {"passed", "not_applicable"}
+        or result.get("playwrightVerified") not in {True, "not_applicable"}
+    ):
         return 1
     if args.command == "plan-arm-template-acceptance-batch" and result.get(
         "status"

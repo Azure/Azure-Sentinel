@@ -1007,7 +1007,7 @@ def _build_check_result(
             if not any(r.get("path") == sup_ref for r in refs):
                 refs.append(_make_evidence_ref(f"Author waiver evidence ({cid})", sup_ref, kind="waiver-evidence"))
 
-    if check_def.get("category") == "human-review" and applicable and eff_status == "HUMAN_REVIEW_REQUIRED":
+    if applicable and eff_status == "HUMAN_REVIEW_REQUIRED":
         eff_reviewer_action = True
         if not eff_reviewer_prompt:
             eff_reviewer_prompt = (
@@ -2759,10 +2759,91 @@ def _evaluate_qualification_checks(
                 or {}
             )
             refs = [_make_evidence_ref("Portal UI traversal & screenshots", "qualification_evidence.uiTraversal", kind="screenshot")]
-            if not simulated_flag and isinstance(ui_ev, Mapping) and ui_ev:
+            val_by_id = {r["id"]: r for r in validation_results if isinstance(r, Mapping) and "id" in r}
+            structural_ui_ok = all(
+                val_by_id.get(vid, {}).get("status") in {"PASS", "NOT_APPLICABLE", "WAIVED_WITH_AUTHOR_EVIDENCE"}
+                for vid in ("VAL-WB-01", "VAL-DC-01", "VAL-AR-01")
+                if vid in val_by_id
+            )
+            wb_q_ev = qualification_evidence.get("workbookQualification")
+            dc_ev = qualification_evidence.get("dataConnectors")
+            dc_verifications = (
+                ui_ev.get("connectorPortalVerification")
+                if isinstance(ui_ev, Mapping)
+                else None
+            )
+            dc_pw_failed = bool(
+                (
+                    isinstance(dc_ev, Mapping)
+                    and (
+                        dc_ev.get("playwrightVerified") is False
+                        or str(dc_ev.get("status") or "").strip().lower() in {"failed", "incomplete", "blocked"}
+                    )
+                )
+                or (
+                    isinstance(dc_verifications, list)
+                    and any(
+                        isinstance(item, Mapping)
+                        and (
+                            item.get("playwrightVerified") is False
+                            or str(item.get("status") or "").strip().lower() in {"failed", "incomplete", "blocked"}
+                        )
+                        for item in dc_verifications
+                    )
+                )
+            )
+            explicit_ui_failed = bool(
+                dc_pw_failed
+                or (
+                    isinstance(ui_ev, Mapping)
+                    and not (
+                        ui_ev.get("playwrightExecuted") is False
+                        or ui_ev.get("playwrightNotRun") is True
+                    )
+                    and (
+                        str(ui_ev.get("status") or "").strip().lower() == "failed"
+                        or ui_ev.get("passed") is False
+                        or ui_ev.get("domVerified") is False
+                    )
+                )
+            )
+            explicit_pw_not_run = bool(
+                not explicit_ui_failed
+                and isinstance(ui_ev, Mapping)
+                and (
+                    ui_ev.get("playwrightExecuted") is False
+                    or ui_ev.get("playwrightNotRun") is True
+                    or str(ui_ev.get("status") or "").strip().lower() in {"not_run", "human_review_required", "skipped_no_browser", "fallback_mitigated"}
+                    or ui_ev.get("humanReviewRequired") is True
+                )
+            )
+            has_non_pw_mitigation = bool(
+                not simulated_flag
+                and not explicit_ui_failed
+                and structural_ui_ok
+                and (
+                    explicit_pw_not_run
+                    or (
+                        not ui_ev
+                        and bool(qualification_evidence)
+                        and any(
+                            isinstance(qualification_evidence.get(k), Mapping) and qualification_evidence.get(k)
+                            for k in ("workbookQualification", "deployment", "runtimeKql", "dualSurfaceKql")
+                        )
+                        and not (
+                            isinstance(wb_q_ev, Mapping)
+                            and str(wb_q_ev.get("kqlStatus") or "").strip().lower() == "failed"
+                        )
+                    )
+                )
+            )
+            if not simulated_flag and isinstance(ui_ev, Mapping) and ui_ev and not explicit_pw_not_run:
                 screenshots = ui_ev.get("screenshots") if isinstance(ui_ev.get("screenshots"), list) else []
                 sc_count = int(ui_ev.get("screenshotCount") or len(screenshots))
-                dom_ok = bool(ui_ev.get("domVerified") is True or ui_ev.get("passed") is True or ui_ev.get("status") == "passed")
+                dom_ok = bool(
+                    not explicit_ui_failed
+                    and (ui_ev.get("domVerified") is True or ui_ev.get("passed") is True or ui_ev.get("status") == "passed")
+                )
                 tabs_count = int(ui_ev.get("tabsTraversed") or ui_ev.get("itemsTraversed") or max(1, sc_count))
                 for sc in screenshots[:5]:
                     refs.append(_make_evidence_ref("Portal screenshot", str(sc), kind="screenshot"))
@@ -2790,6 +2871,32 @@ def _evaluate_qualification_checks(
                             author_exceptions_by_id=author_exceptions_by_id,
                         )
                     )
+            elif has_non_pw_mitigation:
+                human_approved = bool(
+                    qualification_evidence.get("humanReviewApproved") is True
+                    or (isinstance(ui_ev, Mapping) and ui_ev.get("humanReviewApproved") is True)
+                )
+                results.append(
+                    _build_check_result(
+                        cdef,
+                        status="PASS" if human_approved else "HUMAN_REVIEW_REQUIRED",
+                        what_we_checked="Verified UI agent portal traversal or non-Playwright structural/live KQL mitigations when Playwright browser automation was not run.",
+                        what_we_observed="Playwright browser traversal was not executed; structural UI schema and live KQL/API readback mitigations passed.",
+                        why_passed_or_failed=(
+                            "Human reviewer confirmed portal UI rendering."
+                            if human_approved
+                            else "Playwright browser traversal was not executed; non-Playwright mitigations passed, so human reviewer portal verification is required."
+                        ),
+                        evidence_refs=refs,
+                        reviewer_action_required=not human_approved,
+                        reviewer_action_prompt=(
+                            None
+                            if human_approved
+                            else "Playwright UI traversal was not run. Verify Workbook tabs/tiles, Data Connector blade rendering, and Detection UI views in the portal or review attached screenshots."
+                        ),
+                        author_exceptions_by_id=author_exceptions_by_id,
+                    )
+                )
             else:
                 results.append(
                     _build_check_result(
@@ -2807,14 +2914,51 @@ def _evaluate_qualification_checks(
         # E2E-Q06: UI agent verifies all images, logos, SVGs, visualizations
         # ---------------------------------------------------------------------
         elif cid == "E2E-Q06":
-            img_ev = (
-                qualification_evidence.get("imageRendering")
-                or qualification_evidence.get("assetVerification")
-                or qualification_evidence.get("uiTraversal")
-                or {}
-            )
+            raw_img_ev = qualification_evidence.get("imageRendering") or qualification_evidence.get("assetVerification")
+            ui_fallback_ev = qualification_evidence.get("uiTraversal")
+            img_ev = raw_img_ev or ui_fallback_ev or {}
             refs = [_make_evidence_ref("Visual asset & logo rendering evidence", "qualification_evidence.imageRendering", kind="screenshot")]
-            if not simulated_flag and isinstance(img_ev, Mapping) and img_ev:
+            val_by_id = {r["id"]: r for r in validation_results if isinstance(r, Mapping) and "id" in r}
+            url_val_ok = val_by_id.get("VAL-URL-01", {}).get("status") in {"PASS", "NOT_APPLICABLE", "WAIVED_WITH_AUTHOR_EVIDENCE", None}
+            explicit_img_not_run = bool(
+                isinstance(img_ev, Mapping)
+                and (
+                    img_ev.get("playwrightExecuted") is False
+                    or img_ev.get("playwrightNotRun") is True
+                    or str(img_ev.get("status") or "").strip().lower() in {"not_run", "human_review_required", "skipped_no_browser", "fallback_mitigated"}
+                    or img_ev.get("humanReviewRequired") is True
+                )
+            )
+            explicit_img_failed = bool(
+                isinstance(img_ev, Mapping)
+                and not explicit_img_not_run
+                and (
+                    img_ev.get("passed") is False
+                    or str(img_ev.get("status") or "").strip().lower() == "failed"
+                )
+            )
+            has_img_assertions = bool(
+                isinstance(raw_img_ev, Mapping)
+                and any(k in raw_img_ev for k in ("assets", "brokenAssetCount", "brokenImages", "minNaturalWidth", "allHttp200", "verifiedAssetCount"))
+            )
+            has_non_pw_img_mitigation = bool(
+                not simulated_flag
+                and not explicit_img_failed
+                and url_val_ok
+                and not has_img_assertions
+                and (
+                    explicit_img_not_run
+                    or (
+                        bool(qualification_evidence)
+                        and not isinstance(ui_fallback_ev, Mapping)
+                        and any(
+                            isinstance(qualification_evidence.get(k), Mapping) and qualification_evidence.get(k)
+                            for k in ("urlVerification", "workbookQualification", "deployment", "runtimeKql")
+                        )
+                    )
+                )
+            )
+            if not simulated_flag and isinstance(img_ev, Mapping) and img_ev and not explicit_img_not_run and (has_img_assertions or not has_non_pw_img_mitigation):
                 assets = img_ev.get("assets") if isinstance(img_ev.get("assets"), list) else []
                 broken = int(img_ev.get("brokenAssetCount") if img_ev.get("brokenAssetCount") is not None else img_ev.get("brokenImages", 0))
                 min_width = int(img_ev.get("minNaturalWidth") if img_ev.get("minNaturalWidth") is not None else 1)
@@ -2851,6 +2995,32 @@ def _evaluate_qualification_checks(
                             author_exceptions_by_id=author_exceptions_by_id,
                         )
                     )
+            elif has_non_pw_img_mitigation:
+                human_approved = bool(
+                    qualification_evidence.get("humanReviewApproved") is True
+                    or (isinstance(img_ev, Mapping) and img_ev.get("humanReviewApproved") is True)
+                )
+                results.append(
+                    _build_check_result(
+                        cdef,
+                        status="PASS" if human_approved else "HUMAN_REVIEW_REQUIRED",
+                        what_we_checked="Verified browser asset rendering or non-Playwright URL/SVG/XML structural mitigations when Playwright was not run.",
+                        what_we_observed="Playwright browser asset capture was not executed; static SVG/logo/URL reachability mitigations passed.",
+                        why_passed_or_failed=(
+                            "Human reviewer confirmed visual asset and logo rendering."
+                            if human_approved
+                            else "Playwright browser asset capture was not executed; non-Playwright URL/SVG mitigations passed, so human reviewer visual confirmation is required."
+                        ),
+                        evidence_refs=refs,
+                        reviewer_action_required=not human_approved,
+                        reviewer_action_prompt=(
+                            None
+                            if human_approved
+                            else "Playwright asset rendering check was not run. Visually confirm that connector logos, SVG diagrams, and workbook chart visualizations render without broken icons."
+                        ),
+                        author_exceptions_by_id=author_exceptions_by_id,
+                    )
+                )
             else:
                 results.append(
                     _build_check_result(
@@ -4074,7 +4244,9 @@ def _compute_qualification_rollup(
         return "Qualification Failed"
 
     waived = [
-        r for r in applicable if r["status"] == "WAIVED_WITH_AUTHOR_EVIDENCE"
+        r for r in applicable
+        if r["status"] == "WAIVED_WITH_AUTHOR_EVIDENCE"
+        or (r["status"] == "HUMAN_REVIEW_REQUIRED" and r.get("category") != "human-review")
     ]
     if waived or validation_status == "Partially Validated":
         return "Conditionally Qualified"

@@ -249,6 +249,19 @@ sentinel-xdr-migration complete-alert-parity `
 When the solution includes Workbooks (`Workbooks/` or `XDR Workbooks/`):
 
 ```powershell
+# 0. Plan, review, and deploy Defender XDR Workbooks with exact-scope approval
+sentinel-xdr-migration plan-workbook-deployment --solution "Solutions/<SolutionName>" --run-id "<run-id>"
+sentinel-xdr-migration review-workbook-deployment `
+  --solution "Solutions/<SolutionName>" `
+  --run-id "<run-id>" `
+  --expected-scope-sha256 "<scopeSha256-from-plan>" `
+  --actor "<approver-alias>" `
+  --reference "<approval-reference>" `
+  --decision approved
+sentinel-xdr-migration deploy-workbooks --solution "Solutions/<SolutionName>" --run-id "<run-id>"
+# Optional: revoke exact-scope approval when needed
+sentinel-xdr-migration revoke-workbook-deployment --solution "Solutions/<SolutionName>" --actor "<approver-alias>" --reference "<revocation-reason>"
+
 # 1. Execute every workbook panel/parameter query against live lab telemetry
 sentinel-xdr-migration workbook-query-plan --solution "Solutions/<SolutionName>" --run-id "<run-id>"
 sentinel-xdr-migration workbook-query-review --solution "Solutions/<SolutionName>" --run-id "<run-id>"

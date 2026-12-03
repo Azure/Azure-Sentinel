@@ -17,6 +17,13 @@ class BrowserQualificationError(ValueError):
     """Sanitized failure: browser exceptions can contain credentials and URLs."""
 
 
+REQUIRED_CHECK_KINDS = {
+    "pickers", "dependent-refresh", "filters", "drill-down", "reload", "layout", "conditional-visibility",
+}
+OPTIONAL_CHECK_KINDS = {"data", "tabs", "reset"}
+PORTAL_HOSTS = {"security.microsoft.com", "portal.azure.com"}
+
+
 def _fail(message: str) -> None:
     raise BrowserQualificationError(message)
 
@@ -49,6 +56,17 @@ def _assertion(value: Any) -> None:
             _fail("attribute name is only permitted for attribute assertions")
         if "bounds" in value:
             _fail("bounds are only permitted for layout assertions")
+    elif kind == "count":
+        if set(value) != {"selector", "kind", "expected"} or type(value.get("expected")) is not int or not 0 <= value["expected"] <= 1000:
+            _fail("count assertion needs a bounded integer expected value")
+    elif kind == "texts":
+        expected = value.get("expected")
+        if (
+            set(value) != {"selector", "kind", "expected"}
+            or not isinstance(expected, list) or not 1 <= len(expected) <= 50
+            or any(not isinstance(item, str) or len(item) > 4096 for item in expected)
+        ):
+            _fail("texts assertion needs a bounded list of expected row strings")
     elif kind in {"visible", "hidden"}:
         if set(value) != {"selector", "kind"}:
             _fail("visibility assertions do not accept expected values")
@@ -78,17 +96,35 @@ def _assertions(values: Any) -> None:
 def _url(value: Any, origin: str | None) -> None:
     if not isinstance(value, str):
         _fail("reviewed browser URL is required")
-    parsed = urlsplit(value)
+    try:
+        parsed = urlsplit(value)
+        parsed.port
+    except ValueError:
+        _fail("browser URL is malformed")
     if (
         (parsed.scheme + "://" + parsed.netloc != origin if origin else parsed.scheme != "https" or not parsed.hostname)
         or parsed.username or parsed.password
         or "*" in value
+        or "\\" in value or any(character.isspace() or ord(character) < 32 for character in value)
         or any(key.casefold().replace("_", "").replace("-", "") in {
             "accesstoken", "refreshtoken", "idtoken", "token", "code", "sig",
             "signature", "clientsecret", "authorization", "cookie", "apikey",
         } for key, _ in parse_qsl(parsed.query) + parse_qsl(parsed.fragment.split("?", 1)[-1]))
     ):
         _fail("browser URLs must be exact approved URLs without credentials or signatures")
+
+
+def validate_portal_url(value: Any) -> str:
+    """Return the exact supported portal host, never infer tenant scope from URLs."""
+    _url(value, None)
+    parsed = urlsplit(value)
+    if (
+        parsed.hostname not in PORTAL_HOSTS
+        or parsed.netloc not in {parsed.hostname, f"{parsed.hostname}:443"}
+        or not parsed.path.strip("/") and not parsed.fragment.strip("/")
+    ):
+        _fail("workbook URL must use the exact Defender portal or Azure portal HTTPS host")
+    return parsed.hostname
 
 
 def validate_browser_config(plan: dict[str, Any], config: dict[str, Any]) -> None:
@@ -105,23 +141,36 @@ def validate_browser_config(plan: dict[str, Any], config: dict[str, Any]) -> Non
     _keys(config["viewport"], {"width", "height"})
     if any(type(value) is not int or not 320 <= value <= 4096 for value in config["viewport"].values()):
         _fail("browser viewport must have bounded reviewed dimensions")
-    _keys(config["readiness"], {"tenantId", "contentId", "instanceId", "ready"})
+    _keys(config["readiness"], {"tenantId", "contentId", "instanceId", "ready"}, {"workspaceResourceId", "workspaceCustomerId"})
     identities = {
         "tenantId": plan["target"]["tenantId"], "contentId": plan["contentId"],
         "instanceId": plan["instanceId"], "ready": "true",
     }
     selectors = {"tenantId": "tenant", "contentId": "workbook", "instanceId": "workbook", "ready": "ready"}
+    for key in ("workspaceResourceId", "workspaceCustomerId"):
+        if key in config["readiness"]:
+            if not isinstance(plan["target"].get(key), str) or not plan["target"][key]:
+                _fail("workspace readiness requires an exact locked target identity")
+            identities[key] = plan["target"][key]
+            selectors[key] = "workspace"
+    if (
+        urlsplit(plan["url"]).hostname == "portal.azure.com" or plan["target"].get("workspaceResourceId")
+    ) and "workspaceResourceId" not in identities:
+        _fail("workspace-scoped browser testing requires observed exact workspace resource identity")
     for key, expected in identities.items():
         assertion = config["readiness"][key]
         _assertion(assertion)
         if (
             assertion["kind"] not in {"text", "attribute"}
             or assertion["expected"] != expected
-            or assertion["selector"] != plan["readinessSelectors"][selectors[key]]
+            or assertion["selector"] != plan["readinessSelectors"].get(selectors[key])
         ):
             _fail("browser readiness must observe both exact identities, tenant, and ready state")
     if config["readiness"]["contentId"] == config["readiness"]["instanceId"]:
         _fail("canonical and installed workbook identities need independent observations")
+    if "workspaceResourceId" in identities and "workspaceCustomerId" in identities:
+        if config["readiness"]["workspaceResourceId"] == config["readiness"]["workspaceCustomerId"]:
+            _fail("workspace resource and customer identities need independent observations")
     _assertions(config["sessionAssertions"])
     if not any(a["kind"] in {"text", "attribute"} and a.get("expected") for a in config["sessionAssertions"]):
         _fail("session readiness requires a positive visible authenticated-session assertion")
@@ -163,10 +212,10 @@ def validate_browser_config(plan: dict[str, Any], config: dict[str, Any]) -> Non
         for step in plan["steps"]
     ):
         _fail("browser check identities and kinds must be explicit bounded strings")
+    kinds = {step["kind"] for step in plan["steps"]}
     if (
-        {step.get("kind") for step in plan["steps"]} != {
-            "pickers", "dependent-refresh", "filters", "drill-down", "reload", "layout", "conditional-visibility",
-        }
+        not REQUIRED_CHECK_KINDS <= kinds
+        or kinds - REQUIRED_CHECK_KINDS - OPTIONAL_CHECK_KINDS
         or len({step.get("id") for step in plan["steps"]}) != len(plan["steps"])
     ):
         _fail("browser check kinds and identities must be complete and unique")
@@ -175,14 +224,14 @@ def validate_browser_config(plan: dict[str, Any], config: dict[str, Any]) -> Non
             "before", "selector", "value", "expectedUrl", "selectMode", "optionSelector",
         })
         _assertions(step["assertions"])
-        if not any(a["kind"] in {"text", "attribute", "value", "layout"} for a in step["assertions"]):
+        if not any(a["kind"] in {"text", "attribute", "value", "count", "texts", "layout"} for a in step["assertions"]):
             _fail("every step must assert visible panel content or layout")
         if "before" in step:
             _assertions(step["before"])
         action = step["action"]
-        if action not in {"observe", "select", "reload", "drill-down"}:
+        if action not in {"observe", "select", "click", "reload", "drill-down"}:
             _fail("unsupported browser action")
-        if action in {"select", "drill-down"}:
+        if action in {"select", "click", "drill-down"}:
             _selector(step.get("selector"))
         if action == "select":
             if not isinstance(step.get("value"), str) or not step["value"]:
@@ -204,7 +253,7 @@ def validate_browser_config(plan: dict[str, Any], config: dict[str, Any]) -> Non
                 _fail("drill-down needs an exact reviewed destination URL")
         elif "expectedUrl" in step:
             _fail("only drill-down accepts a destination URL")
-        if action not in {"select", "drill-down"} and "selector" in step:
+        if action not in {"select", "drill-down", "click"} and "selector" in step:
             _fail("observation and reload do not accept action selectors")
         if step["kind"] in {"pickers", "filters", "dependent-refresh"} and action != "select":
             _fail("picker, filter and dependent refresh checks must exercise selection")
@@ -214,6 +263,37 @@ def validate_browser_config(plan: dict[str, Any], config: dict[str, Any]) -> Non
             _fail("layout check requires measured visible panel bounds")
         if step["kind"] == "conditional-visibility" and not any(a["kind"] in {"visible", "hidden"} for a in step["assertions"]):
             _fail("conditional visibility check needs an explicit visibility assertion")
+        if action == "click" and step["kind"] not in {"tabs", "reset", "conditional-visibility"}:
+            _fail("click is limited to reviewed tab, reset or conditional-visibility checks")
+        if step["kind"] == "tabs" and action != "click":
+            _fail("tabs must exercise a reviewed tab control")
+        if step["kind"] == "tabs" and not any(
+            a["selector"] == step["selector"] and a["kind"] == "attribute"
+            and a.get("attribute") == "aria-selected" and a.get("expected") == "true"
+            for a in step["assertions"]
+        ):
+            _fail("tabs require an independently observed selected tab state")
+        if step["kind"] in {"tabs", "reset"} and not any(
+            a["selector"] != step["selector"] and a["kind"] in {"text", "attribute", "texts", "count", "layout"}
+            for a in step["assertions"]
+        ):
+            _fail("tab and reset checks must also observe the resulting panel content or layout")
+        if step["kind"] == "data" and not any(a["kind"] in {"text", "texts", "count"} for a in step["assertions"]):
+            _fail("data checks require exact rendered text, rows or counts")
+        if step["kind"] == "reset" and (
+            action not in {"select", "click"}
+            or not any(
+                before["kind"] in {"text", "attribute", "value", "texts", "count"}
+                and any(
+                    after["selector"] == before["selector"] and after["kind"] == before["kind"]
+                    and after.get("attribute") == before.get("attribute")
+                    and after.get("expected") != before.get("expected")
+                    for after in step["assertions"]
+                )
+                for before in step.get("before", [])
+            )
+        ):
+            _fail("reset must exercise a reviewed control and prove a changed value returns to its expected baseline")
         if step["kind"] == "dependent-refresh":
             if not any(
                 before["kind"] in {"text", "attribute", "value"}
@@ -306,17 +386,30 @@ class _DOMRun:
         self.check()
         return max(1, min(self.config["timeoutMs"], int((self.deadline - time.monotonic()) * 1000)))
 
-    def observe(self, page: Any, assertion: dict[str, Any]) -> str | bool | dict[str, float]:
+    def observe(self, page: Any, assertion: dict[str, Any]) -> str | bool | int | list[str] | dict[str, float]:
         self.check()
         locator = page.locator(assertion["selector"])
         kind = assertion["kind"]
-        locator.wait_for(state="attached", timeout=self.timeout())
-        if locator.count() != 1:
-            _fail("reviewed DOM assertion does not resolve exactly one element")
-        locator.wait_for(state="hidden" if kind == "hidden" else "visible", timeout=self.timeout())
+        if kind not in {"count", "texts"}:
+            locator.wait_for(state="attached", timeout=self.timeout())
+            if locator.count() != 1:
+                _fail("reviewed DOM assertion does not resolve exactly one element")
+            locator.wait_for(state="hidden" if kind == "hidden" else "visible", timeout=self.timeout())
         until = time.monotonic() + self.timeout() / 1000
         while True:
-            if kind == "text":
+            if kind in {"count", "texts"}:
+                count = locator.count()
+                if count > 1000:
+                    _fail("reviewed DOM collection exceeds the bounded size")
+                items = [locator.nth(index) for index in range(count)]
+                visible = count == 0 or all(item.is_visible() for item in items)
+                if kind == "count":
+                    actual = count
+                    matched = visible and actual == assertion["expected"]
+                else:
+                    actual = [item.inner_text(timeout=self.timeout()) for item in items] if visible else []
+                    matched = visible and actual == assertion["expected"]
+            elif kind == "text":
                 actual = locator.inner_text(timeout=self.timeout())
             elif kind == "attribute":
                 actual = locator.get_attribute(assertion["attribute"], timeout=self.timeout())
@@ -330,7 +423,7 @@ class _DOMRun:
                 matched = actual is not None and all(
                     bounds[0] <= actual[axis] <= bounds[1] for axis, bounds in assertion["bounds"].items()
                 )
-            else:
+            elif kind not in {"count", "texts"}:
                 matched = kind not in {"text", "attribute", "value"} or actual == assertion["expected"]
             if matched:
                 break
@@ -432,7 +525,7 @@ class _DOMRun:
             before = [self.proof(page, assertion) for assertion in step.get("before", [])]
             self.check()
             action = step["action"]
-            if action in {"select", "drill-down"}:
+            if action in {"select", "click", "drill-down"}:
                 locator = self.action_locator(page, step["selector"])
                 self.check()
                 if action == "select":
@@ -444,6 +537,8 @@ class _DOMRun:
                         option = self.action_locator(page, step["optionSelector"])
                         self.check()
                         option.click(timeout=self.timeout(), no_wait_after=True)
+                elif action == "click":
+                    locator.click(timeout=self.timeout(), no_wait_after=True)
                 else:
                     locator.click(timeout=self.timeout(), no_wait_after=True)
                     page.wait_for_url(step["expectedUrl"], timeout=self.timeout())
@@ -549,16 +644,56 @@ def validate_browser_step_proofs(step: dict[str, Any], actual: dict[str, Any]) -
                 ):
                     _fail("browser capture is missing reviewed visible panel measurements")
             else:
-                observed = assertion.get("expected") if assertion["kind"] in {"text", "attribute", "value"} else assertion["kind"] == "visible"
+                observed = (
+                    assertion.get("expected")
+                    if assertion["kind"] in {"text", "texts", "attribute", "value", "count"}
+                    else assertion["kind"] == "visible"
+                )
             if proof.get("actualSha256") != observation_digest(observed):
                 _fail("browser capture DOM observations did not match the exact expectations")
+
+
+def _validate_ui_capture(plan: dict[str, Any], capture: dict[str, Any]) -> None:
+    if not isinstance(capture, dict):
+        raise ValueError("workbook UI capture must be a complete result object")
+    readiness = capture.get("readiness") or {}
+    results = capture.get("steps")
+    if (
+        capture.get("target") != plan["target"] or capture.get("url") != plan["url"]
+        or readiness.get("tenantId") != plan["target"]["tenantId"]
+        or readiness.get("contentId") != plan["contentId"]
+        or readiness.get("instanceId") != plan["instanceId"]
+        or readiness.get("ready") is not True
+        or capture.get("queryErrors") != [] or capture.get("javascriptErrors") != []
+        or capture.get("saveEditObserved") is not False
+        or capture.get("backgroundActivityReview") != plan["backgroundActivityReview"]
+        or not isinstance(results, list) or len(results) != len(plan["steps"])
+    ):
+        raise ValueError("workbook UI capture has incomplete readiness, errors, or prohibited actions")
+    if plan.get("browserConfig") is not None:
+        for key in ("workspaceResourceId", "workspaceCustomerId"):
+            if key in plan["browserConfig"]["readiness"] and readiness.get(key) != plan["target"][key]:
+                raise ValueError("workbook UI capture has missing or mismatched observed workspace identity")
+    for expected, actual in zip(plan["steps"], results, strict=True):
+        if (
+            not isinstance(actual, dict)
+            or any(actual.get(key) != expected[key] for key in ("id", "kind"))
+            or actual.get("status") != "passed"
+            or not str(actual.get("evidence") or "").strip()
+        ):
+            raise ValueError("workbook UI capture has incomplete reviewed step evidence")
+        if plan.get("browserConfig") is not None:
+            validate_browser_step_proofs(expected, actual)
 
 
 def execute_workbook_browser(
     solution: str | Path, plan: dict[str, Any], *,
     read_consent: Callable[[], dict[str, Any]], storage_state: str | Path,
 ) -> dict[str, Any]:
-    from solution_manager.qualification import workbook_qualification as qualification
+    import importlib
+
+    qualification = importlib.import_module("solution_manager.qualification.workbook_qualification")
+
     def guard() -> None:
         qualification._check_consent(plan, read_consent())
         if qualification.current_workbook_ui_plan(solution, plan) != plan:

@@ -280,6 +280,7 @@ SECURITY_ALERT_COMPAT_ALIAS_EXPRESSIONS: dict[str, str] = {
     "Tactics": "AttackTechniques",
     "Description": "Title",
     "Entities": "AdditionalFields",
+    "ExtendedLinks": 'tostring(column_ifexists("ExtendedLinks", ""))',
     "CompromisedEntity": "DeviceName",
     "HostName": "DeviceName",
     "IPAddress": "RemoteIP",
@@ -622,6 +623,7 @@ def convert_security_alert_incident_query(
             "Tactics",
             "Description",
             "Entities",
+            "ExtendedLinks",
             "CompromisedEntity",
             "HostName",
             "IPAddress",
@@ -638,6 +640,7 @@ def convert_security_alert_incident_query(
     always_compat_keys = {
         "Description",
         "Entities",
+        "ExtendedLinks",
         "Status",
         "AlertIds",
         "CompromisedEntity",

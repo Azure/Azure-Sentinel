@@ -370,7 +370,29 @@ def test_resumable_progression_across_all_5_stages_for_hybrid_solution():
             return {
                 "workbook": wb_path,
                 "status": "passed",
+                "authenticated": True,
+                "portalUrl": "https://security.microsoft.com/workbooks",
+                "observedTenantId": target.get("tenantId") if isinstance(target, dict) else LAB_TARGET["tenantId"],
+                "observedWorkspaceResourceId": (
+                    target.get("workspaceResourceId")
+                    if isinstance(target, dict)
+                    else LAB_TARGET["workspaceResourceId"]
+                ),
+                "observedWorkbookName": Path(wb_path).stem,
                 "tilesRendered": True,
+                "renderedDataRows": [{"row": 1, "value": "ok"}],
+                "performedInteractions": [
+                    {
+                        "id": f"ui-{kind}",
+                        "kind": kind,
+                        "action": "verify",
+                        "selector": f"#wb-{kind}",
+                        "assertions": [
+                            {"selector": f"#wb-{kind}", "kind": "text", "expected": "ok", "actual": "ok"}
+                        ],
+                    }
+                    for kind in ("open", "parameters", "tiles", "tabs", "conditional")
+                ],
                 "saveEditObserved": False,
                 "queryErrors": [],
                 "javascriptErrors": [],
@@ -466,6 +488,40 @@ def test_workbook_only_solution_like_aks_marks_rule_parity_not_applicable():
             runtime_query_consent=rq_consent,
             deployment_consent=dep_consent,
             mock_ingestion_consent=ing_consent,
+            workbook_query_runner=lambda wb_path, _t: {
+                "workbook": wb_path,
+                "status": "passed",
+                "executedQueryCount": 3,
+                "failedQueryCount": 0,
+            },
+            playwright_runner=lambda wb_path, target: {
+                "workbook": wb_path,
+                "status": "passed",
+                "authenticated": True,
+                "portalUrl": "https://security.microsoft.com/workbooks",
+                "observedTenantId": (target or {}).get("tenantId", LAB_TARGET["tenantId"]),
+                "observedWorkspaceResourceId": (target or {}).get(
+                    "workspaceResourceId", LAB_TARGET["workspaceResourceId"]
+                ),
+                "observedWorkbookName": Path(wb_path).stem,
+                "tilesRendered": True,
+                "renderedDataRows": [{"row": 1, "value": "ok"}],
+                "performedInteractions": [
+                    {
+                        "id": f"ui-{kind}",
+                        "kind": kind,
+                        "action": "verify",
+                        "selector": f"#wb-{kind}",
+                        "assertions": [
+                            {"selector": f"#wb-{kind}", "kind": "text", "expected": "ok", "actual": "ok"}
+                        ],
+                    }
+                    for kind in ("open", "parameters", "tiles", "tabs", "conditional")
+                ],
+                "saveEditObserved": False,
+                "queryErrors": [],
+                "javascriptErrors": [],
+            },
         )
 
         assert final_state["qualificationStages"]["rule_parity"]["status"] == "not_applicable"
@@ -1058,6 +1114,106 @@ def test_streaming_compiler_error_e2e_q02_captures_diagnostics_and_runs_finally_
         shutil.rmtree(scratch)
 
 
+def test_workbook_validation_modes_kql_only_and_playwright_short_circuit_on_kql_failure():
+    scratch, sol_root = _create_solution_fixture(
+        num_rules=0,
+        num_sentinel_workbooks=1,
+        num_defender_workbooks=1,
+        num_detections=0,
+        table_name="KubeEvents",
+    )
+    try:
+        plan = plan_qualification_pipeline(sol_root, target=LAB_TARGET)
+        rq_consent, dep_consent, ing_consent = _valid_consents_for_plan(plan)
+
+        # Case 1: workbook_validation_mode="kql-only" runs KQL and skips Playwright
+        pw_calls: list[str] = []
+        kql_only_state = run_qualification_pipeline(
+            sol_root,
+            target=LAB_TARGET,
+            runtime_query_consent=rq_consent,
+            deployment_consent=dep_consent,
+            mock_ingestion_consent=ing_consent,
+            workbook_validation_mode="kql-only",
+            workbook_query_runner=lambda wb, _t: {
+                "workbook": wb,
+                "status": "passed",
+                "executedQueryCount": 3,
+                "failedQueryCount": 0,
+            },
+            playwright_runner=lambda wb, _t: pw_calls.append(wb) or {"status": "passed"},
+            resume=False,
+        )
+        assert pw_calls == []
+        assert kql_only_state["workbookQualificationVerified"] is False
+        assert kql_only_state["qualificationStages"]["workbook_qualification"]["status"] == "incomplete"
+        assert kql_only_state["workbookContractResult"]["workbookValidationMode"] == "kql-only"
+        assert kql_only_state["workbookContractResult"]["playwrightVerification"]["status"] == "skipped"
+        assert (
+            kql_only_state["workbookContractResult"]["playwrightVerification"]["reason"]
+            == "kql-only-mode-selected"
+        )
+
+        # Case 2: workbook_validation_mode="playwright" keeps KQL and browser independent when KQL fails and UI passes
+        pw_short_circuit_state = run_qualification_pipeline(
+            sol_root,
+            target=LAB_TARGET,
+            runtime_query_consent=rq_consent,
+            deployment_consent=dep_consent,
+            mock_ingestion_consent=ing_consent,
+            workbook_validation_mode="playwright",
+            workbook_query_runner=lambda wb, _t: {
+                "workbook": wb,
+                "status": "failed",
+                "executedQueryCount": 3,
+                "failedQueryCount": 1,
+            },
+            playwright_runner=lambda wb, target: pw_calls.append(wb) or {
+                "workbook": wb,
+                "status": "passed",
+                "authenticated": True,
+                "portalUrl": "https://security.microsoft.com/workbooks",
+                "observedTenantId": (target or {}).get("tenantId", LAB_TARGET["tenantId"]),
+                "observedWorkspaceResourceId": (target or {}).get(
+                    "workspaceResourceId", LAB_TARGET["workspaceResourceId"]
+                ),
+                "observedWorkbookName": Path(wb).stem,
+                "tilesRendered": True,
+                "renderedDataRows": [{"row": 1, "value": "ok"}],
+                "performedInteractions": [
+                    {
+                        "id": f"ui-{kind}",
+                        "kind": kind,
+                        "action": "verify",
+                        "selector": f"#wb-{kind}",
+                        "assertions": [
+                            {"selector": f"#wb-{kind}", "kind": "text", "expected": "ok", "actual": "ok"}
+                        ],
+                    }
+                    for kind in ("open", "parameters", "tiles", "tabs", "conditional")
+                ],
+                "saveEditObserved": False,
+                "queryErrors": [],
+                "javascriptErrors": [],
+            },
+            resume=False,
+        )
+        assert pw_calls == ["XDR Workbooks/Workbook_1.json"]
+        assert pw_short_circuit_state["workbookQualificationVerified"] is False
+        assert pw_short_circuit_state["qualificationStages"]["workbook_qualification"]["status"] == "failed"
+        assert pw_short_circuit_state["workbookContractResult"]["kqlStatus"] == "failed"
+        assert pw_short_circuit_state["workbookContractResult"]["browserStatus"] == "passed"
+        assert (
+            pw_short_circuit_state["workbookContractResult"]["playwrightVerification"]["status"]
+            == "passed"
+        )
+        assert pw_short_circuit_state["qualificationStages"]["workbook_qualification"]["reasons"] == [
+            "One or more Defender Workbook live KQL queries failed validation."
+        ]
+    finally:
+        shutil.rmtree(scratch)
+
+
 import unittest
 
 
@@ -1085,6 +1241,9 @@ class QualificationOrchestratorTestCase(unittest.TestCase):
 
     def test_streaming_compiler_error_e2e_q02_captures_diagnostics_and_runs_finally_disable(self):
         test_streaming_compiler_error_e2e_q02_captures_diagnostics_and_runs_finally_disable()
+
+    def test_workbook_validation_modes_kql_only_and_playwright_short_circuit_on_kql_failure(self):
+        test_workbook_validation_modes_kql_only_and_playwright_short_circuit_on_kql_failure()
 
     def test_cd_only_mock_data_fixtures_and_in_memory_query_sha256(self):
         from solution_manager.qualification.mock_data import (
