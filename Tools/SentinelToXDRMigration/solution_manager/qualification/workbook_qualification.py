@@ -585,13 +585,31 @@ def require_current_qualification(solution: str | Path, state: dict[str, Any]) -
     for path in selected_workbook_references(root):
         document = json.loads(path.read_text(encoding="utf-8-sig"))
         content_id = document["xdrMetadata"]["contentId"]
+        workbook_sha256 = _sha(path.read_bytes())
         query_path = report_directory(root) / f"workbook-queries.{content_id}.json"
         ui_path = report_directory(root) / f"workbook-ui.{content_id}.json"
+        deploy_path = report_directory(root) / f"workbook-deployment.{content_id}.json"
         if not query_path.is_file() or not ui_path.is_file():
             raise ValueError("selected workbook query and UI qualification evidence is missing")
+        if deploy_path.is_file():
+            deploy = json.loads(deploy_path.read_text(encoding="utf-8-sig"))
+            if (
+                deploy.get("status") != "passed"
+                or deploy.get("runId") != state["runId"]
+                or deploy.get("target") != target
+                or deploy.get("contentId") != content_id
+                or (deploy.get("workbookSha256") or deploy.get("targetSha256")) != workbook_sha256
+            ):
+                raise ValueError("workbook deployment qualification evidence is failed, stale, or mismatched")
         query = json.loads(query_path.read_text(encoding="utf-8-sig"))
         plan = _current_plan(root, query["plan"])
-        if query.get("status") != "passed" or query.get("planSha256") != plan["planSha256"]:
+        if (
+            query.get("status") != "passed"
+            or query.get("runId") != state["runId"]
+            or query.get("target") != target
+            or query.get("planSha256") != plan["planSha256"]
+            or plan.get("targetSha256") != workbook_sha256
+        ):
             raise ValueError("workbook query qualification evidence failed or is stale")
         _check_consent(plan, query["approval"])
         from solution_manager.migration._workbook_core.workbook_fixtures import assert_result
