@@ -615,3 +615,93 @@ def test_cli_workbook_qualify_rejects_invalid_mode(tmp_path: Path) -> None:
     with pytest.raises(SystemExit) as exc_info:
         cli.main(["workbook-qualify", "--solution", str(sol), "--mode", "invalid-mode"])
     assert exc_info.value.code == 2
+
+
+def test_receipt_binding_accepts_4key_target_with_scope_sha_and_rejects_identity_mismatch() -> None:
+    target_4key = {
+        "tenantId": "11111111-1111-1111-1111-111111111111",
+        "subscriptionId": "22222222-2222-2222-2222-222222222222",
+        "workspaceResourceId": "/subscriptions/22222222-2222-2222-2222-222222222222/resourceGroups/rg-lab/providers/Microsoft.OperationalInsights/workspaces/ws-lab",
+        "workspaceCustomerId": "33333333-3333-4333-8333-333333333333",
+    }
+    target_8key = {
+        **target_4key,
+        "resourceGroup": "rg-lab",
+        "workspaceName": "ws-lab",
+        "location": "eastus",
+        "workspaceId": "33333333-3333-4333-8333-333333333333",
+    }
+    deployment_receipt = {
+        "status": "passed",
+        "runId": "run-real-001",
+        "target": dict(target_4key),
+        "contentId": "wb-content-001",
+        "scopeSha256": "scope-sha-real-001",
+        "workbookSha256": "wb-sha-real-001",
+    }
+
+    ok = validate_workbook_receipt_bindings(
+        expected_run_id="run-real-001",
+        expected_target=target_8key,
+        expected_content_id="wb-content-001",
+        deployment_receipt=deployment_receipt,
+        expected_workbook_sha256="wb-sha-real-001",
+    )
+    assert ok == {"valid": True, "errors": []}
+
+    # Mismatched identity key must fail closed
+    mismatched_target = dict(target_4key)
+    mismatched_target["subscriptionId"] = "99999999-9999-9999-9999-999999999999"
+    bad_mismatch = validate_workbook_receipt_bindings(
+        expected_run_id="run-real-001",
+        expected_target=target_8key,
+        expected_content_id="wb-content-001",
+        deployment_receipt={**deployment_receipt, "target": mismatched_target},
+        expected_workbook_sha256="wb-sha-real-001",
+    )
+    assert bad_mismatch["valid"] is False
+    assert "deployment-receipt-target-mismatch" in bad_mismatch["errors"]
+
+    # Missing identity key must fail closed
+    missing_key_target = dict(target_4key)
+    missing_key_target.pop("workspaceCustomerId")
+    bad_missing = validate_workbook_receipt_bindings(
+        expected_run_id="run-real-001",
+        expected_target=target_8key,
+        expected_content_id="wb-content-001",
+        deployment_receipt={**deployment_receipt, "target": missing_key_target},
+        expected_workbook_sha256="wb-sha-real-001",
+    )
+    assert bad_missing["valid"] is False
+    assert "deployment-receipt-target-mismatch" in bad_missing["errors"]
+
+
+def test_orchestrator_run_workbook_qualification_wires_receipt_binding(tmp_path: Path) -> None:
+    sol = _create_solution_fixture(tmp_path, with_workbook=True)
+    orch = QualificationOrchestrator(
+        sol,
+        workbook_query_runner=lambda wb, target: _valid_query_result(wb),
+        playwright_runner=lambda wb, target: _valid_pw_result(wb)["workbooks"][0],
+        workbook_validation_mode="playwright",
+    )
+    orch.state["mockIngestionVerified"] = True
+    orch.state["qualificationStages"]["rule_parity"]["status"] = "passed"
+    orch.state["ruleParityVerified"] = True
+    orch._validate_runtime_query_consent = lambda: (True, [])  # type: ignore[method-assign]
+
+    bad_binding = {
+        "expectedContentId": "wb-sample-001",
+        "deploymentReceipt": {
+            "status": "passed",
+            "runId": "run-different",
+            "target": dict(orch.plan["target"]),
+            "contentId": "wb-sample-001",
+            "scopeSha256": "scope-sha-001",
+        },
+    }
+    state = orch.run_workbook_qualification(receipt_binding=bad_binding)
+    assert state["workbookQualificationVerified"] is False
+    assert state["workbookContractResult"]["status"] == "failed"
+    assert state["workbookContractResult"]["receiptBinding"]["valid"] is False
+    assert "deployment-receipt-run-id-mismatch" in state["workbookContractResult"]["receiptBinding"]["errors"]
+

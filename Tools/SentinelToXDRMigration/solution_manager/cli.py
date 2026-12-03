@@ -1210,12 +1210,6 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Optional run number for qualification telemetry.",
     )
-    pr_qualify_parser.add_argument(
-        "--workbook-validation-mode",
-        choices=["playwright", "kql-only"],
-        default="playwright",
-        help="Workbook qualification mode: playwright (KQL-first then Playwright UI) or kql-only (default: playwright).",
-    )
     workbook_qualify_parser = subparsers.add_parser(
         "workbook-qualify",
         help="Evaluate or run workbook qualification with explicit mode selection (playwright or kql-only).",
@@ -1423,7 +1417,6 @@ def main(argv: list[str] | None = None) -> int:
                 "solutionName": report_data["solutionName"],
                 "solutionVersion": report_data["solutionVersion"],
                 "mode": report_data["mode"],
-                "workbookValidationMode": args.workbook_validation_mode,
                 "isMigration": report_data["isMigration"],
                 "validationStatus": report_data["validationStatus"],
                 "qualificationStatus": report_data["qualificationStatus"],
