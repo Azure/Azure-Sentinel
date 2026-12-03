@@ -467,8 +467,9 @@ def setup_workbook_deployment_authentication(
     )
     return {
         "status": "completed",
+        "authenticated": True,
         "tenantId": getattr(record, "tenant_id", None),
-        "username": getattr(record, "username", None),
+        "username": None,
         "scope": WORKBOOK_DEPLOYMENT_SCOPE,
         "authMethod": auth_method,
         "clientId": selected_client_id,
@@ -1275,34 +1276,47 @@ def deploy_workbooks(
             # Graph beta security/workbooks supports client-selected GUID upsert via PATCH
             # returning 201 Created (new) or 200 OK (replaced).
             write_attempted = True
-            response_status, response = _graph_request(
-                "PATCH", item_url, token, payload
-            )
-            if response_status == 201:
-                patch_operation = "created"
-                patch_succeeded = True
-            elif response_status == 200:
-                patch_operation = "updated"
-                patch_succeeded = True
-            else:
+            try:
+                response_status, response = _graph_request(
+                    "PATCH", item_url, token, payload
+                )
+            except (OSError, ValueError, json.JSONDecodeError) as exc:
                 patch_operation = "failed"
                 patch_succeeded = False
-                raw_error = (
-                    response.get("error") if isinstance(response, dict) else None
+                redacted_exc = _redact_sensitive_text(
+                    str(exc), active_tokens=active_tokens
                 )
-                if raw_error is not None:
-                    error = _redact_sensitive_value(
-                        raw_error, active_tokens=active_tokens
-                    )
+                error = {
+                    "code": "WorkbookDeploymentPatchError",
+                    "message": redacted_exc,
+                    "exceptionType": type(exc).__name__,
+                }
+            else:
+                if response_status == 201:
+                    patch_operation = "created"
+                    patch_succeeded = True
+                elif response_status == 200:
+                    patch_operation = "updated"
+                    patch_succeeded = True
                 else:
-                    error = _redact_sensitive_value(
-                        {
-                            "code": "WorkbookDeploymentFailed",
-                            "message": f"Graph PATCH failed with HTTP {response_status}",
-                            "response": response,
-                        },
-                        active_tokens=active_tokens,
+                    patch_operation = "failed"
+                    patch_succeeded = False
+                    raw_error = (
+                        response.get("error") if isinstance(response, dict) else None
                     )
+                    if raw_error is not None:
+                        error = _redact_sensitive_value(
+                            raw_error, active_tokens=active_tokens
+                        )
+                    else:
+                        error = _redact_sensitive_value(
+                            {
+                                "code": "WorkbookDeploymentFailed",
+                                "message": f"Graph PATCH failed with HTTP {response_status}",
+                                "response": response,
+                            },
+                            active_tokens=active_tokens,
+                        )
 
             if patch_succeeded:
                 try:

@@ -1373,5 +1373,110 @@ class WorkbookDeploymentTests(unittest.TestCase):
         self.assertEqual(write_calls, [])
         self.assertEqual(recorded_http_calls, [])
 
+    def test_deploy_workbooks_writes_failure_receipt_when_patch_raises_oserror(
+        self,
+    ) -> None:
+        active_token = "active-patch-oserror-secret-token"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Solutions" / "TestSolution"
+            wb_dir = root / "XDR Workbooks"
+            wb_dir.mkdir(parents=True)
+            self.write_package_context(root)
+            (wb_dir / "AtlassianJiraAudit.json").write_text(
+                json.dumps(workbook_document()), encoding="utf-8"
+            )
+            with (
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment.require_locked_target",
+                    return_value=TARGET,
+                ),
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._workbook_deployment_token",
+                    return_value=active_token,
+                ),
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._graph_request",
+                    side_effect=OSError(
+                        f"TLS handshake reset with Authorization: Bearer {active_token}"
+                    ),
+                ),
+            ):
+                approve_workbook_deployment(root, target=TARGET)
+                report = deploy_workbooks(root)
+
+            self.assertEqual(report["status"], "failed")
+            self.assertTrue(report["writeAttempted"])
+            self.assertEqual(report["deployed"], 0)
+            self.assertEqual(report["failed"], 1)
+            self.assertFalse(report["readbackReconciliation"]["readbackVerified"])
+
+            item = report["results"][0]
+            self.assertEqual(item["status"], "failed")
+            self.assertTrue(item["writeAttempted"])
+            self.assertFalse(item["patchSucceeded"])
+            self.assertFalse(item["readbackVerified"])
+            self.assertIsNone(item["statusCode"])
+            self.assertIn("receiptPath", item)
+
+            receipt_path = Path(item["receiptPath"])
+            self.assertEqual(
+                receipt_path.name, f"workbook-deployment.{CONTENT_ID}.json"
+            )
+            self.assertTrue(receipt_path.exists())
+            receipt_text = receipt_path.read_text(encoding="utf-8")
+            self.assertNotIn(active_token, receipt_text)
+            self.assertIn("[REDACTED]", receipt_text)
+
+            receipt = json.loads(receipt_text)
+            self.assertEqual(receipt["status"], "failed")
+            self.assertTrue(receipt["writeAttempted"])
+            self.assertFalse(receipt["patchSucceeded"])
+            self.assertFalse(receipt["readbackVerified"])
+            self.assertEqual(receipt["error"]["code"], "WorkbookDeploymentPatchError")
+            self.assertEqual(receipt["error"]["exceptionType"], "OSError")
+            self.assertIn("TLS handshake reset", receipt["error"]["message"])
+
+    def test_setup_auth_omits_raw_username_pii(self) -> None:
+        class _FakeRecord:
+            tenant_id = TARGET["tenantId"]
+            username = "operator.pii@contoso.com"
+
+            def serialize(self) -> str:
+                return json.dumps({"tenant_id": self.tenant_id})
+
+        class _FakeToken:
+            token = "fake-access-token"
+
+        class _FakeCredential:
+            def authenticate(self, *, scopes: list[str]) -> _FakeRecord:
+                return _FakeRecord()
+
+            def get_token(self, scope: str) -> _FakeToken:
+                return _FakeToken()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / "state"
+            with (
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._workbook_deployment_credential",
+                    return_value=_FakeCredential(),
+                ),
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._validate_workbook_deployment_token",
+                    return_value={"delegatedScopes": ["SecurityWorkbooks.ReadWrite.All"]},
+                ),
+            ):
+                result = setup_workbook_deployment_authentication(
+                    tenant_id=TARGET["tenantId"],
+                    auth_method="device-code",
+                    state_dir=state_dir,
+                )
+
+        self.assertEqual(result["status"], "completed")
+        self.assertTrue(result["authenticated"])
+        self.assertIsNone(result["username"])
+        self.assertNotIn("operator.pii@contoso.com", json.dumps(result))
+
+
 if __name__ == "__main__":
     unittest.main()
