@@ -4,7 +4,6 @@
 
 - (2026-12-01) Declare exact EC2 query-time counterparts in `QueryTimeParsers` for the nested `_ASim_AuditEvent_AWSCloudTrail` and `_Im_AuditEvent_AWSCloudTrail` built-in contexts. - [PR #15849](https://github.com/Azure/Azure-Sentinel/pull/15849)
 - Preserve parser queries, filters, source and target routing, and normalization behavior; map only this action-family leaf, not the broad CloudTrail parent source.
-- Catalog mappings do not attest cutoff-aware query-time deployment.
 
 ## Version 1.0.0
 
