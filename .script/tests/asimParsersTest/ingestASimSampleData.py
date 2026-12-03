@@ -588,7 +588,8 @@ for file in parser_yaml_files:
 
     sample_data_dir = os.path.join(repo_root, 'Sample Data', 'ASIM')
     sample_data_path = resolve_sample_data_path(
-        sample_data_dir, event_vendor, event_product, schema, parser_query
+        sample_data_dir, event_vendor, event_product, schema, parser_query,
+        parser_path=asim_parser_path,
     )
     print(f"Sample data log file reading from local path: {sample_data_path}")
     try:

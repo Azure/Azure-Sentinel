@@ -242,6 +242,15 @@ class ParentParserRoutingTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "must be registered"):
                     self.resolve(parser, path)
 
+    def test_parent_symlink_cannot_escape_the_schema_directory(self):
+        parser, path = self.write_parser("ASimAuditEventContoso")
+        with patch.object(
+            TEMPLATE_VERIFIER.os.path, "realpath",
+            side_effect=[str(self.directory), str(self.directory.parent / "outside.yaml")],
+        ):
+            with self.assertRaisesRegex(ValueError, "inside the schema parser directory"):
+                self.resolve(parser, path)
+
     def test_current_aws_cloudtrail_templates_pass_without_exclusions(self):
         root = MODULE_PATH.parents[3]
         parsers = root / "Parsers" / "ASimAuditEvent" / "Parsers"
@@ -258,12 +267,74 @@ class ParentParserRoutingTests(unittest.TestCase):
                 file_type = "vim" if path.name.startswith("vim") else "ASim"
                 parent, _ = self.resolve(parser, path, file_type)
                 results = TEMPLATE_VERIFIER.extract_and_check_properties(
-                    parser, parent, file_type, str(sample_dir)
+                    parser, parent, file_type, str(sample_dir), parser_path=path
                 )
                 self.assertFalse(
                     [result for result in results if "Fail" in result[-1]],
                     results,
                 )
+
+    def test_registry_legacy_root_names_resolve_only_at_the_schema_root(self):
+        for file_type, prefix, root, public_name in (
+            ("ASim", "ASim", "ASimRegistryEvent", "ASimRegistry"),
+            ("vim", "vim", "imRegistryEvent", "imRegistry"),
+        ):
+            name = prefix + "RegistryEventContoso"
+            self.write_parser(
+                root, [name], ParserName=public_name,
+                Normalization={"Schema": "RegistryEvent"},
+            )
+            for parent_name in (None, "", root, public_name):
+                with self.subTest(file_type=file_type, parent=parent_name):
+                    parser, path = self.write_parser(
+                        name, ParentParser=parent_name,
+                        Normalization={"Schema": "RegistryEvent"},
+                    )
+                    parent, parent_path = TEMPLATE_VERIFIER.get_parent_parser(
+                        parser, str(path), "RegistryEvent", file_type
+                    )
+                    self.assertEqual(public_name, parent["ParserName"])
+                    self.assertEqual(root + ".yaml", Path(parent_path).name)
+            self.write_parser(
+                root, [name], ParserName=public_name + "Wrong",
+                Normalization={"Schema": "RegistryEvent"},
+            )
+            with self.assertRaisesRegex(ValueError, "mismatched ParserName"):
+                TEMPLATE_VERIFIER.get_parent_parser(parser, str(path), "RegistryEvent", file_type)
+
+    def test_registry_alias_preserves_ancestor_membership_schema_and_cycle_checks(self):
+        name = "ASimRegistryEventContosoChild"
+        branch = "ASimRegistryEventContoso"
+        parser, path = self.write_parser(
+            name, ParentParser=branch, Normalization={"Schema": "RegistryEvent"},
+        )
+        self.write_parser(
+            branch, [name], ParentParser="ASimRegistry",
+            Normalization={"Schema": "RegistryEvent"},
+        )
+        for properties, message in (
+            ({"Parsers": []}, "must be registered"),
+            ({"ParserQuery": branch + "Wrong()"}, "must be registered"),
+            ({"Normalization": {"Schema": "Dns"}}, "must use schema"),
+        ):
+            with self.subTest(properties=properties):
+                self.write_parser(
+                    "ASimRegistryEvent", [branch], ParserName="ASimRegistry",
+                    **({"Normalization": {"Schema": "RegistryEvent"}} | properties),
+                )
+                with self.assertRaisesRegex(ValueError, message):
+                    TEMPLATE_VERIFIER.get_parent_parser(
+                        parser, str(path), "RegistryEvent", "ASim"
+                    )
+        root, root_path = self.write_parser(
+            "ASimRegistryEvent", [branch], ParserName="ASimRegistry",
+            ParentParser="ASimRegistry", Normalization={"Schema": "RegistryEvent"},
+        )
+        with self.assertRaisesRegex(ValueError, "cycle"):
+            TEMPLATE_VERIFIER.get_parent_parser(root, str(root_path), "RegistryEvent", "ASim")
+        self.write_parser(branch, [name], ParserName="ASimRegistry")
+        with self.assertRaisesRegex(ValueError, "mismatched ParserName"):
+            TEMPLATE_VERIFIER.get_parent_parser(parser, str(path), "RegistryEvent", "ASim")
 
     def test_synthetic_fixture_covers_each_child_without_overlapping_routes(self):
         root = MODULE_PATH.parents[3]
@@ -364,6 +435,11 @@ class QueryTimeParserExecutionRoutingTests(unittest.TestCase):
                     SimpleNamespace(stdout="\n".join(changed_files)),
                 ]
                 with (
+                    patch.object(FILTERING_VALIDATOR, "WORKSPACE_ID", "unit-test-workspace"),
+                    patch.object(
+                        FILTERING_VALIDATOR.parser_file_utils,
+                        "get_query_time_modified_files", return_value=None,
+                    ),
                     patch.object(FILTERING_VALIDATOR, "attempt_to_connect"),
                     patch.object(
                         FILTERING_VALIDATOR.subprocess, "run",
@@ -1029,6 +1105,74 @@ class SampleTableNameSecurityTests(unittest.TestCase):
         self.assertNotIn("untrusted response content", output.getvalue())
 
 
+class SourceControlParameterTests(unittest.TestCase):
+    def validate(self, parameters, parent_parameters=None, schema="Authentication"):
+        return TEMPLATE_VERIFIER.validate_vim_parser_params(
+            {"ParserParams": parameters, "Normalization": {"Schema": schema}},
+            {"ParserParams": parent_parameters or [{"Name": "starttime"}, {"Name": "pack"}]},
+        )
+
+    def test_cutoff_is_optional_and_does_not_change_existing_filter_requirements(self):
+        cutoff = {"Name": "cutofftime", "Type": "datetime", "Default": "datetime(null)"}
+        start = {"Name": "starttime"}
+        for parameters in ([start], [start, cutoff], [start, {"Name": "disabled"}, cutoff]):
+            self.assertEqual("Pass", self.validate(parameters)[-1])
+        self.assertIn("missing: starttime", self.validate([cutoff])[0])
+        self.assertIn("unsupported: arbitrary", self.validate([start, {"Name": "arbitrary"}])[0])
+        self.assertIn("unsupported: CutoffTime", self.validate([start, {"Name": "CutoffTime"}])[0])
+        self.assertEqual(
+            "Pass",
+            self.validate([start], [start, cutoff, {"Name": "pack"}])[-1],
+        )
+
+    def test_cutoff_contract_rejects_wrong_types_defaults_and_duplicates(self):
+        cutoff = {"Name": "cutofftime", "Type": "datetime", "Default": "datetime(null)"}
+        for declarations in (
+            [cutoff | {"Type": "string"}],
+            [cutoff | {"Default": "now()"}],
+            [cutoff | {"Default": None}],
+            [{"Name": "cutofftime", "Type": "datetime"}],
+            [{"Name": "cutofftime", "Default": "datetime(null)"}],
+            [cutoff, cutoff],
+        ):
+            with self.subTest(declarations=declarations):
+                result = self.validate([{"Name": "starttime"}, *declarations])
+                self.assertIn("cutofftime must be declared once as datetime", result[0])
+                self.assertIn("Fail", result[-1])
+
+    def test_pack_and_web_session_exceptions_remain_unchanged(self):
+        parent = [{"Name": name} for name in ("starttime", "pack", "eventresultdetails_has_any")]
+        self.assertEqual("Pass", self.validate([{"Name": "starttime"}], parent, "WebSession")[-1])
+        self.assertIn(
+            "missing: eventresultdetails_has_any",
+            self.validate([{"Name": "starttime"}], parent)[0],
+        )
+        self.assertIn(
+            "unsupported: pack", self.validate(
+                [{"Name": "starttime"}, {"Name": "pack"}], [{"Name": "starttime"}]
+            )[0],
+        )
+
+    def test_cutoff_control_does_not_waive_schema_or_builtin_identity_checks(self):
+        parser_dir = MODULE_PATH.parents[3] / "Parsers" / "ASimAuthentication" / "Parsers"
+        parser = TEMPLATE_VERIFIER.read_local_yaml(parser_dir / "vimAuthenticationOktaV2.yaml")
+        parent = TEMPLATE_VERIFIER.read_local_yaml(parser_dir / "imAuthentication.yaml")
+        parser["ParserParams"] = [
+            parameter for parameter in parser["ParserParams"]
+            if parameter["Name"] != "cutofftime"
+        ] + [{
+            "Name": "cutofftime", "Type": "datetime", "Default": "datetime(null)",
+        }]
+        parser["Normalization"]["Version"] = "0.0.0"
+        parser["EquivalentBuiltInParser"] = "_vim_Authentication_OktaV2"
+        results = TEMPLATE_VERIFIER.extract_and_check_properties(parser, parent, "vim", "")
+        self.assertEqual("Pass", results[0][-1])
+        failures = [description for _, description, status in results if "Fail" in status]
+        self.assertTrue(any("ASIM schema" in description for description in failures))
+        self.assertTrue(any("EquivalentBuiltInParser is not in correct format" in item for item in failures))
+        self.assertTrue(any('not found in union parser under "Parsers"' in item for item in failures))
+
+
 class SampleFixtureSelectionTests(unittest.TestCase):
     def setUp(self):
         temporary_directory = tempfile.TemporaryDirectory()
@@ -1251,6 +1395,116 @@ class SampleFixtureSelectionTests(unittest.TestCase):
         self.assertEqual(
             self.resolve(f"union isfuzzy=true {source} | where true"), legacy
         )
+
+    def write_parser(self, name, query, children=(), **properties):
+        document = {
+            "ParserName": name,
+            "EquivalentBuiltInParser": "_" + name,
+            "Normalization": {"Schema": "EmailEvent"},
+            "ParserQuery": query,
+            "Parsers": ["_" + child for child in children],
+            **properties,
+        }
+        path = self.sample_dir / (name + ".yaml")
+        path.write_text(TEMPLATE_VERIFIER.yaml.safe_dump(document), encoding="utf-8")
+        return path
+
+    def resolve_dispatcher(self, query):
+        path = self.write_parser("ASimEmailEventDispatcher", query, ["First", "Second"])
+        return PARSER_FILE_UTILS.resolve_sample_data_path(
+            self.sample_dir, "Proofpoint", "TAP", "EmailEvent", query, parser_path=path
+        )
+
+    def test_dispatcher_resolves_declared_children_to_their_shared_raw_source(self):
+        query = "union isfuzzy=true First(disabled=(false or true)), Second() | where true"
+        for child in ("First", "Second"):
+            self.write_parser(child, "First_CL | where true")
+        source = self.fixture("First_CL")
+        self.assertEqual(source, self.resolve_dispatcher(query))
+        legacy = self.fixture(types=["First_CL"])
+        self.assertEqual(legacy, self.resolve_dispatcher(query))
+
+    def test_dispatcher_does_not_hide_ambiguous_raw_sources(self):
+        self.write_parser("First", "First_CL | where true")
+        self.write_parser("Second", "Second_CL | where true")
+        self.fixture("First_CL")
+        self.fixture("Second_CL")
+        with self.assertRaisesRegex(ValueError, "Multiple source-specific"):
+            self.resolve_dispatcher("union First(), Second()")
+
+    def test_dispatcher_rejects_missing_mismatched_and_unresolved_children(self):
+        self.fixture("First_CL")
+        query = "union First()"
+        with self.assertRaisesRegex(ValueError, "missing"):
+            self.resolve_dispatcher(query)
+        for properties in (
+            {"ParserName": "Wrong"},
+            {"EquivalentBuiltInParser": "_Undeclared"},
+            {"Normalization": {"Schema": "AuditEvent"}},
+        ):
+            with self.subTest(properties=properties):
+                self.write_parser("First", "First_CL | where true", **properties)
+                with self.assertRaisesRegex(ValueError, "mismatched identity or schema"):
+                    self.resolve_dispatcher(query)
+        self.write_parser("First", "union table('Unknown_CL')")
+        with self.assertRaisesRegex(ValueError, "Cannot resolve sample source"):
+            self.resolve_dispatcher(query)
+
+    def test_dispatcher_cycles_and_invalid_fixture_types_still_fail(self):
+        self.fixture("First_CL", types=["Wrong_CL"])
+        self.write_parser("First", "First_CL | where true")
+        with self.assertRaisesRegex(ValueError, "must contain only Type"):
+            self.resolve_dispatcher("union First()")
+        self.write_parser("First", "union First()", ["First"])
+        with self.assertRaisesRegex(ValueError, "Cycle"):
+            self.resolve_dispatcher("union First()")
+
+    def test_dispatcher_child_symlink_cannot_escape_the_schema_directory(self):
+        original_resolve = Path.resolve
+
+        def resolve(path):
+            if path.name == "First.yaml":
+                return self.sample_dir.parent / "outside.yaml"
+            return original_resolve(path)
+
+        with patch.object(Path, "resolve", autospec=True, side_effect=resolve):
+            with self.assertRaisesRegex(ValueError, "outside"):
+                self.resolve_dispatcher("union First()")
+
+    def test_dispatcher_context_must_match_the_actual_query_and_schema(self):
+        path = self.write_parser("ASimEmailEventDispatcher", "union First()", ["First"])
+        for query, schema in (("union Second()", "EmailEvent"), ("union First()", "AuditEvent")):
+            with self.subTest(query=query, schema=schema):
+                with self.assertRaisesRegex(ValueError, "does not match"):
+                    PARSER_FILE_UTILS.resolve_sample_data_path(
+                        self.sample_dir, "Proofpoint", "TAP", schema, query, parser_path=path
+                    )
+
+    def test_tabular_local_functions_resolve_their_declared_raw_input(self):
+        source = self.fixture("First_CL")
+        query = (
+            "let normalize = (T: (Value: string)) { T | where true }; "
+            "let events = First_CL | where true; "
+            "union normalize(events), normalize(events) | where true"
+        )
+        self.assertEqual(source, self.resolve(query))
+        with self.assertRaisesRegex(ValueError, "Cannot resolve union"):
+            self.resolve(query.replace("normalize(events)", "normalize(unknown)"))
+        with self.assertRaisesRegex(ValueError, "Cannot resolve union"):
+            self.resolve(query.replace("normalize(events)", "unknown(events)"))
+
+    def test_local_aliases_resolve_to_raw_tables_and_reject_cycles(self):
+        source = self.fixture("First_CL")
+        self.fixture("events")
+        query = (
+            "let normalize = (T: (Value: string)) { T | where true }; "
+            "let events = First_CL | where true; "
+            "let selected = events | where true; "
+            "union normalize(selected), selected"
+        )
+        self.assertEqual(source, self.resolve(query))
+        with self.assertRaisesRegex(ValueError, "Cycle in sample source aliases"):
+            self.resolve(query.replace("events = First_CL", "events = selected"))
 
     def test_missing_source_specific_and_legacy_fixtures_fail_explicitly(self):
         with self.assertRaises(FileNotFoundError):
