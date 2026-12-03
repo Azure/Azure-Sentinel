@@ -1210,6 +1210,17 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Optional run number for qualification telemetry.",
     )
+    connector_qa_parser = subparsers.add_parser(
+        "verify-data-connectors-ui",
+        help="Verify Data Connector UI blades and emit separate per-connector receipts (ADO 65357912).",
+    )
+    connector_qa_parser.add_argument("--solution", required=True)
+    connector_qa_parser.add_argument(
+        "--connector",
+        action="append",
+        default=[],
+        help="Data Connector ID to verify (repeatable).",
+    )
     from solution_manager.qualification.workbook_qualification_cli import (
         register_workbook_qualification_commands, dispatch_workbook_qualification,
     )
@@ -1281,6 +1292,7 @@ def main(argv: list[str] | None = None) -> int:
             "workbook-dependency-plan",
             "workbook-review",
             "pr-qualify",
+            "verify-data-connectors-ui",
         }
         if getattr(args, "solution", None) and args.command not in isolated_permission_commands:
             selection = select_run(args.solution, args.run_id)
@@ -1349,6 +1361,14 @@ def main(argv: list[str] | None = None) -> int:
                 delivery_id=args.delivery_id,
                 actor=args.actor,
                 registry_path=args.registry,
+            )
+        elif args.command == "verify-data-connectors-ui":
+            from solution_manager.qualification.connector_qa import verify_data_connectors_ui
+
+            result = verify_data_connectors_ui(
+                args.solution,
+                connectors=args.connector,
+                run_id=args.run_id,
             )
         elif args.command == "workflow-runs":
             result = {"runs": list_runs(args.solution)}
@@ -2165,6 +2185,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "dependency-plan" and args.results and any(
         item["validation"]["status"] != "passed" for item in result["results"]
     ):
+        return 1
+    if args.command == "verify-data-connectors-ui" and result.get("status") not in {
+        "passed",
+        "not_applicable",
+    }:
         return 1
     if (
         args.command == "workflow-complete-stage"
