@@ -59,7 +59,12 @@ def verify_workbook_playwright_rendering(
             continue
 
         raw = dict(playwright_runner(wb, target))
-        checked_kinds = set(raw.get("checkedKinds") or REQUIRED_UI_KINDS)
+        raw_checked = raw.get("checkedKinds")
+        checked_kinds = (
+            set(raw_checked)
+            if isinstance(raw_checked, (list, tuple, set))
+            else set()
+        )
         missing_kinds = [kind for kind in REQUIRED_UI_KINDS if kind not in checked_kinds]
         save_edit_observed = bool(raw.get("saveEditObserved", False))
         query_errors = list(raw.get("queryErrors") or [])
