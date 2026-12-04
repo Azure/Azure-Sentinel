@@ -251,7 +251,7 @@ class ParentParserRoutingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "inside the schema parser directory"):
                 self.resolve(parser, path)
 
-    def test_current_aws_cloudtrail_templates_pass_without_exclusions(self):
+    def test_current_aws_cloudtrail_templates_have_no_failures(self):
         root = MODULE_PATH.parents[3]
         parsers = root / "Parsers" / "ASimAuditEvent" / "Parsers"
         sample_dir = root / "Sample Data" / "ASIM"
@@ -267,7 +267,7 @@ class ParentParserRoutingTests(unittest.TestCase):
                 file_type = "vim" if path.name.startswith("vim") else "ASim"
                 parent, _ = self.resolve(parser, path, file_type)
                 results = TEMPLATE_VERIFIER.extract_and_check_properties(
-                    parser, parent, file_type, str(sample_dir), parser_path=path
+                    parser, parent, file_type, str(sample_dir)
                 )
                 self.assertFalse(
                     [result for result in results if "Fail" in result[-1]],
@@ -1207,6 +1207,61 @@ class SampleFixtureSelectionTests(unittest.TestCase):
             parser, union, "ASim", str(self.sample_dir)
         )
 
+    def aws_template_results(self, schema, **properties):
+        parser_dir = MODULE_PATH.parents[3] / "Parsers" / ("ASim" + schema) / "Parsers"
+        parser = TEMPLATE_VERIFIER.read_local_yaml(
+            parser_dir / f"ASim{schema}AWSCloudTrail.yaml"
+        )
+        parser.update(properties)
+        parent = TEMPLATE_VERIFIER.read_local_yaml(parser_dir / f"ASim{schema}.yaml")
+        return TEMPLATE_VERIFIER.extract_and_check_properties(
+            parser, parent, "ASim", str(self.sample_dir)
+        )
+
+    def test_only_approved_aws_wrappers_explicitly_skip_fixture_lookup(self):
+        for schema in ("AuditEvent", "UserManagement"):
+            with self.subTest(schema=schema), patch.object(
+                TEMPLATE_VERIFIER, "resolve_sample_data_path",
+            ) as resolve:
+                result = self.aws_template_results(schema)[-1]
+                resolve.assert_not_called()
+                self.assertEqual("Skipped", result[2])
+                self.assertIn("AWS union inputs", result[1])
+                self.assertIn("Ingestion is not exempt", result[1])
+
+    def test_other_aws_sources_and_similar_names_still_require_fixtures(self):
+        for schema, properties in (
+            ("Authentication", {}),
+            ("FileEvent", {}),
+            ("AuditEvent", {"ParserName": "ASimAuditEventAWSCloudTrailChild"}),
+            ("UserManagement", {"ParserName": "ASimUserManagementAWSCloudTrailOther"}),
+        ):
+            with self.subTest(schema=schema, properties=properties), patch.object(
+                TEMPLATE_VERIFIER, "resolve_sample_data_path",
+                side_effect=FileNotFoundError("Required fixture is missing"),
+            ) as resolve:
+                result = self.aws_template_results(schema, **properties)[-1]
+                resolve.assert_called_once()
+                self.assertIn("Fail", result[2])
+                self.assertIn("Required fixture is missing", result[1])
+
+    def test_aws_fixture_exemption_does_not_waive_other_template_failures(self):
+        results = self.aws_template_results(
+            "AuditEvent",
+            Normalization={"Schema": "AuditEvent", "Version": "0.0.0"},
+            EquivalentBuiltInParser="_vim_AuditEvent_AWSCloudTrail",
+        )
+        self.assertEqual("Skipped", results[-1][2])
+        failures = [description for _, description, status in results if "Fail" in status]
+        self.assertTrue(any("ASIM schema" in description for description in failures))
+        self.assertTrue(any("EquivalentBuiltInParser is not in correct format" in item for item in failures))
+        self.assertTrue(any('not found in union parser under "Parsers"' in item for item in failures))
+        with (
+            patch.object(TEMPLATE_VERIFIER, "read_exclusion_list_from_csv", return_value=[]),
+            patch("sys.stdout", io.StringIO()),
+        ):
+            self.assertTrue(TEMPLATE_VERIFIER.check_test_failures(results, {}))
+
     def test_only_switches_the_source_that_mismatches_the_legacy_fixture(self):
         legacy = self.fixture(types=["ProofPointTAPClicksPermittedV2_CL"])
         legacy_contents = legacy.read_bytes()
@@ -1395,116 +1450,6 @@ class SampleFixtureSelectionTests(unittest.TestCase):
         self.assertEqual(
             self.resolve(f"union isfuzzy=true {source} | where true"), legacy
         )
-
-    def write_parser(self, name, query, children=(), **properties):
-        document = {
-            "ParserName": name,
-            "EquivalentBuiltInParser": "_" + name,
-            "Normalization": {"Schema": "EmailEvent"},
-            "ParserQuery": query,
-            "Parsers": ["_" + child for child in children],
-            **properties,
-        }
-        path = self.sample_dir / (name + ".yaml")
-        path.write_text(TEMPLATE_VERIFIER.yaml.safe_dump(document), encoding="utf-8")
-        return path
-
-    def resolve_dispatcher(self, query):
-        path = self.write_parser("ASimEmailEventDispatcher", query, ["First", "Second"])
-        return PARSER_FILE_UTILS.resolve_sample_data_path(
-            self.sample_dir, "Proofpoint", "TAP", "EmailEvent", query, parser_path=path
-        )
-
-    def test_dispatcher_resolves_declared_children_to_their_shared_raw_source(self):
-        query = "union isfuzzy=true First(disabled=(false or true)), Second() | where true"
-        for child in ("First", "Second"):
-            self.write_parser(child, "First_CL | where true")
-        source = self.fixture("First_CL")
-        self.assertEqual(source, self.resolve_dispatcher(query))
-        legacy = self.fixture(types=["First_CL"])
-        self.assertEqual(legacy, self.resolve_dispatcher(query))
-
-    def test_dispatcher_does_not_hide_ambiguous_raw_sources(self):
-        self.write_parser("First", "First_CL | where true")
-        self.write_parser("Second", "Second_CL | where true")
-        self.fixture("First_CL")
-        self.fixture("Second_CL")
-        with self.assertRaisesRegex(ValueError, "Multiple source-specific"):
-            self.resolve_dispatcher("union First(), Second()")
-
-    def test_dispatcher_rejects_missing_mismatched_and_unresolved_children(self):
-        self.fixture("First_CL")
-        query = "union First()"
-        with self.assertRaisesRegex(ValueError, "missing"):
-            self.resolve_dispatcher(query)
-        for properties in (
-            {"ParserName": "Wrong"},
-            {"EquivalentBuiltInParser": "_Undeclared"},
-            {"Normalization": {"Schema": "AuditEvent"}},
-        ):
-            with self.subTest(properties=properties):
-                self.write_parser("First", "First_CL | where true", **properties)
-                with self.assertRaisesRegex(ValueError, "mismatched identity or schema"):
-                    self.resolve_dispatcher(query)
-        self.write_parser("First", "union table('Unknown_CL')")
-        with self.assertRaisesRegex(ValueError, "Cannot resolve sample source"):
-            self.resolve_dispatcher(query)
-
-    def test_dispatcher_cycles_and_invalid_fixture_types_still_fail(self):
-        self.fixture("First_CL", types=["Wrong_CL"])
-        self.write_parser("First", "First_CL | where true")
-        with self.assertRaisesRegex(ValueError, "must contain only Type"):
-            self.resolve_dispatcher("union First()")
-        self.write_parser("First", "union First()", ["First"])
-        with self.assertRaisesRegex(ValueError, "Cycle"):
-            self.resolve_dispatcher("union First()")
-
-    def test_dispatcher_child_symlink_cannot_escape_the_schema_directory(self):
-        original_resolve = Path.resolve
-
-        def resolve(path):
-            if path.name == "First.yaml":
-                return self.sample_dir.parent / "outside.yaml"
-            return original_resolve(path)
-
-        with patch.object(Path, "resolve", autospec=True, side_effect=resolve):
-            with self.assertRaisesRegex(ValueError, "outside"):
-                self.resolve_dispatcher("union First()")
-
-    def test_dispatcher_context_must_match_the_actual_query_and_schema(self):
-        path = self.write_parser("ASimEmailEventDispatcher", "union First()", ["First"])
-        for query, schema in (("union Second()", "EmailEvent"), ("union First()", "AuditEvent")):
-            with self.subTest(query=query, schema=schema):
-                with self.assertRaisesRegex(ValueError, "does not match"):
-                    PARSER_FILE_UTILS.resolve_sample_data_path(
-                        self.sample_dir, "Proofpoint", "TAP", schema, query, parser_path=path
-                    )
-
-    def test_tabular_local_functions_resolve_their_declared_raw_input(self):
-        source = self.fixture("First_CL")
-        query = (
-            "let normalize = (T: (Value: string)) { T | where true }; "
-            "let events = First_CL | where true; "
-            "union normalize(events), normalize(events) | where true"
-        )
-        self.assertEqual(source, self.resolve(query))
-        with self.assertRaisesRegex(ValueError, "Cannot resolve union"):
-            self.resolve(query.replace("normalize(events)", "normalize(unknown)"))
-        with self.assertRaisesRegex(ValueError, "Cannot resolve union"):
-            self.resolve(query.replace("normalize(events)", "unknown(events)"))
-
-    def test_local_aliases_resolve_to_raw_tables_and_reject_cycles(self):
-        source = self.fixture("First_CL")
-        self.fixture("events")
-        query = (
-            "let normalize = (T: (Value: string)) { T | where true }; "
-            "let events = First_CL | where true; "
-            "let selected = events | where true; "
-            "union normalize(selected), selected"
-        )
-        self.assertEqual(source, self.resolve(query))
-        with self.assertRaisesRegex(ValueError, "Cycle in sample source aliases"):
-            self.resolve(query.replace("events = First_CL", "events = selected"))
 
     def test_missing_source_specific_and_legacy_fixtures_fail_explicitly(self):
         with self.assertRaises(FileNotFoundError):

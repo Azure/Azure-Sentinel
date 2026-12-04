@@ -34,7 +34,7 @@ def _resolve_contained_path(root, filename):
         resolved_candidate.relative_to(resolved_root)
     except ValueError as error:
         raise ValueError(
-            "Resolved sample source path is outside its ASIM directory"
+            "Resolved sample fixture path is outside the ASIM sample directory"
         ) from error
     return candidate
 
@@ -228,132 +228,8 @@ def get_query_time_modified_files():
         text=True,
     ).splitlines()
 
-def _union_sources(query, start):
-    """Read only literal table operands or balanced named calls, not arbitrary KQL."""
-    header = re.match(
-        r"(?:\s+(?:kind|isfuzzy|withsource)\s*=\s*[A-Za-z0-9_]+)*\s+",
-        query[start:],
-        flags=re.IGNORECASE,
-    )
-    if not header:
-        return None
-    position = start + header.end()
-    operands = []
-    while True:
-        operand = re.match(r"([A-Za-z_][A-Za-z0-9_]*)\s*", query[position:])
-        if not operand:
-            return None
-        name = operand.group(1)
-        position += operand.end()
-        arguments = None
-        if position < len(query) and query[position] == "(":
-            argument_start = position + 1
-            depth = 1
-            position += 1
-            while position < len(query) and depth:
-                depth += (query[position] == "(") - (query[position] == ")")
-                position += 1
-            if depth:
-                return None
-            arguments = query[argument_start:position - 1].strip()
-        operands.append((name, arguments))
-        while position < len(query) and query[position].isspace():
-            position += 1
-        if position == len(query) or query[position] in "|;)":
-            return operands
-        if query[position] != ",":
-            return None
-        position += 1
-        while position < len(query) and query[position].isspace():
-            position += 1
-
-
-def _sample_source_tables(parser_query, schema, parser_path=None, visited=frozenset()):
-    """Resolve literal inputs, tabular local calls, and declared same-schema children."""
-    masked_query = _mask_kql_non_code(parser_query)
-    source_tables = set(re.findall(
-        r"(?:^|[({=;])\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?=\|)",
-        masked_query,
-        flags=re.MULTILINE,
-    ))
-    aliases = dict(re.findall(
-        r"\blet\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"
-        r"([A-Za-z_][A-Za-z0-9_]*)\s*\|",
-        masked_query,
-    ))
-    tabular_functions = dict(re.findall(
-        r"\blet\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"
-        r"\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*\(",
-        masked_query,
-    ))
-    source_tables.difference_update(tabular_functions.values())
-    source_tables.difference_update(aliases)
-
-    def resolve_alias(name):
-        seen = set()
-        while name in aliases:
-            if name in seen:
-                raise ValueError("Cycle in sample source aliases")
-            seen.add(name)
-            name = aliases[name]
-        return name
-
-    document = None
-    if parser_path is not None:
-        import yaml
-
-        parser_path = Path(parser_path).resolve()
-        if parser_path in visited:
-            raise ValueError("Cycle in sample source parser dependencies")
-        visited = visited | {parser_path}
-        document = yaml.safe_load(parser_path.read_text(encoding="utf-8"))
-        if (
-            not isinstance(document, dict)
-            or document.get("ParserQuery") != parser_query
-            or document.get("Normalization", {}).get("Schema") != schema
-        ):
-            raise ValueError("Sample source parser document does not match the query and schema")
-
-    unresolved_union = False
-    for union in re.finditer(r"\bunion\b", masked_query, flags=re.IGNORECASE):
-        operands = _union_sources(masked_query, union.end())
-        if operands is None:
-            unresolved_union = True
-            continue
-        for name, arguments in operands:
-            if arguments is None:
-                source_tables.add(resolve_alias(name))
-            elif name in tabular_functions and arguments in aliases:
-                source_tables.add(resolve_alias(arguments))
-            elif document is not None and document.get("Parsers") and name not in tabular_functions:
-                if not isinstance(document["Parsers"], list):
-                    raise ValueError("Sample source parser Parsers must be an array")
-                child_path = _resolve_contained_path(parser_path.parent, f"{name}.yaml")
-                if not child_path.is_file():
-                    raise ValueError(f"Sample source parser {name!r} is missing")
-                child = yaml.safe_load(child_path.read_text(encoding="utf-8"))
-                if (
-                    not isinstance(child, dict)
-                    or child.get("ParserName") != name
-                    or child.get("EquivalentBuiltInParser") not in document["Parsers"]
-                    or child.get("Normalization", {}).get("Schema") != schema
-                ):
-                    raise ValueError(f"Sample source parser {name!r} has mismatched identity or schema")
-                child_tables, child_unresolved = _sample_source_tables(
-                    child.get("ParserQuery", ""), schema, child_path, visited
-                )
-                if not child_tables or child_unresolved:
-                    raise ValueError(f"Cannot resolve sample source parser {name!r} safely")
-                source_tables.update(child_tables)
-            else:
-                unresolved_union = True
-    return source_tables, unresolved_union
-
-
-def resolve_sample_data_path(
-    sample_data_dir, event_vendor, event_product, schema, parser_query, *, parser_path=None
-):
-    """Keep matching legacy data; resolve dispatcher children before source selection."""
+def resolve_sample_data_path(sample_data_dir, event_vendor, event_product, schema, parser_query):
+    """Keep matching legacy data; use source-specific data for target collisions."""
     event_vendor = _validate_fixture_component(
         event_vendor, "EventVendor", FIXTURE_NAME_COMPONENT_RE
     )
@@ -363,7 +239,34 @@ def resolve_sample_data_path(
     schema = _validate_fixture_component(
         schema, "Normalization.Schema", SCHEMA_NAME_COMPONENT_RE
     )
-    source_tables, unresolved_union = _sample_source_tables(parser_query, schema, parser_path)
+    ignored_tokens = (
+        r"//[^\r\n]*|/\*.*?\*/|```.*?```"
+        r"|@'(?:''|[^'])*'"
+        r'|@"(?:""|[^"])*"'
+        r"|'(?:\\.|''|[^'\\])*'"
+        r'|"(?:\\.|""|[^"\\])*"'
+    )
+    masked_query = re.sub(
+        ignored_tokens,
+        lambda match: re.sub(r"[^\r\n]", " ", match.group()),
+        parser_query,
+        flags=re.DOTALL,
+    )
+    source_tables = set(re.findall(
+        r"(?:^|[({=;])\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?=\|)",
+        masked_query,
+        flags=re.MULTILINE,
+    ))
+    unions = list(re.finditer(r"\bunion\b", masked_query, flags=re.IGNORECASE))
+    resolved_unions = list(re.finditer(
+        r"\bunion(?:\s+(?:kind|isfuzzy|withsource)\s*=\s*[A-Za-z0-9_]+)*\s+"
+        r"([A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)"
+        r"\s*(?=\||;|\)|\Z)",
+        masked_query,
+        flags=re.IGNORECASE,
+    ))
+    for union in resolved_unions:
+        source_tables.update(table.strip() for table in union.group(1).split(","))
 
     sample_data_dir = Path(sample_data_dir)
     prefix = f"{event_vendor}_{event_product}_{schema}"
@@ -389,7 +292,7 @@ def resolve_sample_data_path(
             f"Multiple source-specific sample fixtures match the parser: "
             f"{[path.name for path, _ in candidates]}"
         )
-    if unresolved_union:
+    if len(unions) != len(resolved_unions):
         source_fixture_pattern = re.compile(
             rf"{re.escape(prefix)}_[A-Za-z_][A-Za-z0-9_]*_IngestedLogs\.csv"
         )

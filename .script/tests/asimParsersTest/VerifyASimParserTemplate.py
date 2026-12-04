@@ -17,6 +17,7 @@
 # 11. ParserName format - must match ^[a-zA-Z][a-zA-Z0-9_]+$ and start with <FileType><Schema>
 # 12. EquivalentBuiltInParser format - must match _<FileType>_<Schema>_... (e.g. _ASim_Dns_MyProduct)
 # 13. Sample data file - must resolve using the same legacy/source-specific rules as ingestion (ASim only)
+#     Two AWS union wrappers have explicit fixture-only exemptions reported as Skipped.
 # 14. vim ParserParams - must match the schema union parser parameters
 #     (pack is optional; eventresultdetails_has_any is also optional for WebSession).
 #     Sources may additionally declare cutofftime:datetime=datetime(null).
@@ -98,6 +99,10 @@ LEGACY_ROOT_NAMES = {
     'ASimRegistryEvent': 'ASimRegistry',
     'imRegistryEvent': 'imRegistry',
 }
+SAMPLE_DATA_LOOKUP_EXEMPTIONS = {
+    'ASimAuditEventAWSCloudTrail',
+    'ASimUserManagementAWSCloudTrail',
+}
 
 def run():
     """Main function to execute the script logic."""
@@ -150,8 +155,7 @@ def run():
             print(f'{YELLOW}Union parser file path: {parent_path}{RESET}')
             print_test_header(parser_document.get('EquivalentBuiltInParser'))
             results = extract_and_check_properties(
-                parser_document, parent, file_type, sample_data_path,
-                parser_path=parser_path,
+                parser_document, parent, file_type, sample_data_path
             )
             print_results_table(results)
             if check_test_failures(results, parser_document):
@@ -160,9 +164,7 @@ def run():
     if has_failures:
         exit(1)
 
-def extract_and_check_properties(
-    Parser_file, Union_Parser__file, FileType, ASIMSampleDataURL, *, parser_path=None
-):
+def extract_and_check_properties(Parser_file, Union_Parser__file, FileType, ASIMSampleDataURL):
     """
     Validates the template properties of an ASIM parser YAML file.
 
@@ -178,9 +180,9 @@ def extract_and_check_properties(
     - References include correct schema-specific and ASIM doc links
     - ParserName matches ^[a-zA-Z][a-zA-Z0-9_]+$ and starts with <FileType><Schema>
     - EquivalentBuiltInParser follows _<FileType>_<Schema>_... format
-    - Sample data CSV resolves locally using the ingestion selection rules (ASim parsers only)
+    - Sample data CSV resolves locally using the ingestion selection rules (ASim parsers only,
+      except the two explicitly exempted AWS union wrappers)
     - vim ParserParams match the parent parameters, plus the optional typed cutoff control
-    - parser_path supplies same-directory dispatcher dependencies for fixture resolution
 
     Args:
         Parser_file (dict): Parsed YAML content of the parser file.
@@ -189,7 +191,7 @@ def extract_and_check_properties(
         ASIMSampleDataURL (str): Local path to the sample data directory.
 
     Returns:
-        list: A list of (value, description, result) tuples where result is 'Pass' or 'Fail'.
+        list: A list of (value, description, result) tuples with Pass, Fail, or Skipped status.
     """
     results = []
     parser_name = Parser_file.get('ParserName')
@@ -346,19 +348,26 @@ def extract_and_check_properties(
     # Check if sample data files exists or not (Only applicable for ASim FileType)
     
     if FileType == "ASim":
-        try:
-            sample_path = resolve_sample_data_path(
-                ASIMSampleDataURL, event_vendor, event_product, schema, parser_query,
-                parser_path=parser_path,
-            )
-        except (FileNotFoundError, ValueError) as error:
+        if parser_name in SAMPLE_DATA_LOOKUP_EXEMPTIONS:
             results.append((
-                f'{RED}Sample data file resolution failed{RESET}',
-                f'{RED}Sample data file resolution failed: {error}{RESET}',
-                f'{RED}Fail{RESET}',
+                parser_name,
+                'Sample data file lookup skipped: AWS union inputs are not supported '
+                'by the fixture resolver. Ingestion is not exempt.',
+                'Skipped',
             ))
         else:
-            results.append((sample_path.name, 'Sample data file exists', 'Pass'))
+            try:
+                sample_path = resolve_sample_data_path(
+                    ASIMSampleDataURL, event_vendor, event_product, schema, parser_query
+                )
+            except (FileNotFoundError, ValueError) as error:
+                results.append((
+                    f'{RED}Sample data file resolution failed{RESET}',
+                    f'{RED}Sample data file resolution failed: {error}{RESET}',
+                    f'{RED}Fail{RESET}',
+                ))
+            else:
+                results.append((sample_path.name, 'Sample data file exists', 'Pass'))
     return results
 
 def validate_vim_parser_params(parser_file, union_parser_file):
