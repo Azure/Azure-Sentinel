@@ -25,10 +25,10 @@ relevantTechniques:
 query: |
   let AppCreated = AuditLogs
   | where TimeGenerated > ago(2h)
-  | where ingestion_time() > ago(1h)
   | where OperationName =~ "Add application"
   | where Result !~ "failure"
   | where isnotempty(tostring(InitiatedBy.user.id))
+  | extend AppIngestionTime = ingestion_time()
   | extend InitiatingAadUserId = tostring(InitiatedBy.user.id)
   | extend InitiatingUserPrincipalName = tostring(InitiatedBy.user.userPrincipalName)
   | extend InitiatingIPAddress = tostring(InitiatedBy.user.ipAddress)
@@ -42,11 +42,13 @@ query: |
   | extend SponsorTargetId = tostring(TargetResources[0].id)
   | extend SponsorTargetType = tostring(TargetResources[0].type)
   | where SponsorTargetType =~ "Application"
-  | project CorrelationId, SponsorTargetId, SponsorTime = TimeGenerated;
+  | project CorrelationId, SponsorTargetId, SponsorTime = TimeGenerated, SponsorIngestionTime = ingestion_time();
   AppCreated
   | join kind=inner SponsorAdded on CorrelationId
   | where SponsorTargetId == AppObjectId
-  | summarize arg_min(TimeGenerated, *) by AppObjectId
+  | summarize arg_min(SponsorIngestionTime, *) by AppObjectId
+  | extend PairAvailableTime = max_of(AppIngestionTime, SponsorIngestionTime)
+  | where PairAvailableTime > ago(1h)
   | extend InitiatingAccountName = tostring(split(InitiatingUserPrincipalName, "@")[0]), InitiatingAccountUPNSuffix = tostring(split(InitiatingUserPrincipalName, "@")[1])
   | project TimeGenerated, OperationName, AppDisplayName, AppObjectId, InitiatingUserPrincipalName, InitiatingAadUserId, InitiatingAccountName, InitiatingAccountUPNSuffix, InitiatingIPAddress, UserAgent, SponsorTime, CorrelationId
 eventGroupingSettings:
