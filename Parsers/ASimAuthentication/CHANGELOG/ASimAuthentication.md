@@ -2,7 +2,8 @@
 
 ## Version 0.2.31
 
-- (2026-12-01) Consume exact built-in and legacy watchlist keys and forward raw-event cutoffs to mapped source parsers. - [PR #15874](https://github.com/Azure/Azure-Sentinel/pull/15874)
+- (2026-12-03) Honor exact workspace watchlist keys and forward raw-event cutoffs without converting built-in identities. - [PR #15874](https://github.com/Azure/Azure-Sentinel/pull/15874)
+- Keep built-in caller contexts and source names separate from workspace functions.
 - Set the declared schema version to `1.0.0`.
 - Use the earliest valid CutoffTimeUtc; missing or malformed values retain full-exclusion precedence.
 - Keep normalized/native parser calls and existing query filters unchanged.

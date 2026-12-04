@@ -22,14 +22,14 @@ For more information, see:
 
 Query-time source parsers mapped by ingestion-time `QueryTimeParsers` metadata support an optional `cutofftime: datetime = datetime(null)` argument. Their updated unifying parsers read `CutoffTimeUtc` from the `ASimDisabledParsers` watchlist and forward it only to the matching raw source parser. Existing positional arguments, filtering parameters, and `pack` behavior are unchanged.
 
-Use the exact `BuiltInUnifiedParserName` and `BuiltInSourceSpecificParserName` from the ingestion-time mapping, prefixed with `Exclude`, for the watchlist fields. `CallerContext` is the watchlist search key. For example:
+To target built-in functions, use the exact `BuiltInUnifiedParserName` and `BuiltInSourceSpecificParserName` from the ingestion-time mapping, prefixed with `Exclude`, for the watchlist fields. `CallerContext` is the watchlist search key. These identities target only the built-in functions; they are not converted to workspace function names. For example:
 
 | CallerContext | SourceSpecificParser | CutoffTimeUtc |
 |---|---|---|
 | `Exclude_ASim_Authentication` | `Exclude_ASim_Authentication_AWSCloudTrail` | `2026-12-01T18:00:00Z` |
 | `Exclude_Im_Authentication` | `Exclude_Im_Authentication_AWSCloudTrail` | `2026-12-01T18:00:00Z` |
 
-The non-filtering and filtering paths have separate rows. Legacy workspace exclusion keys remain supported in their existing caller contexts; a valid cutoff on a mapped source-specific row is also supported with those keys. `Any` caller-context rows apply to the relevant matching source parser. AWS EC2 action-family rows use the nested `Exclude_ASim_AuditEvent_AWSCloudTrail` or `Exclude_Im_AuditEvent_AWSCloudTrail` context and the exact leaf parser identity, not an exclusion of the CloudTrail parent.
+The non-filtering and filtering paths have separate rows. Built-in-targeted rows must not disable or cut off workspace-deployed functions. Workspace templates retain their own exact exclusion keys and caller contexts; a valid cutoff on a mapped workspace source-specific row is also supported with those keys. For example, `ExcludeimAuthentication` with `ExcludevimAuthenticationAWSCloudTrail` targets the workspace filtering parser, independently of the built-in rows above. `Any` caller-context rows still require an exact matching source key; built-in source keys do not become workspace source keys. AWS EC2 action-family built-in rows use the nested `Exclude_ASim_AuditEvent_AWSCloudTrail` or `Exclude_Im_AuditEvent_AWSCloudTrail` context and the exact leaf parser identity, not an exclusion of the CloudTrail parent. Workspace EC2 rows use their workspace identities without translation.
 
 The cutoff is applied on raw `TimeGenerated`, before source parsing or normalization:
 
@@ -41,5 +41,5 @@ The cutoff is applied on raw `TimeGenerated`, before source parsing or normaliza
 
 Only mapped raw source-specific parsers interpret the cutoff. Unmapped parsers retain their existing exclusion behavior. Do not substitute `ingestion_time()`, `_TimeReceived`, or automatic watchlist timestamps for `CutoffTimeUtc`. This is a single-boundary transition, not a history of ingestion periods or continuous deduplication.
 
-Deploy the updated source and unifying YAMLs together before using cutoff rows. The examples describe the repository templates and their exact built-in identities; they do not establish that these changes are already deployed in the service's built-in functions. Existing deployed functions and the legacy `ASIM_GetDisabledParsers` helper must not be assumed to support cutoffs.
+Deploy the updated workspace source and unifying YAMLs together before using workspace cutoff rows. Built-in cutoff rows require the corresponding updated service functions; deploying workspace templates does not update or redirect built-in functions. These examples do not establish that the service's built-in functions have been updated. Existing deployed functions and the legacy `ASIM_GetDisabledParsers` helper must not be assumed to support cutoffs.
 
