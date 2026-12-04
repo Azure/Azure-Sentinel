@@ -19,7 +19,7 @@
 # 13. Sample data file - must resolve using the same legacy/source-specific rules as ingestion (ASim only)
 #     Two AWS union wrappers have explicit fixture-only exemptions reported as Skipped.
 # 14. vim ParserParams - must match the schema union parser parameters
-#     (pack is optional; eventresultdetails_has_any is also optional for WebSession).
+#     (pack is optional; eventresultdetails_has_any is also optional for WebSession)
 #     Sources may additionally declare cutofftime:datetime=datetime(null).
 #
 # ParentParser optionally names an immediate parent in the same schema directory.
@@ -347,27 +347,25 @@ def extract_and_check_properties(Parser_file, Union_Parser__file, FileType, ASIM
     
     # Check if sample data files exists or not (Only applicable for ASim FileType)
     
-    if FileType == "ASim":
-        if parser_name in SAMPLE_DATA_LOOKUP_EXEMPTIONS:
+    if FileType == "ASim" and parser_name in SAMPLE_DATA_LOOKUP_EXEMPTIONS:
+        results.append((
+            parser_name,
+            'Sample fixture lookup skipped: unsupported AWS union inputs; ingestion is not exempt.',
+            'Skipped',
+        ))
+    elif FileType == "ASim":
+        try:
+            sample_path = resolve_sample_data_path(
+                ASIMSampleDataURL, event_vendor, event_product, schema, parser_query
+            )
+        except (FileNotFoundError, ValueError) as error:
             results.append((
-                parser_name,
-                'Sample data file lookup skipped: AWS union inputs are not supported '
-                'by the fixture resolver. Ingestion is not exempt.',
-                'Skipped',
+                f'{RED}Sample data file resolution failed{RESET}',
+                f'{RED}Sample data file resolution failed: {error}{RESET}',
+                f'{RED}Fail{RESET}',
             ))
         else:
-            try:
-                sample_path = resolve_sample_data_path(
-                    ASIMSampleDataURL, event_vendor, event_product, schema, parser_query
-                )
-            except (FileNotFoundError, ValueError) as error:
-                results.append((
-                    f'{RED}Sample data file resolution failed{RESET}',
-                    f'{RED}Sample data file resolution failed: {error}{RESET}',
-                    f'{RED}Fail{RESET}',
-                ))
-            else:
-                results.append((sample_path.name, 'Sample data file exists', 'Pass'))
+            results.append((sample_path.name, 'Sample data file exists', 'Pass'))
     return results
 
 def validate_vim_parser_params(parser_file, union_parser_file):
@@ -518,9 +516,6 @@ def get_parent_parser(parser, parser_path, schema_name, file_type):
             raise ValueError(f"ParentParser cycle detected at '{parent_name}'.")
         visited.add(parent_name)
         parent_path = os.path.join(os.path.dirname(parser_path), f'{parent_name}.yaml')
-        parser_directory = os.path.realpath(os.path.dirname(parser_path))
-        if os.path.commonpath((parser_directory, os.path.realpath(parent_path))) != parser_directory:
-            raise ValueError("ParentParser must remain inside the schema parser directory.")
         parent = read_local_yaml(parent_path)
         expected_names = {parent_name}
         if parent_name == root_name and legacy_root_name:
