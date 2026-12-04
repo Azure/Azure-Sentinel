@@ -5,228 +5,27 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import parse_qsl, urlsplit
 
-
-class BrowserQualificationError(ValueError):
-    """Sanitized failure: browser exceptions can contain credentials and URLs."""
-
-
-def _fail(message: str) -> None:
-    raise BrowserQualificationError(message)
-
-
-def observation_digest(value: Any) -> str:
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
-
-
-def _keys(value: Any, required: set[str], optional: set[str] | None = None) -> None:
-    if not isinstance(value, dict) or not required <= value.keys() or value.keys() - required - (optional or set()):
-        _fail("browser configuration has missing or unsupported fields")
-
-
-def _selector(value: Any) -> None:
-    if not isinstance(value, str) or not value.strip() or len(value) > 1024:
-        _fail("an exact reviewed DOM selector is required")
-
-
-def _assertion(value: Any) -> None:
-    _keys(value, {"selector", "kind"}, {"expected", "attribute", "bounds"})
-    _selector(value["selector"])
-    kind = value["kind"]
-    if kind in {"text", "attribute", "value"}:
-        if not isinstance(value.get("expected"), str) or len(value["expected"]) > 4096:
-            _fail("DOM text, attribute and value assertions need exact expected strings")
-        if kind == "attribute":
-            if not isinstance(value.get("attribute"), str) or not re.fullmatch(r"[A-Za-z_][\w:.-]*", value["attribute"]):
-                _fail("attribute assertion needs an exact attribute name")
-        elif "attribute" in value:
-            _fail("attribute name is only permitted for attribute assertions")
-        if "bounds" in value:
-            _fail("bounds are only permitted for layout assertions")
-    elif kind in {"visible", "hidden"}:
-        if set(value) != {"selector", "kind"}:
-            _fail("visibility assertions do not accept expected values")
-    elif kind == "layout":
-        if set(value) != {"selector", "kind", "bounds"}:
-            _fail("layout assertion requires reviewed bounds")
-        _keys(value["bounds"], {"x", "y", "width", "height"})
-        for axis, bounds in value["bounds"].items():
-            if (
-                not isinstance(bounds, list) or len(bounds) != 2
-                or any(isinstance(n, bool) or not isinstance(n, (int, float)) or not -100000 <= n <= 100000 for n in bounds)
-                or bounds[0] > bounds[1]
-                or axis in {"width", "height"} and bounds[0] <= 0
-            ):
-                _fail("layout bounds must be finite ordered ranges with positive dimensions")
-    else:
-        _fail("unsupported DOM assertion kind")
-
-
-def _assertions(values: Any) -> None:
-    if not isinstance(values, list) or not 1 <= len(values) <= 50:
-        _fail("each browser check needs a bounded, nonempty assertion list")
-    for value in values:
-        _assertion(value)
-
-
-def _url(value: Any, origin: str | None) -> None:
-    if not isinstance(value, str):
-        _fail("reviewed browser URL is required")
-    parsed = urlsplit(value)
-    if (
-        (parsed.scheme + "://" + parsed.netloc != origin if origin else parsed.scheme != "https" or not parsed.hostname)
-        or parsed.username or parsed.password
-        or "*" in value
-        or any(key.casefold().replace("_", "").replace("-", "") in {
-            "accesstoken", "refreshtoken", "idtoken", "token", "code", "sig",
-            "signature", "clientsecret", "authorization", "cookie", "apikey",
-        } for key, _ in parse_qsl(parsed.query) + parse_qsl(parsed.fragment.split("?", 1)[-1]))
-    ):
-        _fail("browser URLs must be exact approved URLs without credentials or signatures")
-
-
-def validate_browser_config(plan: dict[str, Any], config: dict[str, Any]) -> None:
-    """Validate the versioned, hash-bound contract without importing Playwright."""
-    _keys(config, {
-        "schemaVersion", "storageStateSha256", "readiness", "sessionAssertions",
-        "guards", "network", "timeoutMs", "familyTimeoutSeconds", "settleMs", "viewport",
-    })
-    if config["schemaVersion"] != "1.0.0" or not re.fullmatch(r"[0-9a-f]{64}", str(config["storageStateSha256"])):
-        _fail("browser configuration version or private session hash is invalid")
-    for key, low, high in (("timeoutMs", 100, 30000), ("familyTimeoutSeconds", 1, 600), ("settleMs", 100, 5000)):
-        if type(config[key]) is not int or not low <= config[key] <= high:
-            _fail("browser timeouts must be explicitly bounded integers")
-    _keys(config["viewport"], {"width", "height"})
-    if any(type(value) is not int or not 320 <= value <= 4096 for value in config["viewport"].values()):
-        _fail("browser viewport must have bounded reviewed dimensions")
-    _keys(config["readiness"], {"tenantId", "contentId", "instanceId", "ready"})
-    identities = {
-        "tenantId": plan["target"]["tenantId"], "contentId": plan["contentId"],
-        "instanceId": plan["instanceId"], "ready": "true",
-    }
-    selectors = {"tenantId": "tenant", "contentId": "workbook", "instanceId": "workbook", "ready": "ready"}
-    for key, expected in identities.items():
-        assertion = config["readiness"][key]
-        _assertion(assertion)
-        if (
-            assertion["kind"] not in {"text", "attribute"}
-            or assertion["expected"] != expected
-            or assertion["selector"] != plan["readinessSelectors"][selectors[key]]
-        ):
-            _fail("browser readiness must observe both exact identities, tenant, and ready state")
-    if config["readiness"]["contentId"] == config["readiness"]["instanceId"]:
-        _fail("canonical and installed workbook identities need independent observations")
-    _assertions(config["sessionAssertions"])
-    if not any(a["kind"] in {"text", "attribute"} and a.get("expected") for a in config["sessionAssertions"]):
-        _fail("session readiness requires a positive visible authenticated-session assertion")
-    _keys(config["guards"], {"queryErrors", "prohibitedControls", "signedOut"})
-    for selectors in config["guards"].values():
-        if not isinstance(selectors, list) or not 1 <= len(selectors) <= 50:
-            _fail("reviewed query, edit and signed-out guards are mandatory")
-        for selector in selectors:
-            _selector(selector)
-    _keys(config["network"], {"requests", "navigationUrls"})
-    network = config["network"]
-    origin_parts = urlsplit(plan["url"])
-    origin = origin_parts.scheme + "://" + origin_parts.netloc
-    if not isinstance(network["navigationUrls"], list) or not 1 <= len(network["navigationUrls"]) <= 25:
-        _fail("exact reviewed navigation URL allowlist is required")
-    for url in network["navigationUrls"]:
-        _url(url, origin)
-    if plan["url"] not in network["navigationUrls"]:
-        _fail("initial workbook URL is not approved for navigation")
-    if not isinstance(network["requests"], list) or not 1 <= len(network["requests"]) <= 100:
-        _fail("exact reviewed background request allowlist is required")
-    for rule in network["requests"]:
-        _keys(rule, {"url", "methods", "purpose"})
-        _url(rule["url"], origin if origin_parts.hostname in {"127.0.0.1", "localhost"} else None)
-        if not isinstance(rule["methods"], list) or not rule["methods"] or set(rule["methods"]) - {"GET", "HEAD", "POST"}:
-            _fail("only specifically reviewed GET, HEAD or read-query POST requests are permitted")
-        if rule["purpose"] not in {"asset", "read-query"} or "POST" in rule["methods"] and rule["purpose"] != "read-query":
-            _fail("POST requires an explicit reviewed read-query classification")
-    if not any(rule["url"] == plan["url"] and "GET" in rule["methods"] for rule in network["requests"]):
-        _fail("initial document request is not approved")
-    if not plan.get("backgroundActivityReview", "").strip() or plan.get("saveEditAllowed") is not False:
-        _fail("non-edit and background activity review are required")
-    if not isinstance(plan["steps"], list) or not 7 <= len(plan["steps"]) <= 50:
-        _fail("browser steps must be bounded and complete")
-    if any(
-        not isinstance(step, dict) or not isinstance(step.get("id"), str)
-        or not step["id"].strip() or len(step["id"]) > 200
-        or not isinstance(step.get("kind"), str)
-        for step in plan["steps"]
-    ):
-        _fail("browser check identities and kinds must be explicit bounded strings")
-    if (
-        {step.get("kind") for step in plan["steps"]} != {
-            "pickers", "dependent-refresh", "filters", "drill-down", "reload", "layout", "conditional-visibility",
-        }
-        or len({step.get("id") for step in plan["steps"]}) != len(plan["steps"])
-    ):
-        _fail("browser check kinds and identities must be complete and unique")
-    for step in plan["steps"]:
-        _keys(step, {"id", "kind", "action", "assertions"}, {
-            "before", "selector", "value", "expectedUrl", "selectMode", "optionSelector",
-        })
-        _assertions(step["assertions"])
-        if not any(a["kind"] in {"text", "attribute", "value", "layout"} for a in step["assertions"]):
-            _fail("every step must assert visible panel content or layout")
-        if "before" in step:
-            _assertions(step["before"])
-        action = step["action"]
-        if action not in {"observe", "select", "reload", "drill-down"}:
-            _fail("unsupported browser action")
-        if action in {"select", "drill-down"}:
-            _selector(step.get("selector"))
-        if action == "select":
-            if not isinstance(step.get("value"), str) or not step["value"]:
-                _fail("select action requires an exact reviewed option value")
-            mode = step.get("selectMode", "native")
-            if mode not in {"native", "option"}:
-                _fail("select mode must be native or an exact reviewed option locator")
-            if mode == "option":
-                _selector(step.get("optionSelector"))
-            elif "optionSelector" in step:
-                _fail("native selections do not accept an option locator")
-            kinds = {"value"} if mode == "native" else {"text", "attribute", "value"}
-            if not any(a["selector"] == step["selector"] and a["kind"] in kinds and a["expected"] == step["value"] for a in step["assertions"]):
-                _fail("selection must be independently observed after the action")
-        elif {"value", "selectMode", "optionSelector"} & step.keys():
-            _fail("only select actions accept an option value")
-        if action == "drill-down":
-            if step.get("expectedUrl") not in network["navigationUrls"]:
-                _fail("drill-down needs an exact reviewed destination URL")
-        elif "expectedUrl" in step:
-            _fail("only drill-down accepts a destination URL")
-        if action not in {"select", "drill-down"} and "selector" in step:
-            _fail("observation and reload do not accept action selectors")
-        if step["kind"] in {"pickers", "filters", "dependent-refresh"} and action != "select":
-            _fail("picker, filter and dependent refresh checks must exercise selection")
-        if step["kind"] == "reload" and action != "reload" or step["kind"] == "drill-down" and action != "drill-down":
-            _fail("reload and drill-down checks must exercise their reviewed action")
-        if step["kind"] == "layout" and not any(a["kind"] == "layout" for a in step["assertions"]):
-            _fail("layout check requires measured visible panel bounds")
-        if step["kind"] == "conditional-visibility" and not any(a["kind"] in {"visible", "hidden"} for a in step["assertions"]):
-            _fail("conditional visibility check needs an explicit visibility assertion")
-        if step["kind"] == "dependent-refresh":
-            if not any(
-                before["kind"] in {"text", "attribute", "value"}
-                and before["selector"] != step["selector"]
-                and any(
-                    after["selector"] == before["selector"] and after["kind"] == before["kind"]
-                    and after.get("attribute") == before.get("attribute")
-                    and after.get("expected") != before["expected"]
-                    for after in step["assertions"]
-                )
-                for before in step.get("before", [])
-            ):
-                _fail("dependent refresh must prove an observed panel changed, not just a picker")
+from solution_manager.qualification.workbook_browser_contracts import (
+    OPTIONAL_CHECK_KINDS,
+    REQUIRED_CHECK_KINDS,
+    SUPPORTED_BROWSER_CHANNELS,
+    BrowserQualificationError,
+    _fail,
+    build_browser_adapter_options,
+    observation_digest,
+    prepare_private_browser_evidence as _prepare_private_browser_evidence,
+    validate_browser_config,
+    validate_browser_step_proofs,
+    validate_portal_url,
+)
 
 
 def _private_storage(path: str | Path, expected_hash: str) -> dict[str, Any]:
@@ -264,27 +63,34 @@ def _private_storage(path: str | Path, expected_hash: str) -> dict[str, Any]:
 
 
 def prepare_private_browser_evidence(solution: str | Path) -> None:
-    from solution_manager.core.artifacts import report_directory
+    _prepare_private_browser_evidence(solution, subprocess_run=subprocess.run)
 
-    directory = report_directory(solution, create=True)
-    if not hasattr(os, "getuid"):
-        _fail("private browser evidence verification requires a supported POSIX host")
-    if any(part.is_symlink() for part in (directory, *directory.parents)):
-        _fail("browser evidence directory must not use symbolic links")
+
+def _is_forbidden_evidence_screenshots_path(path: Path) -> bool:
+    parts = [part.casefold() for part in path.parts]
+    return any(
+        parts[index] == "evidence" and parts[index + 1] == "screenshots"
+        for index in range(len(parts) - 1)
+    )
+
+
+def _create_private_diagnostics_dir(diagnostics_root: str | Path | None = None) -> Path:
+    if diagnostics_root is not None:
+        base = Path(diagnostics_root).expanduser().absolute()
+        if any(part.is_symlink() for part in (base, *base.parents)):
+            _fail("private diagnostics directory must not use symbolic links")
+        if _is_forbidden_evidence_screenshots_path(base):
+            _fail("diagnostic screenshots must not be stored under Evidence/screenshots")
+        base.mkdir(parents=True, exist_ok=True)
+        run_dir = Path(tempfile.mkdtemp(prefix="workbook-browser-diag-", dir=str(base)))
+    else:
+        run_dir = Path(tempfile.mkdtemp(prefix="workbook-browser-diag-"))
     try:
-        ignored = subprocess.run(
-            ["git", "-C", str(directory), "check-ignore", "--quiet", str(directory / "browser-evidence.json")],
-            capture_output=True, timeout=5,
-        )
-        tracked = subprocess.run(
-            ["git", "-C", str(directory), "ls-files", "--", str(directory)],
-            capture_output=True, timeout=5,
-        )
-        if ignored.returncode != 0 or tracked.returncode != 0 or tracked.stdout:
-            _fail("browser evidence must be Git-ignored and untracked before execution")
-        directory.chmod(0o700)
-    except (OSError, subprocess.SubprocessError):
-        _fail("private local browser evidence destination cannot be verified")
+        os.chmod(run_dir, 0o700)
+    except OSError:
+        shutil.rmtree(run_dir, ignore_errors=True)
+        _fail("private diagnostics directory permissions could not be secured")
+    return run_dir
 
 
 class _DOMRun:
@@ -306,17 +112,95 @@ class _DOMRun:
         self.check()
         return max(1, min(self.config["timeoutMs"], int((self.deadline - time.monotonic()) * 1000)))
 
-    def observe(self, page: Any, assertion: dict[str, Any]) -> str | bool | dict[str, float]:
+    def _allowed_frame_urls(self) -> set[str]:
+        urls = set(self.config["network"]["navigationUrls"])
+        frame_cfg = self.config.get("workbookFrame")
+        if isinstance(frame_cfg, dict) and isinstance(frame_cfg.get("url"), str):
+            urls.add(frame_cfg["url"])
+        return urls
+
+    def _assert_frame_attached(self, scope: Any) -> None:
+        is_detached = getattr(scope, "is_detached", None)
+        if callable(is_detached) and is_detached() is True:
+            _fail("workbook iframe is detached")
+
+    def _workbook_frame(self, page: Any) -> Any:
+        frame_cfg = self.config.get("workbookFrame")
+        if not isinstance(frame_cfg, dict):
+            return page
+        main_frame = getattr(page, "main_frame", None)
+        expected_url = frame_cfg.get("url")
+        selector = frame_cfg.get("selector")
+        frame: Any = None
+        if isinstance(selector, str):
+            iframe_locator = page.locator(selector)
+            iframe_locator.wait_for(state="attached", timeout=self.timeout())
+            if iframe_locator.count() != 1:
+                _fail("workbook iframe selector does not resolve exactly one iframe")
+            element_handle_fn = getattr(iframe_locator, "element_handle", None)
+            if callable(element_handle_fn):
+                handle = element_handle_fn(timeout=self.timeout())
+                if handle is None:
+                    _fail("workbook iframe element handle is missing")
+                content_frame_fn = getattr(handle, "content_frame", None)
+                frame = content_frame_fn() if callable(content_frame_fn) else None
+            else:
+                content_frame_fn = getattr(iframe_locator, "content_frame", None)
+                frame = content_frame_fn() if callable(content_frame_fn) else None
+            if frame is None:
+                _fail("workbook iframe content frame is missing or inaccessible")
+        else:
+            frames = [
+                candidate for candidate in getattr(page, "frames", ())
+                if candidate is not main_frame and candidate is not page
+            ]
+            matches = [
+                candidate for candidate in frames
+                if getattr(candidate, "url", None) == expected_url
+            ]
+            if len(matches) != 1:
+                _fail("workbook iframe matching reviewed URL is missing, redirected, or ambiguous")
+            frame = matches[0]
+        if frame is page or (main_frame is not None and frame is main_frame):
+            _fail("workbook iframe must not resolve to the outer portal shell main frame")
+        self._assert_frame_attached(frame)
+        frame_url = getattr(frame, "url", None)
+        if isinstance(expected_url, str) and frame_url != expected_url:
+            _fail("workbook iframe URL left the exact approved target")
+        if isinstance(frame_url, str) and frame_url not in self._allowed_frame_urls():
+            _fail("workbook iframe navigated to an unreviewed URL")
+        return frame
+
+    def observe(
+        self,
+        page: Any,
+        assertion: dict[str, Any],
+        *,
+        scope: Any | None = None,
+    ) -> str | bool | int | list[str] | dict[str, float] | None:
         self.check()
-        locator = page.locator(assertion["selector"])
+        target = scope if scope is not None else self._workbook_frame(page)
+        self._assert_frame_attached(target)
+        locator = target.locator(assertion["selector"])
         kind = assertion["kind"]
-        locator.wait_for(state="attached", timeout=self.timeout())
-        if locator.count() != 1:
-            _fail("reviewed DOM assertion does not resolve exactly one element")
-        locator.wait_for(state="hidden" if kind == "hidden" else "visible", timeout=self.timeout())
+        if kind not in {"count", "texts"}:
+            locator.wait_for(state="attached", timeout=self.timeout())
+            if locator.count() != 1:
+                _fail("reviewed DOM assertion does not resolve exactly one element")
+            locator.wait_for(state="hidden" if kind == "hidden" else "visible", timeout=self.timeout())
         until = time.monotonic() + self.timeout() / 1000
         while True:
-            if kind == "text":
+            self._assert_frame_attached(target)
+            if kind in {"count", "texts"}:
+                count = locator.count()
+                if count > 10000:
+                    _fail("rendered data assertion exceeds the bounded element count")
+                visible = all(locator.nth(index).is_visible() for index in range(count))
+                actual = count if kind == "count" else (
+                    [locator.nth(index).inner_text(timeout=self.timeout()) for index in range(count)]
+                    if count == len(assertion["expected"]) else None
+                )
+            elif kind == "text":
                 actual = locator.inner_text(timeout=self.timeout())
             elif kind == "attribute":
                 actual = locator.get_attribute(assertion["attribute"], timeout=self.timeout())
@@ -331,7 +215,9 @@ class _DOMRun:
                     bounds[0] <= actual[axis] <= bounds[1] for axis, bounds in assertion["bounds"].items()
                 )
             else:
-                matched = kind not in {"text", "attribute", "value"} or actual == assertion["expected"]
+                matched = kind not in {"text", "attribute", "value", "count", "texts"} or actual == assertion["expected"]
+                if kind in {"count", "texts"}:
+                    matched = matched and visible
             if matched:
                 break
             if time.monotonic() >= until:
@@ -344,21 +230,29 @@ class _DOMRun:
         self.check()
         if page.url not in self.config["network"]["navigationUrls"]:
             _fail("browser navigation left the exact approved target")
-        for group, selectors in self.config["guards"].items():
-            for selector in selectors:
-                matches = page.locator(selector)
-                count = matches.count()
-                if count > 100:
-                    _fail("browser safety guard matched too many elements")
-                if any(matches.nth(index).is_visible() for index in range(count)):
-                    self.faults.add(group)
+        target = self._workbook_frame(page)
+        guard_scopes = (target, page) if target is not page else (page,)
+        for guard_scope in guard_scopes:
+            self._assert_frame_attached(guard_scope)
+            for group, selectors in self.config["guards"].items():
+                for selector in selectors:
+                    matches = guard_scope.locator(selector)
+                    count = matches.count()
+                    if count > 100:
+                        _fail("browser safety guard matched too many elements")
+                    if any(matches.nth(index).is_visible() for index in range(count)):
+                        self.faults.add(group)
         self.check()
+        frame_cfg = self.config.get("workbookFrame")
+        session_scope = page if isinstance(frame_cfg, dict) and frame_cfg.get("sessionInShell") else target
         for assertion in self.config["sessionAssertions"]:
-            self.observe(page, assertion)
-        observed = {
-            key: self.observe(page, assertion)
-            for key, assertion in self.config["readiness"].items()
-        }
+            self.observe(page, assertion, scope=session_scope)
+        observed: dict[str, str | bool] = {}
+        for key, assertion in self.config["readiness"].items():
+            value = self.observe(page, assertion, scope=target)
+            if not isinstance(value, str):
+                _fail("browser readiness identity observation is not an exact string")
+            observed[key] = value
         observed["ready"] = observed["ready"] == "true"
         self.observed = observed
 
@@ -373,7 +267,9 @@ class _DOMRun:
         return proof
 
     def action_locator(self, page: Any, selector: str) -> Any:
-        locator = page.locator(selector)
+        target = self._workbook_frame(page)
+        self._assert_frame_attached(target)
+        locator = target.locator(selector)
         locator.wait_for(state="visible", timeout=self.timeout())
         if locator.count() != 1 or locator.is_disabled(timeout=self.timeout()):
             _fail("action target is missing, ambiguous, or disabled")
@@ -389,6 +285,7 @@ class _DOMRun:
 
     def attach(self, context: Any, page: Any) -> None:
         rules = {(rule["url"], method) for rule in self.config["network"]["requests"] for method in rule["methods"]}
+        allowed_urls = self._allowed_frame_urls()
 
         def route_request(route: Any) -> None:
             try:
@@ -415,7 +312,7 @@ class _DOMRun:
         page.on("websocket", lambda _: self.faults.add("unreviewed-websocket"))
         page.on("download", lambda _: self.faults.add("unexpected-download"))
         page.on("dialog", lambda dialog: (self.faults.add("unexpected-dialog"), dialog.dismiss()))
-        page.on("framenavigated", lambda frame: self.faults.add("unreviewed-navigation") if frame.url not in self.config["network"]["navigationUrls"] else None)
+        page.on("framenavigated", lambda frame: self.faults.add("unreviewed-navigation") if frame.url not in allowed_urls else None)
         context.on("serviceworker", lambda _: self.faults.add("unexpected-service-worker"))
 
     def run(self, context: Any, page: Any) -> dict[str, Any]:
@@ -432,7 +329,7 @@ class _DOMRun:
             before = [self.proof(page, assertion) for assertion in step.get("before", [])]
             self.check()
             action = step["action"]
-            if action in {"select", "drill-down"}:
+            if action in {"select", "drill-down", "click"}:
                 locator = self.action_locator(page, step["selector"])
                 self.check()
                 if action == "select":
@@ -444,11 +341,13 @@ class _DOMRun:
                         option = self.action_locator(page, step["optionSelector"])
                         self.check()
                         option.click(timeout=self.timeout(), no_wait_after=True)
-                else:
+                elif action == "drill-down":
                     locator.click(timeout=self.timeout(), no_wait_after=True)
                     page.wait_for_url(step["expectedUrl"], timeout=self.timeout())
                     if page.url != step["expectedUrl"]:
                         _fail("drill-down navigation did not match the reviewed URL")
+                else:
+                    locator.click(timeout=self.timeout(), no_wait_after=True)
             elif action == "reload":
                 page.reload(wait_until="domcontentloaded", timeout=self.timeout())
             self.ready(page)
@@ -479,15 +378,30 @@ class _DOMRun:
 def capture_workbook_browser(
     plan: dict[str, Any], *, storage_state: str | Path,
     before_action: Callable[[], None],
+    browser_channel: str = "chromium",
+    headless: bool = True,
+    save_screenshots: bool = False,
+    diagnostics_root: str | Path | None = None,
 ) -> dict[str, Any]:
     """Use only an existing private session in a fresh, nonpersistent context.
 
     No traces, HAR, storage-state export, raw error messages or page content are
     retained. Exact request allowlists reduce risk; they are not a no-write sandbox.
+    Screenshots are disabled by default; when explicitly opted in, they are written
+    only to an isolated private (0o700) per-run diagnostics directory and cleaned up.
     """
     config = plan.get("browserConfig")
     if config is None:
         _fail("real browser execution requires a reviewed versioned browser configuration")
+    try:
+        options = build_browser_adapter_options(
+            browser_channel=browser_channel,
+            headless=headless,
+            save_screenshots=save_screenshots,
+        )
+    except ValueError:
+        _fail("unsupported browser adapter options")
+    validate_portal_url(plan.get("url"))
     validate_browser_config(plan, config)
     before_action()
     state = _private_storage(storage_state, config["storageStateSha256"])
@@ -495,10 +409,19 @@ def capture_workbook_browser(
         from playwright.sync_api import sync_playwright
     except ImportError:
         _fail("optional browser dependency is missing; install the toolkit browser extra")
+    launch_kwargs: dict[str, Any] = {
+        "headless": options["headless"],
+        "timeout": config["timeoutMs"],
+    }
+    if options["browserChannel"] != "chromium":
+        launch_kwargs["channel"] = options["browserChannel"]
+    diag_dir: Path | None = None
     engine = None
     try:
+        if options["saveScreenshots"]:
+            diag_dir = _create_private_diagnostics_dir(diagnostics_root)
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(headless=True, timeout=config["timeoutMs"])
+            browser = playwright.chromium.launch(**launch_kwargs)
             try:
                 context = browser.new_context(
                     storage_state=state, service_workers="block", accept_downloads=False,
@@ -507,7 +430,11 @@ def capture_workbook_browser(
                 try:
                     page = context.new_page()
                     engine = _DOMRun(plan, before_action)
-                    return engine.run(context, page)
+                    result = engine.run(context, page)
+                    if diag_dir is not None and callable(getattr(page, "screenshot", None)):
+                        page.screenshot(path=str(diag_dir / "final.png"))
+                    result["browserOptions"] = options
+                    return result
                 finally:
                     context.close()
             finally:
@@ -519,6 +446,9 @@ def capture_workbook_browser(
         failure = BrowserQualificationError("browser execution failed; no raw browser exception was retained")
         failure.diagnostic_events = _failure_events(engine)
         raise failure from None
+    finally:
+        if diag_dir is not None:
+            shutil.rmtree(diag_dir, ignore_errors=True)
 
 
 def _failure_events(engine: _DOMRun | None) -> list[dict[str, Any]]:
@@ -529,36 +459,16 @@ def _failure_events(engine: _DOMRun | None) -> list[dict[str, Any]]:
     return events
 
 
-def validate_browser_step_proofs(step: dict[str, Any], actual: dict[str, Any]) -> None:
-    for field, expected in (("assertions", step["assertions"]), ("beforeAssertions", step.get("before", []))):
-        proofs = actual.get(field)
-        if not isinstance(proofs, list) or len(proofs) != len(expected):
-            _fail("browser capture has incomplete DOM observation proofs")
-        for assertion, proof in zip(expected, proofs, strict=True):
-            if (
-                not isinstance(proof, dict) or proof.get("kind") != assertion["kind"]
-                or proof.get("assertionSha256") != observation_digest(assertion)
-            ):
-                _fail("browser capture DOM proofs differ from reviewed assertions")
-            if assertion["kind"] == "layout":
-                observed = proof.get("measurement")
-                if (
-                    not isinstance(observed, dict) or set(observed) != {"x", "y", "width", "height"}
-                    or any(type(n) not in (int, float) for n in observed.values())
-                    or any(not bounds[0] <= observed[axis] <= bounds[1] for axis, bounds in assertion["bounds"].items())
-                ):
-                    _fail("browser capture is missing reviewed visible panel measurements")
-            else:
-                observed = assertion.get("expected") if assertion["kind"] in {"text", "attribute", "value"} else assertion["kind"] == "visible"
-            if proof.get("actualSha256") != observation_digest(observed):
-                _fail("browser capture DOM observations did not match the exact expectations")
-
-
 def execute_workbook_browser(
     solution: str | Path, plan: dict[str, Any], *,
     read_consent: Callable[[], dict[str, Any]], storage_state: str | Path,
+    browser_channel: str = "chromium",
+    headless: bool = True,
+    save_screenshots: bool = False,
+    diagnostics_root: str | Path | None = None,
 ) -> dict[str, Any]:
     from solution_manager.qualification import workbook_qualification as qualification
+
     def guard() -> None:
         qualification._check_consent(plan, read_consent())
         if qualification.current_workbook_ui_plan(solution, plan) != plan:
@@ -567,6 +477,29 @@ def execute_workbook_browser(
     return qualification.execute_workbook_ui(
         solution, plan, read_consent=read_consent,
         browser_runner=lambda current: capture_workbook_browser(
-            current, storage_state=storage_state, before_action=guard,
+            current,
+            storage_state=storage_state,
+            before_action=guard,
+            browser_channel=browser_channel,
+            headless=headless,
+            save_screenshots=save_screenshots,
+            diagnostics_root=diagnostics_root,
         ),
     )
+
+
+__all__ = [
+    "BrowserQualificationError",
+    "OPTIONAL_CHECK_KINDS",
+    "REQUIRED_CHECK_KINDS",
+    "SUPPORTED_BROWSER_CHANNELS",
+    "_DOMRun",
+    "build_browser_adapter_options",
+    "capture_workbook_browser",
+    "execute_workbook_browser",
+    "observation_digest",
+    "prepare_private_browser_evidence",
+    "validate_browser_config",
+    "validate_browser_step_proofs",
+    "validate_portal_url",
+]
