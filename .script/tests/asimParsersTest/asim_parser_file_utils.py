@@ -7,12 +7,14 @@ import sys
 from pathlib import Path
 
 ADDITIONAL_UNION_PARSERS = {
+    "AuditEvent": ("ASimAuditEventAWSCloudTrail.yaml",),
     "ProcessEvent": (
         "ASimProcessEventCreate.yaml",
         "ASimProcessEventTerminate.yaml",
         "imProcessCreate.yaml",
         "imProcessTerminate.yaml",
-    )
+    ),
+    "UserManagement": ("ASimUserManagementAWSCloudTrail.yaml",),
 }
 FIXTURE_NAME_COMPONENT_RE = re.compile(
     r"^[A-Za-z0-9](?:[A-Za-z0-9 _-]{0,126}[A-Za-z0-9])?$"
