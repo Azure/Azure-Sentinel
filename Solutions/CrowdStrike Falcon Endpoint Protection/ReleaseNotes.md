@@ -1,5 +1,6 @@
 | **Version** | **Date Modified (DD-MM-YYYY)** | **Change History**                                                             |
 |-------------|--------------------------------|--------------------------------------------------------------------------------|
+| 3.5.0       | 04-12-2026                     | Added **Discover Hosts (Preview)** as a separate selectable CrowdStrike API data type. Added MSEM routing metadata for Discover Hosts and Vulnerabilities without adding destination table columns. Expanded Vulnerabilities requests with host information, CVE, and remediation facets. Existing connector and feed identities are preserved; existing connections require explicit reconfiguration to enable Discover Hosts. |
 | 3.4.4       | 21-10-2026                     | Added Microsoft Defender XDR custom detections and an XDR workbook migrated from the solution's Microsoft Sentinel analytic rules and workbook |
 | 3.4.3       | 06-10-2026                     | Updated the CrowdStrike API connector DCR naming and configuration, and added upgrade guidance for V2 tables. |
 | 3.4.2       | 25-09-2026                     | Added the CrowdStrike API parser to the solution package |

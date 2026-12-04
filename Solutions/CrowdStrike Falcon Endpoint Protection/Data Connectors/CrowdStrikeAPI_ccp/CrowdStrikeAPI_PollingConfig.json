@@ -555,7 +555,7 @@
         }
       },
       "request": {
-        "apiEndpoint": "[[concat(parameters('apiUrl'),'/spotlight/combined/vulnerabilities/v1')]",
+        "apiEndpoint": "[[concat(parameters('apiUrl'),'/spotlight/combined/vulnerabilities/v1?facet=host_info&facet=cve&facet=remediation')]",
         "httpMethod": "GET",
         "rateLimitQPS": 1,
         "rateLimitConfig": {
@@ -621,9 +621,87 @@
         "friendlyName": "[[parameters('friendlyName')]",
         "apiUrl": "[[parameters('apiUrl')]",
         "dataType": "CrowdStrikeVulnerabilitiesV2",
-        "crowdStrikeDomain": "[[parameters('apiUrl')]"
+        "crowdStrikeDomain": "[[parameters('apiUrl')]",
+        "MSEM": "{\"ConnectorName\":\"Crowdstrike\",\"ApiId\":\"vulnerabilities_window\"}"
       }
     },
     "condition": "[[contains(parameters('selectedDataTypes'), 'CrowdStrikeVulnerabilitiesV2')]"
+  },
+  {
+    "type": "Microsoft.SecurityInsights/dataConnectors",
+    "apiVersion": "2024-09-01",
+    "name": "[[concat('parameters('workspace')', '/Microsoft.SecurityInsights/','CrowdStrikeDiscoverHostsV2' , uniqueString(parameters('friendlyName')) )]",
+    "location": "[parameters('workspace-location')]",
+    "kind": "RestApiPoller",
+    "properties": {
+      "auth": {
+        "type": "OAuth2",
+        "ClientId": "[[parameters('clientId')]",
+        "ClientSecret": "[[parameters('clientSecret')]",
+        "GrantType": "client_credentials",
+        "TokenEndpoint": "[[concat(parameters('apiUrl'),'/oauth2/token')]",
+        "TokenEndpointHeaders": {
+          "Accept": "application/json",
+          "Content-Type": "application/x-www-form-urlencoded"
+        }
+      },
+      "request": {
+        "apiEndpoint": "[[concat(parameters('apiUrl'),'/discover/combined/hosts/v1?facet=risk_factors&facet=system_insights')]",
+        "httpMethod": "GET",
+        "rateLimitQPS": 1,
+        "rateLimitConfig": {
+          "evaluation": {
+            "checkMode": "OnlyWhen429"
+          },
+          "extraction": {
+            "source": "DefaultHeaders",
+            "headers": {}
+          },
+          "retryStrategy": {
+            "useResetOrRetryAfterHeaders": true
+          }
+        },
+        "paginatedCallsPerSecond": 1.0,
+        "queryWindowInMin": "[[int(parameters('queryWindow')[0])]",
+        "queryTimeFormat": "yyyy-MM-ddTHH:mm:ssZ",
+        "retryCount": 6,
+        "timeoutInSeconds": 80,
+        "headers": {
+          "Accept": "application/json"
+        },
+        "queryParameters": {
+          "filter": "last_seen_timestamp:>'{_QueryWindowStartTime}'+last_seen_timestamp:<='{_QueryWindowEndTime}'",
+          "sort": "last_seen_timestamp|desc"
+        }
+      },
+      "response": {
+        "eventsJsonPaths": [
+          "$.resources"
+        ],
+        "format": "json"
+      },
+      "paging": {
+        "pagingType": "NextPageToken",
+        "nextPageTokenJsonPath": "$.meta.pagination.after",
+        "NextPageParaName": "after",
+        "pageSize": 1000,
+        "pageSizeParameterName": "limit"
+      },
+      "connectorDefinitionName": "CrowdStrikeAPIConnector",
+      "dataType": "CrowdStrikeDiscoverHostsV2",
+      "dcrConfig": {
+        "streamName": "Custom-CrowdStrikeDiscoverHostsV2_CL",
+        "dataCollectionEndpoint": "{{dataCollectionEndpoint}}",
+        "dataCollectionRuleImmutableId": "{{dataCollectionRuleImmutableId}}"
+      },
+      "addOnAttributes": {
+        "friendlyName": "[[parameters('friendlyName')]",
+        "apiUrl": "[[parameters('apiUrl')]",
+        "dataType": "CrowdStrikeDiscoverHostsV2",
+        "crowdStrikeDomain": "[[parameters('apiUrl')]",
+        "MSEM": "{\"ConnectorName\":\"Crowdstrike\",\"ApiId\":\"assets_window\"}"
+      }
+    },
+    "condition": "[[contains(parameters('selectedDataTypes'), 'CrowdStrikeDiscoverHostsV2')]"
   }
 ]
