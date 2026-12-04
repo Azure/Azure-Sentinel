@@ -1,0 +1,4 @@
+| **Version** | **Date Modified (DD-MM-YYYY)** | **Change History** |
+|---|---|---|
+| 3.2.2       | 03-12-2026                     | Updated the solution description, connector description and setup instructions to describe the data as AI agent risks sent by Check Point, and noted that the client secret is shown only once. The sample sender uses the current field values and marks its records as `[Sample]`. |
+| 3.0.0       | 15-11-2026                     | Initial release with the **Check Point AI Agent Security Data Connector** targeting the Microsoft-managed PartnerRiskEvents shared table without custom table deployment. The DCR preserves the incoming contract and renames ResourceId, ResourceType, and ResourceName to TargetResourceId, TargetResourceType, and TargetResourceName; queries filter Check Point AI Agent Security events. |
