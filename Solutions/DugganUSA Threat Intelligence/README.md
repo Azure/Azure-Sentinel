@@ -71,7 +71,7 @@ are at [analytics.dugganusa.com/pricing](https://analytics.dugganusa.com/pricing
 | DugganUSA - email carried an indicator, and who clicked (Defender for Office 365) | Hunting query over EmailEvents, EmailUrlInfo and UrlClickEvents |
 | DugganUSA - retro-hunt, which indicators already reached you (last 30 days) | Hunting query: every active IP and domain indicator against the last 30 days of sign-in, endpoint and email logs; run once after connecting, then monthly |
 | DugganUSA - key-shaped secrets already in your logs (30-day sweep) | Hunting query: the secret-in-logs detection over 30 days |
-| DugganUSA Threat Intelligence | Workbook: active indicators, by type, average confidence, matches in the last 24 hours, indicators received over time, confidence distribution, top matched indicators |
+| DugganUSA Threat Intelligence | Workbook: active indicators, by type, average confidence, matches in the last 24 hours, indicators received over time, confidence distribution, top matched indicators, a 30-day lookback across the logs the workspace already holds, and an Edge section (blocks and canary hits, shown only when the `DugganUSAEdgeDecisions_CL` table exists) |
 
 The analytic rules ship as templates: enable them from **Analytics > Rule templates**. They and
 the hunting queries skip indicators that are expired (`ValidUntil` in the past), inactive or
