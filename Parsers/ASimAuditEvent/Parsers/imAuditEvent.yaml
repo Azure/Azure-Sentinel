@@ -1,12 +1,12 @@
 Parser:
   Title: Audit event ASIM filtering parser.
-  Version: '0.1.14'
-  LastUpdated: Oct 30, 2026
+  Version: '0.1.15'
+  LastUpdated: Dec 03, 2026
 Product:
   Name: Source agnostic
 Normalization:
   Schema: AuditEvent
-  Version: '0.1.0'
+  Version: '1.0.0'
 References:
 - Title: ASIM Audit Event Schema
   Link: https://aka.ms/ASimAuditEventDoc
@@ -76,10 +76,15 @@ ParserParams:
     Default: false
 
 ParserQuery: |
-  let DisabledParsers=materialize(_GetWatchlist('ASimDisabledParsers')
+  let ParserExclusions=materialize(_GetWatchlist('ASimDisabledParsers')
     | where SearchKey in ('Any', 'ExcludevimAuditEvent')
-    | extend SourceSpecificParser=column_ifexists('SourceSpecificParser', '')
-    | distinct SourceSpecificParser);
+    | extend SourceSpecificParser=tostring(column_ifexists('SourceSpecificParser','')),
+        CutoffTimeUtc=todatetime(tostring(column_ifexists('CutoffTimeUtc','')))
+    | extend IsCutoff=isnotnull(CutoffTimeUtc) and SourceSpecificParser in ('ExcludevimAuditEventCrowdStrikeFalconDataReplicator', 'ExcludevimAuditEventSalesforceRealTimeEventMonitoring'));
+  let DisabledParsers=materialize(ParserExclusions | where not(IsCutoff) | distinct SourceSpecificParser);
+  let GetParserCutoff = (source: string) {
+    toscalar(ParserExclusions | where IsCutoff and SourceSpecificParser == source | summarize min(CutoffTimeUtc))
+  };
   let BuiltInDisabled=toscalar('ExcludevimAuditEventBuiltIn' in (DisabledParsers) or 'Any' in (DisabledParsers));
   union isfuzzy=true
       vimAuditEventEmpty,
@@ -96,7 +101,7 @@ ParserQuery: |
       vimAuditEventVectraXDRAudit (starttime=starttime, endtime=endtime, eventresult=eventresult, actorusername_has_any=actorusername_has_any, operation_has_any=operation_has_any, object_has_any=object_has_any, disabled=(BuiltInDisabled or ('ExcludevimAuditEventVectraXDRAudit' in (DisabledParsers)))),
       vimAuditEventSentinelOne (starttime=starttime, endtime=endtime, srcipaddr_has_any_prefix=srcipaddr_has_any_prefix, eventtype_in=eventtype_in, eventresult=eventresult, actorusername_has_any=actorusername_has_any, operation_has_any=operation_has_any, object_has_any=object_has_any, newvalue_has_any=newvalue_has_any, disabled=(BuiltInDisabled or ('ExcludevimAuditEventSentinelOne' in (DisabledParsers)))),
       vimAuditEventCrowdStrikeFalconHost(starttime=starttime, endtime=endtime, srcipaddr_has_any_prefix=srcipaddr_has_any_prefix, eventtype_in=eventtype_in, eventresult=eventresult, actorusername_has_any=actorusername_has_any, operation_has_any=operation_has_any, object_has_any=object_has_any, newvalue_has_any=newvalue_has_any, disabled=(BuiltInDisabled or ('ExcludevimAuditEventCrowdStrikeFalconHost' in (DisabledParsers)))),
-      vimAuditEventCrowdStrikeFalconDataReplicator(starttime=starttime, endtime=endtime, srcipaddr_has_any_prefix=srcipaddr_has_any_prefix, eventtype_in=eventtype_in, eventresult=eventresult, actorusername_has_any=actorusername_has_any, operation_has_any=operation_has_any, object_has_any=object_has_any, newvalue_has_any=newvalue_has_any, disabled=(BuiltInDisabled or ('ExcludevimAuditEventCrowdStrikeFalconDataReplicator' in (DisabledParsers))), pack=pack),
+      vimAuditEventCrowdStrikeFalconDataReplicator(starttime=starttime, endtime=endtime, srcipaddr_has_any_prefix=srcipaddr_has_any_prefix, eventtype_in=eventtype_in, eventresult=eventresult, actorusername_has_any=actorusername_has_any, operation_has_any=operation_has_any, object_has_any=object_has_any, newvalue_has_any=newvalue_has_any, disabled=(BuiltInDisabled or ('ExcludevimAuditEventCrowdStrikeFalconDataReplicator' in (DisabledParsers))), pack=pack, cutofftime=GetParserCutoff('ExcludevimAuditEventCrowdStrikeFalconDataReplicator')),
       vimAuditEventVMwareCarbonBlackCloud(starttime=starttime, endtime=endtime, srcipaddr_has_any_prefix=srcipaddr_has_any_prefix, eventtype_in=eventtype_in, eventresult=eventresult, actorusername_has_any=actorusername_has_any, operation_has_any=operation_has_any, object_has_any=object_has_any, newvalue_has_any=newvalue_has_any, disabled=(BuiltInDisabled or ('ExcludevimAuditEventVMwareCarbonBlackCloud' in (DisabledParsers)))),
       vimAuditEventInfbloxBloxOne(starttime=starttime, endtime=endtime, eventresult=eventresult,operation_has_any=operation_has_any, eventtype_in=eventtype_in, srcipaddr_has_any_prefix=srcipaddr_has_any_prefix, actorusername_has_any=actorusername_has_any, object_has_any=object_has_any, newvalue_has_any=newvalue_has_any, disabled=(BuiltInDisabled or ('ExcludevimAuditEventInfbloxBloxOne' in (DisabledParsers)))),
       vimAuditEventIllumioSaaSCore(starttime=starttime, endtime=endtime, srcipaddr_has_any_prefix=srcipaddr_has_any_prefix, eventtype_in=eventtype_in, eventresult=eventresult, actorusername_has_any=actorusername_has_any, operation_has_any=operation_has_any, object_has_any=object_has_any, newvalue_has_any=newvalue_has_any, disabled=(BuiltInDisabled or ('ExcludevimAuditEventIllumioSaaSCore' in (DisabledParsers)))),
@@ -107,4 +112,4 @@ ParserQuery: |
       vimAuditEventAlibabaCloudActionTrail(starttime=starttime, endtime=endtime, srcipaddr_has_any_prefix=srcipaddr_has_any_prefix, eventtype_in=eventtype_in, eventresult=eventresult, actorusername_has_any=actorusername_has_any, operation_has_any=operation_has_any, object_has_any=object_has_any, newvalue_has_any=newvalue_has_any, disabled=(BuiltInDisabled or ('ExcludevimAuditEventAlibabaCloudActionTrail' in (DisabledParsers))), pack=pack),
       vimAuditEventOracleOCI(starttime=starttime, endtime=endtime, srcipaddr_has_any_prefix=srcipaddr_has_any_prefix, eventtype_in=eventtype_in, eventresult=eventresult, actorusername_has_any=actorusername_has_any, operation_has_any=operation_has_any, object_has_any=object_has_any, newvalue_has_any=newvalue_has_any, disabled=(BuiltInDisabled or ('ExcludevimAuditEventOracleOCI' in (DisabledParsers))), pack=pack),
       vimAuditEventSalesforceAuditTrail(starttime=starttime, endtime=endtime, srcipaddr_has_any_prefix=srcipaddr_has_any_prefix, actorusername_has_any=actorusername_has_any, operation_has_any=operation_has_any, eventtype_in=eventtype_in, eventresult=eventresult, object_has_any=object_has_any, newvalue_has_any=newvalue_has_any, disabled=(BuiltInDisabled or ('ExcludevimAuditEventSalesforceAuditTrail' in (DisabledParsers))), pack=pack),
-      vimAuditEventSalesforceRealTimeEventMonitoring (starttime=starttime, endtime=endtime, srcipaddr_has_any_prefix=srcipaddr_has_any_prefix, eventtype_in=eventtype_in, eventresult=eventresult, actorusername_has_any=actorusername_has_any, operation_has_any=operation_has_any, object_has_any=object_has_any, newvalue_has_any=newvalue_has_any, disabled=(BuiltInDisabled or ('ExcludevimAuditEventSalesforceRealTimeEventMonitoring' in (DisabledParsers))), pack=pack)
+      vimAuditEventSalesforceRealTimeEventMonitoring (starttime=starttime, endtime=endtime, srcipaddr_has_any_prefix=srcipaddr_has_any_prefix, eventtype_in=eventtype_in, eventresult=eventresult, actorusername_has_any=actorusername_has_any, operation_has_any=operation_has_any, object_has_any=object_has_any, newvalue_has_any=newvalue_has_any, disabled=(BuiltInDisabled or ('ExcludevimAuditEventSalesforceRealTimeEventMonitoring' in (DisabledParsers))), pack=pack, cutofftime=GetParserCutoff('ExcludevimAuditEventSalesforceRealTimeEventMonitoring'))

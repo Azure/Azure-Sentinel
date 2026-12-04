@@ -1,5 +1,9 @@
 # Changelog for ASimEmailEventProofpointPODMessage.yaml
 
+## Version 0.1.3
+
+- (2026-12-01) Add optional cutofftime filtering on raw TimeGenerated before parsing; preserve existing arguments and output. - [PR #15874](https://github.com/Azure/Azure-Sentinel/pull/15874)
+
 ## Version 0.1.2
 
 - (2026-10-23) Validate Proofpoint connection hosts before mapping ASIM source hostname and domain fields - [PR #15409](https://github.com/Azure/Azure-Sentinel/pull/15409)
