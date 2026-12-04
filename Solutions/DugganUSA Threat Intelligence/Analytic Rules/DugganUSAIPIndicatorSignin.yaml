@@ -7,7 +7,7 @@ status: Available
 requiredDataConnectors:
   - connectorId: ThreatIntelligenceTaxii
     dataTypes:
-      - ThreatIntelligenceIndicator
+      - ThreatIntelIndicators
   - connectorId: AzureActiveDirectory
     dataTypes:
       - SigninLogs
@@ -27,6 +27,8 @@ query: |
   let ioc_lookback = 14d;
   let signin_lookback = 1h;
   let confidence_floor = 80;
+  // IPv6 has many spellings (2001:db8::1 = 2001:0db8:0:0:0:0:0:1): join on parse_ipv6, which gives one canonical form.
+  let ipkey = (ip:string) { iff(ip has ":", tostring(parse_ipv6(ip)), tolower(ip)) };
   let DugganUSA_IPs =
       ThreatIntelIndicators
       | where TimeGenerated >= ago(ioc_lookback)
@@ -37,13 +39,13 @@ query: |
       | where IsActive == true and IsDeleted == false
       | where isempty(ValidUntil) or ValidUntil > now()
       | where Confidence >= confidence_floor
-      | extend IndicatorIp = tolower(tostring(ObservableValue))
-      | project IndicatorIp, Confidence, IndicatorName = tostring(Data.name), IndicatorStixId = tostring(Data.id), ValidUntil;
+      | extend IndicatorIp = tostring(ObservableValue), IpKey = ipkey(tostring(ObservableValue))
+      | project IndicatorIp, IpKey, Confidence, IndicatorName = tostring(Data.name), IndicatorStixId = tostring(Data.id), ValidUntil;
   let Signins =
       union isfuzzy=true
         (SigninLogs | where TimeGenerated >= ago(signin_lookback) | extend SigninKind = "interactive"),
         (AADNonInteractiveUserSignInLogs | where TimeGenerated >= ago(signin_lookback) | extend SigninKind = "non-interactive")
-      | extend IndicatorIp = tolower(IPAddress)
+      | extend IpKey = ipkey(IPAddress)
       // Fail closed: everything except result codes known to mean the credential was REJECTED alerts here.
       // 50126 bad username or password, 50053 locked out, 50034 no such user, 50056 no password, 50057 disabled,
       // 50064 credential validation failed, 50128/50059 no such tenant. These go to the daily digest.
@@ -53,9 +55,9 @@ query: |
           tostring(ResultType) in ("50074", "50076", "50079", "50072", "50158", "50140", "50125", "50097", "50129", "50055", "53003", "53000", "53001", "53002", "50199"),
             "password accepted, stopped by MFA, policy or an interruption",
           "unrecognized result code: review")
-      | project SigninTime = TimeGenerated, IndicatorIp, UserPrincipalName, AppDisplayName, ResultType, Outcome, SigninKind;
+      | project SigninTime = TimeGenerated, IpKey, UserPrincipalName, AppDisplayName, ResultType, Outcome, SigninKind;
   DugganUSA_IPs
-  | join kind=inner Signins on IndicatorIp
+  | join kind=inner Signins on IpKey
   | where isempty(ValidUntil) or SigninTime < ValidUntil
   | summarize
       FirstAttempt = min(SigninTime),

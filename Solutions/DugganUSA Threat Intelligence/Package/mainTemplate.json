@@ -41,7 +41,7 @@
     "email": "butterbot@dugganusa.com",
     "_email": "[variables('email')]",
     "_solutionName": "DugganUSA Threat Intelligence",
-    "_solutionVersion": "3.0.1",
+    "_solutionVersion": "3.0.2",
     "solutionId": "microsoftsentinelcommunity.azure-sentinel-solution-dugganusa",
     "_solutionId": "[variables('solutionId')]",
     "analyticRuleObject1": {
@@ -147,7 +147,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "DugganUSAIPIndicatorNetworkSession_AnalyticalRules Analytics Rule with template version 3.0.1",
+        "description": "DugganUSAIPIndicatorNetworkSession_AnalyticalRules Analytics Rule with template version 3.0.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('analyticRuleObject1').analyticRuleVersion1]",
@@ -164,7 +164,7 @@
                 "description": "Matches active DugganUSA IPv4 indicators against network sessions normalized by the ASIM NetworkSession schema, in both directions: a host inside the estate connected to an indicator, or an indicator connected in. Indicators are selected by a TAXII friendly name containing \"DugganUSA\" or by the DugganUSA STIX identity (created_by_ref), so a renamed connector still matches. Expired (ValidUntil in the past), inactive and deleted indicators are excluded. The confidence score is a dial for you to set, not a verdict: the rule defaults to 80. Requires the ASIM NetworkSession parsers and network telemetry in the workspace.",
                 "displayName": "DugganUSA - IP indicator matched in network sessions (ASIM)",
                 "enabled": false,
-                "query": "let dugganusa_identity = \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\";\nlet ioc_lookback = 14d;\nlet session_lookback = 1h;\nlet confidence_floor = 80;\nlet DugganUSA_IPs =\n    ThreatIntelIndicators\n    | where TimeGenerated >= ago(ioc_lookback)\n    | where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == dugganusa_identity\n    | where ObservableKey == \"ipv4-addr:value\"\n    | where isnotempty(ObservableValue)\n    | summarize arg_max(TimeGenerated, *) by Id\n    | where IsActive == true and IsDeleted == false\n    | where isempty(ValidUntil) or ValidUntil > now()\n    | where Confidence >= confidence_floor\n    | project\n        TI_ip           = tostring(ObservableValue),\n        Confidence,\n        IndicatorName   = tostring(Data.name),\n        IndicatorStixId = tostring(Data.id),\n        ValidUntil;\nlet Sessions =\n    _Im_NetworkSession(starttime = ago(session_lookback), endtime = now())\n    | project TimeGenerated, SrcIpAddr, DstIpAddr, DstPortNumber, SrcHostname, DvcAction, EventVendor, EventProduct;\nunion\n    (Sessions | extend TI_ip = DstIpAddr, LocalIp = SrcIpAddr, Direction = \"to indicator\"),\n    (Sessions | extend TI_ip = SrcIpAddr, LocalIp = DstIpAddr, Direction = \"from indicator\")\n| where isnotempty(TI_ip)\n| join kind=inner DugganUSA_IPs on TI_ip\n| where isempty(ValidUntil) or TimeGenerated < ValidUntil\n| summarize\n    FirstSeen    = min(TimeGenerated),\n    LastSeen     = max(TimeGenerated),\n    SessionCount = count(),\n    LocalIps     = make_set(LocalIp, 50),\n    LocalHosts   = make_set(SrcHostname, 50),\n    DstPorts     = make_set(DstPortNumber, 20),\n    Actions      = make_set(DvcAction, 10),\n    SeenBy       = make_set(strcat(EventVendor, \" \", EventProduct), 10)\n    by TI_ip, Direction, Confidence, IndicatorName, IndicatorStixId\n| extend\n    LocalIp   = tostring(LocalIps[0]),\n    LocalHost = tostring(LocalHosts[0])\n| extend timestamp = LastSeen\n| order by Confidence desc, SessionCount desc\n",
+                "query": "let dugganusa_identity = \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\";\nlet ioc_lookback = 14d;\nlet session_lookback = 1h;\nlet confidence_floor = 80;\nlet DugganUSA_IPs =\n    ThreatIntelIndicators\n    | where TimeGenerated >= ago(ioc_lookback)\n    | where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == dugganusa_identity\n    | where ObservableKey == \"ipv4-addr:value\"\n    | where isnotempty(ObservableValue)\n    | summarize arg_max(TimeGenerated, *) by Id\n    | where IsActive == true and IsDeleted == false\n    | where isempty(ValidUntil) or ValidUntil > now()\n    | where Confidence >= confidence_floor\n    | project\n        TI_ip           = tostring(ObservableValue),\n        Confidence,\n        IndicatorName   = tostring(Data.name),\n        IndicatorStixId = tostring(Data.id),\n        ValidUntil;\nlet Sessions =\n    _Im_NetworkSession(starttime = ago(session_lookback), endtime = now())\n    | project TimeGenerated, SrcIpAddr, DstIpAddr, DstPortNumber, SrcHostname, DstHostname, DvcAction, EventVendor, EventProduct;\nunion\n    (Sessions | extend TI_ip = DstIpAddr, LocalIp = SrcIpAddr, LocalHostname = SrcHostname, Direction = \"to indicator\"),\n    (Sessions | extend TI_ip = SrcIpAddr, LocalIp = DstIpAddr, LocalHostname = DstHostname, Direction = \"from indicator\")\n| where isnotempty(TI_ip)\n| join kind=inner DugganUSA_IPs on TI_ip\n| where isempty(ValidUntil) or TimeGenerated < ValidUntil\n| summarize\n    FirstSeen    = min(TimeGenerated),\n    LastSeen     = max(TimeGenerated),\n    SessionCount = count(),\n    LocalIps     = make_set(LocalIp, 50),\n    LocalHosts   = make_set(LocalHostname, 50),\n    DstPorts     = make_set(DstPortNumber, 20),\n    Actions      = make_set(DvcAction, 10),\n    SeenBy       = make_set(strcat(EventVendor, \" \", EventProduct), 10)\n    by TI_ip, Direction, Confidence, IndicatorName, IndicatorStixId\n| extend\n    LocalIp   = tostring(LocalIps[0]),\n    LocalHost = tostring(LocalHosts[0])\n| extend timestamp = LastSeen\n| order by Confidence desc, SessionCount desc\n",
                 "queryFrequency": "PT1H",
                 "queryPeriod": "P14D",
                 "severity": "Medium",
@@ -176,7 +176,7 @@
                 "requiredDataConnectors": [
                   {
                     "dataTypes": [
-                      "ThreatIntelligenceIndicator"
+                      "ThreatIntelIndicators"
                     ],
                     "connectorId": "ThreatIntelligenceTaxii"
                   }
@@ -191,8 +191,8 @@
                   {
                     "fieldMappings": [
                       {
-                        "columnName": "TI_ip",
-                        "identifier": "Address"
+                        "identifier": "Address",
+                        "columnName": "TI_ip"
                       }
                     ],
                     "entityType": "IP"
@@ -200,8 +200,8 @@
                   {
                     "fieldMappings": [
                       {
-                        "columnName": "LocalIp",
-                        "identifier": "Address"
+                        "identifier": "Address",
+                        "columnName": "LocalIp"
                       }
                     ],
                     "entityType": "IP"
@@ -209,8 +209,8 @@
                   {
                     "fieldMappings": [
                       {
-                        "columnName": "LocalHost",
-                        "identifier": "HostName"
+                        "identifier": "HostName",
+                        "columnName": "LocalHost"
                       }
                     ],
                     "entityType": "Host"
@@ -220,28 +220,28 @@
                   "aggregationKind": "AlertPerResult"
                 },
                 "customDetails": {
-                  "IndicatorStixId": "[if(true(), 'IndicatorStixId', 'IndicatorStixId')]",
                   "DeviceActions": "Actions",
-                  "Confidence": "Confidence",
                   "Direction": "Direction",
+                  "IndicatorStixId": "[if(true(), 'IndicatorStixId', 'IndicatorStixId')]",
                   "SessionCount": "SessionCount",
+                  "Confidence": "Confidence",
                   "DstPorts": "DstPorts",
                   "ObservedBy": "SeenBy"
                 },
                 "alertDetailsOverride": {
-                  "alertDescriptionFormat": "A network session was seen {{Direction}} {{TI_ip}}, an IPv4 indicator in the DugganUSA feed at confidence {{Confidence}}. Review the local IPs and hosts in the alert and the indicator in the Threat intelligence page.\n",
-                  "alertDisplayNameFormat": "DugganUSA: network session {{Direction}} {{TI_ip}}"
+                  "alertDisplayNameFormat": "DugganUSA: network session {{Direction}} {{TI_ip}}",
+                  "alertDescriptionFormat": "A network session was seen {{Direction}} {{TI_ip}}, an IPv4 indicator in the DugganUSA feed at confidence {{Confidence}}. Review the local IPs and hosts in the alert and the indicator in the Threat intelligence page.\n"
                 },
                 "incidentConfiguration": {
                   "createIncident": true,
                   "groupingConfiguration": {
+                    "reopenClosedIncident": false,
+                    "matchingMethod": "Selected",
                     "groupByEntities": [
                       "IP"
                     ],
-                    "matchingMethod": "Selected",
-                    "lookbackDuration": "P1D",
-                    "reopenClosedIncident": false,
-                    "enabled": true
+                    "enabled": true,
+                    "lookbackDuration": "P1D"
                   }
                 }
               }
@@ -297,7 +297,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "DugganUSADomainIndicatorDns_AnalyticalRules Analytics Rule with template version 3.0.1",
+        "description": "DugganUSADomainIndicatorDns_AnalyticalRules Analytics Rule with template version 3.0.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('analyticRuleObject2').analyticRuleVersion2]",
@@ -326,7 +326,7 @@
                 "requiredDataConnectors": [
                   {
                     "dataTypes": [
-                      "ThreatIntelligenceIndicator"
+                      "ThreatIntelIndicators"
                     ],
                     "connectorId": "ThreatIntelligenceTaxii"
                   }
@@ -342,8 +342,8 @@
                   {
                     "fieldMappings": [
                       {
-                        "columnName": "IndicatorDomain",
-                        "identifier": "DomainName"
+                        "identifier": "DomainName",
+                        "columnName": "IndicatorDomain"
                       }
                     ],
                     "entityType": "DNS"
@@ -351,8 +351,8 @@
                   {
                     "fieldMappings": [
                       {
-                        "columnName": "SourceIp",
-                        "identifier": "Address"
+                        "identifier": "Address",
+                        "columnName": "SourceIp"
                       }
                     ],
                     "entityType": "IP"
@@ -360,8 +360,8 @@
                   {
                     "fieldMappings": [
                       {
-                        "columnName": "SourceHost",
-                        "identifier": "HostName"
+                        "identifier": "HostName",
+                        "columnName": "SourceHost"
                       }
                     ],
                     "entityType": "Host"
@@ -371,25 +371,25 @@
                   "aggregationKind": "AlertPerResult"
                 },
                 "customDetails": {
-                  "Confidence": "Confidence",
                   "IndicatorStixId": "[if(true(), 'IndicatorStixId', 'IndicatorStixId')]",
+                  "Confidence": "Confidence",
                   "ObservedBy": "SeenBy",
                   "ResolutionCount": "QueryCount"
                 },
                 "alertDetailsOverride": {
-                  "alertDescriptionFormat": "{{IndicatorDomain}} was resolved from inside the estate. It is a domain indicator in the DugganUSA feed at confidence {{Confidence}}. Review the source hosts in the alert and the indicator in the Threat intelligence page.\n",
-                  "alertDisplayNameFormat": "DugganUSA: {{IndicatorDomain}} resolved from inside the estate"
+                  "alertDisplayNameFormat": "DugganUSA: {{IndicatorDomain}} resolved from inside the estate",
+                  "alertDescriptionFormat": "{{IndicatorDomain}} was resolved from inside the estate. It is a domain indicator in the DugganUSA feed at confidence {{Confidence}}. Review the source hosts in the alert and the indicator in the Threat intelligence page.\n"
                 },
                 "incidentConfiguration": {
                   "createIncident": true,
                   "groupingConfiguration": {
+                    "reopenClosedIncident": false,
+                    "matchingMethod": "Selected",
                     "groupByEntities": [
                       "DNS"
                     ],
-                    "matchingMethod": "Selected",
-                    "lookbackDuration": "P1D",
-                    "reopenClosedIncident": false,
-                    "enabled": true
+                    "enabled": true,
+                    "lookbackDuration": "P1D"
                   }
                 }
               }
@@ -445,7 +445,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "DugganUSAIPIndicatorSignin_AnalyticalRules Analytics Rule with template version 3.0.1",
+        "description": "DugganUSAIPIndicatorSignin_AnalyticalRules Analytics Rule with template version 3.0.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('analyticRuleObject3').analyticRuleVersion3]",
@@ -462,7 +462,7 @@
                 "description": "Matches active DugganUSA IPv4 and IPv6 indicators against Microsoft Entra ID sign-ins (interactive and non-interactive): someone used a working credential for your tenant from an address in the DugganUSA feed. Alerts on every outcome except the result codes known to mean the credential was rejected (bad password, locked out, unknown or disabled user, unknown tenant): a success, a password accepted and then stopped by MFA, Conditional Access or an interruption, and any result code it does not recognize (fail closed). Rejected credentials do not alert here; failed attempts are rolled into one daily Informational alert by the companion rule, so a password-spray from a listed address does not page anyone. Indicators are selected by a TAXII friendly name containing \"DugganUSA\" or by the DugganUSA STIX identity (created_by_ref). Expired, inactive and deleted indicators are excluded. The confidence floor defaults to 80 and is a dial for you to set, not a verdict. Requires Entra ID sign-in logs in the workspace (Microsoft Entra ID P1 or P2 for the diagnostic export).",
                 "displayName": "DugganUSA - working credential used from a DugganUSA IP indicator",
                 "enabled": false,
-                "query": "let dugganusa_identity = \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\";\nlet ioc_lookback = 14d;\nlet signin_lookback = 1h;\nlet confidence_floor = 80;\nlet DugganUSA_IPs =\n    ThreatIntelIndicators\n    | where TimeGenerated >= ago(ioc_lookback)\n    | where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == dugganusa_identity\n    | where ObservableKey in (\"ipv4-addr:value\", \"ipv6-addr:value\")\n    | where isnotempty(ObservableValue)\n    | summarize arg_max(TimeGenerated, *) by Id\n    | where IsActive == true and IsDeleted == false\n    | where isempty(ValidUntil) or ValidUntil > now()\n    | where Confidence >= confidence_floor\n    | extend IndicatorIp = tolower(tostring(ObservableValue))\n    | project IndicatorIp, Confidence, IndicatorName = tostring(Data.name), IndicatorStixId = tostring(Data.id), ValidUntil;\nlet Signins =\n    union isfuzzy=true\n      (SigninLogs | where TimeGenerated >= ago(signin_lookback) | extend SigninKind = \"interactive\"),\n      (AADNonInteractiveUserSignInLogs | where TimeGenerated >= ago(signin_lookback) | extend SigninKind = \"non-interactive\")\n    | extend IndicatorIp = tolower(IPAddress)\n    // Fail closed: everything except result codes known to mean the credential was REJECTED alerts here.\n    // 50126 bad username or password, 50053 locked out, 50034 no such user, 50056 no password, 50057 disabled,\n    // 50064 credential validation failed, 50128/50059 no such tenant. These go to the daily digest.\n    | where tostring(ResultType) !in (\"50126\", \"50053\", \"50034\", \"50056\", \"50057\", \"50064\", \"50128\", \"50059\")\n    | extend Outcome = case(\n        tostring(ResultType) == \"0\", \"signed in\",\n        tostring(ResultType) in (\"50074\", \"50076\", \"50079\", \"50072\", \"50158\", \"50140\", \"50125\", \"50097\", \"50129\", \"50055\", \"53003\", \"53000\", \"53001\", \"53002\", \"50199\"),\n          \"password accepted, stopped by MFA, policy or an interruption\",\n        \"unrecognized result code: review\")\n    | project SigninTime = TimeGenerated, IndicatorIp, UserPrincipalName, AppDisplayName, ResultType, Outcome, SigninKind;\nDugganUSA_IPs\n| join kind=inner Signins on IndicatorIp\n| where isempty(ValidUntil) or SigninTime < ValidUntil\n| summarize\n    FirstAttempt = min(SigninTime),\n    LastAttempt  = max(SigninTime),\n    Attempts     = count(),\n    Successes    = countif(Outcome == \"signed in\"),\n    MfaStops     = countif(Outcome startswith \"password accepted\"),\n    Unrecognized = countif(Outcome startswith \"unrecognized\"),\n    ResultTypes  = make_set(tostring(ResultType), 10),\n    Accounts     = make_set(UserPrincipalName, 50),\n    Apps         = make_set(AppDisplayName, 20),\n    Kinds        = make_set(SigninKind, 2)\n    by IndicatorIp, Confidence, IndicatorName, IndicatorStixId\n| extend Account = tostring(Accounts[0])\n| extend timestamp = LastAttempt\n| order by Successes desc, MfaStops desc, Unrecognized desc\n",
+                "query": "let dugganusa_identity = \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\";\nlet ioc_lookback = 14d;\nlet signin_lookback = 1h;\nlet confidence_floor = 80;\n// IPv6 has many spellings (2001:db8::1 = 2001:0db8:0:0:0:0:0:1): join on parse_ipv6, which gives one canonical form.\nlet ipkey = (ip:string) { iff(ip has \":\", tostring(parse_ipv6(ip)), tolower(ip)) };\nlet DugganUSA_IPs =\n    ThreatIntelIndicators\n    | where TimeGenerated >= ago(ioc_lookback)\n    | where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == dugganusa_identity\n    | where ObservableKey in (\"ipv4-addr:value\", \"ipv6-addr:value\")\n    | where isnotempty(ObservableValue)\n    | summarize arg_max(TimeGenerated, *) by Id\n    | where IsActive == true and IsDeleted == false\n    | where isempty(ValidUntil) or ValidUntil > now()\n    | where Confidence >= confidence_floor\n    | extend IndicatorIp = tostring(ObservableValue), IpKey = ipkey(tostring(ObservableValue))\n    | project IndicatorIp, IpKey, Confidence, IndicatorName = tostring(Data.name), IndicatorStixId = tostring(Data.id), ValidUntil;\nlet Signins =\n    union isfuzzy=true\n      (SigninLogs | where TimeGenerated >= ago(signin_lookback) | extend SigninKind = \"interactive\"),\n      (AADNonInteractiveUserSignInLogs | where TimeGenerated >= ago(signin_lookback) | extend SigninKind = \"non-interactive\")\n    | extend IpKey = ipkey(IPAddress)\n    // Fail closed: everything except result codes known to mean the credential was REJECTED alerts here.\n    // 50126 bad username or password, 50053 locked out, 50034 no such user, 50056 no password, 50057 disabled,\n    // 50064 credential validation failed, 50128/50059 no such tenant. These go to the daily digest.\n    | where tostring(ResultType) !in (\"50126\", \"50053\", \"50034\", \"50056\", \"50057\", \"50064\", \"50128\", \"50059\")\n    | extend Outcome = case(\n        tostring(ResultType) == \"0\", \"signed in\",\n        tostring(ResultType) in (\"50074\", \"50076\", \"50079\", \"50072\", \"50158\", \"50140\", \"50125\", \"50097\", \"50129\", \"50055\", \"53003\", \"53000\", \"53001\", \"53002\", \"50199\"),\n          \"password accepted, stopped by MFA, policy or an interruption\",\n        \"unrecognized result code: review\")\n    | project SigninTime = TimeGenerated, IpKey, UserPrincipalName, AppDisplayName, ResultType, Outcome, SigninKind;\nDugganUSA_IPs\n| join kind=inner Signins on IpKey\n| where isempty(ValidUntil) or SigninTime < ValidUntil\n| summarize\n    FirstAttempt = min(SigninTime),\n    LastAttempt  = max(SigninTime),\n    Attempts     = count(),\n    Successes    = countif(Outcome == \"signed in\"),\n    MfaStops     = countif(Outcome startswith \"password accepted\"),\n    Unrecognized = countif(Outcome startswith \"unrecognized\"),\n    ResultTypes  = make_set(tostring(ResultType), 10),\n    Accounts     = make_set(UserPrincipalName, 50),\n    Apps         = make_set(AppDisplayName, 20),\n    Kinds        = make_set(SigninKind, 2)\n    by IndicatorIp, Confidence, IndicatorName, IndicatorStixId\n| extend Account = tostring(Accounts[0])\n| extend timestamp = LastAttempt\n| order by Successes desc, MfaStops desc, Unrecognized desc\n",
                 "queryFrequency": "PT1H",
                 "queryPeriod": "P14D",
                 "severity": "High",
@@ -474,7 +474,7 @@
                 "requiredDataConnectors": [
                   {
                     "dataTypes": [
-                      "ThreatIntelligenceIndicator"
+                      "ThreatIntelIndicators"
                     ],
                     "connectorId": "ThreatIntelligenceTaxii"
                   },
@@ -498,8 +498,8 @@
                   {
                     "fieldMappings": [
                       {
-                        "columnName": "IndicatorIp",
-                        "identifier": "Address"
+                        "identifier": "Address",
+                        "columnName": "IndicatorIp"
                       }
                     ],
                     "entityType": "IP"
@@ -507,8 +507,8 @@
                   {
                     "fieldMappings": [
                       {
-                        "columnName": "Account",
-                        "identifier": "FullName"
+                        "identifier": "FullName",
+                        "columnName": "Account"
                       }
                     ],
                     "entityType": "Account"
@@ -518,27 +518,27 @@
                   "aggregationKind": "AlertPerResult"
                 },
                 "customDetails": {
-                  "IndicatorStixId": "[if(true(), 'IndicatorStixId', 'IndicatorStixId')]",
-                  "Successes": "Successes",
-                  "Attempts": "Attempts",
-                  "MfaStops": "MfaStops",
                   "Confidence": "Confidence",
-                  "Unrecognized": "Unrecognized"
+                  "IndicatorStixId": "[if(true(), 'IndicatorStixId', 'IndicatorStixId')]",
+                  "Unrecognized": "Unrecognized",
+                  "Successes": "Successes",
+                  "MfaStops": "MfaStops",
+                  "Attempts": "Attempts"
                 },
                 "alertDetailsOverride": {
-                  "alertDescriptionFormat": "{{IndicatorIp}} presented a working credential {{Attempts}} time(s): see Successes and MfaStops in the alert details. It is an IP indicator in the DugganUSA feed at confidence {{Confidence}}. If unexpected, revoke the account's sessions and reset its password; an MFA stop still means the password is known.\n",
-                  "alertDisplayNameFormat": "DugganUSA: working credential used from {{IndicatorIp}}"
+                  "alertDisplayNameFormat": "DugganUSA: working credential used from {{IndicatorIp}}",
+                  "alertDescriptionFormat": "{{IndicatorIp}} presented a working credential {{Attempts}} time(s): see Successes and MfaStops in the alert details. It is an IP indicator in the DugganUSA feed at confidence {{Confidence}}. If unexpected, revoke the account's sessions and reset its password; an MFA stop still means the password is known.\n"
                 },
                 "incidentConfiguration": {
                   "createIncident": true,
                   "groupingConfiguration": {
+                    "reopenClosedIncident": false,
+                    "matchingMethod": "Selected",
                     "groupByEntities": [
                       "IP"
                     ],
-                    "matchingMethod": "Selected",
-                    "lookbackDuration": "P1D",
-                    "reopenClosedIncident": false,
-                    "enabled": true
+                    "enabled": true,
+                    "lookbackDuration": "P1D"
                   }
                 }
               }
@@ -594,7 +594,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "DugganUSAIPIndicatorSigninFailedDigest_AnalyticalRules Analytics Rule with template version 3.0.1",
+        "description": "DugganUSAIPIndicatorSigninFailedDigest_AnalyticalRules Analytics Rule with template version 3.0.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('analyticRuleObject4').analyticRuleVersion4]",
@@ -611,7 +611,7 @@
                 "description": "Once a day, one Informational alert that lists every DugganUSA IPv4 and IPv6 indicator that failed to sign in to Microsoft Entra ID (interactive and non-interactive) in the last 24 hours, with attempt counts and the accounts targeted. It exists so failed attempts from listed addresses are recorded without paging anyone: only result codes known to mean the credential was rejected are counted here (bad password, locked out, unknown or disabled user, unknown tenant). Every other outcome, including a success, a password accepted and then stopped by MFA or Conditional Access, and any unrecognized code, alerts at High in the companion rule \"DugganUSA - working credential used from a DugganUSA IP indicator\", so neither rule drops an attempt. No row cap: every listed address that failed is in the alert. Indicators are selected by a TAXII friendly name containing \"DugganUSA\" or by the DugganUSA STIX identity (created_by_ref). Expired, inactive and deleted indicators are excluded. The confidence floor defaults to 80 and is a dial for you to set. Requires Entra ID sign-in logs in the workspace (Microsoft Entra ID P1 or P2 for the diagnostic export).",
                 "displayName": "DugganUSA - daily digest of failed sign-ins from DugganUSA IP indicators",
                 "enabled": false,
-                "query": "let dugganusa_identity = \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\";\nlet ioc_lookback = 14d;\nlet signin_lookback = 1d;\nlet confidence_floor = 80;\nlet DugganUSA_IPs =\n    ThreatIntelIndicators\n    | where TimeGenerated >= ago(ioc_lookback)\n    | where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == dugganusa_identity\n    | where ObservableKey in (\"ipv4-addr:value\", \"ipv6-addr:value\")\n    | where isnotempty(ObservableValue)\n    | summarize arg_max(TimeGenerated, *) by Id\n    | where IsActive == true and IsDeleted == false\n    | where isempty(ValidUntil) or ValidUntil > now()\n    | where Confidence >= confidence_floor\n    | extend IndicatorIp = tolower(tostring(ObservableValue))\n    | summarize Confidence = max(Confidence), ValidUntil = max(ValidUntil) by IndicatorIp;\nlet Failures =\n    union isfuzzy=true\n      (SigninLogs | where TimeGenerated >= ago(signin_lookback)),\n      (AADNonInteractiveUserSignInLogs | where TimeGenerated >= ago(signin_lookback))\n    // Only result codes known to mean the credential was REJECTED (bad password, locked out, no such user,\n    // no password, disabled, validation failed, no such tenant). Every other code, known or not, alerts at High\n    // in the companion rule, so nothing from a listed address is dropped by either rule (fail closed).\n    | where tostring(ResultType) in (\"50126\", \"50053\", \"50034\", \"50056\", \"50057\", \"50064\", \"50128\", \"50059\")\n    | extend IndicatorIp = tolower(IPAddress)\n    | project SigninTime = TimeGenerated, IndicatorIp, UserPrincipalName, ResultType;\nDugganUSA_IPs\n| join kind=inner Failures on IndicatorIp\n| where isempty(ValidUntil) or SigninTime < ValidUntil\n| summarize\n    FirstAttempt = min(SigninTime),\n    LastAttempt  = max(SigninTime),\n    Attempts     = count(),\n    AccountCount = dcount(UserPrincipalName),\n    Accounts     = make_set(UserPrincipalName, 20),\n    ResultTypes  = make_set(tostring(ResultType), 10)\n    by IndicatorIp, Confidence\n| order by AccountCount desc, Attempts desc\n| extend timestamp = LastAttempt\n",
+                "query": "let dugganusa_identity = \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\";\nlet ioc_lookback = 14d;\nlet signin_lookback = 1d;\nlet confidence_floor = 80;\n// IPv6 has many spellings (2001:db8::1 = 2001:0db8:0:0:0:0:0:1): join on parse_ipv6, which gives one canonical form.\nlet ipkey = (ip:string) { iff(ip has \":\", tostring(parse_ipv6(ip)), tolower(ip)) };\nlet DugganUSA_IPs =\n    ThreatIntelIndicators\n    | where TimeGenerated >= ago(ioc_lookback)\n    | where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == dugganusa_identity\n    | where ObservableKey in (\"ipv4-addr:value\", \"ipv6-addr:value\")\n    | where isnotempty(ObservableValue)\n    | summarize arg_max(TimeGenerated, *) by Id\n    | where IsActive == true and IsDeleted == false\n    | where isempty(ValidUntil) or ValidUntil > now()\n    | where Confidence >= confidence_floor\n    | extend IpKey = ipkey(tostring(ObservableValue))\n    | summarize Confidence = max(Confidence), ValidUntil = max(ValidUntil), IndicatorIp = take_any(tostring(ObservableValue)) by IpKey;\nlet Failures =\n    union isfuzzy=true\n      (SigninLogs | where TimeGenerated >= ago(signin_lookback)),\n      (AADNonInteractiveUserSignInLogs | where TimeGenerated >= ago(signin_lookback))\n    // Only result codes known to mean the credential was REJECTED (bad password, locked out, no such user,\n    // no password, disabled, validation failed, no such tenant). Every other code, known or not, alerts at High\n    // in the companion rule, so nothing from a listed address is dropped by either rule (fail closed).\n    | where tostring(ResultType) in (\"50126\", \"50053\", \"50034\", \"50056\", \"50057\", \"50064\", \"50128\", \"50059\")\n    | extend IpKey = ipkey(IPAddress)\n    | project SigninTime = TimeGenerated, IpKey, UserPrincipalName, ResultType;\nDugganUSA_IPs\n| join kind=inner Failures on IpKey\n| where isempty(ValidUntil) or SigninTime < ValidUntil\n| summarize\n    FirstAttempt = min(SigninTime),\n    LastAttempt  = max(SigninTime),\n    Attempts     = count(),\n    AccountCount = dcount(UserPrincipalName),\n    Accounts     = make_set(UserPrincipalName, 20),\n    ResultTypes  = make_set(tostring(ResultType), 10)\n    by IndicatorIp, Confidence\n| order by AccountCount desc, Attempts desc\n| extend timestamp = LastAttempt\n",
                 "queryFrequency": "P1D",
                 "queryPeriod": "P14D",
                 "severity": "Informational",
@@ -623,7 +623,7 @@
                 "requiredDataConnectors": [
                   {
                     "dataTypes": [
-                      "ThreatIntelligenceIndicator"
+                      "ThreatIntelIndicators"
                     ],
                     "connectorId": "ThreatIntelligenceTaxii"
                   },
@@ -645,8 +645,8 @@
                   {
                     "fieldMappings": [
                       {
-                        "columnName": "IndicatorIp",
-                        "identifier": "Address"
+                        "identifier": "Address",
+                        "columnName": "IndicatorIp"
                       }
                     ],
                     "entityType": "IP"
@@ -661,16 +661,16 @@
                   "AccountCount": "AccountCount"
                 },
                 "alertDetailsOverride": {
-                  "alertDescriptionFormat": "Failed sign-in attempts from DugganUSA-listed IP addresses in the last 24 hours, rolled into one alert. Only rejected credentials are included here; every other outcome raises its own High alert. Open the alert's events for the per-address list.\n",
-                  "alertDisplayNameFormat": "DugganUSA: daily digest of failed sign-ins from listed IPs"
+                  "alertDisplayNameFormat": "DugganUSA: daily digest of failed sign-ins from listed IPs",
+                  "alertDescriptionFormat": "Failed sign-in attempts from DugganUSA-listed IP addresses in the last 24 hours, rolled into one alert. Only rejected credentials are included here; every other outcome raises its own High alert. Open the alert's events for the per-address list.\n"
                 },
                 "incidentConfiguration": {
                   "createIncident": true,
                   "groupingConfiguration": {
-                    "matchingMethod": "AllEntities",
-                    "lookbackDuration": "P7D",
                     "reopenClosedIncident": false,
-                    "enabled": true
+                    "matchingMethod": "AllEntities",
+                    "enabled": true,
+                    "lookbackDuration": "P7D"
                   }
                 }
               }
@@ -726,7 +726,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "DugganUSALeakedSecretInLogs_AnalyticalRules Analytics Rule with template version 3.0.1",
+        "description": "DugganUSALeakedSecretInLogs_AnalyticalRules Analytics Rule with template version 3.0.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('analyticRuleObject5').analyticRuleVersion5]",
@@ -740,10 +740,10 @@
               "kind": "Scheduled",
               "location": "[parameters('workspace-location')]",
               "properties": {
-                "description": "A key or token in a recognized format was written to one of your logs: AWS access keys, GitHub tokens, Slack tokens, Stripe live keys, Anthropic, OpenAI and Google API keys, npm tokens, Azure storage account keys and SAS signatures, private keys (PEM), DugganUSA keys, JWTs and opaque bearer tokens. Anyone who can read that log can use the secret. The alert never contains the secret: it carries the type, the tables and columns, a hint (at most one sixth of the value) and a fingerprint, the first 16 hex characters of the SHA-256 of the exact value, so you can confirm which key it is by hashing your own copy. Severity is High for keys and private keys and Medium for JWTs, bearer tokens, SAS signatures and Slack tokens. Tables your workspace does not have are skipped. Documented example keys are ignored. One incident per secret: repeat sightings of the same fingerprint within 7 days join it.",
+                "description": "A key or token in a recognized format was written to one of your logs: AWS access keys, GitHub tokens, Slack tokens, Stripe live keys, Anthropic, OpenAI and Google API keys, npm tokens, Azure storage account keys and SAS signatures, private keys (PEM), DugganUSA keys, JWTs and opaque bearer tokens. Anyone who can read that log can use the secret. The alert never contains the secret: it carries the type, the tables and columns, a hint (at most one sixth of the value) and a fingerprint, the first 16 hex characters of the SHA-256 of the exact value (for a private key, of its base64 body with line breaks removed), so you can confirm which key it is by hashing your own copy. Severity is High for keys and private keys and Medium for JWTs, bearer tokens, SAS signatures and Slack tokens. Tables your workspace does not have are skipped. Documented example keys are ignored. One incident per secret: repeat sightings of the same fingerprint within 7 days join it.",
                 "displayName": "DugganUSA - key-shaped secret written to your logs",
                 "enabled": false,
-                "query": "let lookback = 1h;\n// Known key formats. One capture group; the type is decided from the captured value below.\nlet known_rx = @\"((?:AKIA|ASIA)[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{60,255}|xox[baprs]-[A-Za-z0-9-]{10,}|(?:sk|rk)_live_[A-Za-z0-9]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|sk-proj-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{40,}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36}|AccountKey=[A-Za-z0-9+/]{86}==|sig=[A-Za-z0-9%+/=]{40,}|-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----[\\\\nrA-Za-z0-9+/= \\t\\r\\n]{0,80}|dugusa_[A-Za-z0-9_-]{30,}|eyJ[A-Za-z0-9_-]{10,}\\.eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,})\";\n// Opaque bearer tokens that match no known format.\nlet bearer_rx = @\"[Bb]earer\\s+([A-Za-z0-9._~+/=-]{30,})\";\nlet Sources = union isfuzzy=true\n    (print TimeGenerated = now(), SourceTable = \"\", Column = \"\", Text = \"\", ResourceId = \"\", Host = \"\" | where false),\n    (AzureDiagnostics | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"AzureDiagnostics\", Column = \"(all columns)\", Text = tostring(pack_all()), ResourceId = _ResourceId, Host = \"\"),\n    (Syslog | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"Syslog\", Column = \"SyslogMessage\", Text = SyslogMessage, ResourceId = _ResourceId, Host = Computer),\n    (SecurityEvent | where TimeGenerated > ago(lookback) and isnotempty(CommandLine) | project TimeGenerated, SourceTable = \"SecurityEvent\", Column = \"CommandLine\", Text = CommandLine, ResourceId = _ResourceId, Host = Computer),\n    (DeviceProcessEvents | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"DeviceProcessEvents\", Column = \"ProcessCommandLine\", Text = ProcessCommandLine, ResourceId = \"\", Host = DeviceName),\n    (CommonSecurityLog | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"CommonSecurityLog\", Column = \"RequestURL+AdditionalExtensions\", Text = strcat(RequestURL, \" \", AdditionalExtensions), ResourceId = _ResourceId, Host = Computer),\n    (AzureActivity | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"AzureActivity\", Column = \"Properties\", Text = tostring(Properties), ResourceId = _ResourceId, Host = \"\"),\n    (AppTraces | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"AppTraces\", Column = \"Message\", Text = Message, ResourceId = _ResourceId, Host = AppRoleInstance),\n    (AppRequests | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"AppRequests\", Column = \"Url\", Text = Url, ResourceId = _ResourceId, Host = AppRoleInstance),\n    (AppDependencies | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"AppDependencies\", Column = \"Data\", Text = Data, ResourceId = _ResourceId, Host = AppRoleInstance),\n    (FunctionAppLogs | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"FunctionAppLogs\", Column = \"Message\", Text = Message, ResourceId = _ResourceId, Host = HostInstanceId),\n    (AppServiceConsoleLogs | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"AppServiceConsoleLogs\", Column = \"ResultDescription\", Text = ResultDescription, ResourceId = _ResourceId, Host = Host),\n    (AppServiceHTTPLogs | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"AppServiceHTTPLogs\", Column = \"CsUriQuery\", Text = CsUriQuery, ResourceId = _ResourceId, Host = CsHost),\n    (ContainerAppConsoleLogs_CL | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"ContainerAppConsoleLogs_CL\", Column = \"Log_s\", Text = Log_s, ResourceId = _ResourceId, Host = ContainerAppName_s),\n    (ContainerLogV2 | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"ContainerLogV2\", Column = \"LogMessage\", Text = tostring(LogMessage), ResourceId = _ResourceId, Host = Computer),\n    (W3CIISLog | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"W3CIISLog\", Column = \"csUriQuery\", Text = csUriQuery, ResourceId = _ResourceId, Host = Computer)\n    | where isnotempty(Text);\nSources\n| extend Found = set_union(extract_all(known_rx, Text), extract_all(bearer_rx, Text))\n| project-away Text\n| mv-expand Secret = Found to typeof(string)\n| where isnotempty(Secret)\n| where Secret !contains \"EXAMPLE\" and Secret !in (\"AKIAIOSFODNN7EXAMPLE\")\n| extend Kind = case(\n    Secret matches regex @\"^(AKIA|ASIA)\", \"aws-access-key\",\n    Secret startswith \"github_pat_\" or Secret matches regex @\"^gh[pousr]_\", \"github-token\",\n    Secret startswith \"xox\", \"slack-token\",\n    Secret matches regex @\"^(sk|rk)_live_\", \"stripe-live-key\",\n    Secret startswith \"sk-ant-\", \"anthropic-api-key\",\n    Secret startswith \"sk-\", \"openai-api-key\",\n    Secret startswith \"AIza\", \"google-api-key\",\n    Secret startswith \"npm_\", \"npm-token\",\n    Secret startswith \"AccountKey=\", \"azure-storage-account-key\",\n    Secret startswith \"sig=\", \"azure-sas-signature\",\n    Secret startswith \"-----BEGIN\", \"private-key\",\n    Secret startswith \"dugusa_\", \"dugganusa-api-key\",\n    Secret matches regex @\"^eyJ[A-Za-z0-9_-]+\\.eyJ\", \"jwt\",\n    \"bearer-token\")\n| extend Fingerprint = substring(hash_sha256(Secret), 0, 16),\n         Hint = strcat(substring(Secret, 0, min_of(8, strlen(Secret) / 6)), \"... (\", strlen(Secret), \" chars)\")\n| project-away Secret, Found\n| summarize FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), Hits = count(),\n    Tables = make_set(SourceTable, 10), Columns = make_set(Column, 10),\n    Resources = make_set_if(ResourceId, isnotempty(ResourceId), 10), Hosts = make_set_if(Host, isnotempty(Host), 10)\n    by Fingerprint, Kind, Hint\n| extend Severity = iff(Kind in (\"jwt\", \"bearer-token\", \"azure-sas-signature\", \"slack-token\"), \"Medium\", \"High\"),\n         RotateAt = case(\n            Kind == \"aws-access-key\", \"https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html\",\n            Kind == \"github-token\", \"https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/token-expiration-and-revocation\",\n            Kind == \"slack-token\", \"https://api.slack.com/authentication/rotation\",\n            Kind == \"stripe-live-key\", \"https://docs.stripe.com/keys\",\n            Kind == \"anthropic-api-key\", \"https://console.anthropic.com/settings/keys\",\n            Kind == \"openai-api-key\", \"https://platform.openai.com/api-keys\",\n            Kind == \"google-api-key\", \"https://cloud.google.com/docs/authentication/api-keys\",\n            Kind == \"npm-token\", \"https://docs.npmjs.com/revoking-access-tokens\",\n            Kind == \"azure-storage-account-key\", \"https://learn.microsoft.com/azure/storage/common/storage-account-keys-manage\",\n            Kind == \"azure-sas-signature\", \"https://learn.microsoft.com/azure/storage/common/sas-expiration-policy\",\n            Kind == \"dugganusa-api-key\", \"https://docs.dugganusa.com/\",\n            \"Expire it at its issuer, then find and fix what logged it\"),\n         ResourceId = tostring(Resources[0]), Host = tostring(Hosts[0]), TableList = strcat_array(Tables, \", \")\n| order by Severity asc, Hits desc\n",
+                "query": "let lookback = 1h;\n// Known key formats. One capture group; the type is decided from the captured value below.\nlet known_rx = @\"((?:AKIA|ASIA)[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{60,255}|xox[baprs]-[A-Za-z0-9-]{10,}|(?:sk|rk)_live_[A-Za-z0-9]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|sk-proj-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{40,}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36}|AccountKey=[A-Za-z0-9+/]{86}==|sig=[A-Za-z0-9%+/=]{40,}|-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----[\\\\A-Za-z0-9+/= \\t\\r\\n]*(?:-----END (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----)?|dugusa_[A-Za-z0-9_-]{30,}|eyJ[A-Za-z0-9_-]{10,}\\.eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,})\";\n// Opaque bearer tokens that match no known format.\nlet bearer_rx = @\"[Bb]earer\\s+([A-Za-z0-9._~+/=-]{30,})\";\nlet Sources = union isfuzzy=true\n    (print TimeGenerated = now(), SourceTable = \"\", Column = \"\", Text = \"\", ResourceId = \"\", Host = \"\" | where false),\n    (AzureDiagnostics | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"AzureDiagnostics\", Column = \"(all columns)\", Text = tostring(pack_all()), ResourceId = _ResourceId, Host = \"\"),\n    (Syslog | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"Syslog\", Column = \"SyslogMessage\", Text = SyslogMessage, ResourceId = _ResourceId, Host = Computer),\n    (SecurityEvent | where TimeGenerated > ago(lookback) and isnotempty(CommandLine) | project TimeGenerated, SourceTable = \"SecurityEvent\", Column = \"CommandLine\", Text = CommandLine, ResourceId = _ResourceId, Host = Computer),\n    (DeviceProcessEvents | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"DeviceProcessEvents\", Column = \"ProcessCommandLine\", Text = ProcessCommandLine, ResourceId = \"\", Host = DeviceName),\n    (CommonSecurityLog | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"CommonSecurityLog\", Column = \"RequestURL+AdditionalExtensions\", Text = strcat(RequestURL, \" \", AdditionalExtensions), ResourceId = _ResourceId, Host = Computer),\n    (AzureActivity | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"AzureActivity\", Column = \"Properties\", Text = tostring(Properties), ResourceId = _ResourceId, Host = \"\"),\n    (AppTraces | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"AppTraces\", Column = \"Message\", Text = Message, ResourceId = _ResourceId, Host = AppRoleInstance),\n    (AppRequests | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"AppRequests\", Column = \"Url\", Text = Url, ResourceId = _ResourceId, Host = AppRoleInstance),\n    (AppDependencies | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"AppDependencies\", Column = \"Data\", Text = Data, ResourceId = _ResourceId, Host = AppRoleInstance),\n    (FunctionAppLogs | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"FunctionAppLogs\", Column = \"Message\", Text = Message, ResourceId = _ResourceId, Host = HostInstanceId),\n    (AppServiceConsoleLogs | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"AppServiceConsoleLogs\", Column = \"ResultDescription\", Text = ResultDescription, ResourceId = _ResourceId, Host = Host),\n    (AppServiceHTTPLogs | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"AppServiceHTTPLogs\", Column = \"CsUriQuery\", Text = CsUriQuery, ResourceId = _ResourceId, Host = CsHost),\n    (ContainerAppConsoleLogs_CL | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"ContainerAppConsoleLogs_CL\", Column = \"Log_s\", Text = Log_s, ResourceId = _ResourceId, Host = ContainerAppName_s),\n    (ContainerLogV2 | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"ContainerLogV2\", Column = \"LogMessage\", Text = tostring(LogMessage), ResourceId = _ResourceId, Host = Computer),\n    (W3CIISLog | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"W3CIISLog\", Column = \"csUriQuery\", Text = csUriQuery, ResourceId = _ResourceId, Host = Computer)\n    | where isnotempty(Text);\nSources\n| extend Found = set_union(extract_all(known_rx, Text), extract_all(bearer_rx, Text))\n| project-away Text\n| mv-expand Secret = Found to typeof(string)\n| where isnotempty(Secret)\n| where Secret !contains \"EXAMPLE\" and Secret !in (\"AKIAIOSFODNN7EXAMPLE\")\n| extend Kind = case(\n    Secret matches regex @\"^(AKIA|ASIA)\", \"aws-access-key\",\n    Secret startswith \"github_pat_\" or Secret matches regex @\"^gh[pousr]_\", \"github-token\",\n    Secret startswith \"xox\", \"slack-token\",\n    Secret matches regex @\"^(sk|rk)_live_\", \"stripe-live-key\",\n    Secret startswith \"sk-ant-\", \"anthropic-api-key\",\n    Secret startswith \"sk-\", \"openai-api-key\",\n    Secret startswith \"AIza\", \"google-api-key\",\n    Secret startswith \"npm_\", \"npm-token\",\n    Secret startswith \"AccountKey=\", \"azure-storage-account-key\",\n    Secret startswith \"sig=\", \"azure-sas-signature\",\n    Secret startswith \"-----BEGIN\", \"private-key\",\n    Secret startswith \"dugusa_\", \"dugganusa-api-key\",\n    Secret matches regex @\"^eyJ[A-Za-z0-9_-]+\\.eyJ\", \"jwt\",\n    \"bearer-token\")\n// A private key is fingerprinted on its base64 body alone (markers, spaces and line breaks, real or escaped, removed),\n// so hashing the key file the same way reproduces it.\n| extend Fingerprint = substring(hash_sha256(iff(Kind == \"private-key\", replace_regex(Secret, @\"-----[A-Z ]+-----|\\\\[nrt]|\\s\", \"\"), Secret)), 0, 16),\n         Hint = strcat(substring(Secret, 0, min_of(8, strlen(Secret) / 6)), \"... (\", strlen(Secret), \" chars)\")\n| project-away Secret, Found\n| summarize FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), Hits = count(),\n    Tables = make_set(SourceTable, 10), Columns = make_set(Column, 10),\n    Resources = make_set_if(ResourceId, isnotempty(ResourceId), 10), Hosts = make_set_if(Host, isnotempty(Host), 10)\n    by Fingerprint, Kind, Hint\n| extend Severity = iff(Kind in (\"jwt\", \"bearer-token\", \"azure-sas-signature\", \"slack-token\"), \"Medium\", \"High\"),\n         RotateAt = case(\n            Kind == \"aws-access-key\", \"https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html\",\n            Kind == \"github-token\", \"https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/token-expiration-and-revocation\",\n            Kind == \"slack-token\", \"https://api.slack.com/authentication/rotation\",\n            Kind == \"stripe-live-key\", \"https://docs.stripe.com/keys\",\n            Kind == \"anthropic-api-key\", \"https://console.anthropic.com/settings/keys\",\n            Kind == \"openai-api-key\", \"https://platform.openai.com/api-keys\",\n            Kind == \"google-api-key\", \"https://cloud.google.com/docs/authentication/api-keys\",\n            Kind == \"npm-token\", \"https://docs.npmjs.com/revoking-access-tokens\",\n            Kind == \"azure-storage-account-key\", \"https://learn.microsoft.com/azure/storage/common/storage-account-keys-manage\",\n            Kind == \"azure-sas-signature\", \"https://learn.microsoft.com/azure/storage/common/sas-expiration-policy\",\n            Kind == \"dugganusa-api-key\", \"https://docs.dugganusa.com/\",\n            \"Expire it at its issuer, then find and fix what logged it\"),\n         ResourceId = tostring(Resources[0]), Host = tostring(Hosts[0]), TableList = strcat_array(Tables, \", \")\n| order by Severity asc, Hits desc\n",
                 "queryFrequency": "PT1H",
                 "queryPeriod": "PT1H",
                 "severity": "High",
@@ -788,8 +788,8 @@
                   {
                     "fieldMappings": [
                       {
-                        "columnName": "ResourceId",
-                        "identifier": "ResourceId"
+                        "identifier": "ResourceId",
+                        "columnName": "ResourceId"
                       }
                     ],
                     "entityType": "AzureResource"
@@ -797,8 +797,8 @@
                   {
                     "fieldMappings": [
                       {
-                        "columnName": "Host",
-                        "identifier": "HostName"
+                        "identifier": "HostName",
+                        "columnName": "Host"
                       }
                     ],
                     "entityType": "Host"
@@ -808,11 +808,11 @@
                   "aggregationKind": "AlertPerResult"
                 },
                 "customDetails": {
-                  "Hits": "Hits",
-                  "RotateAt": "RotateAt",
-                  "Fingerprint": "Fingerprint",
                   "Kind": "Kind",
+                  "RotateAt": "RotateAt",
                   "Tables": "TableList",
+                  "Fingerprint": "Fingerprint",
+                  "Hits": "Hits",
                   "Hint": "Hint"
                 },
                 "alertDetailsOverride": {
@@ -823,13 +823,13 @@
                 "incidentConfiguration": {
                   "createIncident": true,
                   "groupingConfiguration": {
-                    "matchingMethod": "Selected",
-                    "lookbackDuration": "P7D",
                     "reopenClosedIncident": false,
-                    "enabled": true,
                     "groupByCustomDetails": [
                       "Fingerprint"
-                    ]
+                    ],
+                    "matchingMethod": "Selected",
+                    "enabled": true,
+                    "lookbackDuration": "P7D"
                   }
                 }
               }
@@ -885,7 +885,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "DugganUSAIPIndicatorNetworkSession_HuntingQueries Hunting Query with template version 3.0.1",
+        "description": "DugganUSAIPIndicatorNetworkSession_HuntingQueries Hunting Query with template version 3.0.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('huntingQueryObject1').huntingQueryVersion1]",
@@ -901,7 +901,7 @@
                 "eTag": "*",
                 "displayName": "DugganUSA - IP indicator seen in network sessions",
                 "category": "Hunting Queries",
-                "query": "let dugganusa_identity = \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\";\nlet ioc_lookback = 14d;\nlet session_lookback = 1d;\nlet confidence_floor = 80;\nlet DugganUSA_IPs =\n    ThreatIntelIndicators\n    | where TimeGenerated >= ago(ioc_lookback)\n    | where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == dugganusa_identity\n    | where ObservableKey == \"ipv4-addr:value\"\n    | where isnotempty(ObservableValue)\n    | summarize arg_max(TimeGenerated, *) by Id\n    | where IsActive == true and IsDeleted == false\n    | where isempty(ValidUntil) or ValidUntil > now()\n    | where Confidence >= confidence_floor\n    | project\n        TI_ip           = tostring(ObservableValue),\n        Confidence,\n        IndicatorName   = tostring(Data.name),\n        IndicatorStixId = tostring(Data.id);\nlet Sessions =\n    _Im_NetworkSession(starttime = ago(session_lookback), endtime = now())\n    | project TimeGenerated, SrcIpAddr, DstIpAddr, DstPortNumber, SrcHostname, DvcAction, EventVendor, EventProduct;\nunion\n    (Sessions | extend TI_ip = DstIpAddr, Direction = \"to indicator\"),\n    (Sessions | extend TI_ip = SrcIpAddr, Direction = \"from indicator\")\n| where isnotempty(TI_ip)\n| join kind=inner DugganUSA_IPs on TI_ip\n| summarize\n    FirstSeen    = min(TimeGenerated),\n    LastSeen     = max(TimeGenerated),\n    SessionCount = count(),\n    LocalIps     = make_set(iff(Direction == \"to indicator\", SrcIpAddr, DstIpAddr), 50),\n    LocalHosts   = make_set(SrcHostname, 50),\n    DstPorts     = make_set(DstPortNumber, 20),\n    Actions      = make_set(DvcAction, 10),\n    SeenBy       = make_set(strcat(EventVendor, \" \", EventProduct), 10)\n    by TI_ip, Direction, Confidence, IndicatorName, IndicatorStixId\n| extend LocalHost = tostring(LocalHosts[0])\n| order by Confidence desc, SessionCount desc\n",
+                "query": "let dugganusa_identity = \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\";\nlet ioc_lookback = 14d;\nlet session_lookback = 1d;\nlet confidence_floor = 80;\nlet DugganUSA_IPs =\n    ThreatIntelIndicators\n    | where TimeGenerated >= ago(ioc_lookback)\n    | where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == dugganusa_identity\n    | where ObservableKey == \"ipv4-addr:value\"\n    | where isnotempty(ObservableValue)\n    | summarize arg_max(TimeGenerated, *) by Id\n    | where IsActive == true and IsDeleted == false\n    | where isempty(ValidUntil) or ValidUntil > now()\n    | where Confidence >= confidence_floor\n    | project\n        TI_ip           = tostring(ObservableValue),\n        Confidence,\n        IndicatorName   = tostring(Data.name),\n        IndicatorStixId = tostring(Data.id);\nlet Sessions =\n    _Im_NetworkSession(starttime = ago(session_lookback), endtime = now())\n    | project TimeGenerated, SrcIpAddr, DstIpAddr, DstPortNumber, SrcHostname, DstHostname, DvcAction, EventVendor, EventProduct;\nunion\n    (Sessions | extend TI_ip = DstIpAddr, Direction = \"to indicator\"),\n    (Sessions | extend TI_ip = SrcIpAddr, Direction = \"from indicator\")\n| where isnotempty(TI_ip)\n| join kind=inner DugganUSA_IPs on TI_ip\n| summarize\n    FirstSeen    = min(TimeGenerated),\n    LastSeen     = max(TimeGenerated),\n    SessionCount = count(),\n    LocalIps     = make_set(iff(Direction == \"to indicator\", SrcIpAddr, DstIpAddr), 50),\n    LocalHosts   = make_set(iff(Direction == \"to indicator\", SrcHostname, DstHostname), 50),\n    DstPorts     = make_set(DstPortNumber, 20),\n    Actions      = make_set(DvcAction, 10),\n    SeenBy       = make_set(strcat(EventVendor, \" \", EventProduct), 10)\n    by TI_ip, Direction, Confidence, IndicatorName, IndicatorStixId\n| extend LocalHost = tostring(LocalHosts[0])\n| order by Confidence desc, SessionCount desc\n",
                 "version": 2,
                 "tags": [
                   {
@@ -970,7 +970,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "DugganUSADomainIndicatorDns_HuntingQueries Hunting Query with template version 3.0.1",
+        "description": "DugganUSADomainIndicatorDns_HuntingQueries Hunting Query with template version 3.0.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('huntingQueryObject2').huntingQueryVersion2]",
@@ -1055,7 +1055,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "DugganUSAIPIndicatorDeviceNetworkEvents_HuntingQueries Hunting Query with template version 3.0.1",
+        "description": "DugganUSAIPIndicatorDeviceNetworkEvents_HuntingQueries Hunting Query with template version 3.0.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('huntingQueryObject3').huntingQueryVersion3]",
@@ -1071,7 +1071,7 @@
                 "eTag": "*",
                 "displayName": "DugganUSA - device connected to an IP indicator (Defender for Endpoint)",
                 "category": "Hunting Queries",
-                "query": "let dugganusa_identity = \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\";\nlet confidence_floor = 80;      // your dial: raise it for fewer, surer matches\nlet lookback = 1d;\nlet DugganUSA_IPs =\n    ThreatIntelIndicators\n    | where TimeGenerated > ago(14d)\n    | where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == dugganusa_identity\n    | summarize arg_max(TimeGenerated, *) by Id\n    | where IsActive == true and IsDeleted == false\n    | where isempty(ValidUntil) or ValidUntil > now()\n    | where Confidence >= confidence_floor\n    | where ObservableKey in (\"ipv4-addr:value\", \"ipv6-addr:value\")\n    | project RemoteIP = tostring(ObservableValue), Confidence,\n        IndicatorName = tostring(Data.name), IndicatorDescription = tostring(Data.description),\n        IndicatorStixId = tostring(Data.id), IndicatorTags = Tags, IndicatorValidUntil = ValidUntil\n    | summarize arg_max(Confidence, *) by RemoteIP;\nDugganUSA_IPs\n| join kind=inner (\n    DeviceNetworkEvents\n    | where Timestamp > ago(lookback)\n    | where RemoteIPType == \"Public\"\n    | project Timestamp, DeviceId, DeviceName, ReportId, ActionType, RemoteIP, RemotePort, RemoteUrl, LocalIP,\n        Protocol, InitiatingProcessFileName, InitiatingProcessCommandLine, InitiatingProcessAccountUpn,\n        InitiatingProcessSHA1\n  ) on RemoteIP\n| project Timestamp, DeviceId, DeviceName, ReportId, ActionType, RemoteIP, RemotePort, RemoteUrl, LocalIP, Protocol,\n    InitiatingProcessFileName, InitiatingProcessCommandLine, InitiatingProcessAccountUpn, InitiatingProcessSHA1,\n    Confidence, IndicatorName, IndicatorDescription, IndicatorStixId, IndicatorTags, IndicatorValidUntil\n| order by Confidence desc, Timestamp desc\n",
+                "query": "let dugganusa_identity = \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\";\nlet confidence_floor = 80;      // your dial: raise it for fewer, surer matches\n// IPv6 has many spellings (2001:db8::1 = 2001:0db8:0:0:0:0:0:1): join on parse_ipv6, which gives one canonical form.\nlet ipkey = (ip:string) { iff(ip has \":\", tostring(parse_ipv6(ip)), tolower(ip)) };\nlet lookback = 1d;\nlet DugganUSA_IPs =\n    ThreatIntelIndicators\n    | where TimeGenerated > ago(14d)\n    | where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == dugganusa_identity\n    | summarize arg_max(TimeGenerated, *) by Id\n    | where IsActive == true and IsDeleted == false\n    | where isempty(ValidUntil) or ValidUntil > now()\n    | where Confidence >= confidence_floor\n    | where ObservableKey in (\"ipv4-addr:value\", \"ipv6-addr:value\")\n    | project IndicatorIp = tostring(ObservableValue), IpKey = ipkey(tostring(ObservableValue)), Confidence,\n        IndicatorName = tostring(Data.name), IndicatorDescription = tostring(Data.description),\n        IndicatorStixId = tostring(Data.id), IndicatorTags = Tags, IndicatorValidUntil = ValidUntil\n    | summarize arg_max(Confidence, *) by IpKey;\nDugganUSA_IPs\n| join kind=inner (\n    DeviceNetworkEvents\n    | where Timestamp > ago(lookback)\n    | where RemoteIPType == \"Public\"\n    | project Timestamp, DeviceId, DeviceName, ReportId, ActionType, RemoteIP, RemotePort, RemoteUrl, LocalIP,\n        Protocol, InitiatingProcessFileName, InitiatingProcessCommandLine, InitiatingProcessAccountUpn,\n        InitiatingProcessSHA1\n    | extend IpKey = ipkey(RemoteIP)\n  ) on IpKey\n| project Timestamp, DeviceId, DeviceName, ReportId, ActionType, RemoteIP, RemotePort, RemoteUrl, LocalIP, Protocol,\n    InitiatingProcessFileName, InitiatingProcessCommandLine, InitiatingProcessAccountUpn, InitiatingProcessSHA1,\n    Confidence, IndicatorName, IndicatorDescription, IndicatorStixId, IndicatorTags, IndicatorValidUntil\n| order by Confidence desc, Timestamp desc\n",
                 "version": 2,
                 "tags": [
                   {
@@ -1140,7 +1140,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "DugganUSADomainUrlIndicatorDeviceNetworkEvents_HuntingQueries Hunting Query with template version 3.0.1",
+        "description": "DugganUSADomainUrlIndicatorDeviceNetworkEvents_HuntingQueries Hunting Query with template version 3.0.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('huntingQueryObject4').huntingQueryVersion4]",
@@ -1156,7 +1156,7 @@
                 "eTag": "*",
                 "displayName": "DugganUSA - device reached a domain or URL indicator (Defender for Endpoint)",
                 "category": "Hunting Queries",
-                "query": "let dugganusa_identity = \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\";\nlet confidence_floor = 80;\nlet lookback = 1d;\nlet DugganUSA =\n    ThreatIntelIndicators\n    | where TimeGenerated > ago(14d)\n    | where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == dugganusa_identity\n    | summarize arg_max(TimeGenerated, *) by Id\n    | where IsActive == true and IsDeleted == false\n    | where isempty(ValidUntil) or ValidUntil > now()\n    | where Confidence >= confidence_floor\n    | where ObservableKey in (\"domain-name:value\", \"url:value\")\n    | extend Key = iff(ObservableKey == \"url:value\",\n        strcat(\"url|\", trim_end(@\"/\", tolower(tostring(ObservableValue)))),\n        strcat(\"dom|\", tolower(trim_end(@\"\\.\", tostring(ObservableValue)))))\n    | where not(Key matches regex @\"^dom\\|\\d{1,3}(\\.\\d{1,3}){3}$\")\n    | project Key, Confidence, IndicatorType = ObservableKey,\n        IndicatorName = tostring(Data.name), IndicatorDescription = tostring(Data.description),\n        IndicatorStixId = tostring(Data.id), IndicatorTags = Tags\n    | summarize arg_max(Confidence, *) by Key;\nlet Traffic =\n    DeviceNetworkEvents\n    | where Timestamp > ago(lookback)\n    | where isnotempty(RemoteUrl)\n    | extend Host = tolower(trim_end(@\"\\.\", tostring(parse_url(iff(RemoteUrl has \"://\", RemoteUrl, strcat(\"http://\", RemoteUrl))).Host)))\n    | where isnotempty(Host)\n    | extend Labels = split(Host, \".\")\n    | extend Candidates = pack_array(\n        strcat(\"dom|\", Host),\n        strcat(\"dom|\", strcat_array(array_slice(Labels, -2, -1), \".\")),\n        strcat(\"dom|\", strcat_array(array_slice(Labels, -3, -1), \".\")),\n        strcat(\"dom|\", strcat_array(array_slice(Labels, -4, -1), \".\")),\n        strcat(\"url|\", trim_end(@\"/\", tolower(RemoteUrl))))\n    | mv-expand Key = Candidates to typeof(string)\n    | distinct Timestamp, DeviceId, DeviceName, ReportId, ActionType, RemoteIP, RemotePort, RemoteUrl, Host, Key,\n        InitiatingProcessFileName, InitiatingProcessCommandLine, InitiatingProcessAccountUpn;\nDugganUSA\n| join kind=inner Traffic on Key\n| extend MatchType = case(IndicatorType == \"url:value\", \"exact URL\",\n                          Key == strcat(\"dom|\", Host), \"exact host\", \"parent domain\")\n| summarize arg_max(Confidence, *) by ReportId, DeviceId\n| project Timestamp, DeviceId, DeviceName, ReportId, ActionType, RemoteUrl, RemoteIP, RemotePort, MatchType,\n    MatchedIndicator = substring(Key, 4), IndicatorType, Confidence, IndicatorName, IndicatorDescription,\n    IndicatorStixId, IndicatorTags, InitiatingProcessFileName, InitiatingProcessCommandLine, InitiatingProcessAccountUpn\n| order by Confidence desc, Timestamp desc\n",
+                "query": "let dugganusa_identity = \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\";\nlet confidence_floor = 80;\nlet lookback = 1d;\n// URL key: scheme and host lowercased (case-insensitive), path and query kept as written (case-sensitive);\n// only a bare \"/\" path is dropped, so http://a.com/ and http://a.com match but /Payload and /payload do not.\nlet urlkey = (u:string) {\n    let pre = iff(u has \"://\", extract(@\"^([^:/?#]+://[^/?#]*)\", 1, u), extract(@\"^([^/?#]*)\", 1, u));\n    let rest = substring(u, strlen(pre));\n    strcat(tolower(trim_end(@\"\\.\", pre)), iff(rest == \"/\", \"\", rest))\n};\nlet DugganUSA =\n    ThreatIntelIndicators\n    | where TimeGenerated > ago(14d)\n    | where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == dugganusa_identity\n    | summarize arg_max(TimeGenerated, *) by Id\n    | where IsActive == true and IsDeleted == false\n    | where isempty(ValidUntil) or ValidUntil > now()\n    | where Confidence >= confidence_floor\n    | where ObservableKey in (\"domain-name:value\", \"url:value\")\n    | extend Key = iff(ObservableKey == \"url:value\",\n        strcat(\"url|\", urlkey(tostring(ObservableValue))),\n        strcat(\"dom|\", tolower(trim_end(@\"\\.\", tostring(ObservableValue)))))\n    | where not(Key matches regex @\"^dom\\|\\d{1,3}(\\.\\d{1,3}){3}$\")\n    | project Key, Confidence, IndicatorType = ObservableKey,\n        IndicatorName = tostring(Data.name), IndicatorDescription = tostring(Data.description),\n        IndicatorStixId = tostring(Data.id), IndicatorTags = Tags\n    | summarize arg_max(Confidence, *) by Key;\nlet Traffic =\n    DeviceNetworkEvents\n    | where Timestamp > ago(lookback)\n    | where isnotempty(RemoteUrl)\n    | extend Host = tolower(trim_end(@\"\\.\", tostring(parse_url(iff(RemoteUrl has \"://\", RemoteUrl, strcat(\"http://\", RemoteUrl))).Host)))\n    | where isnotempty(Host)\n    // Every parent of the host down to two labels, so x.a.b.example.co.uk can match a.b.example.co.uk.\n    | extend Labels = split(Host, \".\")\n    | extend Candidates = array_concat(pack_array(strcat(\"url|\", urlkey(RemoteUrl))),\n        iff(array_length(Labels) >= 2, range(0, array_length(Labels) - 2, 1), dynamic([])))\n    | mv-expand Candidate = Candidates\n    | extend Key = iff(tostring(Candidate) startswith \"url|\", tostring(Candidate), strcat(\"dom|\", strcat_array(array_slice(Labels, toint(Candidate), -1), \".\")))\n    | distinct Timestamp, DeviceId, DeviceName, ReportId, ActionType, RemoteIP, RemotePort, RemoteUrl, Host, Key,\n        InitiatingProcessFileName, InitiatingProcessCommandLine, InitiatingProcessAccountUpn;\nDugganUSA\n| join kind=inner Traffic on Key\n| extend MatchType = case(IndicatorType == \"url:value\", \"exact URL\",\n                          Key == strcat(\"dom|\", Host), \"exact host\", \"parent domain\")\n// ReportId repeats over time on a device: Timestamp is part of the event identity.\n| summarize arg_max(Confidence, *) by Timestamp, ReportId, DeviceId\n| project Timestamp, DeviceId, DeviceName, ReportId, ActionType, RemoteUrl, RemoteIP, RemotePort, MatchType,\n    MatchedIndicator = substring(Key, 4), IndicatorType, Confidence, IndicatorName, IndicatorDescription,\n    IndicatorStixId, IndicatorTags, InitiatingProcessFileName, InitiatingProcessCommandLine, InitiatingProcessAccountUpn\n| order by Confidence desc, Timestamp desc\n",
                 "version": 2,
                 "tags": [
                   {
@@ -1225,7 +1225,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "DugganUSAIndicatorEmailUrlsAndClicks_HuntingQueries Hunting Query with template version 3.0.1",
+        "description": "DugganUSAIndicatorEmailUrlsAndClicks_HuntingQueries Hunting Query with template version 3.0.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('huntingQueryObject5').huntingQueryVersion5]",
@@ -1241,7 +1241,7 @@
                 "eTag": "*",
                 "displayName": "DugganUSA - email carried an indicator, and who clicked (Defender for Office 365)",
                 "category": "Hunting Queries",
-                "query": "let dugganusa_identity = \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\";\nlet confidence_floor = 80;\nlet lookback = 1d;\nlet DugganUSA =\n    ThreatIntelIndicators\n    | where TimeGenerated > ago(14d)\n    | where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == dugganusa_identity\n    | summarize arg_max(TimeGenerated, *) by Id\n    | where IsActive == true and IsDeleted == false\n    | where isempty(ValidUntil) or ValidUntil > now()\n    | where Confidence >= confidence_floor\n    | where ObservableKey in (\"domain-name:value\", \"url:value\", \"ipv4-addr:value\")\n    | extend Key = case(\n        ObservableKey == \"url:value\", strcat(\"url|\", trim_end(@\"/\", tolower(tostring(ObservableValue)))),\n        ObservableKey == \"ipv4-addr:value\", strcat(\"ip|\", tostring(ObservableValue)),\n        strcat(\"dom|\", tolower(trim_end(@\"\\.\", tostring(ObservableValue)))))\n    | where not(Key matches regex @\"^dom\\|\\d{1,3}(\\.\\d{1,3}){3}$\")\n    | project Key, Confidence, IndicatorType = ObservableKey, IndicatorName = tostring(Data.name),\n        IndicatorDescription = tostring(Data.description), IndicatorStixId = tostring(Data.id)\n    | summarize arg_max(Confidence, *) by Key;\nlet UrlHits =\n    EmailUrlInfo\n    | where Timestamp > ago(lookback)\n    | extend Candidates = pack_array(strcat(\"dom|\", tolower(UrlDomain)), strcat(\"url|\", trim_end(@\"/\", tolower(Url))))\n    | mv-expand Key = Candidates to typeof(string)\n    | join kind=inner DugganUSA on Key\n    | project NetworkMessageId, MatchedOn = strcat(\"URL in body: \", Url), Url, Key, Confidence, IndicatorType,\n        IndicatorName, IndicatorDescription, IndicatorStixId;\nlet SenderHits =\n    EmailEvents\n    | where Timestamp > ago(lookback)\n    | extend Candidates = pack_array(strcat(\"dom|\", tolower(SenderFromDomain)), strcat(\"dom|\", tolower(SenderMailFromDomain)),\n        strcat(\"ip|\", SenderIPv4))\n    | mv-expand Key = Candidates to typeof(string)\n    | join kind=inner DugganUSA on Key\n    | project NetworkMessageId, MatchedOn = strcat(\"Sender: \", substring(Key, indexof(Key, \"|\") + 1)), Url = \"\", Key,\n        Confidence, IndicatorType, IndicatorName, IndicatorDescription, IndicatorStixId;\nlet Hits = union UrlHits, SenderHits\n    | summarize arg_max(Confidence, *) by NetworkMessageId;\nHits\n| join kind=inner (\n    EmailEvents\n    | where Timestamp > ago(lookback)\n    | project Timestamp, ReportId, NetworkMessageId, RecipientEmailAddress, SenderFromAddress, SenderFromDomain,\n        SenderIPv4, Subject, DeliveryAction, DeliveryLocation, ThreatTypes, EmailDirection\n  ) on NetworkMessageId\n| join kind=leftouter (\n    UrlClickEvents\n    | where Timestamp > ago(lookback)\n    | summarize Clicks = count(), ClickedThrough = countif(IsClickedThrough == true),\n        ClickActions = make_set(ActionType, 5), LastClick = max(Timestamp)\n        by NetworkMessageId, ClickedBy = tolower(AccountUpn)\n  ) on NetworkMessageId, $left.RecipientEmailAddress == $right.ClickedBy\n| project Timestamp, ReportId, NetworkMessageId, RecipientEmailAddress, SenderFromAddress, SenderIPv4, Subject,\n    DeliveryAction, DeliveryLocation, MatchedOn, Url, Confidence, IndicatorType, IndicatorName, IndicatorDescription,\n    IndicatorStixId, Clicks = coalesce(Clicks, 0), ClickedThrough = coalesce(ClickedThrough, 0), ClickActions, LastClick\n| order by ClickedThrough desc, Confidence desc, Timestamp desc\n",
+                "query": "let dugganusa_identity = \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\";\nlet confidence_floor = 80;\nlet lookback = 1d;\n// URL key: scheme and host lowercased (case-insensitive), path and query kept as written (case-sensitive);\n// only a bare \"/\" path is dropped, so http://a.com/ and http://a.com match but /Payload and /payload do not.\nlet urlkey = (u:string) {\n    let pre = iff(u has \"://\", extract(@\"^([^:/?#]+://[^/?#]*)\", 1, u), extract(@\"^([^/?#]*)\", 1, u));\n    let rest = substring(u, strlen(pre));\n    strcat(tolower(trim_end(@\"\\.\", pre)), iff(rest == \"/\", \"\", rest))\n};\nlet DugganUSA =\n    ThreatIntelIndicators\n    | where TimeGenerated > ago(14d)\n    | where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == dugganusa_identity\n    | summarize arg_max(TimeGenerated, *) by Id\n    | where IsActive == true and IsDeleted == false\n    | where isempty(ValidUntil) or ValidUntil > now()\n    | where Confidence >= confidence_floor\n    | where ObservableKey in (\"domain-name:value\", \"url:value\", \"ipv4-addr:value\")\n    | extend Key = case(\n        ObservableKey == \"url:value\", strcat(\"url|\", urlkey(tostring(ObservableValue))),\n        ObservableKey == \"ipv4-addr:value\", strcat(\"ip|\", tostring(ObservableValue)),\n        strcat(\"dom|\", tolower(trim_end(@\"\\.\", tostring(ObservableValue)))))\n    | where not(Key matches regex @\"^dom\\|\\d{1,3}(\\.\\d{1,3}){3}$\")\n    | project Key, Confidence, IndicatorType = ObservableKey, IndicatorName = tostring(Data.name),\n        IndicatorDescription = tostring(Data.description), IndicatorStixId = tostring(Data.id)\n    | summarize arg_max(Confidence, *) by Key;\nlet UrlHits =\n    EmailUrlInfo\n    | where Timestamp > ago(lookback)\n    | extend Candidates = pack_array(strcat(\"dom|\", tolower(UrlDomain)), strcat(\"url|\", urlkey(Url)))\n    | mv-expand Key = Candidates to typeof(string)\n    | join kind=inner DugganUSA on Key\n    | project NetworkMessageId, MatchedOn = strcat(\"URL in body: \", Url), Url, ClickKey = urlkey(Url), Key, Confidence, IndicatorType,\n        IndicatorName, IndicatorDescription, IndicatorStixId;\nlet SenderHits =\n    EmailEvents\n    | where Timestamp > ago(lookback)\n    | extend Candidates = pack_array(strcat(\"dom|\", tolower(SenderFromDomain)), strcat(\"dom|\", tolower(SenderMailFromDomain)),\n        strcat(\"ip|\", SenderIPv4))\n    | mv-expand Key = Candidates to typeof(string)\n    | join kind=inner DugganUSA on Key\n    | project NetworkMessageId, MatchedOn = strcat(\"Sender: \", substring(Key, indexof(Key, \"|\") + 1)), Url = \"\", ClickKey = \"\", Key,\n        Confidence, IndicatorType, IndicatorName, IndicatorDescription, IndicatorStixId;\nlet Hits = union UrlHits, SenderHits\n    | summarize arg_max(Confidence, *) by NetworkMessageId;\nHits\n| join kind=inner (\n    EmailEvents\n    | where Timestamp > ago(lookback)\n    | project Timestamp, ReportId, NetworkMessageId, RecipientEmailAddress, SenderFromAddress, SenderFromDomain,\n        SenderIPv4, Subject, DeliveryAction, DeliveryLocation, ThreatTypes, EmailDirection\n  ) on NetworkMessageId\n| extend Recipient = tolower(RecipientEmailAddress)\n// Clicks are counted on the matched URL itself; for a sender match (no URL) any click in that message counts.\n| join kind=leftouter (\n    UrlClickEvents\n    | where Timestamp > ago(lookback)\n    | extend ClickedBy = tolower(AccountUpn), UrlClicked = urlkey(Url)\n    | mv-expand ClickKey = pack_array(UrlClicked, \"\") to typeof(string)\n    | summarize Clicks = count(), ClickedThrough = countif(IsClickedThrough == true),\n        ClickActions = make_set(ActionType, 5), LastClick = max(Timestamp)\n        by NetworkMessageId, ClickedBy, ClickKey\n  ) on NetworkMessageId, $left.Recipient == $right.ClickedBy, ClickKey\n| project Timestamp, ReportId, NetworkMessageId, RecipientEmailAddress, SenderFromAddress, SenderIPv4, Subject,\n    DeliveryAction, DeliveryLocation, MatchedOn, Url, Confidence, IndicatorType, IndicatorName, IndicatorDescription,\n    IndicatorStixId, Clicks = coalesce(Clicks, 0), ClickedThrough = coalesce(ClickedThrough, 0), ClickActions, LastClick\n| order by ClickedThrough desc, Confidence desc, Timestamp desc\n",
                 "version": 2,
                 "tags": [
                   {
@@ -1310,7 +1310,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "DugganUSAFileHashIndicatorDeviceEvents_HuntingQueries Hunting Query with template version 3.0.1",
+        "description": "DugganUSAFileHashIndicatorDeviceEvents_HuntingQueries Hunting Query with template version 3.0.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('huntingQueryObject6').huntingQueryVersion6]",
@@ -1395,7 +1395,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "DugganUSARetroHunt_HuntingQueries Hunting Query with template version 3.0.1",
+        "description": "DugganUSARetroHunt_HuntingQueries Hunting Query with template version 3.0.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('huntingQueryObject7').huntingQueryVersion7]",
@@ -1411,7 +1411,7 @@
                 "eTag": "*",
                 "displayName": "DugganUSA - retro-hunt, which indicators already reached you (last 30 days)",
                 "category": "Hunting Queries",
-                "query": "let dugganusa_identity = \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\";\nlet confidence_floor = 80;      // your dial\nlet lookback = 30d;             // limited by your workspace retention\nlet Indicators =\n    ThreatIntelIndicators\n    | where TimeGenerated > ago(14d)\n    | where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == dugganusa_identity\n    | summarize arg_max(TimeGenerated, *) by Id\n    | where IsActive == true and IsDeleted == false\n    | where isempty(ValidUntil) or ValidUntil > now()\n    | where Confidence >= confidence_floor\n    | where ObservableKey in (\"ipv4-addr:value\", \"ipv6-addr:value\", \"domain-name:value\")\n    | extend Indicator = tolower(tostring(ObservableValue)), Kind = tostring(split(ObservableKey, \":\")[0])\n    | where isnotempty(Indicator)\n    | summarize arg_max(Confidence, IndicatorName = tostring(Data.name), Kind) by Indicator;\nlet Seen = union isfuzzy=true\n    (SigninLogs | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = tolower(IPAddress), Source = \"Entra sign-in\"),\n    (AADNonInteractiveUserSignInLogs | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = tolower(IPAddress), Source = \"Entra sign-in (non-interactive)\"),\n    (DeviceNetworkEvents | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = tolower(RemoteIP), Source = \"Defender for Endpoint network\"),\n    (DeviceNetworkEvents | where TimeGenerated > ago(lookback) | where isnotempty(RemoteUrl) | project TimeGenerated, Indicator = tolower(tostring(coalesce(tostring(parse_url(RemoteUrl).Host), RemoteUrl))), Source = \"Defender for Endpoint network (host)\"),\n    (EmailUrlInfo | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = tolower(UrlDomain), Source = \"Email URL\"),\n    (UrlClickEvents | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = tolower(tostring(parse_url(Url).Host)), Source = \"Email URL click\"),\n    (DnsEvents | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = trim_end(@\"\\.\", tolower(Name)), Source = \"Windows DNS\"),\n    (CommonSecurityLog | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = tolower(SourceIP), Source = \"Firewall (inbound source)\"),\n    (CommonSecurityLog | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = tolower(DestinationIP), Source = \"Firewall (outbound destination)\"),\n    (OfficeActivity | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = tolower(tostring(split(ClientIP, \":\")[0])), Source = \"Microsoft 365 activity\"),\n    (AzureActivity | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = tolower(CallerIpAddress), Source = \"Azure activity\")\n    | where isnotempty(Indicator);\nIndicators\n| join kind=inner (Seen | summarize Hits = count(), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Indicator, Source) on Indicator\n| project Indicator, Kind, Source, Hits, FirstSeen, LastSeen, Confidence, IndicatorName\n| order by Confidence desc, Hits desc\n",
+                "query": "let dugganusa_identity = \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\";\nlet confidence_floor = 80;      // your dial\nlet lookback = 30d;             // limited by your workspace retention\n// IPv6 has many spellings (2001:db8::1 = 2001:0db8:0:0:0:0:0:1): join on parse_ipv6, which gives one canonical form.\nlet ipkey = (ip:string) { iff(ip has \":\", tostring(parse_ipv6(ip)), tolower(ip)) };\n// Microsoft 365 ClientIP comes as 1.2.3.4, 1.2.3.4:port, [2001:db8::1]:port or 2001:db8::1. Strip a port only where one can exist.\nlet officeip = (s:string) { case(s matches regex @\"^\\d{1,3}(\\.\\d{1,3}){3}:\\d+$\", tostring(split(s, \":\")[0]), s startswith \"[\", extract(@\"^\\[([^\\]]+)\\]\", 1, s), s) };\nlet Indicators =\n    ThreatIntelIndicators\n    | where TimeGenerated > ago(14d)\n    | where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == dugganusa_identity\n    | summarize arg_max(TimeGenerated, *) by Id\n    | where IsActive == true and IsDeleted == false\n    | where isempty(ValidUntil) or ValidUntil > now()\n    | where Confidence >= confidence_floor\n    | where ObservableKey in (\"ipv4-addr:value\", \"ipv6-addr:value\", \"domain-name:value\")\n    | extend Kind = tostring(split(ObservableKey, \":\")[0])\n    | extend Indicator = iff(Kind == \"domain-name\", trim_end(@\"\\.\", tolower(tostring(ObservableValue))), ipkey(tostring(ObservableValue)))\n    | where isnotempty(Indicator)\n    | summarize arg_max(Confidence, IndicatorName = tostring(Data.name), Kind, IndicatorValue = tostring(ObservableValue)) by Indicator;\nlet Seen = union isfuzzy=true\n    (SigninLogs | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = ipkey(IPAddress), Source = \"Entra sign-in\"),\n    (AADNonInteractiveUserSignInLogs | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = ipkey(IPAddress), Source = \"Entra sign-in (non-interactive)\"),\n    (DeviceNetworkEvents | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = ipkey(RemoteIP), Source = \"Defender for Endpoint network\"),\n    (DeviceNetworkEvents | where TimeGenerated > ago(lookback) | where isnotempty(RemoteUrl) | project TimeGenerated, Indicator = tolower(tostring(coalesce(tostring(parse_url(RemoteUrl).Host), RemoteUrl))), Source = \"Defender for Endpoint network (host)\"),\n    (EmailUrlInfo | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = tolower(UrlDomain), Source = \"Email URL\"),\n    (UrlClickEvents | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = tolower(tostring(parse_url(Url).Host)), Source = \"Email URL click\"),\n    (DnsEvents | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = trim_end(@\"\\.\", tolower(Name)), Source = \"Windows DNS\"),\n    (CommonSecurityLog | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = ipkey(SourceIP), Source = \"Firewall (inbound source)\"),\n    (CommonSecurityLog | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = ipkey(DestinationIP), Source = \"Firewall (outbound destination)\"),\n    (OfficeActivity | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = ipkey(officeip(tostring(ClientIP))), Source = \"Microsoft 365 activity\"),\n    (AzureActivity | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = ipkey(CallerIpAddress), Source = \"Azure activity\")\n    | where isnotempty(Indicator);\nIndicators\n| join kind=inner (Seen | summarize Hits = count(), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Indicator, Source) on Indicator\n// Separate columns per entity type: an IP entity gets only IPs, a DNS entity only domains.\n| extend IpAddress = iff(Kind != \"domain-name\", IndicatorValue, \"\"), DomainName = iff(Kind == \"domain-name\", Indicator, \"\")\n| project Indicator = IndicatorValue, Kind, Source, Hits, FirstSeen, LastSeen, Confidence, IndicatorName, IpAddress, DomainName\n| order by Confidence desc, Hits desc\n",
                 "version": 2,
                 "tags": [
                   {
@@ -1480,7 +1480,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "DugganUSALeakedSecretSweep_HuntingQueries Hunting Query with template version 3.0.1",
+        "description": "DugganUSALeakedSecretSweep_HuntingQueries Hunting Query with template version 3.0.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('huntingQueryObject8').huntingQueryVersion8]",
@@ -1496,12 +1496,12 @@
                 "eTag": "*",
                 "displayName": "DugganUSA - key-shaped secrets already in your logs (30-day sweep)",
                 "category": "Hunting Queries",
-                "query": "let lookback = 30d;      // your workspace retention is the real limit\n// Known key formats. One capture group; the type is decided from the captured value below.\nlet known_rx = @\"((?:AKIA|ASIA)[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{60,255}|xox[baprs]-[A-Za-z0-9-]{10,}|(?:sk|rk)_live_[A-Za-z0-9]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|sk-proj-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{40,}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36}|AccountKey=[A-Za-z0-9+/]{86}==|sig=[A-Za-z0-9%+/=]{40,}|-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----[\\\\nrA-Za-z0-9+/= \\t\\r\\n]{0,80}|dugusa_[A-Za-z0-9_-]{30,}|eyJ[A-Za-z0-9_-]{10,}\\.eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,})\";\n// Opaque bearer tokens that match no known format.\nlet bearer_rx = @\"[Bb]earer\\s+([A-Za-z0-9._~+/=-]{30,})\";\nlet Sources = union isfuzzy=true\n    (print TimeGenerated = now(), SourceTable = \"\", Column = \"\", Text = \"\", ResourceId = \"\", Host = \"\" | where false),\n    (AzureDiagnostics | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"AzureDiagnostics\", Column = \"(all columns)\", Text = tostring(pack_all()), ResourceId = _ResourceId, Host = \"\"),\n    (Syslog | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"Syslog\", Column = \"SyslogMessage\", Text = SyslogMessage, ResourceId = _ResourceId, Host = Computer),\n    (SecurityEvent | where TimeGenerated > ago(lookback) and isnotempty(CommandLine) | project TimeGenerated, SourceTable = \"SecurityEvent\", Column = \"CommandLine\", Text = CommandLine, ResourceId = _ResourceId, Host = Computer),\n    (DeviceProcessEvents | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"DeviceProcessEvents\", Column = \"ProcessCommandLine\", Text = ProcessCommandLine, ResourceId = \"\", Host = DeviceName),\n    (CommonSecurityLog | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"CommonSecurityLog\", Column = \"RequestURL+AdditionalExtensions\", Text = strcat(RequestURL, \" \", AdditionalExtensions), ResourceId = _ResourceId, Host = Computer),\n    (AzureActivity | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"AzureActivity\", Column = \"Properties\", Text = tostring(Properties), ResourceId = _ResourceId, Host = \"\"),\n    (AppTraces | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"AppTraces\", Column = \"Message\", Text = Message, ResourceId = _ResourceId, Host = AppRoleInstance),\n    (AppRequests | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"AppRequests\", Column = \"Url\", Text = Url, ResourceId = _ResourceId, Host = AppRoleInstance),\n    (AppDependencies | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"AppDependencies\", Column = \"Data\", Text = Data, ResourceId = _ResourceId, Host = AppRoleInstance),\n    (FunctionAppLogs | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"FunctionAppLogs\", Column = \"Message\", Text = Message, ResourceId = _ResourceId, Host = HostInstanceId),\n    (AppServiceConsoleLogs | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"AppServiceConsoleLogs\", Column = \"ResultDescription\", Text = ResultDescription, ResourceId = _ResourceId, Host = Host),\n    (AppServiceHTTPLogs | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"AppServiceHTTPLogs\", Column = \"CsUriQuery\", Text = CsUriQuery, ResourceId = _ResourceId, Host = CsHost),\n    (ContainerAppConsoleLogs_CL | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"ContainerAppConsoleLogs_CL\", Column = \"Log_s\", Text = Log_s, ResourceId = _ResourceId, Host = ContainerAppName_s),\n    (ContainerLogV2 | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"ContainerLogV2\", Column = \"LogMessage\", Text = tostring(LogMessage), ResourceId = _ResourceId, Host = Computer),\n    (W3CIISLog | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"W3CIISLog\", Column = \"csUriQuery\", Text = csUriQuery, ResourceId = _ResourceId, Host = Computer)\n    | where isnotempty(Text);\nSources\n| extend Found = set_union(extract_all(known_rx, Text), extract_all(bearer_rx, Text))\n| project-away Text\n| mv-expand Secret = Found to typeof(string)\n| where isnotempty(Secret)\n| where Secret !contains \"EXAMPLE\" and Secret !in (\"AKIAIOSFODNN7EXAMPLE\")\n| extend Kind = case(\n    Secret matches regex @\"^(AKIA|ASIA)\", \"aws-access-key\",\n    Secret startswith \"github_pat_\" or Secret matches regex @\"^gh[pousr]_\", \"github-token\",\n    Secret startswith \"xox\", \"slack-token\",\n    Secret matches regex @\"^(sk|rk)_live_\", \"stripe-live-key\",\n    Secret startswith \"sk-ant-\", \"anthropic-api-key\",\n    Secret startswith \"sk-\", \"openai-api-key\",\n    Secret startswith \"AIza\", \"google-api-key\",\n    Secret startswith \"npm_\", \"npm-token\",\n    Secret startswith \"AccountKey=\", \"azure-storage-account-key\",\n    Secret startswith \"sig=\", \"azure-sas-signature\",\n    Secret startswith \"-----BEGIN\", \"private-key\",\n    Secret startswith \"dugusa_\", \"dugganusa-api-key\",\n    Secret matches regex @\"^eyJ[A-Za-z0-9_-]+\\.eyJ\", \"jwt\",\n    \"bearer-token\")\n| extend Fingerprint = substring(hash_sha256(Secret), 0, 16),\n         Hint = strcat(substring(Secret, 0, min_of(8, strlen(Secret) / 6)), \"... (\", strlen(Secret), \" chars)\")\n| project-away Secret, Found\n| summarize FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), Hits = count(),\n    Tables = make_set(SourceTable, 10), Columns = make_set(Column, 10),\n    Resources = make_set_if(ResourceId, isnotempty(ResourceId), 10), Hosts = make_set_if(Host, isnotempty(Host), 10)\n    by Fingerprint, Kind, Hint\n| extend Severity = iff(Kind in (\"jwt\", \"bearer-token\", \"azure-sas-signature\", \"slack-token\"), \"Medium\", \"High\"),\n         RotateAt = case(\n            Kind == \"aws-access-key\", \"https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html\",\n            Kind == \"github-token\", \"https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/token-expiration-and-revocation\",\n            Kind == \"slack-token\", \"https://api.slack.com/authentication/rotation\",\n            Kind == \"stripe-live-key\", \"https://docs.stripe.com/keys\",\n            Kind == \"anthropic-api-key\", \"https://console.anthropic.com/settings/keys\",\n            Kind == \"openai-api-key\", \"https://platform.openai.com/api-keys\",\n            Kind == \"google-api-key\", \"https://cloud.google.com/docs/authentication/api-keys\",\n            Kind == \"npm-token\", \"https://docs.npmjs.com/revoking-access-tokens\",\n            Kind == \"azure-storage-account-key\", \"https://learn.microsoft.com/azure/storage/common/storage-account-keys-manage\",\n            Kind == \"azure-sas-signature\", \"https://learn.microsoft.com/azure/storage/common/sas-expiration-policy\",\n            Kind == \"dugganusa-api-key\", \"https://docs.dugganusa.com/\",\n            \"Expire it at its issuer, then find and fix what logged it\"),\n         ResourceId = tostring(Resources[0]), Host = tostring(Hosts[0]), TableList = strcat_array(Tables, \", \")\n| order by Severity asc, Hits desc\n",
+                "query": "let lookback = 30d;      // your workspace retention is the real limit\n// Known key formats. One capture group; the type is decided from the captured value below.\nlet known_rx = @\"((?:AKIA|ASIA)[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{60,255}|xox[baprs]-[A-Za-z0-9-]{10,}|(?:sk|rk)_live_[A-Za-z0-9]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|sk-proj-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{40,}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36}|AccountKey=[A-Za-z0-9+/]{86}==|sig=[A-Za-z0-9%+/=]{40,}|-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----[\\\\A-Za-z0-9+/= \\t\\r\\n]*(?:-----END (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----)?|dugusa_[A-Za-z0-9_-]{30,}|eyJ[A-Za-z0-9_-]{10,}\\.eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,})\";\n// Opaque bearer tokens that match no known format.\nlet bearer_rx = @\"[Bb]earer\\s+([A-Za-z0-9._~+/=-]{30,})\";\nlet Sources = union isfuzzy=true\n    (print TimeGenerated = now(), SourceTable = \"\", Column = \"\", Text = \"\", ResourceId = \"\", Host = \"\" | where false),\n    (AzureDiagnostics | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"AzureDiagnostics\", Column = \"(all columns)\", Text = tostring(pack_all()), ResourceId = _ResourceId, Host = \"\"),\n    (Syslog | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"Syslog\", Column = \"SyslogMessage\", Text = SyslogMessage, ResourceId = _ResourceId, Host = Computer),\n    (SecurityEvent | where TimeGenerated > ago(lookback) and isnotempty(CommandLine) | project TimeGenerated, SourceTable = \"SecurityEvent\", Column = \"CommandLine\", Text = CommandLine, ResourceId = _ResourceId, Host = Computer),\n    (DeviceProcessEvents | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"DeviceProcessEvents\", Column = \"ProcessCommandLine\", Text = ProcessCommandLine, ResourceId = \"\", Host = DeviceName),\n    (CommonSecurityLog | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"CommonSecurityLog\", Column = \"RequestURL+AdditionalExtensions\", Text = strcat(RequestURL, \" \", AdditionalExtensions), ResourceId = _ResourceId, Host = Computer),\n    (AzureActivity | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"AzureActivity\", Column = \"Properties\", Text = tostring(Properties), ResourceId = _ResourceId, Host = \"\"),\n    (AppTraces | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"AppTraces\", Column = \"Message\", Text = Message, ResourceId = _ResourceId, Host = AppRoleInstance),\n    (AppRequests | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"AppRequests\", Column = \"Url\", Text = Url, ResourceId = _ResourceId, Host = AppRoleInstance),\n    (AppDependencies | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"AppDependencies\", Column = \"Data\", Text = Data, ResourceId = _ResourceId, Host = AppRoleInstance),\n    (FunctionAppLogs | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"FunctionAppLogs\", Column = \"Message\", Text = Message, ResourceId = _ResourceId, Host = HostInstanceId),\n    (AppServiceConsoleLogs | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"AppServiceConsoleLogs\", Column = \"ResultDescription\", Text = ResultDescription, ResourceId = _ResourceId, Host = Host),\n    (AppServiceHTTPLogs | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"AppServiceHTTPLogs\", Column = \"CsUriQuery\", Text = CsUriQuery, ResourceId = _ResourceId, Host = CsHost),\n    (ContainerAppConsoleLogs_CL | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"ContainerAppConsoleLogs_CL\", Column = \"Log_s\", Text = Log_s, ResourceId = _ResourceId, Host = ContainerAppName_s),\n    (ContainerLogV2 | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"ContainerLogV2\", Column = \"LogMessage\", Text = tostring(LogMessage), ResourceId = _ResourceId, Host = Computer),\n    (W3CIISLog | where TimeGenerated > ago(lookback) | project TimeGenerated, SourceTable = \"W3CIISLog\", Column = \"csUriQuery\", Text = csUriQuery, ResourceId = _ResourceId, Host = Computer)\n    | where isnotempty(Text);\nSources\n| extend Found = set_union(extract_all(known_rx, Text), extract_all(bearer_rx, Text))\n| project-away Text\n| mv-expand Secret = Found to typeof(string)\n| where isnotempty(Secret)\n| where Secret !contains \"EXAMPLE\" and Secret !in (\"AKIAIOSFODNN7EXAMPLE\")\n| extend Kind = case(\n    Secret matches regex @\"^(AKIA|ASIA)\", \"aws-access-key\",\n    Secret startswith \"github_pat_\" or Secret matches regex @\"^gh[pousr]_\", \"github-token\",\n    Secret startswith \"xox\", \"slack-token\",\n    Secret matches regex @\"^(sk|rk)_live_\", \"stripe-live-key\",\n    Secret startswith \"sk-ant-\", \"anthropic-api-key\",\n    Secret startswith \"sk-\", \"openai-api-key\",\n    Secret startswith \"AIza\", \"google-api-key\",\n    Secret startswith \"npm_\", \"npm-token\",\n    Secret startswith \"AccountKey=\", \"azure-storage-account-key\",\n    Secret startswith \"sig=\", \"azure-sas-signature\",\n    Secret startswith \"-----BEGIN\", \"private-key\",\n    Secret startswith \"dugusa_\", \"dugganusa-api-key\",\n    Secret matches regex @\"^eyJ[A-Za-z0-9_-]+\\.eyJ\", \"jwt\",\n    \"bearer-token\")\n// A private key is fingerprinted on its base64 body alone (markers, spaces and line breaks, real or escaped, removed),\n// so hashing the key file the same way reproduces it.\n| extend Fingerprint = substring(hash_sha256(iff(Kind == \"private-key\", replace_regex(Secret, @\"-----[A-Z ]+-----|\\\\[nrt]|\\s\", \"\"), Secret)), 0, 16),\n         Hint = strcat(substring(Secret, 0, min_of(8, strlen(Secret) / 6)), \"... (\", strlen(Secret), \" chars)\")\n| project-away Secret, Found\n| summarize FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), Hits = count(),\n    Tables = make_set(SourceTable, 10), Columns = make_set(Column, 10),\n    Resources = make_set_if(ResourceId, isnotempty(ResourceId), 10), Hosts = make_set_if(Host, isnotempty(Host), 10)\n    by Fingerprint, Kind, Hint\n| extend Severity = iff(Kind in (\"jwt\", \"bearer-token\", \"azure-sas-signature\", \"slack-token\"), \"Medium\", \"High\"),\n         RotateAt = case(\n            Kind == \"aws-access-key\", \"https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html\",\n            Kind == \"github-token\", \"https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/token-expiration-and-revocation\",\n            Kind == \"slack-token\", \"https://api.slack.com/authentication/rotation\",\n            Kind == \"stripe-live-key\", \"https://docs.stripe.com/keys\",\n            Kind == \"anthropic-api-key\", \"https://console.anthropic.com/settings/keys\",\n            Kind == \"openai-api-key\", \"https://platform.openai.com/api-keys\",\n            Kind == \"google-api-key\", \"https://cloud.google.com/docs/authentication/api-keys\",\n            Kind == \"npm-token\", \"https://docs.npmjs.com/revoking-access-tokens\",\n            Kind == \"azure-storage-account-key\", \"https://learn.microsoft.com/azure/storage/common/storage-account-keys-manage\",\n            Kind == \"azure-sas-signature\", \"https://learn.microsoft.com/azure/storage/common/sas-expiration-policy\",\n            Kind == \"dugganusa-api-key\", \"https://docs.dugganusa.com/\",\n            \"Expire it at its issuer, then find and fix what logged it\"),\n         ResourceId = tostring(Resources[0]), Host = tostring(Hosts[0]), TableList = strcat_array(Tables, \", \")\n| order by Severity asc, Hits desc\n",
                 "version": 2,
                 "tags": [
                   {
                     "name": "description",
-                    "value": "Run once when you install the solution, then after any incident: the same detection as the analytic rule, over 30 days. A key or token in a recognized format was written to one of your logs: AWS access keys, GitHub tokens, Slack tokens, Stripe live keys, Anthropic, OpenAI and Google API keys, npm tokens, Azure storage account keys and SAS signatures, private keys (PEM), DugganUSA keys, JWTs and opaque bearer tokens. Anyone who can read that log can use the secret. The alert never contains the secret: it carries the type, the tables and columns, a hint (at most one sixth of the value) and a fingerprint, the first 16 hex characters of the SHA-256 of the exact value, so you can confirm which key it is by hashing your own copy. Severity is High for keys and private keys and Medium for JWTs, bearer tokens, SAS signatures and Slack tokens. Tables your workspace does not have are skipped. Documented example keys are ignored."
+                    "value": "Run once when you install the solution, then after any incident: the same detection as the analytic rule, over 30 days. A key or token in a recognized format was written to one of your logs: AWS access keys, GitHub tokens, Slack tokens, Stripe live keys, Anthropic, OpenAI and Google API keys, npm tokens, Azure storage account keys and SAS signatures, private keys (PEM), DugganUSA keys, JWTs and opaque bearer tokens. Anyone who can read that log can use the secret. The alert never contains the secret: it carries the type, the tables and columns, a hint (at most one sixth of the value) and a fingerprint, the first 16 hex characters of the SHA-256 of the exact value (for a private key, of its base64 body with line breaks removed), so you can confirm which key it is by hashing your own copy. Severity is High for keys and private keys and Medium for JWTs, bearer tokens, SAS signatures and Slack tokens. Tables your workspace does not have are skipped. Documented example keys are ignored."
                   },
                   {
                     "name": "tactics",
@@ -1565,7 +1565,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "DugganUSA Threat Intelligence data connector with template version 3.0.1",
+        "description": "DugganUSA Threat Intelligence data connector with template version 3.0.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('dataConnectorVersion1')]",
@@ -1898,7 +1898,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "DugganUSAThreatIntelligence Workbook with template version 3.0.1",
+        "description": "DugganUSAThreatIntelligence Workbook with template version 3.0.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('workbookVersion1')]",
@@ -1983,7 +1983,7 @@
       "apiVersion": "2023-04-01-preview",
       "location": "[parameters('workspace-location')]",
       "properties": {
-        "version": "3.0.1",
+        "version": "3.0.2",
         "kind": "Solution",
         "contentSchemaVersion": "3.0.0",
         "displayName": "DugganUSA Threat Intelligence",

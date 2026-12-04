@@ -5,7 +5,7 @@ description: |
 requiredDataConnectors:
   - connectorId: ThreatIntelligenceTaxii
     dataTypes:
-      - ThreatIntelligenceIndicator
+      - ThreatIntelIndicators
 tactics:
   - InitialAccess
   - CommandAndControl
@@ -16,6 +16,10 @@ query: |
   let dugganusa_identity = "identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d";
   let confidence_floor = 80;      // your dial
   let lookback = 30d;             // limited by your workspace retention
+  // IPv6 has many spellings (2001:db8::1 = 2001:0db8:0:0:0:0:0:1): join on parse_ipv6, which gives one canonical form.
+  let ipkey = (ip:string) { iff(ip has ":", tostring(parse_ipv6(ip)), tolower(ip)) };
+  // Microsoft 365 ClientIP comes as 1.2.3.4, 1.2.3.4:port, [2001:db8::1]:port or 2001:db8::1. Strip a port only where one can exist.
+  let officeip = (s:string) { case(s matches regex @"^\d{1,3}(\.\d{1,3}){3}:\d+$", tostring(split(s, ":")[0]), s startswith "[", extract(@"^\[([^\]]+)\]", 1, s), s) };
   let Indicators =
       ThreatIntelIndicators
       | where TimeGenerated > ago(14d)
@@ -25,29 +29,36 @@ query: |
       | where isempty(ValidUntil) or ValidUntil > now()
       | where Confidence >= confidence_floor
       | where ObservableKey in ("ipv4-addr:value", "ipv6-addr:value", "domain-name:value")
-      | extend Indicator = tolower(tostring(ObservableValue)), Kind = tostring(split(ObservableKey, ":")[0])
+      | extend Kind = tostring(split(ObservableKey, ":")[0])
+      | extend Indicator = iff(Kind == "domain-name", trim_end(@"\.", tolower(tostring(ObservableValue))), ipkey(tostring(ObservableValue)))
       | where isnotempty(Indicator)
-      | summarize arg_max(Confidence, IndicatorName = tostring(Data.name), Kind) by Indicator;
+      | summarize arg_max(Confidence, IndicatorName = tostring(Data.name), Kind, IndicatorValue = tostring(ObservableValue)) by Indicator;
   let Seen = union isfuzzy=true
-      (SigninLogs | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = tolower(IPAddress), Source = "Entra sign-in"),
-      (AADNonInteractiveUserSignInLogs | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = tolower(IPAddress), Source = "Entra sign-in (non-interactive)"),
-      (DeviceNetworkEvents | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = tolower(RemoteIP), Source = "Defender for Endpoint network"),
+      (SigninLogs | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = ipkey(IPAddress), Source = "Entra sign-in"),
+      (AADNonInteractiveUserSignInLogs | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = ipkey(IPAddress), Source = "Entra sign-in (non-interactive)"),
+      (DeviceNetworkEvents | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = ipkey(RemoteIP), Source = "Defender for Endpoint network"),
       (DeviceNetworkEvents | where TimeGenerated > ago(lookback) | where isnotempty(RemoteUrl) | project TimeGenerated, Indicator = tolower(tostring(coalesce(tostring(parse_url(RemoteUrl).Host), RemoteUrl))), Source = "Defender for Endpoint network (host)"),
       (EmailUrlInfo | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = tolower(UrlDomain), Source = "Email URL"),
       (UrlClickEvents | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = tolower(tostring(parse_url(Url).Host)), Source = "Email URL click"),
       (DnsEvents | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = trim_end(@"\.", tolower(Name)), Source = "Windows DNS"),
-      (CommonSecurityLog | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = tolower(SourceIP), Source = "Firewall (inbound source)"),
-      (CommonSecurityLog | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = tolower(DestinationIP), Source = "Firewall (outbound destination)"),
-      (OfficeActivity | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = tolower(tostring(split(ClientIP, ":")[0])), Source = "Microsoft 365 activity"),
-      (AzureActivity | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = tolower(CallerIpAddress), Source = "Azure activity")
+      (CommonSecurityLog | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = ipkey(SourceIP), Source = "Firewall (inbound source)"),
+      (CommonSecurityLog | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = ipkey(DestinationIP), Source = "Firewall (outbound destination)"),
+      (OfficeActivity | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = ipkey(officeip(tostring(ClientIP))), Source = "Microsoft 365 activity"),
+      (AzureActivity | where TimeGenerated > ago(lookback) | project TimeGenerated, Indicator = ipkey(CallerIpAddress), Source = "Azure activity")
       | where isnotempty(Indicator);
   Indicators
   | join kind=inner (Seen | summarize Hits = count(), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Indicator, Source) on Indicator
-  | project Indicator, Kind, Source, Hits, FirstSeen, LastSeen, Confidence, IndicatorName
+  // Separate columns per entity type: an IP entity gets only IPs, a DNS entity only domains.
+  | extend IpAddress = iff(Kind != "domain-name", IndicatorValue, ""), DomainName = iff(Kind == "domain-name", Indicator, "")
+  | project Indicator = IndicatorValue, Kind, Source, Hits, FirstSeen, LastSeen, Confidence, IndicatorName, IpAddress, DomainName
   | order by Confidence desc, Hits desc
 entityMappings:
   - entityType: IP
     fieldMappings:
       - identifier: Address
-        columnName: Indicator
+        columnName: IpAddress
+  - entityType: DNS
+    fieldMappings:
+      - identifier: DomainName
+        columnName: DomainName
 version: 1.0.0

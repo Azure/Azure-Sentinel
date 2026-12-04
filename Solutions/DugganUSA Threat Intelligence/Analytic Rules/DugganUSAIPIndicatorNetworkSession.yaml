@@ -7,7 +7,7 @@ status: Available
 requiredDataConnectors:
   - connectorId: ThreatIntelligenceTaxii
     dataTypes:
-      - ThreatIntelligenceIndicator
+      - ThreatIntelIndicators
 queryFrequency: 1h
 queryPeriod: 14d
 triggerOperator: gt
@@ -39,10 +39,10 @@ query: |
           ValidUntil;
   let Sessions =
       _Im_NetworkSession(starttime = ago(session_lookback), endtime = now())
-      | project TimeGenerated, SrcIpAddr, DstIpAddr, DstPortNumber, SrcHostname, DvcAction, EventVendor, EventProduct;
+      | project TimeGenerated, SrcIpAddr, DstIpAddr, DstPortNumber, SrcHostname, DstHostname, DvcAction, EventVendor, EventProduct;
   union
-      (Sessions | extend TI_ip = DstIpAddr, LocalIp = SrcIpAddr, Direction = "to indicator"),
-      (Sessions | extend TI_ip = SrcIpAddr, LocalIp = DstIpAddr, Direction = "from indicator")
+      (Sessions | extend TI_ip = DstIpAddr, LocalIp = SrcIpAddr, LocalHostname = SrcHostname, Direction = "to indicator"),
+      (Sessions | extend TI_ip = SrcIpAddr, LocalIp = DstIpAddr, LocalHostname = DstHostname, Direction = "from indicator")
   | where isnotempty(TI_ip)
   | join kind=inner DugganUSA_IPs on TI_ip
   | where isempty(ValidUntil) or TimeGenerated < ValidUntil
@@ -51,7 +51,7 @@ query: |
       LastSeen     = max(TimeGenerated),
       SessionCount = count(),
       LocalIps     = make_set(LocalIp, 50),
-      LocalHosts   = make_set(SrcHostname, 50),
+      LocalHosts   = make_set(LocalHostname, 50),
       DstPorts     = make_set(DstPortNumber, 20),
       Actions      = make_set(DvcAction, 10),
       SeenBy       = make_set(strcat(EventVendor, " ", EventProduct), 10)

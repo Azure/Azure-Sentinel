@@ -7,7 +7,7 @@ status: Available
 requiredDataConnectors:
   - connectorId: ThreatIntelligenceTaxii
     dataTypes:
-      - ThreatIntelligenceIndicator
+      - ThreatIntelIndicators
   - connectorId: AzureActiveDirectory
     dataTypes:
       - SigninLogs
@@ -25,6 +25,8 @@ query: |
   let ioc_lookback = 14d;
   let signin_lookback = 1d;
   let confidence_floor = 80;
+  // IPv6 has many spellings (2001:db8::1 = 2001:0db8:0:0:0:0:0:1): join on parse_ipv6, which gives one canonical form.
+  let ipkey = (ip:string) { iff(ip has ":", tostring(parse_ipv6(ip)), tolower(ip)) };
   let DugganUSA_IPs =
       ThreatIntelIndicators
       | where TimeGenerated >= ago(ioc_lookback)
@@ -35,8 +37,8 @@ query: |
       | where IsActive == true and IsDeleted == false
       | where isempty(ValidUntil) or ValidUntil > now()
       | where Confidence >= confidence_floor
-      | extend IndicatorIp = tolower(tostring(ObservableValue))
-      | summarize Confidence = max(Confidence), ValidUntil = max(ValidUntil) by IndicatorIp;
+      | extend IpKey = ipkey(tostring(ObservableValue))
+      | summarize Confidence = max(Confidence), ValidUntil = max(ValidUntil), IndicatorIp = take_any(tostring(ObservableValue)) by IpKey;
   let Failures =
       union isfuzzy=true
         (SigninLogs | where TimeGenerated >= ago(signin_lookback)),
@@ -45,10 +47,10 @@ query: |
       // no password, disabled, validation failed, no such tenant). Every other code, known or not, alerts at High
       // in the companion rule, so nothing from a listed address is dropped by either rule (fail closed).
       | where tostring(ResultType) in ("50126", "50053", "50034", "50056", "50057", "50064", "50128", "50059")
-      | extend IndicatorIp = tolower(IPAddress)
-      | project SigninTime = TimeGenerated, IndicatorIp, UserPrincipalName, ResultType;
+      | extend IpKey = ipkey(IPAddress)
+      | project SigninTime = TimeGenerated, IpKey, UserPrincipalName, ResultType;
   DugganUSA_IPs
-  | join kind=inner Failures on IndicatorIp
+  | join kind=inner Failures on IpKey
   | where isempty(ValidUntil) or SigninTime < ValidUntil
   | summarize
       FirstAttempt = min(SigninTime),

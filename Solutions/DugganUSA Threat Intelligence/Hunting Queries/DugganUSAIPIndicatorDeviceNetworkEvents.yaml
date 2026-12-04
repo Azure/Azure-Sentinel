@@ -8,7 +8,7 @@ requiredDataConnectors:
       - DeviceNetworkEvents
   - connectorId: ThreatIntelligenceTaxii
     dataTypes:
-      - ThreatIntelligenceIndicator
+      - ThreatIntelIndicators
 tactics:
   - CommandAndControl
 relevantTechniques:
@@ -16,6 +16,8 @@ relevantTechniques:
 query: |
   let dugganusa_identity = "identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d";
   let confidence_floor = 80;      // your dial: raise it for fewer, surer matches
+  // IPv6 has many spellings (2001:db8::1 = 2001:0db8:0:0:0:0:0:1): join on parse_ipv6, which gives one canonical form.
+  let ipkey = (ip:string) { iff(ip has ":", tostring(parse_ipv6(ip)), tolower(ip)) };
   let lookback = 1d;
   let DugganUSA_IPs =
       ThreatIntelIndicators
@@ -26,10 +28,10 @@ query: |
       | where isempty(ValidUntil) or ValidUntil > now()
       | where Confidence >= confidence_floor
       | where ObservableKey in ("ipv4-addr:value", "ipv6-addr:value")
-      | project RemoteIP = tostring(ObservableValue), Confidence,
+      | project IndicatorIp = tostring(ObservableValue), IpKey = ipkey(tostring(ObservableValue)), Confidence,
           IndicatorName = tostring(Data.name), IndicatorDescription = tostring(Data.description),
           IndicatorStixId = tostring(Data.id), IndicatorTags = Tags, IndicatorValidUntil = ValidUntil
-      | summarize arg_max(Confidence, *) by RemoteIP;
+      | summarize arg_max(Confidence, *) by IpKey;
   DugganUSA_IPs
   | join kind=inner (
       DeviceNetworkEvents
@@ -38,7 +40,8 @@ query: |
       | project Timestamp, DeviceId, DeviceName, ReportId, ActionType, RemoteIP, RemotePort, RemoteUrl, LocalIP,
           Protocol, InitiatingProcessFileName, InitiatingProcessCommandLine, InitiatingProcessAccountUpn,
           InitiatingProcessSHA1
-    ) on RemoteIP
+      | extend IpKey = ipkey(RemoteIP)
+    ) on IpKey
   | project Timestamp, DeviceId, DeviceName, ReportId, ActionType, RemoteIP, RemotePort, RemoteUrl, LocalIP, Protocol,
       InitiatingProcessFileName, InitiatingProcessCommandLine, InitiatingProcessAccountUpn, InitiatingProcessSHA1,
       Confidence, IndicatorName, IndicatorDescription, IndicatorStixId, IndicatorTags, IndicatorValidUntil
