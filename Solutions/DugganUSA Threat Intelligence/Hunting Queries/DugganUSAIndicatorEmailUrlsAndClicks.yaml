@@ -1,0 +1,85 @@
+id: a952f95b-beae-444d-b308-1e7bcaafb1af
+name: DugganUSA - email carried an indicator, and who clicked (Defender for Office 365)
+description: |
+  'Messages carrying a DugganUSA URL or domain indicator, or sent from a DugganUSA sender domain or IP, with Safe Links click-through outcome. Needs Defender for Office 365.'
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - EmailEvents
+      - EmailUrlInfo
+      - UrlClickEvents
+  - connectorId: ThreatIntelligenceTaxii
+    dataTypes:
+      - ThreatIntelligenceIndicator
+tactics:
+  - InitialAccess
+relevantTechniques:
+  - T1566
+query: |
+  let dugganusa_identity = "identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d";
+  let confidence_floor = 80;
+  let lookback = 1d;
+  let DugganUSA =
+      ThreatIntelIndicators
+      | where TimeGenerated > ago(14d)
+      | where SourceSystem has "DugganUSA" or tostring(Data.created_by_ref) == dugganusa_identity
+      | summarize arg_max(TimeGenerated, *) by Id
+      | where IsActive == true and IsDeleted == false
+      | where isempty(ValidUntil) or ValidUntil > now()
+      | where Confidence >= confidence_floor
+      | where ObservableKey in ("domain-name:value", "url:value", "ipv4-addr:value")
+      | extend Key = case(
+          ObservableKey == "url:value", strcat("url|", trim_end(@"/", tolower(tostring(ObservableValue)))),
+          ObservableKey == "ipv4-addr:value", strcat("ip|", tostring(ObservableValue)),
+          strcat("dom|", tolower(trim_end(@"\.", tostring(ObservableValue)))))
+      | where not(Key matches regex @"^dom\|\d{1,3}(\.\d{1,3}){3}$")
+      | project Key, Confidence, IndicatorType = ObservableKey, IndicatorName = tostring(Data.name),
+          IndicatorDescription = tostring(Data.description), IndicatorStixId = tostring(Data.id)
+      | summarize arg_max(Confidence, *) by Key;
+  let UrlHits =
+      EmailUrlInfo
+      | where Timestamp > ago(lookback)
+      | extend Candidates = pack_array(strcat("dom|", tolower(UrlDomain)), strcat("url|", trim_end(@"/", tolower(Url))))
+      | mv-expand Key = Candidates to typeof(string)
+      | join kind=inner DugganUSA on Key
+      | project NetworkMessageId, MatchedOn = strcat("URL in body: ", Url), Url, Key, Confidence, IndicatorType,
+          IndicatorName, IndicatorDescription, IndicatorStixId;
+  let SenderHits =
+      EmailEvents
+      | where Timestamp > ago(lookback)
+      | extend Candidates = pack_array(strcat("dom|", tolower(SenderFromDomain)), strcat("dom|", tolower(SenderMailFromDomain)),
+          strcat("ip|", SenderIPv4))
+      | mv-expand Key = Candidates to typeof(string)
+      | join kind=inner DugganUSA on Key
+      | project NetworkMessageId, MatchedOn = strcat("Sender: ", substring(Key, indexof(Key, "|") + 1)), Url = "", Key,
+          Confidence, IndicatorType, IndicatorName, IndicatorDescription, IndicatorStixId;
+  let Hits = union UrlHits, SenderHits
+      | summarize arg_max(Confidence, *) by NetworkMessageId;
+  Hits
+  | join kind=inner (
+      EmailEvents
+      | where Timestamp > ago(lookback)
+      | project Timestamp, ReportId, NetworkMessageId, RecipientEmailAddress, SenderFromAddress, SenderFromDomain,
+          SenderIPv4, Subject, DeliveryAction, DeliveryLocation, ThreatTypes, EmailDirection
+    ) on NetworkMessageId
+  | join kind=leftouter (
+      UrlClickEvents
+      | where Timestamp > ago(lookback)
+      | summarize Clicks = count(), ClickedThrough = countif(IsClickedThrough == true),
+          ClickActions = make_set(ActionType, 5), LastClick = max(Timestamp)
+          by NetworkMessageId, ClickedBy = tolower(AccountUpn)
+    ) on NetworkMessageId, $left.RecipientEmailAddress == $right.ClickedBy
+  | project Timestamp, ReportId, NetworkMessageId, RecipientEmailAddress, SenderFromAddress, SenderIPv4, Subject,
+      DeliveryAction, DeliveryLocation, MatchedOn, Url, Confidence, IndicatorType, IndicatorName, IndicatorDescription,
+      IndicatorStixId, Clicks = coalesce(Clicks, 0), ClickedThrough = coalesce(ClickedThrough, 0), ClickActions, LastClick
+  | order by ClickedThrough desc, Confidence desc, Timestamp desc
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: RecipientEmailAddress
+  - entityType: URL
+    fieldMappings:
+      - identifier: Url
+        columnName: Url
+version: 1.0.0

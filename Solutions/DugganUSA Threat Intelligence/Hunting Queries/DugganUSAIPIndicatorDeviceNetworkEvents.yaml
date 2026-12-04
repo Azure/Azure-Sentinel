@@ -1,0 +1,55 @@
+id: dc9dd59e-334f-4c42-a07d-fdc78297f4c4
+name: DugganUSA - device connected to an IP indicator (Defender for Endpoint)
+description: |
+  'Devices that connected to, or accepted a connection from, an active DugganUSA IP indicator, from Defender for Endpoint DeviceNetworkEvents. The confidence floor (default 80) is your dial.'
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceNetworkEvents
+  - connectorId: ThreatIntelligenceTaxii
+    dataTypes:
+      - ThreatIntelligenceIndicator
+tactics:
+  - CommandAndControl
+relevantTechniques:
+  - T1071
+query: |
+  let dugganusa_identity = "identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d";
+  let confidence_floor = 80;      // your dial: raise it for fewer, surer matches
+  let lookback = 1d;
+  let DugganUSA_IPs =
+      ThreatIntelIndicators
+      | where TimeGenerated > ago(14d)
+      | where SourceSystem has "DugganUSA" or tostring(Data.created_by_ref) == dugganusa_identity
+      | summarize arg_max(TimeGenerated, *) by Id
+      | where IsActive == true and IsDeleted == false
+      | where isempty(ValidUntil) or ValidUntil > now()
+      | where Confidence >= confidence_floor
+      | where ObservableKey in ("ipv4-addr:value", "ipv6-addr:value")
+      | project RemoteIP = tostring(ObservableValue), Confidence,
+          IndicatorName = tostring(Data.name), IndicatorDescription = tostring(Data.description),
+          IndicatorStixId = tostring(Data.id), IndicatorTags = Tags, IndicatorValidUntil = ValidUntil
+      | summarize arg_max(Confidence, *) by RemoteIP;
+  DugganUSA_IPs
+  | join kind=inner (
+      DeviceNetworkEvents
+      | where Timestamp > ago(lookback)
+      | where RemoteIPType == "Public"
+      | project Timestamp, DeviceId, DeviceName, ReportId, ActionType, RemoteIP, RemotePort, RemoteUrl, LocalIP,
+          Protocol, InitiatingProcessFileName, InitiatingProcessCommandLine, InitiatingProcessAccountUpn,
+          InitiatingProcessSHA1
+    ) on RemoteIP
+  | project Timestamp, DeviceId, DeviceName, ReportId, ActionType, RemoteIP, RemotePort, RemoteUrl, LocalIP, Protocol,
+      InitiatingProcessFileName, InitiatingProcessCommandLine, InitiatingProcessAccountUpn, InitiatingProcessSHA1,
+      Confidence, IndicatorName, IndicatorDescription, IndicatorStixId, IndicatorTags, IndicatorValidUntil
+  | order by Confidence desc, Timestamp desc
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: RemoteIP
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: DeviceName
+version: 1.0.0

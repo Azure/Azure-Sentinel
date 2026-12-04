@@ -1,0 +1,363 @@
+{
+  "version": "Notebook/1.0",
+  "items": [
+    {
+      "type": 1,
+      "content": {
+        "json": "## DugganUSA Threat Intelligence\nIndicators from the DugganUSA TAXII 2.1 feed in your workspace, and where they met your own network and DNS activity. **Confidence** is the score DugganUSA assigns (never above 95): a dial for your alerting threshold, not a verdict. Indicators from third-party sources we redistribute are labeled as such. Corrections: [analytics.dugganusa.com/updates](https://analytics.dugganusa.com/updates)."
+      },
+      "name": "header"
+    },
+    {
+      "type": 9,
+      "content": {
+        "version": "KqlParameterItem/1.0",
+        "crossComponentResources": [],
+        "parameters": [
+          {
+            "id": "5f0f2a51-7c2e-4f53-9a51-2b8a0c6d1e01",
+            "version": "KqlParameterItem/1.0",
+            "name": "TimeRange",
+            "label": "Time range",
+            "type": 4,
+            "isRequired": true,
+            "typeSettings": {
+              "selectableValues": [
+                {
+                  "durationMs": 86400000
+                },
+                {
+                  "durationMs": 604800000
+                },
+                {
+                  "durationMs": 1209600000
+                },
+                {
+                  "durationMs": 2592000000
+                },
+                {
+                  "durationMs": 7776000000
+                }
+              ],
+              "allowCustom": true
+            },
+            "value": {
+              "durationMs": 2592000000
+            }
+          },
+          {
+            "id": "5f0f2a51-7c2e-4f53-9a51-2b8a0c6d1e02",
+            "version": "KqlParameterItem/1.0",
+            "name": "IndicatorType",
+            "label": "Indicator type",
+            "type": 2,
+            "multiSelect": true,
+            "quote": "'",
+            "delimiter": ",",
+            "query": "ThreatIntelIndicators\n| where TimeGenerated {TimeRange}\n| where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\"\n| summarize arg_max(TimeGenerated, ObservableKey, Pattern) by Id\n| extend IndicatorType = tostring(split(ObservableKey, \":\")[0])\n| extend IndicatorType = iff(isnotempty(IndicatorType), IndicatorType,\n    coalesce(extract(@\"\\[\\s*([A-Za-z0-9-]+)\\s*:\", 1, tostring(Pattern)), \"unlabeled\"))\n| summarize by IndicatorType\n| order by IndicatorType asc",
+            "typeSettings": {
+              "additionalResourceOptions": [
+                "value::all"
+              ],
+              "selectAllValue": "*",
+              "showDefault": false
+            },
+            "defaultValue": "value::all",
+            "value": [
+              "value::all"
+            ],
+            "timeContextFromParameter": "TimeRange",
+            "queryType": 0,
+            "resourceType": "microsoft.operationalinsights/workspaces"
+          },
+          {
+            "id": "5f0f2a51-7c2e-4f53-9a51-2b8a0c6d1e03",
+            "version": "KqlParameterItem/1.0",
+            "name": "ConfidenceFloor",
+            "label": "Match confidence floor",
+            "type": 2,
+            "jsonData": "[{\"value\": \"50\", \"label\": \"50\"}, {\"value\": \"70\", \"label\": \"70\"}, {\"value\": \"80\", \"label\": \"80 (rule default)\", \"selected\": true}, {\"value\": \"90\", \"label\": \"90\"}]",
+            "typeSettings": {
+              "showDefault": false
+            },
+            "value": "80"
+          },
+          {
+            "id": "5f0f2a51-7c2e-4f53-9a51-2b8a0c6d1e04",
+            "version": "KqlParameterItem/1.0",
+            "name": "HasData",
+            "type": 1,
+            "isHiddenWhenLocked": true,
+            "query": "ThreatIntelIndicators\n| where TimeGenerated {TimeRange}\n| where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\"\n| summarize n = count()\n| project HasData = iff(n > 0, \"yes\", \"no\")",
+            "timeContextFromParameter": "TimeRange",
+            "queryType": 0,
+            "resourceType": "microsoft.operationalinsights/workspaces"
+          },
+          {
+            "id": "5f0f2a51-7c2e-4f53-9a51-2b8a0c6d1e05",
+            "version": "KqlParameterItem/1.0",
+            "name": "HasMatches",
+            "type": 1,
+            "isHiddenWhenLocked": true,
+            "query": "let DugganUSA = ThreatIntelIndicators\n| where TimeGenerated {TimeRange}\n| where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\"\n| summarize arg_max(TimeGenerated, *) by Id\n| where IsActive == true and IsDeleted == false and (isempty(ValidUntil) or ValidUntil > now())\n| extend IndicatorType = tostring(split(ObservableKey, \":\")[0])\n| extend IndicatorType = iff(isnotempty(IndicatorType), IndicatorType,\n    coalesce(extract(@\"\\[\\s*([A-Za-z0-9-]+)\\s*:\", 1, tostring(Pattern)), \"unlabeled\"))\n| where IndicatorType in ({IndicatorType}) or '*' in ({IndicatorType});\nlet IpMatches = DugganUSA\n| where ObservableKey == \"ipv4-addr:value\"\n| project Indicator = tostring(ObservableValue), IndicatorType, Confidence, ValidUntil\n| join kind=inner (_Im_NetworkSession(starttime = {TimeRange:start}, endtime = now())\n    | project TimeGenerated, SrcIpAddr, DstIpAddr, SrcHostname\n    | mv-expand Indicator = pack_array(SrcIpAddr, DstIpAddr) to typeof(string)\n    | where isnotempty(Indicator)) on Indicator\n| where isempty(ValidUntil) or TimeGenerated < ValidUntil\n| project TimeGenerated, Indicator, IndicatorType, Confidence, Host = SrcHostname, Rule = \"IP in network sessions\";\nlet DnsMatches = DugganUSA\n| where ObservableKey == \"domain-name:value\"\n| project Indicator = tolower(trim_end(@\"\\.\", tostring(ObservableValue))), IndicatorType, Confidence, ValidUntil\n| join kind=inner (_Im_Dns(starttime = {TimeRange:start}, endtime = now())\n    | where isnotempty(DnsQuery)\n    | project TimeGenerated, Indicator = tolower(trim_end(@\"\\.\", DnsQuery)), SrcHostname) on Indicator\n| where isempty(ValidUntil) or TimeGenerated < ValidUntil\n| project TimeGenerated, Indicator, IndicatorType, Confidence, Host = SrcHostname, Rule = \"Domain in DNS activity\";\nlet Matches = union IpMatches, DnsMatches | where Confidence >= {ConfidenceFloor};\nMatches\n| summarize n = count()\n| project HasMatches = iff(n > 0, \"yes\", \"no\")",
+            "timeContextFromParameter": "TimeRange",
+            "queryType": 0,
+            "resourceType": "microsoft.operationalinsights/workspaces"
+          }
+        ],
+        "style": "pills",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces"
+      },
+      "name": "parameters"
+    },
+    {
+      "type": 1,
+      "content": {
+        "json": "### No DugganUSA indicators yet\nThis workspace has not received DugganUSA indicators in the selected time range. To connect the feed:\n\n1. Get an API key at [analytics.dugganusa.com/stix/register](https://analytics.dugganusa.com/stix/register).\n2. Open **Data connectors** (Microsoft Sentinel > Configuration), find **DugganUSA Threat Intelligence (via TAXII)** and select **Open connector page**. Use **Deploy to Azure** there: paste the key, pick a polling frequency, done.\n3. Come back after the first poll. Hourly polling needs a paid key; the free tier imports over several days.\n\nFull guide: [docs.dugganusa.com/siem/sentinel/](https://docs.dugganusa.com/siem/sentinel/).",
+        "style": "info"
+      },
+      "name": "empty-state",
+      "conditionalVisibility": {
+        "parameterName": "HasData",
+        "comparison": "isEqualTo",
+        "value": "no"
+      }
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "let DugganUSA = ThreatIntelIndicators\n| where TimeGenerated {TimeRange}\n| where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\"\n| summarize arg_max(TimeGenerated, *) by Id\n| where IsActive == true and IsDeleted == false and (isempty(ValidUntil) or ValidUntil > now())\n| extend IndicatorType = tostring(split(ObservableKey, \":\")[0])\n| extend IndicatorType = iff(isnotempty(IndicatorType), IndicatorType,\n    coalesce(extract(@\"\\[\\s*([A-Za-z0-9-]+)\\s*:\", 1, tostring(Pattern)), \"unlabeled\"))\n| where IndicatorType in ({IndicatorType}) or '*' in ({IndicatorType});\nlet IpMatches = DugganUSA\n| where ObservableKey == \"ipv4-addr:value\"\n| project Indicator = tostring(ObservableValue), IndicatorType, Confidence, ValidUntil\n| join kind=inner (_Im_NetworkSession(starttime = ago(1d), endtime = now())\n    | project TimeGenerated, SrcIpAddr, DstIpAddr, SrcHostname\n    | mv-expand Indicator = pack_array(SrcIpAddr, DstIpAddr) to typeof(string)\n    | where isnotempty(Indicator)) on Indicator\n| where isempty(ValidUntil) or TimeGenerated < ValidUntil\n| project TimeGenerated, Indicator, IndicatorType, Confidence, Host = SrcHostname, Rule = \"IP in network sessions\";\nlet DnsMatches = DugganUSA\n| where ObservableKey == \"domain-name:value\"\n| project Indicator = tolower(trim_end(@\"\\.\", tostring(ObservableValue))), IndicatorType, Confidence, ValidUntil\n| join kind=inner (_Im_Dns(starttime = ago(1d), endtime = now())\n    | where isnotempty(DnsQuery)\n    | project TimeGenerated, Indicator = tolower(trim_end(@\"\\.\", DnsQuery)), SrcHostname) on Indicator\n| where isempty(ValidUntil) or TimeGenerated < ValidUntil\n| project TimeGenerated, Indicator, IndicatorType, Confidence, Host = SrcHostname, Rule = \"Domain in DNS activity\";\nlet Matches = union IpMatches, DnsMatches | where Confidence >= {ConfidenceFloor};\nlet Active = toscalar(DugganUSA | summarize dcount(Id));\nlet AvgConf = toscalar(DugganUSA | summarize round(avg(Confidence), 1));\nlet High = toscalar(DugganUSA | where Confidence >= {ConfidenceFloor} | summarize dcount(Id));\nlet Matched = toscalar(Matches | summarize count());\nlet Newest = toscalar(DugganUSA | summarize max(TimeGenerated));\ndatatable(Order:int, Metric:string, Value:real, Note:string) [\n  1, \"Active indicators\", 0, \"not expired, not revoked\",\n  2, \"Average confidence\", 0, \"DugganUSA caps confidence at 95\",\n  3, \"At or above floor\", 0, \"indicators the rules would use\",\n  4, \"Matches, last 24h\", 0, \"network sessions + DNS lookups\"\n]\n| extend Value = case(Order == 1, todouble(Active), Order == 2, todouble(AvgConf), Order == 3, todouble(High), todouble(Matched))\n| extend Note = iff(Order == 1 and isnotempty(Newest), strcat(\"newest \", format_datetime(Newest, \"yyyy-MM-dd HH:mm\"), \" UTC\"), Note)\n| order by Order asc",
+        "size": 4,
+        "title": "",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "tiles",
+        "noDataMessage": "No DugganUSA indicators in this time range. Open the Connect DugganUSA section at the bottom of this workbook.",
+        "noDataMessageStyle": 2,
+        "tileSettings": {
+          "titleContent": {
+            "columnMatch": "Metric",
+            "formatter": 1
+          },
+          "leftContent": {
+            "columnMatch": "Value",
+            "formatter": 12,
+            "formatOptions": {
+              "palette": "none"
+            },
+            "numberFormat": {
+              "unit": 17,
+              "options": {
+                "style": "decimal",
+                "maximumFractionDigits": 1
+              }
+            }
+          },
+          "secondaryContent": {
+            "columnMatch": "Note",
+            "formatter": 1
+          },
+          "showBorder": true,
+          "size": "auto"
+        }
+      },
+      "name": "summary-tiles"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "let DugganUSA = ThreatIntelIndicators\n| where TimeGenerated {TimeRange}\n| where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\"\n| summarize arg_max(TimeGenerated, *) by Id\n| where IsActive == true and IsDeleted == false and (isempty(ValidUntil) or ValidUntil > now())\n| extend IndicatorType = tostring(split(ObservableKey, \":\")[0])\n| extend IndicatorType = iff(isnotempty(IndicatorType), IndicatorType,\n    coalesce(extract(@\"\\[\\s*([A-Za-z0-9-]+)\\s*:\", 1, tostring(Pattern)), \"unlabeled\"))\n| where IndicatorType in ({IndicatorType}) or '*' in ({IndicatorType});\nDugganUSA\n| summarize Indicators = dcount(Id), AvgConfidence = round(avg(Confidence), 0) by IndicatorType\n| extend Detail = strcat(\"avg confidence \", tostring(AvgConfidence))\n| order by Indicators desc",
+        "size": 4,
+        "title": "Active indicators by type",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "tiles",
+        "noDataMessage": "No DugganUSA indicators in this time range. Open the Connect DugganUSA section at the bottom of this workbook.",
+        "noDataMessageStyle": 2,
+        "tileSettings": {
+          "titleContent": {
+            "columnMatch": "IndicatorType",
+            "formatter": 1
+          },
+          "leftContent": {
+            "columnMatch": "Indicators",
+            "formatter": 12,
+            "formatOptions": {
+              "palette": "none"
+            },
+            "numberFormat": {
+              "unit": 17,
+              "options": {
+                "style": "decimal",
+                "maximumFractionDigits": 0
+              }
+            }
+          },
+          "secondaryContent": {
+            "columnMatch": "Detail",
+            "formatter": 1
+          },
+          "showBorder": false,
+          "size": "auto"
+        }
+      },
+      "name": "type-tiles"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "ThreatIntelIndicators\n| where TimeGenerated {TimeRange}\n| where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\"\n| extend IndicatorType = tostring(split(ObservableKey, \":\")[0])\n| extend IndicatorType = iff(isnotempty(IndicatorType), IndicatorType,\n    coalesce(extract(@\"\\[\\s*([A-Za-z0-9-]+)\\s*:\", 1, tostring(Pattern)), \"unlabeled\"))\n| where IndicatorType in ({IndicatorType}) or '*' in ({IndicatorType})\n| summarize Indicators = dcount(Id) by bin(TimeGenerated, {TimeRange:grain}), IndicatorType",
+        "size": 0,
+        "title": "Indicators received over time, by type",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "timechart",
+        "noDataMessage": "No DugganUSA indicators in this time range. Open the Connect DugganUSA section at the bottom of this workbook.",
+        "noDataMessageStyle": 2,
+        "chartSettings": {
+          "showLegend": true,
+          "ySettings": {
+            "min": 0
+          }
+        }
+      },
+      "name": "received-over-time",
+      "customWidth": "60"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "let DugganUSA = ThreatIntelIndicators\n| where TimeGenerated {TimeRange}\n| where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\"\n| summarize arg_max(TimeGenerated, *) by Id\n| where IsActive == true and IsDeleted == false and (isempty(ValidUntil) or ValidUntil > now())\n| extend IndicatorType = tostring(split(ObservableKey, \":\")[0])\n| extend IndicatorType = iff(isnotempty(IndicatorType), IndicatorType,\n    coalesce(extract(@\"\\[\\s*([A-Za-z0-9-]+)\\s*:\", 1, tostring(Pattern)), \"unlabeled\"))\n| where IndicatorType in ({IndicatorType}) or '*' in ({IndicatorType});\nDugganUSA\n| summarize Indicators = dcount(Id) by ConfidenceBand = bin(Confidence, 10)\n| extend ConfidenceBand = strcat(tostring(ConfidenceBand), \"-\", tostring(min_of(ConfidenceBand + 9, 95)))\n| order by ConfidenceBand asc",
+        "size": 0,
+        "title": "Confidence distribution (active indicators)",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "barchart",
+        "noDataMessage": "No DugganUSA indicators in this time range. Open the Connect DugganUSA section at the bottom of this workbook.",
+        "noDataMessageStyle": 2,
+        "chartSettings": {
+          "xColumn": "ConfidenceBand",
+          "yAxis": [
+            "Indicators"
+          ],
+          "showLegend": false,
+          "seriesLabelSettings": [
+            {
+              "seriesName": "Indicators",
+              "color": "turquoise"
+            }
+          ]
+        }
+      },
+      "name": "confidence-distribution",
+      "customWidth": "40"
+    },
+    {
+      "type": 1,
+      "content": {
+        "json": "**Matched indicators:** No matches. That is the good outcome, or the workspace has no ASIM network-session or DNS telemetry to match against: the analytic rules need the same.",
+        "style": "info"
+      },
+      "name": "no-matches",
+      "conditionalVisibility": {
+        "parameterName": "HasMatches",
+        "comparison": "isEqualTo",
+        "value": "no"
+      }
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "let DugganUSA = ThreatIntelIndicators\n| where TimeGenerated {TimeRange}\n| where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\"\n| summarize arg_max(TimeGenerated, *) by Id\n| where IsActive == true and IsDeleted == false and (isempty(ValidUntil) or ValidUntil > now())\n| extend IndicatorType = tostring(split(ObservableKey, \":\")[0])\n| extend IndicatorType = iff(isnotempty(IndicatorType), IndicatorType,\n    coalesce(extract(@\"\\[\\s*([A-Za-z0-9-]+)\\s*:\", 1, tostring(Pattern)), \"unlabeled\"))\n| where IndicatorType in ({IndicatorType}) or '*' in ({IndicatorType});\nlet IpMatches = DugganUSA\n| where ObservableKey == \"ipv4-addr:value\"\n| project Indicator = tostring(ObservableValue), IndicatorType, Confidence, ValidUntil\n| join kind=inner (_Im_NetworkSession(starttime = {TimeRange:start}, endtime = now())\n    | project TimeGenerated, SrcIpAddr, DstIpAddr, SrcHostname\n    | mv-expand Indicator = pack_array(SrcIpAddr, DstIpAddr) to typeof(string)\n    | where isnotempty(Indicator)) on Indicator\n| where isempty(ValidUntil) or TimeGenerated < ValidUntil\n| project TimeGenerated, Indicator, IndicatorType, Confidence, Host = SrcHostname, Rule = \"IP in network sessions\";\nlet DnsMatches = DugganUSA\n| where ObservableKey == \"domain-name:value\"\n| project Indicator = tolower(trim_end(@\"\\.\", tostring(ObservableValue))), IndicatorType, Confidence, ValidUntil\n| join kind=inner (_Im_Dns(starttime = {TimeRange:start}, endtime = now())\n    | where isnotempty(DnsQuery)\n    | project TimeGenerated, Indicator = tolower(trim_end(@\"\\.\", DnsQuery)), SrcHostname) on Indicator\n| where isempty(ValidUntil) or TimeGenerated < ValidUntil\n| project TimeGenerated, Indicator, IndicatorType, Confidence, Host = SrcHostname, Rule = \"Domain in DNS activity\";\nlet Matches = union IpMatches, DnsMatches | where Confidence >= {ConfidenceFloor};\nMatches\n| summarize Matches = count(), Hosts = dcount(Host), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated),\n    SampleHosts = make_set(Host, 5) by Indicator, IndicatorType, Confidence, Rule\n| order by Confidence desc, Matches desc\n| take 50",
+        "size": 0,
+        "title": "Top matched indicators (same logic as the two DugganUSA analytic rules)",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "noDataMessage": "No matches. That is the good outcome, or the workspace has no ASIM network-session or DNS telemetry to match against: the analytic rules need the same.",
+        "noDataMessageStyle": 2,
+        "gridSettings": {
+          "formatters": [
+            {
+              "columnMatch": "Confidence",
+              "formatter": 4,
+              "formatOptions": {
+                "min": 0,
+                "max": 95,
+                "palette": "blue"
+              }
+            },
+            {
+              "columnMatch": "Matches",
+              "formatter": 8,
+              "formatOptions": {
+                "palette": "blue"
+              }
+            }
+          ],
+          "rowLimit": 50,
+          "filter": true,
+          "sortBy": [
+            {
+              "itemKey": "Confidence",
+              "sortOrder": 2
+            }
+          ]
+        },
+        "sortBy": [
+          {
+            "itemKey": "Confidence",
+            "sortOrder": 2
+          }
+        ]
+      },
+      "name": "top-matches",
+      "conditionalVisibility": {
+        "parameterName": "HasMatches",
+        "comparison": "isNotEqualTo",
+        "value": "no"
+      }
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "let DugganUSA = ThreatIntelIndicators\n| where TimeGenerated {TimeRange}\n| where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\"\n| summarize arg_max(TimeGenerated, *) by Id\n| where IsActive == true and IsDeleted == false and (isempty(ValidUntil) or ValidUntil > now())\n| extend IndicatorType = tostring(split(ObservableKey, \":\")[0])\n| extend IndicatorType = iff(isnotempty(IndicatorType), IndicatorType,\n    coalesce(extract(@\"\\[\\s*([A-Za-z0-9-]+)\\s*:\", 1, tostring(Pattern)), \"unlabeled\"))\n| where IndicatorType in ({IndicatorType}) or '*' in ({IndicatorType});\nlet IpMatches = DugganUSA\n| where ObservableKey == \"ipv4-addr:value\"\n| project Indicator = tostring(ObservableValue), IndicatorType, Confidence, ValidUntil\n| join kind=inner (_Im_NetworkSession(starttime = {TimeRange:start}, endtime = now())\n    | project TimeGenerated, SrcIpAddr, DstIpAddr, SrcHostname\n    | mv-expand Indicator = pack_array(SrcIpAddr, DstIpAddr) to typeof(string)\n    | where isnotempty(Indicator)) on Indicator\n| where isempty(ValidUntil) or TimeGenerated < ValidUntil\n| project TimeGenerated, Indicator, IndicatorType, Confidence, Host = SrcHostname, Rule = \"IP in network sessions\";\nlet DnsMatches = DugganUSA\n| where ObservableKey == \"domain-name:value\"\n| project Indicator = tolower(trim_end(@\"\\.\", tostring(ObservableValue))), IndicatorType, Confidence, ValidUntil\n| join kind=inner (_Im_Dns(starttime = {TimeRange:start}, endtime = now())\n    | where isnotempty(DnsQuery)\n    | project TimeGenerated, Indicator = tolower(trim_end(@\"\\.\", DnsQuery)), SrcHostname) on Indicator\n| where isempty(ValidUntil) or TimeGenerated < ValidUntil\n| project TimeGenerated, Indicator, IndicatorType, Confidence, Host = SrcHostname, Rule = \"Domain in DNS activity\";\nlet Matches = union IpMatches, DnsMatches | where Confidence >= {ConfidenceFloor};\nMatches\n| summarize Matches = count() by bin(TimeGenerated, {TimeRange:grain}), Rule",
+        "size": 0,
+        "title": "Matches over time, by rule",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "timechart",
+        "noDataMessage": "No matches. That is the good outcome, or the workspace has no ASIM network-session or DNS telemetry to match against: the analytic rules need the same.",
+        "noDataMessageStyle": 2
+      },
+      "name": "matches-over-time",
+      "conditionalVisibility": {
+        "parameterName": "HasMatches",
+        "comparison": "isNotEqualTo",
+        "value": "no"
+      }
+    },
+    {
+      "type": 1,
+      "content": {
+        "json": "---\n### Connect DugganUSA\nIndicators arrive through Microsoft Sentinel's built-in **Threat Intelligence - TAXII** connector. The quickest path is the **DugganUSA Threat Intelligence (via TAXII)** connector page in **Data connectors**: it has a one-step deployment where you paste your API key and choose a polling frequency. By hand, the values are:\n\n| Field | Value |\n|---|---|\n| Friendly name | `DugganUSA` |\n| API root URL | `https://analytics.dugganusa.com/api/v1/taxii/` |\n| Collection ID | `dugganusa-threat-intel` |\n| Username | any value, for example `sentinel` |\n| Password | your DugganUSA API key ([register](https://analytics.dugganusa.com/stix/register)) |\n\nIndicators expire on their own (`ValidUntil`: IPs and URLs 30 days, domains 60, file hashes 120) and are re-sent while they stay listed. Panels above count an indicator once, at its latest version."
+      },
+      "name": "connect"
+    }
+  ],
+  "fallbackResourceIds": [],
+  "fromTemplateId": "sentinel-DugganUSAThreatIntelligence",
+  "$schema": "https://github.com/Microsoft/Application-Insights-Workbooks/blob/master/schema/workbook.json"
+}
