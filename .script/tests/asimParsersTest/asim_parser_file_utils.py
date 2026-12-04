@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 ADDITIONAL_UNION_PARSERS = {
+    "AuditEvent": ("ASimAuditEventAWSCloudTrail.yaml",),
     "ProcessEvent": (
         "ASimProcessEventCreate.yaml",
         "ASimProcessEventTerminate.yaml",

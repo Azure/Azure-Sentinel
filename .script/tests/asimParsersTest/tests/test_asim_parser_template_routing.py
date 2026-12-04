@@ -118,6 +118,59 @@ class QueryTimeParserFileSelectionTests(unittest.TestCase):
         )
 
 
+class QueryTimeUnionParserClassificationTests(unittest.TestCase):
+    def test_only_exact_audit_event_aws_wrapper_is_an_additional_unifier(self):
+        self.assertTrue(PARSER_FILE_UTILS.is_union_parser(
+            "ASimAuditEventAWSCloudTrail.yaml", "AuditEvent"
+        ))
+        for filename, schema in (
+            ("ASimAuditEventAWSCloudTrail.yaml", "Dns"),
+            ("ASimAuditEventAWSCloudTrailChild.yaml", "AuditEvent"),
+            ("vimAuditEventAWSCloudTrail.yaml", "AuditEvent"),
+            ("ASimUserManagementAWSCloudTrail.yaml", "UserManagement"),
+        ):
+            with self.subTest(filename=filename, schema=schema):
+                self.assertFalse(PARSER_FILE_UTILS.is_union_parser(filename, schema))
+
+    def test_aws_ec2_source_children_are_not_unifiers(self):
+        parser_dir = (
+            MODULE_PATH.parents[3] / "Parsers" / "ASimAuditEvent" / "Parsers"
+        )
+        children = sorted(parser_dir.glob("*AuditEventAWSCloudTrailEC2*.yaml"))
+        self.assertTrue(children, "AWS CloudTrail EC2 source parsers are required")
+        for child in children:
+            with self.subTest(parser=child.name):
+                self.assertFalse(
+                    PARSER_FILE_UTILS.is_union_parser(child.name, "AuditEvent")
+                )
+
+    def test_existing_unifier_and_source_classifications_are_preserved(self):
+        for schema in ("AuditEvent", "Dns", "ProcessEvent"):
+            for prefix in ("ASim", "im"):
+                with self.subTest(schema=schema, prefix=prefix):
+                    self.assertTrue(PARSER_FILE_UTILS.is_union_parser(
+                        f"{prefix}{schema}.yaml", schema
+                    ))
+            self.assertFalse(PARSER_FILE_UTILS.is_union_parser(
+                f"ASim{schema}Contoso.yaml", schema
+            ))
+        for filename in (
+            "ASimProcessEventCreate.yaml",
+            "ASimProcessEventTerminate.yaml",
+            "imProcessCreate.yaml",
+            "imProcessTerminate.yaml",
+        ):
+            with self.subTest(parser=filename):
+                self.assertTrue(
+                    PARSER_FILE_UTILS.is_union_parser(filename, "ProcessEvent")
+                )
+        for schema in (None, ""):
+            with self.subTest(schema=schema):
+                self.assertFalse(PARSER_FILE_UTILS.is_union_parser(
+                    "ASimAuditEventAWSCloudTrail.yaml", schema
+                ))
+
+
 class ParentParserRoutingTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
