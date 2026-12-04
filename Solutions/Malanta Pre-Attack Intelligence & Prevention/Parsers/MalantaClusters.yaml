@@ -1,0 +1,23 @@
+id: 1ae87a9d-3d32-47f8-9b5a-e4e674e1da08
+Function:
+  Title: Parser for Malanta infrastructure clusters
+  Version: '2.1.0'
+  LastUpdated: '2026-11-29'
+Category: Microsoft Sentinel Parser
+FunctionName: MalantaClusters
+FunctionAlias: MalantaClusters
+FunctionParams:
+  - Name: lookback
+    Type: timespan
+    Default: 180d
+FunctionQuery: |
+  // Malanta infrastructure clusters known in the workspace, from the "indicates" relationships Malanta delivers, with the
+  // number of indicators linked by active relationships. Microsoft Sentinel's threat intelligence database doesn't store the clusters themselves, so
+  // Labels is empty and ClusterName is a label built from the id. A cluster is an infrastructure grouping, not a threat
+  // actor; its type comes from the Malanta enrichment.
+  MalantaClusterMembership(lookback)
+  | summarize TimeGenerated = max(TimeGenerated), Created = min(RelationshipCreated), Modified = max(RelationshipModified),
+      MarkingRefs = take_any(MarkingRefs), MemberCountInGraph = dcountif(IndicatorStixId, MembershipActive)
+      by ClusterStixId, ClusterId, ClusterName
+  | project TimeGenerated, ClusterStixId, ClusterId, ClusterName, Labels = dynamic([]), MarkingRefs, Created, Modified,
+            Revoked = false, MemberCountInGraph
