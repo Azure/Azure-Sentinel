@@ -1240,6 +1240,27 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Optional run number for qualification telemetry.",
     )
+    workbook_qualify_parser = subparsers.add_parser(
+        "workbook-qualify",
+        help="Evaluate or run workbook qualification with explicit mode selection (playwright or kql-only).",
+    )
+    workbook_qualify_parser.add_argument(
+        "--solution",
+        required=True,
+        help="Path to solution directory.",
+    )
+    workbook_qualify_parser.add_argument(
+        "--workbook-validation-mode",
+        "--mode",
+        dest="workbook_validation_mode",
+        choices=["playwright", "kql-only"],
+        default="playwright",
+        help="Workbook qualification mode: playwright (full KQL-first + UI) or kql-only (default: playwright).",
+    )
+    workbook_qualify_parser.add_argument(
+        "--evidence",
+        help="Optional JSON file or inline JSON object for pure workbook qualification outcome evaluation.",
+    )
     from solution_manager.qualification.workbook_qualification_cli import (
         register_workbook_qualification_commands, dispatch_workbook_qualification,
     )
@@ -1311,6 +1332,7 @@ def main(argv: list[str] | None = None) -> int:
             "verify-delegated-app-permission-update",
             "workbook-dependency-plan",
             "workbook-review",
+            "workbook-qualify",
             "pr-qualify",
         }
         if getattr(args, "solution", None) and args.command not in isolated_permission_commands:
@@ -1447,6 +1469,43 @@ def main(argv: list[str] | None = None) -> int:
                     "markdownSummary": str(written_reports["markdown"]),
                 },
             }
+        elif args.command == "workbook-qualify":
+            from solution_manager.qualification.orchestrator import (
+                QualificationOrchestrator,
+                evaluate_workbook_qualification_outcome,
+            )
+
+            if args.evidence is not None:
+                payload = _json_object_arg(args.evidence, flag_name="--evidence")
+                result = evaluate_workbook_qualification_outcome(
+                    workbooks=payload.get("workbooks") or [],
+                    mode=args.workbook_validation_mode,
+                    kql_runner_present=bool(payload.get("kqlRunnerPresent", False)),
+                    query_results=payload.get("queryResults"),
+                    playwright_runner_present=bool(payload.get("playwrightRunnerPresent", False)),
+                    playwright_result=payload.get("playwrightResult"),
+                    expected_workbook_count=payload.get("expectedWorkbookCount"),
+                    receipt_binding=payload.get("receiptBinding"),
+                )
+            else:
+                orchestrator = QualificationOrchestrator(
+                    args.solution,
+                    run_id=args.run_id,
+                    workbook_validation_mode=args.workbook_validation_mode,
+                )
+                state = orchestrator.run_workbook_qualification()
+                wb_stage = state.get("qualificationStages", {}).get("workbook_qualification", {})
+                result = dict(
+                    state.get("workbookContractResult")
+                    or wb_stage.get("workbookContractResult")
+                    or {
+                        "accepted": state.get("workbookQualificationVerified") in (True, "not_applicable"),
+                        "status": wb_stage.get("status", "blocked"),
+                        "workbookValidationMode": args.workbook_validation_mode,
+                        "workbookQualificationVerified": state.get("workbookQualificationVerified", False),
+                        "reasons": wb_stage.get("reasons", []),
+                    }
+                )
         elif args.command == "export-evidence":
             if args.include_authoring_contract and not args.run_id:
                 raise ValueError(
@@ -2221,6 +2280,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "native-workbook-import" and result["validation"]["invalid"]:
         return 1
     if args.command == "native-workbook-plan" and any(q["blockers"] for q in result["queries"]):
+        return 1
+    if args.command == "workbook-qualify" and result.get("accepted") is not True:
         return 1
     return 0
 

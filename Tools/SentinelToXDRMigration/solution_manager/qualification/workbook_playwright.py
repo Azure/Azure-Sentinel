@@ -40,27 +40,38 @@ def verify_workbook_playwright_rendering(
     all_passed = True
 
     for wb in wb_list:
-        if playwright_runner is not None:
-            raw = dict(playwright_runner(wb, target))
-        else:
-            raw = {
-                "workbook": wb,
-                "status": "passed",
-                "tilesRendered": True,
-                "checkedKinds": list(REQUIRED_UI_KINDS),
-                "queryErrors": [],
-                "javascriptErrors": [],
-                "saveEditObserved": False,
-            }
+        if playwright_runner is None:
+            all_passed = False
+            results.append(
+                {
+                    "workbook": wb,
+                    "status": "failed",
+                    "playwrightVerified": False,
+                    "tilesRendered": False,
+                    "checkedKinds": [],
+                    "missingKinds": list(REQUIRED_UI_KINDS),
+                    "saveEditObserved": False,
+                    "queryErrors": [],
+                    "javascriptErrors": [],
+                    "reasons": ["browser-provider-missing"],
+                }
+            )
+            continue
 
-        checked_kinds = set(raw.get("checkedKinds") or REQUIRED_UI_KINDS)
+        raw = dict(playwright_runner(wb, target))
+        raw_checked = raw.get("checkedKinds")
+        checked_kinds = (
+            set(raw_checked)
+            if isinstance(raw_checked, (list, tuple, set))
+            else set()
+        )
         missing_kinds = [kind for kind in REQUIRED_UI_KINDS if kind not in checked_kinds]
         save_edit_observed = bool(raw.get("saveEditObserved", False))
         query_errors = list(raw.get("queryErrors") or [])
         js_errors = list(raw.get("javascriptErrors") or [])
-        tiles_rendered = bool(raw.get("tilesRendered", True))
+        tiles_rendered = bool(raw.get("tilesRendered", False))
         wb_passed = bool(
-            raw.get("status", "passed") == "passed"
+            raw.get("status") == "passed"
             and tiles_rendered
             and not missing_kinds
             and not save_edit_observed

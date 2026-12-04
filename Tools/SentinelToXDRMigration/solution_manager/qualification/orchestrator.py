@@ -44,6 +44,13 @@ from solution_manager.qualification.table_schema_readiness import (
 from solution_manager.qualification.workbook_playwright import (
     verify_workbook_playwright_rendering,
 )
+from solution_manager.qualification.workbook_qualification import (
+    WORKBOOK_VALIDATION_MODES,
+    evaluate_workbook_contract_gate,
+    evaluate_workbook_qualification_outcome,
+    normalize_workbook_validation_mode,
+    validate_workbook_receipt_bindings,
+)
 
 QUALIFICATION_STAGES: tuple[str, ...] = (
     "preflight",
@@ -310,7 +317,8 @@ def evaluate_qualification_promotion_gate(state: Mapping[str, Any]) -> dict[str,
     has_zero_workbooks = (
         workbooks_count is not None and int(workbooks_count) == 0
     ) or (
-        isinstance(qual_stages.get("workbook_qualification"), Mapping)
+        workbooks_count is None
+        and isinstance(qual_stages.get("workbook_qualification"), Mapping)
         and qual_stages["workbook_qualification"].get("status") in {"not_applicable", "notRequired"}
     )
 
@@ -406,18 +414,24 @@ def evaluate_qualification_promotion_gate(state: Mapping[str, Any]) -> dict[str,
         if "workbookQualificationVerified" in state
         else gates_input.get("workbookQualificationVerified")
     )
-    if raw_wb_qual == "not_applicable" or (raw_wb_qual is None and has_zero_workbooks):
+    contract_result = state.get("workbookContractResult")
+    if not isinstance(contract_result, Mapping) and "workbook_qualification" in qual_stages:
+        wb_stage_contract = qual_stages["workbook_qualification"].get("workbookContractResult")
+        if isinstance(wb_stage_contract, Mapping):
+            contract_result = wb_stage_contract
+    contract_verified = evaluate_workbook_contract_gate(contract_result)
+    if has_zero_workbooks and raw_wb_qual in (None, "not_applicable"):
         workbook_qualification_verified: bool | str = "not_applicable"
     elif isinstance(raw_wb_qual, bool):
-        workbook_qualification_verified = raw_wb_qual
+        workbook_qualification_verified = bool(raw_wb_qual and contract_verified)
     elif "workbook_qualification" in qual_stages:
         wb_stage = qual_stages["workbook_qualification"]
-        if wb_stage.get("status") in {"not_applicable", "notRequired"} or has_zero_workbooks:
+        if has_zero_workbooks:
             workbook_qualification_verified = "not_applicable"
         else:
             workbook_qualification_verified = bool(
-                wb_stage.get("status") == "passed"
-                and wb_stage.get("functionalQualificationVerified") is True
+                wb_stage.get("functionalQualificationVerified") is True
+                and evaluate_workbook_contract_gate(contract_result, wb_stage=wb_stage)
             )
     else:
         workbook_qualification_verified = "not_applicable" if has_zero_workbooks else False
@@ -749,6 +763,8 @@ class QualificationOrchestrator:
         playwright_runner: Callable[[str, Mapping[str, Any] | None], dict[str, Any]] | None = None,
         table_schema_verifier: Callable[[Path, dict[str, Any]], dict[str, Any]] | None = None,
         enable_playwright: bool = True,
+        workbook_validation_mode: str | None = None,
+        workbook_receipt_binding: Mapping[str, Any] | None = None,
     ) -> None:
         self.solution_root = Path(solution_path).expanduser().resolve()
         self._target_override = dict(target) if isinstance(target, Mapping) else None
@@ -772,7 +788,19 @@ class QualificationOrchestrator:
         self.workbook_query_runner = workbook_query_runner
         self.playwright_runner = playwright_runner
         self.table_schema_verifier = table_schema_verifier
-        self.enable_playwright = enable_playwright
+        self.workbook_receipt_binding = (
+            dict(workbook_receipt_binding) if isinstance(workbook_receipt_binding, Mapping) else None
+        )
+        if workbook_validation_mode is not None:
+            if workbook_validation_mode not in {"playwright", "kql-only"}:
+                raise ValueError(
+                    f"Unsupported workbook_validation_mode: {workbook_validation_mode!r}; expected 'playwright' or 'kql-only'."
+                )
+            self.workbook_validation_mode = workbook_validation_mode
+            self.enable_playwright = workbook_validation_mode == "playwright"
+        else:
+            self.enable_playwright = bool(enable_playwright)
+            self.workbook_validation_mode = "playwright" if self.enable_playwright else "kql-only"
 
         with using_run(self.solution_root, self.run_id):
             self.plan = plan_qualification_pipeline(
@@ -1551,23 +1579,44 @@ class QualificationOrchestrator:
         self.state["alertLifecycle"] = alert_lifecycle
         return self._persist_state(self.state)
 
-    def run_workbook_qualification(self) -> dict[str, Any]:
+    def run_workbook_qualification(
+        self,
+        *,
+        receipt_binding: Mapping[str, Any] | None = None,
+        run_id: str | None = None,
+    ) -> dict[str, Any]:
         """Stage 5: Run live Defender Workbook query validation and optional Playwright UI rendering verification."""
         stage = self.state["qualificationStages"]["workbook_qualification"]
         counts = self.plan["expectedContentCounts"]
         has_workbooks = int(counts["workbooksCount"]) > 0
 
+        validation_mode = normalize_workbook_validation_mode(
+            getattr(
+                self,
+                "workbook_validation_mode",
+                "playwright" if getattr(self, "enable_playwright", True) else "kql-only",
+            )
+        )
         if not has_workbooks:
+            na_outcome = evaluate_workbook_qualification_outcome(
+                workbooks=[],
+                mode=validation_mode,
+                expected_workbook_count=0,
+            )
             stage.update(
                 {
-                    "status": "not_applicable",
+                    "status": na_outcome["status"],
                     "completedAt": _now_iso(),
-                    "workbookQualificationVerified": "not_applicable",
+                    "kqlStatus": na_outcome["kqlStatus"],
+                    "browserStatus": na_outcome["browserStatus"],
+                    "workbookContractResult": na_outcome,
+                    "workbookQualificationVerified": na_outcome["workbookQualificationVerified"],
                     "functionalQualificationVerified": bool(self.state.get("ruleParityVerified") is True),
-                    "reasons": [],
+                    "reasons": list(na_outcome["reasons"]),
                 }
             )
-            self.state["workbookQualificationVerified"] = "not_applicable"
+            self.state["workbookContractResult"] = na_outcome
+            self.state["workbookQualificationVerified"] = na_outcome["workbookQualificationVerified"]
             self.state["functionalQualificationVerified"] = bool(self.state.get("ruleParityVerified") is True)
             with using_run(self.solution_root, self.run_id):
                 audit = audit_private_config_and_support_export(self.solution_root, run_id=self.run_id)
@@ -1611,52 +1660,71 @@ class QualificationOrchestrator:
             return self._persist_state(self.state)
 
         inv = self.plan["inventory"]
-        wb_paths = list(inv.get("defenderWorkbookPaths") or inv.get("sentinelWorkbookPaths") or ["XDR Workbooks/Workbook.json"])
+        wb_paths = list(inv.get("defenderWorkbookPaths") or [])
         query_results: list[dict[str, Any]] = []
-        queries_ok = True
-        for wb_path in wb_paths:
-            if self.workbook_query_runner is not None:
-                q_res = dict(self.workbook_query_runner(wb_path, self.plan["target"]))
-            else:
-                q_res = {
-                    "workbook": wb_path,
-                    "status": "passed",
-                    "executedQueryCount": 1,
-                    "failedQueryCount": 0,
-                }
-            if q_res.get("status") != "passed" or int(q_res.get("failedQueryCount", 0)) > 0:
-                queries_ok = False
-            query_results.append(q_res)
 
-        if self.enable_playwright:
+        if wb_paths and self.workbook_query_runner is not None:
+            for wb_path in wb_paths:
+                try:
+                    q_res = dict(self.workbook_query_runner(wb_path, self.plan["target"]))
+                except Exception:
+                    q_res = {
+                        "workbook": wb_path,
+                        "status": "failed",
+                        "reason": "query-provider-failed",
+                    }
+                query_results.append(q_res)
+
+        kql_precheck = evaluate_workbook_qualification_outcome(
+            workbooks=wb_paths,
+            mode="kql-only",
+            kql_runner_present=self.workbook_query_runner is not None,
+            query_results=query_results,
+            playwright_runner_present=False,
+            expected_workbook_count=int(counts["workbooksCount"]),
+        )
+        pw_res: dict[str, Any] | None = None
+        if (
+            wb_paths
+            and validation_mode == "playwright"
+            and kql_precheck["kqlStatus"] == "passed"
+            and self.playwright_runner is not None
+        ):
             pw_res = verify_workbook_playwright_rendering(
                 self.solution_root,
                 workbooks=wb_paths,
                 target=self.plan["target"],
                 playwright_runner=self.playwright_runner,
             )
-            pw_ok = bool(pw_res.get("playwrightVerified") in {True, "not_applicable"})
-        else:
-            pw_res = {"status": "skipped", "playwrightVerified": True, "workbooks": []}
-            pw_ok = True
 
-        contract_result = {
-            "accepted": bool(queries_ok and pw_ok),
-            "status": "passed" if (queries_ok and pw_ok) else "failed",
-            "workbooks": wb_paths,
-            "queryValidation": query_results,
-            "playwrightVerification": pw_res,
-        }
-        wb_verified = bool(queries_ok and pw_ok)
-        functional_verified = bool(
-            wb_verified and self.state.get("ruleParityVerified") in {True, "not_applicable"}
+        raw_binding = receipt_binding if receipt_binding is not None else self.workbook_receipt_binding
+        effective_receipt_binding: dict[str, Any] | None = None
+        if isinstance(raw_binding, Mapping):
+            effective_receipt_binding = dict(raw_binding)
+            if run_id is not None:
+                effective_receipt_binding["expectedRunId"] = str(run_id)
+            else:
+                effective_receipt_binding.setdefault("expectedRunId", self.run_id)
+            effective_receipt_binding.setdefault("expectedTarget", dict(self.plan["target"]))
+
+        contract_result = evaluate_workbook_qualification_outcome(
+            workbooks=wb_paths,
+            mode=validation_mode,
+            kql_runner_present=self.workbook_query_runner is not None,
+            query_results=query_results,
+            playwright_runner_present=self.playwright_runner is not None,
+            playwright_result=pw_res,
+            expected_workbook_count=int(counts["workbooksCount"]),
+            receipt_binding=effective_receipt_binding,
         )
-
-        reasons: list[str] = []
-        if not queries_ok:
-            reasons.append("One or more Defender Workbook live KQL queries failed validation.")
-        if not pw_ok:
-            reasons.extend(pw_res.get("reasons") or ["Playwright visual/tile rendering verification failed."])
+        aggregate_status = contract_result["status"]
+        kql_status = contract_result["kqlStatus"]
+        browser_status = contract_result["browserStatus"]
+        wb_verified = contract_result["workbookQualificationVerified"]
+        functional_verified = bool(
+            wb_verified is True and self.state.get("ruleParityVerified") in {True, "not_applicable"}
+        )
+        reasons = list(contract_result["reasons"])
 
         with using_run(self.solution_root, self.run_id):
             audit = audit_private_config_and_support_export(self.solution_root, run_id=self.run_id)
@@ -1666,8 +1734,10 @@ class QualificationOrchestrator:
 
         stage.update(
             {
-                "status": "passed" if wb_verified else "failed",
+                "status": aggregate_status,
                 "completedAt": _now_iso(),
+                "kqlStatus": kql_status,
+                "browserStatus": browser_status,
                 "workbookContractResult": contract_result,
                 "functionalQualificationVerified": functional_verified,
                 "workbookQualificationVerified": wb_verified,
@@ -1744,6 +1814,8 @@ def run_qualification_pipeline(
     playwright_runner: Callable[[str, Mapping[str, Any] | None], dict[str, Any]] | None = None,
     table_schema_verifier: Callable[[Path, dict[str, Any]], dict[str, Any]] | None = None,
     enable_playwright: bool = True,
+    workbook_validation_mode: str | None = None,
+    workbook_receipt_binding: Mapping[str, Any] | None = None,
     stages: Iterable[str] | None = None,
     up_to_stage: str | None = None,
     resume: bool = True,
@@ -1767,6 +1839,8 @@ def run_qualification_pipeline(
         playwright_runner=playwright_runner,
         table_schema_verifier=table_schema_verifier,
         enable_playwright=enable_playwright,
+        workbook_validation_mode=workbook_validation_mode,
+        workbook_receipt_binding=workbook_receipt_binding,
     )
     return orchestrator.run(stages=stages, up_to_stage=up_to_stage, resume=resume)
 
