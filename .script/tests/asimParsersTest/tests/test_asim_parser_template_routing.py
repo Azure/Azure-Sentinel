@@ -265,6 +265,37 @@ class ParentParserRoutingTests(unittest.TestCase):
                     results,
                 )
 
+    def test_registry_legacy_root_names_resolve_only_at_the_schema_root(self):
+        for file_type, prefix, root, public_name in (
+            ("ASim", "ASim", "ASimRegistryEvent", "ASimRegistry"),
+            ("vim", "vim", "imRegistryEvent", "imRegistry"),
+        ):
+            name = prefix + "RegistryEventContoso"
+            self.write_parser(
+                root, [name], ParserName=public_name,
+                Normalization={"Schema": "RegistryEvent"},
+            )
+            for parent_name in (None, "", root, public_name):
+                with self.subTest(file_type=file_type, parent=parent_name):
+                    parser, path = self.write_parser(
+                        name, ParentParser=parent_name,
+                        Normalization={"Schema": "RegistryEvent"},
+                    )
+                    parent, parent_path = TEMPLATE_VERIFIER.get_parent_parser(
+                        parser, str(path), "RegistryEvent", file_type
+                    )
+                    self.assertEqual(public_name, parent["ParserName"])
+                    self.assertEqual(root + ".yaml", Path(parent_path).name)
+            self.write_parser(
+                root, [name], ParserName=public_name + "Wrong",
+                Normalization={"Schema": "RegistryEvent"},
+            )
+            with self.assertRaisesRegex(ValueError, "mismatched ParserName"):
+                TEMPLATE_VERIFIER.get_parent_parser(parser, str(path), "RegistryEvent", file_type)
+            parent["ParentParser"] = public_name
+            with self.assertRaisesRegex(ValueError, "cycle"):
+                TEMPLATE_VERIFIER.get_parent_parser(parent, str(parent_path), "RegistryEvent", file_type)
+
     def test_synthetic_fixture_covers_each_child_without_overlapping_routes(self):
         root = MODULE_PATH.parents[3]
         fixture = root / "Sample Data" / "ASIM" / "AWS_CloudTrail_AuditEvent_IngestedLogs.csv"
@@ -1029,6 +1060,41 @@ class SampleTableNameSecurityTests(unittest.TestCase):
         self.assertNotIn("untrusted response content", output.getvalue())
 
 
+class SourceControlParameterTests(unittest.TestCase):
+    def validate(self, parameters, parent_parameters=None):
+        return TEMPLATE_VERIFIER.validate_vim_parser_params(
+            {"ParserParams": parameters},
+            {"ParserParams": parent_parameters or [{"Name": "starttime"}, {"Name": "pack"}]},
+        )
+
+    def test_cutoff_is_optional_and_does_not_change_existing_filter_requirements(self):
+        cutoff = {"Name": "cutofftime", "Type": "datetime", "Default": "datetime(null)"}
+        start = {"Name": "starttime"}
+        for parameters in ([start], [start, cutoff], [start, {"Name": "disabled"}, cutoff]):
+            self.assertEqual("Pass", self.validate(parameters)[-1])
+        self.assertIn("missing: starttime", self.validate([cutoff])[0])
+        self.assertIn("unsupported: arbitrary", self.validate([start, {"Name": "arbitrary"}])[0])
+        self.assertIn("unsupported: CutoffTime", self.validate([start, {"Name": "CutoffTime"}])[0])
+        self.assertEqual(
+            "Pass",
+            self.validate([start], [start, cutoff, {"Name": "pack"}])[-1],
+        )
+
+    def test_cutoff_contract_rejects_wrong_types_defaults_and_duplicates(self):
+        cutoff = {"Name": "cutofftime", "Type": "datetime", "Default": "datetime(null)"}
+        for declarations in (
+            [cutoff | {"Type": "string"}],
+            [cutoff | {"Default": "now()"}],
+            [cutoff | {"Default": None}],
+            [{"Name": "cutofftime", "Type": "datetime"}],
+            [{"Name": "cutofftime", "Default": "datetime(null)"}],
+            [cutoff, cutoff],
+        ):
+            with self.subTest(declarations=declarations):
+                result = self.validate([{"Name": "starttime"}, *declarations])
+                self.assertIn("cutofftime must be declared once as datetime", result[0])
+                self.assertIn("Fail", result[-1])
+
 class SampleFixtureSelectionTests(unittest.TestCase):
     def setUp(self):
         temporary_directory = tempfile.TemporaryDirectory()
@@ -1050,7 +1116,7 @@ class SampleFixtureSelectionTests(unittest.TestCase):
             self.sample_dir, "Proofpoint", "TAP", "EmailEvent", query
         )
 
-    def template_results(self):
+    def template_results(self, **properties):
         parser_dir = (
             MODULE_PATH.parents[3]
             / "Parsers" / "ASimEmailEvent" / "Parsers"
@@ -1058,10 +1124,27 @@ class SampleFixtureSelectionTests(unittest.TestCase):
         parser = TEMPLATE_VERIFIER.read_local_yaml(
             parser_dir / "ASimEmailEventProofpointTAPClicksPermitted.yaml"
         )
+        parser.update(properties)
         union = TEMPLATE_VERIFIER.read_local_yaml(parser_dir / "ASimEmailEvent.yaml")
         return TEMPLATE_VERIFIER.extract_and_check_properties(
             parser, union, "ASim", str(self.sample_dir)
         )
+
+    def test_only_named_aws_wrappers_skip_fixture_lookup(self):
+        for name, status in (
+            ("ASimAuditEventAWSCloudTrail", "Skipped"),
+            ("ASimUserManagementAWSCloudTrail", "Skipped"),
+            ("ASimAuthenticationAWSCloudTrail", "Fail"),
+            ("ASimAuditEventAWSCloudTrailChild", "Fail"),
+        ):
+            with self.subTest(parser=name), patch.object(
+                TEMPLATE_VERIFIER, "resolve_sample_data_path",
+                side_effect=FileNotFoundError("Required fixture is missing"),
+            ) as resolve:
+                results = self.template_results(ParserName=name)
+                self.assertIn(status, results[-1][2])
+                self.assertEqual(status == "Fail", resolve.called)
+                self.assertTrue(any("Fail" in result[2] for result in results[:-1]))
 
     def test_only_switches_the_source_that_mismatches_the_legacy_fixture(self):
         legacy = self.fixture(types=["ProofPointTAPClicksPermittedV2_CL"])
