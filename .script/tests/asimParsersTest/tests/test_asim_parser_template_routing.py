@@ -127,7 +127,18 @@ class QueryTimeUnionParserClassificationTests(unittest.TestCase):
             ("ASimAuditEventAWSCloudTrail.yaml", "Dns"),
             ("ASimAuditEventAWSCloudTrailChild.yaml", "AuditEvent"),
             ("vimAuditEventAWSCloudTrail.yaml", "AuditEvent"),
-            ("ASimUserManagementAWSCloudTrail.yaml", "UserManagement"),
+        ):
+            with self.subTest(filename=filename, schema=schema):
+                self.assertFalse(PARSER_FILE_UTILS.is_union_parser(filename, schema))
+
+    def test_only_exact_user_management_aws_parser_has_classification_exception(self):
+        self.assertTrue(PARSER_FILE_UTILS.is_union_parser(
+            "ASimUserManagementAWSCloudTrail.yaml", "UserManagement"
+        ))
+        for filename, schema in (
+            ("ASimUserManagementAWSCloudTrail.yaml", "AuditEvent"),
+            ("ASimUserManagementAWSCloudTrailChild.yaml", "UserManagement"),
+            ("vimUserManagementAWSCloudTrail.yaml", "UserManagement"),
         ):
             with self.subTest(filename=filename, schema=schema):
                 self.assertFalse(PARSER_FILE_UTILS.is_union_parser(filename, schema))
@@ -145,7 +156,7 @@ class QueryTimeUnionParserClassificationTests(unittest.TestCase):
                 )
 
     def test_existing_unifier_and_source_classifications_are_preserved(self):
-        for schema in ("AuditEvent", "Dns", "ProcessEvent"):
+        for schema in ("AuditEvent", "Dns", "ProcessEvent", "UserManagement"):
             for prefix in ("ASim", "im"):
                 with self.subTest(schema=schema, prefix=prefix):
                     self.assertTrue(PARSER_FILE_UTILS.is_union_parser(
