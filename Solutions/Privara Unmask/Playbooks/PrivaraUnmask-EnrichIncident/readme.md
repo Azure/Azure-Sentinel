@@ -3,6 +3,8 @@
 Adds the Privara Unmask analysis of every SHA-256 file hash on a Microsoft Sentinel incident as an
 incident comment, and optionally tags the incident when a command-and-control (C2) server was found.
 
+![Incident comment added by the playbook](images/incident-comment-light.png)
+
 ![The playbook in the Logic Apps designer](images/designer-light.png)
 
 
