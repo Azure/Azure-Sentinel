@@ -3,6 +3,10 @@
 Every hour, imports the command-and-control (C2) servers that Privara Unmask recovered from your
 Android malware samples into Microsoft Sentinel threat intelligence, as STIX 2.1 indicators.
 
+![Privara Unmask indicators in Threat intelligence](images/threat-intelligence-light.png)
+
+![Successful hourly runs in the Logic App run history](images/run-history-light.png)
+
 
 ## What it does
 
