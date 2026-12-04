@@ -1,0 +1,82 @@
+id: b02767a0-95d2-51d9-b99b-c9f8c36fde1a
+name: ARTEX - agent framework running on a monitored host
+description: |
+  Identifies hosts running the ARTEX agentic attack framework: its agent shell shim, recording proxy credential, console ports and DNS fan-out to public resolvers. Results point to an authorized tester, an insider or an intruder staging from the network.
+description-detailed: |
+  ARTEX is an agentic attack framework that has been used in real intrusions. This hunt looks for signals the
+  ARTEX binary leaves on the machine it runs on, taken from its source code:
+  - Agent commands run through a shim: "bash" is a link to the artex binary in a temporary "artex-exec-" folder,
+    and MCP servers start as "artex __artex-exec-drop <uid> <gid> -- <cmd>".
+  - Agent shells carry HTTP_PROXY=http://artex-pace:artex-pace@127.0.0.1:8788, the recording proxy credential.
+  - The UI listens on port 8787 and the recording proxy on 8788.
+  - The enrichment engine resolves every new domain by sending UDP/53 straight to a list of public resolvers,
+    bypassing the local DNS servers.
+  - Skill scripts harvest_static.py, spider_mpa.py and runtime_harvest.js, and bbot runs with "-o bbot-output".
+  - Scanner rate flags from the ARTEX noise profiles are passed to nmap, nuclei, httpx, katana, ffuf and sqlmap verbatim.
+  The shim, the proxy credential and the resolver list need a code change to remove; ports, paths and flags do not.
+  Authorized penetration tests that use ARTEX will match; exclude known assessment hosts.
+  Reference: https://github.com/ThreatDefence/agentic-attack-detections/tree/main/frameworks/artex
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceProcessEvents
+      - DeviceNetworkEvents
+tactics:
+  - ResourceDevelopment
+  - Execution
+  - Discovery
+relevantTechniques:
+  - T1588.002
+  - T1059.004
+  - T1046
+query: |
+  let timeframe = 14d;
+  let PublicResolvers = dynamic(["1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4", "9.9.9.9", "149.112.112.112", "208.67.222.222", "208.67.220.220"]);
+  let NoiseFlags = @"--max-rate 2 --max-retries 2|-rate-limit 2 -c 1|-rl 2 -[tc] 1|-rate 2 -t 1|--rate-limit 2 --workers 1|--delay=0\.(5|2|05)\b";
+  let ScannerNames = dynamic(["nmap", "nuclei", "httpx", "katana", "ffuf", "dalfox", "python3", "sqlmap"]);
+  union isfuzzy=true
+    (DeviceProcessEvents
+      | where TimeGenerated > ago(timeframe)
+      | where FolderPath contains "/artex-exec-" or InitiatingProcessFolderPath contains "/artex-exec-"
+          or ProcessCommandLine matches regex @"__artex-exec-drop|artex-pace:artex-pace|harvest_static\.py|spider_mpa\.py|runtime_harvest\.js|-o bbot-output"
+          or (ProcessCommandLine matches regex NoiseFlags and FileName in~ (ScannerNames))
+          or (InitiatingProcessFileName =~ "artex" and FileName in~ ("bash", "sh", "nuclei", "httpx", "katana", "ffuf", "nmap", "node"))
+      | project TimeGenerated, DeviceName, AccountName, Signal = "ARTEX agent shell, MCP launcher, skill script or noise-profile scan",
+          Process = FileName, CommandLine = ProcessCommandLine, Detail = InitiatingProcessCommandLine),
+    (DeviceNetworkEvents
+      | where TimeGenerated > ago(timeframe)
+      | where ActionType == "ListeningConnectionCreated" and LocalPort in (8787, 8788)
+      | where InitiatingProcessFileName =~ "artex" or InitiatingProcessFolderPath endswith "/artex"
+      | project TimeGenerated, DeviceName, AccountName = InitiatingProcessAccountName, Signal = "ARTEX console or recording proxy listening",
+          Process = InitiatingProcessFileName, CommandLine = InitiatingProcessCommandLine, Detail = strcat("port ", LocalPort)),
+    (DeviceNetworkEvents
+      | where TimeGenerated > ago(timeframe)
+      | where RemotePort == 53 and RemoteIP in (PublicResolvers)
+      | summarize Resolvers = dcount(RemoteIP), Queries = count(), FirstQuery = min(TimeGenerated),
+          Process = take_any(InitiatingProcessFileName), AccountName = take_any(InitiatingProcessAccountName)
+          by DeviceName, Hour = bin(TimeGenerated, 1h)
+      // The ARTEX resolver spreads queries across the whole list; a normal forwarder uses one or two
+      | where Resolvers >= 5
+      | project TimeGenerated = FirstQuery, DeviceName, AccountName, Signal = "Direct DNS to many public resolvers",
+          Process, CommandLine = "", Detail = strcat(Resolvers, " resolvers, ", Queries, " queries"))
+  | extend HostCustomEntity = DeviceName, AccountCustomEntity = AccountName
+  | order by TimeGenerated desc
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: FullName
+        columnName: HostCustomEntity
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountCustomEntity
+version: 1.0.0
+metadata:
+  source:
+    kind: Community
+  author:
+    name: Anton Guzhevskiy
+  support:
+    tier: Community
+  categories:
+    domains: [ "Security - Threat Protection" ]
