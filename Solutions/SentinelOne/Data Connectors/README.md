@@ -19,6 +19,9 @@ It is built entirely on the Microsoft Sentinel **Codeless Connector Framework (C
 | Groups | `GET /web/api/v2.1/groups` (REST) | `SentinelOneGroups_CL` |
 | Threats (created & updated) | `GET /web/api/v2.1/threats` (REST) | `SentinelOneThreats_CL` |
 | Unified Alert Management alerts | `POST /web/api/v2.1/unifiedalerts/graphql` (GraphQL) | `SentinelOneAlertsV2_CL` |
+| Application Risks (Preview) | `GET /web/api/v2.1/application-management/risks` (REST) | `SentinelOneApplicationRisks_CL` |
+
+Synthetic stored-table examples are provided for [Agents](../../../Sample%20Data/Custom/SentinelOneAgents_CL.json) and [Application Risks](../../../Sample%20Data/Custom/SentinelOneApplicationRisks_CL.json). They illustrate selected destination fields, not complete API responses or evidence of live ingestion. The risk examples retain the same detection time while showing a later scan and changed severity; they do not demonstrate removal handling or downstream delivery.
 
 The solution's `SentinelOne` parser surfaces the new `SentinelOneAlertsV2_CL` (V2) UAM alerts **without changing how the legacy data is mapped**. The existing V1 mapping (Activities, Agents, Groups, Threats and the legacy `SentinelOneAlerts_CL` table) is left exactly as-is, so any analytic rule, hunting query, workbook or **custom customer detection** built on the `SentinelOne` function keeps working unchanged. V2 UAM alerts are added as a separate, isolated branch that exposes their own columns — `AlertId`, `AlertName`, `DetectedAt`, `AlertCreatedAt`, `AlertUpdatedAt`, `Status`, `Severity`, `AnalystVerdict`, `AlertExternalId`, `StorylineId`, `AttackSurfaces`, `ConfidenceLevel`, `Classification`, `Product`, `Vendor`, `AssigneeName`, `AssigneeEmail`, `Assets` and `DataSources`. Because these columns are unique to the V2 branch, existing queries never see them and are never affected; new content can opt in, e.g. `SentinelOne | where isnotempty(AlertName)`.
 
@@ -29,9 +32,16 @@ The solution's `SentinelOne` parser surfaces the new `SentinelOneAlertsV2_CL` (V
 3. In the context pane provide:
    - **SentinelOne Management URL** — e.g. `https://example.sentinelone.net` (the console URL without any path).
    - **API Token** — an API token from a SentinelOne **Service User** (see below).
+   - **Data Types** - select Activities, Agents, Groups, Threats, Alerts (V2), and/or Application Risks (Preview). All six are selected by default; select at least one. Agents and Threats each create separate pollers for created and updated records.
 4. Click **Connect**. Data begins flowing within roughly 10–15 minutes.
 
 The connector supports **multiple instances** — add one instance per SentinelOne Management URL + API Token pair (e.g. MSSP scenarios). Each configured instance is listed in the connector grid with its Management URL and Data Type.
+
+Application Risks requires the **Applications Page.viewRisks** permission and access to the application risks API. Deselect it before connecting if this access is unavailable. Significant CVE changes are collected hourly using `riskUpdatedDate` bounds and `includeRemovals=true`; historical inventory is not backfilled. `TimeGenerated` is the risk detection time, `LastScanDate` is the source scan time, and the connector's last-data-received check uses ingestion time. An empty response produces no new rows.
+
+Installing this update does not change existing connections. To add a data type for an existing Management URL, select only that data type when adding an instance. To stop collection, delete its connection rows from the grid (both rows for Agents or Threats); deselecting an option does not delete existing pollers.
+
+Agents and Application Risks also carry MSEM partner metadata as a JSON string in the DCR input and output. This metadata is excluded from the Log Analytics table schemas. The connector does not configure or verify downstream partner routing.
 
 #### Obtaining the SentinelOne API Token
 
