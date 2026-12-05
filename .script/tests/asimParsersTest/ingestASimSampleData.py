@@ -8,7 +8,7 @@
 #   2. Reads each parser YAML from the local repo to extract schema, vendor, and product info.
 #   3. Retains matching legacy sample CSVs, using source-specific files for target collisions.
 #   4. For custom log tables: creates the table and a Data Collection Rule (DCR), then ingests data.
-#   5. For built-in tables: creates a DCR (casting GUID output mismatches) and ingests data.
+#   5. For built-in tables: creates a DCR (excluding reported GUID columns on retry) and ingests data.
 #
 # Usage: python ingestASimSampleData.py <pr_number>
 
@@ -81,12 +81,10 @@ def _response_payload(response):
 
 
 def get_guid_mismatch_columns(error_payload):
-    """Return columns to cast only when all diagnostics are String-to-Guid mismatches."""
+    """Return schema exclusions only when all diagnostics are String-to-Guid mismatches."""
     if not isinstance(error_payload, dict):
         return []
     error_code = error_payload.get("code")
-    if error_code not in ("InvalidPayload", "InvalidTransformOutput"):
-        return []
     details = error_payload.get("details", [])
     if not isinstance(details, list):
         return []
@@ -400,7 +398,7 @@ def get_table_status(table):
             break
     return response.status_code  
 
-def get_schema_for_builtin(query_table):
+def get_schema_for_builtin(query_table, excluded_columns=()):
     query_table = validate_table_name(query_table)
     # Obtain the access token
     credential = DefaultAzureCredential()
@@ -420,7 +418,7 @@ def get_schema_for_builtin(query_table):
     query_response = requests.post(url, headers=headers, data=payload)
     schema=[]
     for each in json.loads(query_response.text).get('tables')[0].get('rows'):
-        if each[0] in reserved_columns:
+        if each[0] in reserved_columns or each[0] in excluded_columns:
             continue
         elif each[3] == "bool":
             schema.append({        
@@ -435,7 +433,7 @@ def get_schema_for_builtin(query_table):
     return schema
 
 
-def create_dcr(schema,table,table_type,transform_kql="source"):
+def create_dcr(schema,table,table_type):
     table = validate_table_name(table)
     #suffic_num = str(random.randint(100,999))
     dcrname=table+"_DCR"+str(prnumber)
@@ -466,7 +464,7 @@ def create_dcr(schema,table,table_type,transform_kql="source"):
                         "destinations": [
                             "DataCollectionEvent"+str(prnumber)
                         ],
-                        "transformKql": transform_kql,
+                        "transformKql": "source",
                         "outputStream": f"{table_type}-{table}"
                     } 
                         ] 
@@ -726,19 +724,19 @@ for file in parser_yaml_files:
             response_payload = _response_payload(response_body)
             guid_columns = (
                 get_guid_mismatch_columns(response_payload.get('error'))
-                if response_body.status_code == 400 else []
+                if (
+                    response_body.status_code == 400
+                    and "InvalidTransformOutput" in response_body.text
+                ) else []
             )
             if guid_columns:
                 print(
-                    "Retrying DCR creation with GUID output conversions: "
+                    "Retrying DCR creation after excluding GUID columns: "
                     + ", ".join(guid_columns)
                 )
-                transform_kql = "source | extend " + ", ".join(
-                    f"['{column}'] = toguid(['{column}'])"
-                    for column in guid_columns
-                )
+                schema = get_schema_for_builtin(table_name, guid_columns)
                 request_body, url_to_call, method_to_use, stream_name = create_dcr(
-                    json.dumps(schema, indent=4), table_name, "Microsoft", transform_kql
+                    json.dumps(schema, indent=4), table_name, "Microsoft"
                 )
                 response_body=hit_api(url_to_call,request_body,method_to_use)
                 log_arm_response("DCR creation retry", table_name, response_body)

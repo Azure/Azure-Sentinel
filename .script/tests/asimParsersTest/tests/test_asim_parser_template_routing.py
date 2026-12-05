@@ -881,7 +881,7 @@ class SampleDcrGuidRetryTests(unittest.TestCase):
 
     def assert_single_retry(self, columns):
         self.assertEqual(2, self.namespace["hit_api"].call_count)
-        self.namespace["requests"].post.assert_called_once()
+        self.assertEqual(2, self.namespace["requests"].post.call_count)
         requests = self.namespace["hit_api"].call_args_list
         self.assertEqual(requests[0].args[0], requests[1].args[0])
         schemas = [
@@ -892,16 +892,14 @@ class SampleDcrGuidRetryTests(unittest.TestCase):
             ["AwsEventId", "AwsRequestId", "SharedEventId", "EventName"],
             [column["name"] for column in schemas[0]],
         )
-        self.assertEqual(schemas[0], schemas[1])
+        self.assertEqual(
+            [column for column in schemas[0] if column["name"] not in columns],
+            schemas[1],
+        )
         self.assertTrue(all(column["type"] == "string" for column in schemas[1]))
         flows = [call.args[1]["properties"]["dataFlows"][0] for call in requests]
         self.assertEqual("source", flows[0]["transformKql"])
-        self.assertEqual({
-            **flows[0],
-            "transformKql": "source | extend " + ", ".join(
-                f"['{name}'] = toguid(['{name}'])" for name in columns
-            ),
-        }, flows[1])
+        self.assertEqual(flows[0], flows[1])
         self.namespace["senddtosentinel"].assert_called_once_with(
             "synthetic-dcr", self.input_rows, "Custom-dcringest15874", 1,
         )
@@ -913,7 +911,7 @@ class SampleDcrGuidRetryTests(unittest.TestCase):
             {self.namespace["fixture_key"]}, self.namespace["ingested_fixtures"],
         )
 
-    def test_wrapped_azure_guid_error_retries_with_all_three_columns_converted(self):
+    def test_wrapped_azure_guid_error_retries_with_all_three_columns_excluded(self):
         self.run_creation({
             "code": "InvalidPayload",
             "message": "Data collection rule is invalid",
@@ -934,7 +932,7 @@ class SampleDcrGuidRetryTests(unittest.TestCase):
         })
         self.assert_single_retry(["AwsEventId", "AwsRequestId", "SharedEventId"])
 
-    def test_guid_conversion_uses_reported_columns_instead_of_aws_table_name(self):
+    def test_guid_exclusion_uses_reported_columns_instead_of_aws_table_name(self):
         self.namespace["table_name"] = "CommonSecurityLog"
         self.namespace["data_result"][0]["EventName"] = "44444444-4444-4444-8444-444444444444"
         self.run_creation({
@@ -969,6 +967,16 @@ class SampleDcrGuidRetryTests(unittest.TestCase):
                 self.run_creation(error)
                 self.assert_single_retry(["AwsEventId", "AwsRequestId", "SharedEventId"])
 
+    def test_response_wide_guid_detection_does_not_depend_on_outer_code(self):
+        self.run_creation({
+            "code": "OtherError",
+            "details": [{
+                "code": "InvalidTransformOutput",
+                "message": self.guid_message,
+            }],
+        })
+        self.assert_single_retry(["AwsEventId", "AwsRequestId", "SharedEventId"])
+
     def test_multiple_guid_details_use_their_own_messages_and_deduplicate_columns(self):
         self.run_creation({
             "code": "InvalidPayload",
@@ -993,7 +1001,10 @@ class SampleDcrGuidRetryTests(unittest.TestCase):
         for error in (
             {"code": "InvalidPayload", "message": self.guid_message},
             {"code": "InvalidPayload", "details": [{"message": self.guid_message}]},
-            {"code": "OtherError", "details": [guid_detail]},
+            {"code": "OtherError", "details": [{"message": self.guid_message}]},
+            {"code": "OtherError", "message": "InvalidTransformOutput", "details": [
+                {"code": "InvalidDestination", "message": self.guid_message},
+            ]},
             {"code": "InvalidTransformOutput", "details": [{"message": non_guid_message}]},
             {"code": "InvalidTransformOutput", "details": [{"message": "Invalid transform"}]},
             {"code": "InvalidTransformOutput", "details": [
