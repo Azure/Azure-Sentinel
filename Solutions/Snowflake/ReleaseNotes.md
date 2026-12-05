@@ -1,5 +1,6 @@
 | **Version** | **Date Modified (DD-MM-YYYY)** | **Change History**                                                 |
 |-------------|--------------------------------|--------------------------------------------------------------------|
+| 3.2.4       | 04-12-2026                     | Added PAT/OAuth selection, column descriptions, and the production OAuth callback to the **CCF Data Connector**. |
 | 3.2.3       | 20-11-2026                     | Migrated to Snowflake OAuth |
 | 3.2.2       | 21-10-2026                     | Migrated **Analytic Rules** to Microsoft Defender XDR **Custom Detections** (XDR Detections) and the **Workbook** to an XDR Workbook; fixed EventType field in 2 login-failure **Analytic Rules** (LoginEventType). |
 | 3.2.0       | 22-09-2026                     | Added V3 Snowflake tables for nested ingestion. |
