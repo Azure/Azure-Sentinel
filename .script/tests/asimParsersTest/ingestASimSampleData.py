@@ -80,6 +80,47 @@ def _response_payload(response):
     return payload if isinstance(payload, dict) else {}
 
 
+def get_guid_mismatch_columns(error_payload):
+    """Return schema exclusions only when all diagnostics are String-to-Guid mismatches."""
+    if not isinstance(error_payload, dict):
+        return []
+    error_code = error_payload.get("code")
+    if error_code not in ("InvalidPayload", "InvalidTransformOutput"):
+        return []
+    details = error_payload.get("details", [])
+    if not isinstance(details, list):
+        return []
+    if not details:
+        if error_code != "InvalidTransformOutput":
+            return []
+        details = [error_payload]
+
+    columns = []
+    for diagnostic in details:
+        if not isinstance(diagnostic, dict):
+            return []
+        if diagnostic.get("code", error_code) != "InvalidTransformOutput":
+            return []
+        message = diagnostic.get("message")
+        if not isinstance(message, str):
+            return []
+        mismatches = re.findall(
+            r"(\w+)\s*\[produced:\s*'([^']+)',\s*output:\s*'([^']+)'\]",
+            message,
+        )
+        if (
+            not mismatches
+            or len(mismatches) != message.count("[produced:")
+            or any(
+                produced != "String" or output != "Guid"
+                for _, produced, output in mismatches
+            )
+        ):
+            return []
+        columns.extend(name for name, _, _ in mismatches)
+    return list(dict.fromkeys(columns))
+
+
 def log_arm_response(operation, resource_name, response):
     payload = _response_payload(response)
     error = payload.get("error")
@@ -686,31 +727,15 @@ for file in parser_yaml_files:
             if dcr_created:
                 dcr_url = url_to_call
             response_payload = _response_payload(response_body)
-            error_payload = response_payload.get('error', {})
-            error_details = error_payload.get('details', [])
-            if (
-                response_body.status_code == 400
-                and error_payload.get('code') == "InvalidTransformOutput"
-            ):
-                guid_flag=0
-                print("*********Checking if failure reason is GUID Type columns and present in schema***********")
-                str_match = (
-                    error_details[0].get('message', '')
-                    if error_details and isinstance(error_details[0], dict)
-                    else ''
+            guid_columns = (
+                get_guid_mismatch_columns(response_payload.get('error'))
+                if response_body.status_code == 400 else []
+            )
+            if guid_columns:
+                print(
+                    "Retrying DCR creation after excluding GUID columns: "
+                    + ", ".join(guid_columns)
                 )
-                match = re.findall(r'(\w+\s*\[produced:\s*\'String\',\s*output:\s*\'Guid\'\])', str_match)
-                print(f"Mismatched Column and there types : {match}")
-                for item in match:
-                    if "Guid" not in item:
-                        guid_flag=1
-                        print(f"Provided column Type other than GUID TYPE is not matching with Output Stream : {item}")
-                if guid_flag == 1:
-                    print("Please provide Same Type of columns in stream declaration that matches with output stream of DCR")
-                    sys.exit(1)
-                cleaned_guid_columns = [item.replace(" [produced:'String', output:'Guid']", "") for item in match]
-                guid_columns = cleaned_guid_columns
-                print("Re trying DCR creation after removing GUID columns")
                 schema = get_schema_for_builtin(table_name)
                 request_body, url_to_call , method_to_use ,stream_name = create_dcr(json.dumps(schema, indent=4),table_name,"Microsoft")
                 response_body=hit_api(url_to_call,request_body,method_to_use)

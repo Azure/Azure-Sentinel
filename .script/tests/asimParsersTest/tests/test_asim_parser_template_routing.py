@@ -788,6 +788,246 @@ class SampleFixtureIngestionTests(unittest.TestCase):
         delete_dcr.assert_called_once_with("dcr-url", "Synthetic_CL")
 
 
+class SampleDcrGuidRetryTests(unittest.TestCase):
+    guid_message = (
+        "Types of transform output columns do not match the ones defined by the "
+        "output stream: AwsEventId [produced:'String', output:'Guid'], "
+        "AwsRequestId [produced:'String', output:'Guid'], "
+        "SharedEventId [produced:'String', output:'Guid']"
+    )
+
+    def setUp(self):
+        script_path = MODULE_PATH.with_name("ingestASimSampleData.py")
+        tree = ast.parse(script_path.read_text(encoding="utf-8"))
+        function_names = {
+            "_response_payload", "get_guid_mismatch_columns",
+            "get_schema_for_builtin", "convert_data_type",
+        }
+        functions = [
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name in function_names
+        ]
+        ingestion_loop = next(node for node in tree.body if isinstance(node, ast.For))
+        table_branch = next(
+            node for node in ingestion_loop.body
+            if isinstance(node, ast.If)
+            and any(
+                isinstance(name, ast.Name) and name.id == "table_type"
+                for name in ast.walk(node.test)
+            )
+        )
+        self.code = compile(
+            ast.Module(
+                body=functions + table_branch.orelse[0].body, type_ignores=[],
+            ),
+            str(script_path),
+            "exec",
+        )
+        schema_response = SimpleNamespace(text=json.dumps({
+            "tables": [{"rows": [
+                ["AwsEventId", 0, "System.String", "string"],
+                ["AwsRequestId", 1, "System.String", "string"],
+                ["SharedEventId", 2, "System.String", "string"],
+                ["EventName", 3, "System.String", "string"],
+            ]}],
+        }))
+        self.namespace = {
+            "json": json,
+            "re": re,
+            "sys": os.sys,
+            "requests": SimpleNamespace(post=Mock(return_value=schema_response)),
+            "DefaultAzureCredential": Mock(),
+            "workspace_id": "synthetic-workspace",
+            "validate_table_name": lambda name: name,
+            "reserved_columns": [],
+            "table_name": "AWSCloudTrail",
+            "data_result": [{
+                "AwsEventId": "event-id",
+                "AwsRequestId": "request-id",
+                "SharedEventId": "shared-id",
+                "EventName": "CreateVpc",
+            }],
+            "create_dcr": Mock(return_value=({}, "dcr-url", "PUT", "synthetic-stream")),
+            "hit_api": Mock(),
+            "log_arm_response": Mock(),
+            "senddtosentinel": Mock(return_value=True),
+            "delete_dcr": Mock(),
+            "ingested_fixtures": set(),
+            "fixture_key": ("synthetic.csv", "AWSCloudTrail"),
+        }
+
+    def run_creation(self, error, status_code=400, retry_response=None):
+        initial_response = SimpleNamespace(
+            status_code=status_code, text=json.dumps({"error": error}),
+        )
+        success = SimpleNamespace(
+            status_code=200,
+            text=json.dumps({"properties": {"immutableId": "synthetic-dcr"}}),
+        )
+        self.namespace["hit_api"].side_effect = [
+            initial_response, retry_response or success,
+        ]
+        with patch("sys.stdout", io.StringIO()):
+            exec(self.code, self.namespace)
+
+    def assert_single_retry(self, columns):
+        self.assertEqual(2, self.namespace["hit_api"].call_count)
+        self.assertEqual(2, self.namespace["requests"].post.call_count)
+        schemas = [
+            json.loads(call.args[0])
+            for call in self.namespace["create_dcr"].call_args_list
+        ]
+        self.assertEqual(
+            ["AwsEventId", "AwsRequestId", "SharedEventId", "EventName"],
+            [column["name"] for column in schemas[0]],
+        )
+        self.assertEqual(
+            [name for name in (
+                "AwsEventId", "AwsRequestId", "SharedEventId", "EventName"
+            ) if name not in columns],
+            [column["name"] for column in schemas[1]],
+        )
+        self.namespace["senddtosentinel"].assert_called_once_with(
+            "synthetic-dcr", self.namespace["data_result"], "synthetic-stream", 1,
+        )
+        self.assertEqual({
+            "AwsEventId": "event-id", "AwsRequestId": "request-id",
+            "SharedEventId": "shared-id", "EventName": "CreateVpc",
+        }, self.namespace["data_result"][0])
+        self.namespace["delete_dcr"].assert_called_once_with(
+            "dcr-url", "AWSCloudTrail",
+        )
+        self.assertEqual(
+            {self.namespace["fixture_key"]}, self.namespace["ingested_fixtures"],
+        )
+
+    def test_wrapped_azure_guid_error_retries_with_all_three_columns_excluded(self):
+        self.run_creation({
+            "code": "InvalidPayload",
+            "message": "Data collection rule is invalid",
+            "details": [{
+                "code": "InvalidTransformOutput",
+                "target": "properties.dataFlows[0]",
+                "message": self.guid_message,
+            }],
+        })
+        self.assert_single_retry(["AwsEventId", "AwsRequestId", "SharedEventId"])
+
+    def test_legacy_top_level_error_keeps_detail_and_direct_message_support(self):
+        for error in (
+            {
+                "code": "InvalidTransformOutput",
+                "details": [{"message": self.guid_message}],
+            },
+            {"code": "InvalidTransformOutput", "message": self.guid_message},
+        ):
+            with self.subTest(error=error):
+                self.setUp()
+                self.run_creation(error)
+                self.assert_single_retry(["AwsEventId", "AwsRequestId", "SharedEventId"])
+
+    def test_multiple_guid_details_use_their_own_messages_and_deduplicate_columns(self):
+        self.run_creation({
+            "code": "InvalidPayload",
+            "details": [
+                {
+                    "code": "InvalidTransformOutput",
+                    "message": "AwsEventId [produced: 'String', output: 'Guid']",
+                },
+                {
+                    "code": "InvalidTransformOutput",
+                    "message": "AwsEventId [produced:'String', output:'Guid'], "
+                    "AwsRequestId [produced:'String', output:'Guid']",
+                },
+            ],
+        })
+        self.assertEqual(["AwsEventId", "AwsRequestId"], self.namespace["guid_columns"])
+        self.assert_single_retry(["AwsEventId", "AwsRequestId"])
+
+    def test_unrelated_non_guid_and_malformed_errors_fail_without_retry(self):
+        guid_detail = {"code": "InvalidTransformOutput", "message": self.guid_message}
+        non_guid_message = "EventName [produced:'Int', output:'String']"
+        for error in (
+            {"code": "InvalidPayload", "message": self.guid_message},
+            {"code": "InvalidPayload", "details": [{"message": self.guid_message}]},
+            {"code": "OtherError", "details": [guid_detail]},
+            {"code": "InvalidTransformOutput", "details": [{"message": non_guid_message}]},
+            {"code": "InvalidTransformOutput", "details": [{"message": "Invalid transform"}]},
+            {"code": "InvalidTransformOutput", "details": [
+                {"message": self.guid_message + ", EventName [produced:'Int'"},
+            ]},
+            {"code": "InvalidTransformOutput", "details": [
+                guid_detail, {"code": "OtherError", "message": self.guid_message},
+            ]},
+            {"code": "InvalidPayload", "details": [
+                guid_detail, {"code": "OtherError", "message": "Invalid destination"},
+            ]},
+            {"code": "InvalidPayload", "details": [
+                guid_detail, {"code": "InvalidTransformOutput", "message": non_guid_message},
+            ]},
+            {"code": "InvalidPayload", "details": [{
+                "code": "InvalidTransformOutput",
+                "message": self.guid_message + ", " + non_guid_message,
+            }]},
+            {"code": "InvalidTransformOutput", "details": "not a list"},
+            {"code": "InvalidTransformOutput", "details": None},
+            {"code": "InvalidTransformOutput", "details": [None]},
+            {"code": "InvalidPayload", "details": []},
+            {"code": "InvalidPayload", "details": [{}]},
+            {"code": "InvalidPayload", "details": [guid_detail, None]},
+            {"code": "InvalidPayload", "details": [{
+                "code": "InvalidTransformOutput", "message": None,
+            }]},
+            None,
+        ):
+            with self.subTest(error=error):
+                self.setUp()
+                with self.assertRaisesRegex(RuntimeError, r"DCR creation failed.*HTTP 400"):
+                    self.run_creation(error)
+                self.namespace["hit_api"].assert_called_once()
+                self.namespace["requests"].post.assert_called_once()
+                self.namespace["senddtosentinel"].assert_not_called()
+                self.namespace["delete_dcr"].assert_not_called()
+                self.assertEqual(set(), self.namespace["ingested_fixtures"])
+
+    def test_non_400_guid_error_does_not_retry(self):
+        with self.assertRaisesRegex(RuntimeError, r"DCR creation failed.*HTTP 403"):
+            self.run_creation(
+                {"code": "InvalidTransformOutput", "details": [{"message": self.guid_message}]},
+                status_code=403,
+            )
+        self.namespace["hit_api"].assert_called_once()
+        self.namespace["senddtosentinel"].assert_not_called()
+
+    def test_failed_guid_retry_still_fails_without_upload_or_cleanup(self):
+        with self.assertRaisesRegex(RuntimeError, r"DCR creation failed.*HTTP 400"):
+            self.run_creation(
+                {"code": "InvalidPayload", "details": [{
+                    "code": "InvalidTransformOutput", "message": self.guid_message,
+                }]},
+                retry_response=SimpleNamespace(
+                    status_code=400, text=json.dumps({"error": {"code": "InvalidPayload"}}),
+                ),
+            )
+        self.assertEqual(2, self.namespace["hit_api"].call_count)
+        self.namespace["senddtosentinel"].assert_not_called()
+        self.namespace["delete_dcr"].assert_not_called()
+        self.assertEqual(set(), self.namespace["ingested_fixtures"])
+
+    def test_successful_guid_retry_without_immutable_id_fails_and_cleans_up(self):
+        with self.assertRaisesRegex(RuntimeError, "did not include properties.immutableId"):
+            self.run_creation(
+                {"code": "InvalidPayload", "details": [{
+                    "code": "InvalidTransformOutput", "message": self.guid_message,
+                }]},
+                retry_response=SimpleNamespace(status_code=200, text="{}"),
+            )
+        self.assertEqual(2, self.namespace["hit_api"].call_count)
+        self.namespace["senddtosentinel"].assert_not_called()
+        self.namespace["delete_dcr"].assert_called_once_with("dcr-url", "AWSCloudTrail")
+        self.assertEqual(set(), self.namespace["ingested_fixtures"])
+
+
 class SampleDcrCleanupTests(unittest.TestCase):
     def setUp(self):
         script_path = MODULE_PATH.with_name("ingestASimSampleData.py")
