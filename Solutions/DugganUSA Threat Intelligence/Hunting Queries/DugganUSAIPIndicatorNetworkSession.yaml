@@ -1,0 +1,65 @@
+id: 0ea80425-2d10-4c67-b546-f8b456a98184
+name: DugganUSA - IP indicator seen in network sessions
+description: |
+  'Matches active DugganUSA IPv4 indicators against network sessions normalized by the ASIM NetworkSession schema, in both directions: hosts that connected to an indicator, and indicators that connected in. Indicators are selected by the DugganUSA STIX identity (created_by_ref) or by a TAXII server friendly name containing "DugganUSA". Raise or lower confidence_floor to suit your tolerance; the confidence score is a dial for you to set, not a verdict. Requires the ASIM NetworkSession parsers and network telemetry in the workspace.'
+requiredDataConnectors:
+  - connectorId: ThreatIntelligenceTaxii
+    dataTypes:
+      - ThreatIntelIndicators
+tactics:
+  - CommandAndControl
+  - InitialAccess
+relevantTechniques:
+  - T1071
+  - T1190
+query: |
+  let dugganusa_identity = "identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d";
+  let ioc_lookback = 14d;
+  let session_lookback = 1d;
+  let confidence_floor = 80;
+  let DugganUSA_IPs =
+      ThreatIntelIndicators
+      | where TimeGenerated >= ago(ioc_lookback)
+      | where SourceSystem has "DugganUSA" or tostring(Data.created_by_ref) == dugganusa_identity
+      | where ObservableKey == "ipv4-addr:value"
+      | where isnotempty(ObservableValue)
+      | summarize arg_max(TimeGenerated, *) by Id
+      | where IsActive == true and IsDeleted == false
+      | where isempty(ValidUntil) or ValidUntil > now()
+      | where Confidence >= confidence_floor
+      | project
+          TI_ip           = tostring(ObservableValue),
+          Confidence,
+          IndicatorName   = tostring(Data.name),
+          IndicatorStixId = tostring(Data.id);
+  let Sessions =
+      _Im_NetworkSession(starttime = ago(session_lookback), endtime = now())
+      | project TimeGenerated, SrcIpAddr, DstIpAddr, DstPortNumber, SrcHostname, DstHostname, DvcAction, EventVendor, EventProduct;
+  union
+      (Sessions | extend TI_ip = DstIpAddr, Direction = "to indicator"),
+      (Sessions | extend TI_ip = SrcIpAddr, Direction = "from indicator")
+  | where isnotempty(TI_ip)
+  | join kind=inner DugganUSA_IPs on TI_ip
+  | summarize
+      FirstSeen    = min(TimeGenerated),
+      LastSeen     = max(TimeGenerated),
+      SessionCount = count(),
+      LocalIps     = make_set(iff(Direction == "to indicator", SrcIpAddr, DstIpAddr), 50),
+      LocalHosts   = make_set(iff(Direction == "to indicator", SrcHostname, DstHostname), 50),
+      DstPorts     = make_set(DstPortNumber, 20),
+      Actions      = make_set(DvcAction, 10),
+      SeenBy       = make_set(strcat(EventVendor, " ", EventProduct), 10)
+      by TI_ip, Direction, Confidence, IndicatorName, IndicatorStixId
+  | extend LocalHost = tostring(LocalHosts[0])
+  | order by Confidence desc, SessionCount desc
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: TI_ip
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: LocalHost
+version: 1.0.0
+kind: Hunting

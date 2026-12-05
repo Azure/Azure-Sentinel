@@ -1,0 +1,68 @@
+id: 55c04d14-991c-4a2c-a103-68dea284c8bd
+name: DugganUSA - domain indicator resolved in DNS
+description: |
+  'Matches active DugganUSA domain indicators against DNS activity normalized by the ASIM Dns schema, surfacing hosts inside the estate that resolved a domain in the DugganUSA feed. Indicators are selected by the DugganUSA STIX identity (created_by_ref) or by a TAXII server friendly name containing "DugganUSA". Adjust dns_lookback to your DNS retention to retro-hunt. The confidence score is a dial for you to set, not a verdict. Requires the ASIM Dns parsers and DNS telemetry in the workspace.'
+requiredDataConnectors:
+  - connectorId: ThreatIntelligenceTaxii
+    dataTypes:
+      - ThreatIntelIndicators
+tactics:
+  - CommandAndControl
+relevantTechniques:
+  - T1071
+  - T1568
+query: |
+  let dugganusa_identity = "identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d";
+  let ioc_lookback = 14d;
+  let dns_lookback = 1d;
+  let confidence_floor = 80;
+  let DugganUSA_Domains =
+      ThreatIntelIndicators
+      | where TimeGenerated >= ago(ioc_lookback)
+      | where SourceSystem has "DugganUSA" or tostring(Data.created_by_ref) == dugganusa_identity
+      | where ObservableKey == "domain-name:value"
+      | where isnotempty(ObservableValue)
+      | summarize arg_max(TimeGenerated, *) by Id
+      | where IsActive == true and IsDeleted == false
+      | where isempty(ValidUntil) or ValidUntil > now()
+      | where Confidence >= confidence_floor
+      | extend IndicatorDomain = tolower(trim_end(@"\.", tostring(ObservableValue)))
+      | project
+          IndicatorDomain,
+          Confidence,
+          IndicatorName   = tostring(Data.name),
+          IndicatorStixId = tostring(Data.id);
+  let DnsActivity =
+      _Im_Dns(starttime = ago(dns_lookback), endtime = now())
+      | where isnotempty(DnsQuery)
+      | extend IndicatorDomain = tolower(trim_end(@"\.", DnsQuery))
+      | project DnsTime = TimeGenerated, IndicatorDomain, SrcIpAddr, SrcHostname, EventVendor, EventProduct;
+  DugganUSA_Domains
+  | join kind=inner DnsActivity on IndicatorDomain
+  | summarize
+      FirstResolved = min(DnsTime),
+      LastResolved  = max(DnsTime),
+      QueryCount    = count(),
+      SourceIps     = make_set(SrcIpAddr, 50),
+      SourceHosts   = make_set(SrcHostname, 50),
+      SeenBy        = make_set(strcat(EventVendor, " ", EventProduct), 10)
+      by IndicatorDomain, Confidence, IndicatorName, IndicatorStixId
+  | extend
+      SourceIp   = tostring(SourceIps[0]),
+      SourceHost = tostring(SourceHosts[0])
+  | order by LastResolved desc
+entityMappings:
+  - entityType: DNS
+    fieldMappings:
+      - identifier: DomainName
+        columnName: IndicatorDomain
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: SourceIp
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: SourceHost
+version: 1.0.0
+kind: Hunting

@@ -1,0 +1,103 @@
+id: c1372b99-168e-4c12-b120-d523bbd995ee
+name: DugganUSA - IP indicator matched in network sessions (ASIM)
+description: |
+  'Matches active DugganUSA IPv4 indicators against network sessions normalized by the ASIM NetworkSession schema, in both directions: a host inside the estate connected to an indicator, or an indicator connected in. Indicators are selected by a TAXII friendly name containing "DugganUSA" or by the DugganUSA STIX identity (created_by_ref), so a renamed connector still matches. Expired (ValidUntil in the past), inactive and deleted indicators are excluded. The confidence score is a dial for you to set, not a verdict: the rule defaults to 80. Requires the ASIM NetworkSession parsers and network telemetry in the workspace.'
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: ThreatIntelligenceTaxii
+    dataTypes:
+      - ThreatIntelIndicators
+queryFrequency: 1h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - CommandAndControl
+relevantTechniques:
+  - T1071
+query: |
+  let dugganusa_identity = "identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d";
+  let ioc_lookback = 14d;
+  let session_lookback = 1h;
+  let confidence_floor = 80;
+  let DugganUSA_IPs =
+      ThreatIntelIndicators
+      | where TimeGenerated >= ago(ioc_lookback)
+      | where SourceSystem has "DugganUSA" or tostring(Data.created_by_ref) == dugganusa_identity
+      | where ObservableKey == "ipv4-addr:value"
+      | where isnotempty(ObservableValue)
+      | summarize arg_max(TimeGenerated, *) by Id
+      | where IsActive == true and IsDeleted == false
+      | where isempty(ValidUntil) or ValidUntil > now()
+      | where Confidence >= confidence_floor
+      | project
+          TI_ip           = tostring(ObservableValue),
+          Confidence,
+          IndicatorName   = tostring(Data.name),
+          IndicatorStixId = tostring(Data.id),
+          ValidUntil;
+  let Sessions =
+      _Im_NetworkSession(starttime = ago(session_lookback), endtime = now())
+      | project TimeGenerated, SrcIpAddr, DstIpAddr, DstPortNumber, SrcHostname, DstHostname, DvcAction, EventVendor, EventProduct;
+  union
+      (Sessions | extend TI_ip = DstIpAddr, LocalIp = SrcIpAddr, LocalHostname = SrcHostname, Direction = "to indicator"),
+      (Sessions | extend TI_ip = SrcIpAddr, LocalIp = DstIpAddr, LocalHostname = DstHostname, Direction = "from indicator")
+  | where isnotempty(TI_ip)
+  | join kind=inner DugganUSA_IPs on TI_ip
+  | where isempty(ValidUntil) or TimeGenerated < ValidUntil
+  | summarize
+      FirstSeen    = min(TimeGenerated),
+      LastSeen     = max(TimeGenerated),
+      SessionCount = count(),
+      LocalIps     = make_set(LocalIp, 50),
+      LocalHosts   = make_set(LocalHostname, 50),
+      DstPorts     = make_set(DstPortNumber, 20),
+      Actions      = make_set(DvcAction, 10),
+      SeenBy       = make_set(strcat(EventVendor, " ", EventProduct), 10)
+      by TI_ip, Direction, Confidence, IndicatorName, IndicatorStixId
+  | extend
+      LocalIp   = tostring(LocalIps[0]),
+      LocalHost = tostring(LocalHosts[0])
+  | extend timestamp = LastSeen
+  | order by Confidence desc, SessionCount desc
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+alertDetailsOverride:
+  alertDisplayNameFormat: 'DugganUSA: network session {{Direction}} {{TI_ip}}'
+  alertDescriptionFormat: |
+    A network session was seen {{Direction}} {{TI_ip}}, an IPv4 indicator in the DugganUSA feed at confidence {{Confidence}}. Review the local IPs and hosts in the alert and the indicator in the Threat intelligence page.
+customDetails:
+  IndicatorStixId: IndicatorStixId
+  Confidence: Confidence
+  Direction: Direction
+  SessionCount: SessionCount
+  DstPorts: DstPorts
+  DeviceActions: Actions
+  ObservedBy: SeenBy
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: TI_ip
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: LocalIp
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: LocalHost
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: P1D
+    matchingMethod: Selected
+    groupByEntities:
+      - IP
+suppressionEnabled: false
+suppressionDuration: 1h
+version: 1.0.0
+kind: Scheduled
