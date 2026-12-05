@@ -8,7 +8,7 @@
 #   2. Reads each parser YAML from the local repo to extract schema, vendor, and product info.
 #   3. Retains matching legacy sample CSVs, using source-specific files for target collisions.
 #   4. For custom log tables: creates the table and a Data Collection Rule (DCR), then ingests data.
-#   5. For built-in tables: creates a DCR (handling GUID column mismatches) and ingests data.
+#   5. For built-in tables: creates a DCR (excluding reported GUID columns on retry) and ingests data.
 #
 # Usage: python ingestASimSampleData.py <pr_number>
 
@@ -78,6 +78,45 @@ def _response_payload(response):
         except (AttributeError, json.JSONDecodeError, TypeError):
             return {}
     return payload if isinstance(payload, dict) else {}
+
+
+def get_guid_mismatch_columns(error_payload):
+    """Return schema exclusions only when all diagnostics are String-to-Guid mismatches."""
+    if not isinstance(error_payload, dict):
+        return []
+    error_code = error_payload.get("code")
+    details = error_payload.get("details", [])
+    if not isinstance(details, list):
+        return []
+    if not details:
+        if error_code != "InvalidTransformOutput":
+            return []
+        details = [error_payload]
+
+    columns = []
+    for diagnostic in details:
+        if not isinstance(diagnostic, dict):
+            return []
+        if diagnostic.get("code", error_code) != "InvalidTransformOutput":
+            return []
+        message = diagnostic.get("message")
+        if not isinstance(message, str):
+            return []
+        mismatches = re.findall(
+            r"(\w+)\s*\[produced:\s*'([^']+)',\s*output:\s*'([^']+)'\]",
+            message,
+        )
+        if (
+            not mismatches
+            or len(mismatches) != message.count("[produced:")
+            or any(
+                produced != "String" or output != "Guid"
+                for _, produced, output in mismatches
+            )
+        ):
+            return []
+        columns.extend(name for name, _, _ in mismatches)
+    return list(dict.fromkeys(columns))
 
 
 def log_arm_response(operation, resource_name, response):
@@ -359,7 +398,7 @@ def get_table_status(table):
             break
     return response.status_code  
 
-def get_schema_for_builtin(query_table):
+def get_schema_for_builtin(query_table, excluded_columns=()):
     query_table = validate_table_name(query_table)
     # Obtain the access token
     credential = DefaultAzureCredential()
@@ -379,9 +418,7 @@ def get_schema_for_builtin(query_table):
     query_response = requests.post(url, headers=headers, data=payload)
     schema=[]
     for each in json.loads(query_response.text).get('tables')[0].get('rows'):
-        if each[0] in reserved_columns:
-            continue
-        elif each[0] in guid_columns:
+        if each[0] in reserved_columns or each[0] in excluded_columns:
             continue
         elif each[3] == "bool":
             schema.append({        
@@ -673,7 +710,6 @@ for file in parser_yaml_files:
     elif log_ingestion_supported == True and table_type == "builtin":
         flag=0 #flag value is used to check if DCR is created for the table or not
         #create dcr for ingestion
-        guid_columns = []
         schema = get_schema_for_builtin(table_name)
         data_result = convert_data_type(schema, data_result)
         dcr_created = False
@@ -686,33 +722,22 @@ for file in parser_yaml_files:
             if dcr_created:
                 dcr_url = url_to_call
             response_payload = _response_payload(response_body)
-            error_payload = response_payload.get('error', {})
-            error_details = error_payload.get('details', [])
-            if (
-                response_body.status_code == 400
-                and error_payload.get('code') == "InvalidTransformOutput"
-            ):
-                guid_flag=0
-                print("*********Checking if failure reason is GUID Type columns and present in schema***********")
-                str_match = (
-                    error_details[0].get('message', '')
-                    if error_details and isinstance(error_details[0], dict)
-                    else ''
+            guid_columns = (
+                get_guid_mismatch_columns(response_payload.get('error'))
+                if (
+                    response_body.status_code == 400
+                    and "InvalidTransformOutput" in response_body.text
+                ) else []
+            )
+            if guid_columns:
+                print(
+                    "Retrying DCR creation after excluding GUID columns: "
+                    + ", ".join(guid_columns)
                 )
-                match = re.findall(r'(\w+\s*\[produced:\s*\'String\',\s*output:\s*\'Guid\'\])', str_match)
-                print(f"Mismatched Column and there types : {match}")
-                for item in match:
-                    if "Guid" not in item:
-                        guid_flag=1
-                        print(f"Provided column Type other than GUID TYPE is not matching with Output Stream : {item}")
-                if guid_flag == 1:
-                    print("Please provide Same Type of columns in stream declaration that matches with output stream of DCR")
-                    sys.exit(1)
-                cleaned_guid_columns = [item.replace(" [produced:'String', output:'Guid']", "") for item in match]
-                guid_columns = cleaned_guid_columns
-                print("Re trying DCR creation after removing GUID columns")
-                schema = get_schema_for_builtin(table_name)
-                request_body, url_to_call , method_to_use ,stream_name = create_dcr(json.dumps(schema, indent=4),table_name,"Microsoft")
+                schema = get_schema_for_builtin(table_name, guid_columns)
+                request_body, url_to_call, method_to_use, stream_name = create_dcr(
+                    json.dumps(schema, indent=4), table_name, "Microsoft"
+                )
                 response_body=hit_api(url_to_call,request_body,method_to_use)
                 log_arm_response("DCR creation retry", table_name, response_body)
                 dcr_created = response_body.status_code in (200, 201, 202)
