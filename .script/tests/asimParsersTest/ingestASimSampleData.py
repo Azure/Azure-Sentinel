@@ -8,7 +8,7 @@
 #   2. Reads each parser YAML from the local repo to extract schema, vendor, and product info.
 #   3. Retains matching legacy sample CSVs, using source-specific files for target collisions.
 #   4. For custom log tables: creates the table and a Data Collection Rule (DCR), then ingests data.
-#   5. For built-in tables: creates a DCR (handling GUID column mismatches) and ingests data.
+#   5. For built-in tables: creates a DCR (casting GUID output mismatches) and ingests data.
 #
 # Usage: python ingestASimSampleData.py <pr_number>
 
@@ -81,7 +81,7 @@ def _response_payload(response):
 
 
 def get_guid_mismatch_columns(error_payload):
-    """Return schema exclusions only when all diagnostics are String-to-Guid mismatches."""
+    """Return columns to cast only when all diagnostics are String-to-Guid mismatches."""
     if not isinstance(error_payload, dict):
         return []
     error_code = error_payload.get("code")
@@ -422,8 +422,6 @@ def get_schema_for_builtin(query_table):
     for each in json.loads(query_response.text).get('tables')[0].get('rows'):
         if each[0] in reserved_columns:
             continue
-        elif each[0] in guid_columns:
-            continue
         elif each[3] == "bool":
             schema.append({        
             'name': each[0],
@@ -437,7 +435,7 @@ def get_schema_for_builtin(query_table):
     return schema
 
 
-def create_dcr(schema,table,table_type):
+def create_dcr(schema,table,table_type,transform_kql="source"):
     table = validate_table_name(table)
     #suffic_num = str(random.randint(100,999))
     dcrname=table+"_DCR"+str(prnumber)
@@ -468,7 +466,7 @@ def create_dcr(schema,table,table_type):
                         "destinations": [
                             "DataCollectionEvent"+str(prnumber)
                         ],
-                        "transformKql": "source",
+                        "transformKql": transform_kql,
                         "outputStream": f"{table_type}-{table}"
                     } 
                         ] 
@@ -714,7 +712,6 @@ for file in parser_yaml_files:
     elif log_ingestion_supported == True and table_type == "builtin":
         flag=0 #flag value is used to check if DCR is created for the table or not
         #create dcr for ingestion
-        guid_columns = []
         schema = get_schema_for_builtin(table_name)
         data_result = convert_data_type(schema, data_result)
         dcr_created = False
@@ -733,11 +730,16 @@ for file in parser_yaml_files:
             )
             if guid_columns:
                 print(
-                    "Retrying DCR creation after excluding GUID columns: "
+                    "Retrying DCR creation with GUID output conversions: "
                     + ", ".join(guid_columns)
                 )
-                schema = get_schema_for_builtin(table_name)
-                request_body, url_to_call , method_to_use ,stream_name = create_dcr(json.dumps(schema, indent=4),table_name,"Microsoft")
+                transform_kql = "source | extend " + ", ".join(
+                    f"['{column}'] = toguid(['{column}'])"
+                    for column in guid_columns
+                )
+                request_body, url_to_call, method_to_use, stream_name = create_dcr(
+                    json.dumps(schema, indent=4), table_name, "Microsoft", transform_kql
+                )
                 response_body=hit_api(url_to_call,request_body,method_to_use)
                 log_arm_response("DCR creation retry", table_name, response_body)
                 dcr_created = response_body.status_code in (200, 201, 202)
