@@ -17,12 +17,15 @@
 # 11. ParserName format - must match ^[a-zA-Z][a-zA-Z0-9_]+$ and start with <FileType><Schema>
 # 12. EquivalentBuiltInParser format - must match _<FileType>_<Schema>_... (e.g. _ASim_Dns_MyProduct)
 # 13. Sample data file - must resolve using the same legacy/source-specific rules as ingestion (ASim only)
+#     Two AWS union wrappers have explicit fixture-only exemptions reported as Skipped.
 # 14. vim ParserParams - must match the schema union parser parameters
 #     (pack is optional; eventresultdetails_has_any is also optional for WebSession)
+#     Sources may additionally declare cutofftime:datetime=datetime(null).
 #
 # ParentParser optionally names an immediate parent in the same schema directory.
 # Missing, null, or empty values default to ASim<Schema> or im<Schema>.
 # Every parent chain must reach that schema unifier with both membership checks intact.
+# RegistryEvent roots retain the public ASimRegistry/imRegistry names.
 #
 # Parsers listed in ExclusionListForASimTests.csv are allowed to fail without blocking the workflow.
 
@@ -91,6 +94,15 @@ RESET = '\033[0m'  # Reset to default color
 
 OPTIONAL_VIM_PARSER_PARAMS = {'pack'}
 VIM_CONTROL_PARAMS = {'disabled'}
+SOURCE_CONTROL_PARAMS = {'cutofftime'}
+LEGACY_ROOT_NAMES = {
+    'ASimRegistryEvent': 'ASimRegistry',
+    'imRegistryEvent': 'imRegistry',
+}
+SAMPLE_DATA_LOOKUP_EXEMPTIONS = {
+    'ASimAuditEventAWSCloudTrail',
+    'ASimUserManagementAWSCloudTrail',
+}
 
 def run():
     """Main function to execute the script logic."""
@@ -168,8 +180,9 @@ def extract_and_check_properties(Parser_file, Union_Parser__file, FileType, ASIM
     - References include correct schema-specific and ASIM doc links
     - ParserName matches ^[a-zA-Z][a-zA-Z0-9_]+$ and starts with <FileType><Schema>
     - EquivalentBuiltInParser follows _<FileType>_<Schema>_... format
-    - Sample data CSV resolves locally using the ingestion selection rules (ASim parsers only)
-    - vim ParserParams match the parameters supported by the schema union parser
+    - Sample data CSV resolves locally using the ingestion selection rules (ASim parsers only,
+      except the two explicitly exempted AWS union wrappers)
+    - vim ParserParams match the parent parameters, plus the optional typed cutoff control
 
     Args:
         Parser_file (dict): Parsed YAML content of the parser file.
@@ -178,7 +191,7 @@ def extract_and_check_properties(Parser_file, Union_Parser__file, FileType, ASIM
         ASIMSampleDataURL (str): Local path to the sample data directory.
 
     Returns:
-        list: A list of (value, description, result) tuples where result is 'Pass' or 'Fail'.
+        list: A list of (value, description, result) tuples with Pass, Fail, or Skipped status.
     """
     results = []
     parser_name = Parser_file.get('ParserName')
@@ -334,7 +347,13 @@ def extract_and_check_properties(Parser_file, Union_Parser__file, FileType, ASIM
     
     # Check if sample data files exists or not (Only applicable for ASim FileType)
     
-    if FileType == "ASim":
+    if FileType == "ASim" and parser_name in SAMPLE_DATA_LOOKUP_EXEMPTIONS:
+        results.append((
+            parser_name,
+            'Sample fixture lookup skipped: unsupported AWS union inputs; ingestion is not exempt.',
+            'Skipped',
+        ))
+    elif FileType == "ASim":
         try:
             sample_path = resolve_sample_data_path(
                 ASIMSampleDataURL, event_vendor, event_product, schema, parser_query
@@ -369,10 +388,19 @@ def validate_vim_parser_params(parser_file, union_parser_file):
     if parser_file.get('Normalization', {}).get('Schema') == 'WebSession':
         optional_params.add('eventresultdetails_has_any')
 
-    missing_params = supported_params - optional_params - parser_params
-    unsupported_params = parser_params - supported_params - VIM_CONTROL_PARAMS
+    missing_params = supported_params - optional_params - SOURCE_CONTROL_PARAMS - parser_params
+    unsupported_params = parser_params - supported_params - VIM_CONTROL_PARAMS - SOURCE_CONTROL_PARAMS
+    cutoff_params = [
+        parameter for parameter in parser_file.get('ParserParams', [])
+        if isinstance(parameter, dict) and parameter.get('Name') == 'cutofftime'
+    ]
+    invalid_cutoff = bool(cutoff_params) and (
+        len(cutoff_params) != 1
+        or cutoff_params[0].get('Type') != 'datetime'
+        or cutoff_params[0].get('Default') != 'datetime(null)'
+    )
 
-    if not missing_params and not unsupported_params:
+    if not missing_params and not unsupported_params and not invalid_cutoff:
         return (
             ', '.join(sorted(parser_params)),
             'ParserParams match the parameters supported by the schema union parser',
@@ -384,6 +412,8 @@ def validate_vim_parser_params(parser_file, union_parser_file):
         differences.append(f'missing: {", ".join(sorted(missing_params))}')
     if unsupported_params:
         differences.append(f'unsupported: {", ".join(sorted(unsupported_params))}')
+    if invalid_cutoff:
+        differences.append('cutofftime must be declared once as datetime with Default: datetime(null)')
 
     return (
         f'{RED}{", ".join(differences)}{RESET}',
@@ -463,9 +493,11 @@ def check_parser_found(asim_parser, parser_path):
 
 def get_parent_parser(parser, parser_path, schema_name, file_type):
     root_name = f'{"ASim" if file_type == "ASim" else "im"}{schema_name}'
+    legacy_root_name = LEGACY_ROOT_NAMES.get(root_name)
     prefix = "ASim" if file_type == "ASim" else "(?:vim|im)"
     current = parser
-    visited = {parser.get('ParserName')}
+    current_name = parser.get('ParserName')
+    visited = {root_name if current_name == legacy_root_name else current_name}
     immediate_parent = None
 
     while True:
@@ -476,6 +508,8 @@ def get_parent_parser(parser, parser_path, schema_name, file_type):
             raise ValueError("ParentParser must be a parser name string or null.")
         else:
             parent_name = parent_name.strip() or root_name
+        if parent_name == legacy_root_name:
+            parent_name = root_name
         if not re.fullmatch(rf'{prefix}{re.escape(schema_name)}[a-zA-Z0-9_]*', parent_name):
             raise ValueError(f"Invalid ParentParser '{parent_name}' for {file_type}{schema_name}.")
         if parent_name in visited:
@@ -483,7 +517,10 @@ def get_parent_parser(parser, parser_path, schema_name, file_type):
         visited.add(parent_name)
         parent_path = os.path.join(os.path.dirname(parser_path), f'{parent_name}.yaml')
         parent = read_local_yaml(parent_path)
-        if not isinstance(parent, dict) or parent.get('ParserName') != parent_name:
+        expected_names = {parent_name}
+        if parent_name == root_name and legacy_root_name:
+            expected_names.add(legacy_root_name)
+        if not isinstance(parent, dict) or parent.get('ParserName') not in expected_names:
             raise ValueError(f"ParentParser '{parent_name}' is missing or has a mismatched ParserName.")
         if parent.get('Normalization', {}).get('Schema') != schema_name:
             raise ValueError(f"ParentParser '{parent_name}' must use schema '{schema_name}'.")
