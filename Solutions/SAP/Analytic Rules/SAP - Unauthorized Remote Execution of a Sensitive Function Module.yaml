@@ -42,7 +42,7 @@ query: |
   let excludedUsers= SAPUsersGetVIP(SearchForTags= excludeUsersTags)| summarize by User2Exclude=SAPUser;
   // this watchlist lists the sensitive function modules, along with users that are OK to run those.
   // if you don't see a column named "UsersExcluded" in this WL, add one
-  let SensitiveFMs = _GetWatchlist('SAP - Sensitive Function Modules')
+  let SensitiveFMs = (_GetWatchlist('SAP - Sensitive Function Modules') | union isfuzzy=true (datatable(SearchKey:string, Description:string, UsersExcluded:string)[]))
   | extend UsersExcluded= replace_string(column_ifexists("UsersExcluded",""), " ","")
   | extend UsersExcluded= parse_csv(UsersExcluded)
   | summarize UsersExcluded= make_set(UsersExcluded, 1000), Description=take_anyif(Description, isnotempty(Description)) by SearchKey;
@@ -63,7 +63,7 @@ query: |
   let UsersAuth= SAPUsersAuthorizations(SnapshotAge= 1d)
   | where User in (UsersExecuted) and Field == "RFC_NAME" and SystemID in ((SelectedSystems | project SystemID))
   | summarize EQs= make_set(EQs) by User, ClientID, SystemID;
-  let UserMDSystems= SAP_AGR_AGRS | where TimeGenerated > 1d | summarize by SystemID, ClientID= MANDT | extend IsUserMDThere= true;
+  let UserMDSystems= SAP_AGR_AGRS | where TimeGenerated > ago(1d) | summarize by SystemID, ClientID= MANDT | extend IsUserMDThere= true;
   // now we check if the user had permisions to perform the RFC call yesterday
   let UnAuthFMExec= SensitiveFMExecs | lookup UsersAuth on SystemID, ClientID, User
   | where not(EQs has FunctionModule or EQs has FunctionGroup or EQs has "*");

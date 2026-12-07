@@ -36,15 +36,17 @@ query: |
   let SelectedSystems = SAPSystems(SelectedSystemRoles= SelectedSystemRoles) | project SystemID= SearchKey;
   // Get sensitive Tables
   // CONFIGURATION OPTION- list sensitive tables in the 'SAP - Sensitive Tables' watchlist
-  let SensitiveTables = _GetWatchlist('SAP - Sensitive Tables') | summarize by Table;
+  let SensitiveTablesWL = _GetWatchlist('SAP - Sensitive Tables') | union isfuzzy=true (datatable(Table:string, Description:string)[]);
+  let SensitiveTables = SensitiveTablesWL | summarize by Table;
   let TableAccessTcodes= dynamic(["SE16", "SE16N", "SE11", "SE16H", "SM30", "SE12", "SM31", "SE16H", "SE14", "SE54","SE17", "SE16T", "DB01", "DB02"]);
   // CONFIGURATION OPTION- list sensitive transactions in the 'SAP - Sensitive Transactions' watchlist
-  let SensitiveTransWL= toscalar(_GetWatchlist('SAP - Sensitive Transactions') | summarize TransactionCodes= make_set(TransactionCode));
+  let SensitiveTransactionsWL = _GetWatchlist('SAP - Sensitive Transactions') | union isfuzzy=true (datatable(TransactionCode:string, Description:string)[]);
+  let SensitiveTransWL= toscalar(SensitiveTransactionsWL | summarize TransactionCodes= make_set(TransactionCode));
   // CONFIGURATION OPTION- exclude TCODEs which are not to be considered
   let ExcludedTcodes= dynamic(["S000", ""]);
   let SensitiveTcodes= (set_difference(set_union(SensitiveTransWL, TableAccessTcodes), ExcludedTcodes));
   // CONFIGURATION OPTION- list sensitive programs in the 'SAP - Sensitive ABAP Programs' watchlist
-  let SensitiveABAPReports = _GetWatchlist('SAP - Sensitive ABAP Programs');
+  let SensitiveABAPReports = _GetWatchlist('SAP - Sensitive ABAP Programs') | union isfuzzy=true (datatable(ABAPProgram:string, Description:string)[]);
   let fixedABAPReports = datatable(ABAPProgram:string) ["RSPFLDOC"];
   let UnionABAP = union isfuzzy=true SensitiveABAPReports, fixedABAPReports| summarize by ABAPProgram;
   // CONFIGURATION OPTION- exclude system users which are OK to download massive amounts of sensitive data
@@ -61,7 +63,7 @@ query: |
       | project-rename Table = Variable1, Activity = Variable2
       | summarize Activities= make_set(Activity, 3) by TimeAccessed= bin(TimeGenerated, TimeBetweenAccessAndDownload), SystemID, ClientID, User, ABAPProgramName
       , Table, TransactionCode, TableOrProgram= Table
-      | lookup (_GetWatchlist('SAP - Sensitive Tables')| project Table, Description) on Table
+      | lookup (SensitiveTablesWL | project Table, Description) on Table
       | extend SourceAction= strcat("after visiting transaction ", TransactionCode, " and viewing sensitive table ", Table, " (", Description, ")");
   // get sensitive program execution
   let SensitiveProgramExec= SAPAuditLog
@@ -70,7 +72,7 @@ query: |
       | where SystemID in (SelectedSystems)
       | where ABAPProgramName in (UnionABAP)
       | summarize by TimeAccessed= bin(TimeGenerated, TimeBetweenAccessAndDownload), SystemID, ClientID, User, ABAPProgramName, TransactionCode, TableOrProgram= ABAPProgramName
-      | lookup (_GetWatchlist('SAP - Sensitive ABAP Programs') | project ABAPProgramName= ABAPProgram, Description) on ABAPProgramName
+      | lookup (SensitiveABAPReports | project ABAPProgramName= ABAPProgram, Description) on ABAPProgramName
       | extend  SourceAction= strcat("after executing sensitive program ", ABAPProgramName, " (", Description, ")");
   // get sensitive transaction execution
   let SensitiveTcodeExec= SAPAuditLog
@@ -81,7 +83,7 @@ query: |
       | where TransactionCode in (set_difference(SensitiveTcodes,TableAccessTcodes)) or Variable1 in (set_difference(SensitiveTcodes,TableAccessTcodes))
       | extend TransactionCode= iff(TransactionCode in (set_difference(SensitiveTcodes,TableAccessTcodes)), TransactionCode, Variable1)
       | summarize by TimeAccessed= bin(TimeGenerated, TimeBetweenAccessAndDownload), SystemID, ClientID, User, ABAPProgramName, TransactionCode, TableOrProgram= TransactionCode
-      | lookup (_GetWatchlist('SAP - Sensitive Transactions')| project TransactionCode, Description) on TransactionCode
+      | lookup (SensitiveTransactionsWL | project TransactionCode, Description) on TransactionCode
       | extend SourceAction= strcat("after executing sensitive transaction ", TransactionCode, " (", Description, ")");
   // Get all downloads
   let FileDownloads= SAPAuditLog

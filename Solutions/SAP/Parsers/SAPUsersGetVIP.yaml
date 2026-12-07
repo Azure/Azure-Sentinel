@@ -11,7 +11,7 @@ FunctionAlias: SAPUsersGetVIP
 FunctionParams:
   - Name: SearchForTags
     Type: dynamic
-    Default: dynamic('All Tags')
+    Default: dynamic(["All Tags"])
   - Name: SpecialFocusTags
     Type: dynamic
     Default: dynamic(["Do not return any in-focus users"])
@@ -32,7 +32,7 @@ FunctionQuery: "// function gets tags which can either be SAP roles, SAP Profile
   | summarize Profiles= make_set(PROFILE, 1024) by SAPUser= BNAME;\nlet SAPUserRolesAndProfiles=\
   \ union UsersOfProfiles, UsersOfRoles\n| summarize Roles= make_set(Roles, 1024),\
   \ Profiles= make_set(Profiles, 1024) by SAPUser\n| project RolesAndProfiles= set_union(Roles,\
-  \ Profiles), SAPUser, SearchKey= SAPUser;\nlet WildCards= materialize(_GetWatchlist('SAP_User_Config')\n\
+  \ Profiles), SAPUser, SearchKey= SAPUser;\nlet EmptyUserConfig = datatable(LastUpdatedTimeUTC:datetime, SearchKey:string, SAPUser:string, ['User Identifier']:string, ['User AAD Object Id']:string, ['User On-Prem Sid']:string, ['User Principal Name']:string, Tags:string)[];\nlet WildCards= materialize((_GetWatchlist('SAP_User_Config') | union isfuzzy=true EmptyUserConfig)\n\
   | where SearchKey startswith '*' or SearchKey endswith '*' and SearchKey != 'SAP*'\n\
   | extend SearchKind= case(SearchKey startswith '*' and SearchKey endswith '*', 'Both',\
   \ SearchKey startswith '*', 'EndsWith', 'StartsWith')\n| extend SearchTerm= replace_string(SearchKey,'*','')\n\
@@ -43,7 +43,7 @@ FunctionQuery: "// function gets tags which can either be SAP roles, SAP Profile
   \ 1\n| join kind=inner  WildCards on DummyJoinField\n| where SAPUser contains SearchTerm\
   \ and SearchKind == 'Both' or\nSAPUser startswith SearchTerm and SearchKind == 'StartsWith'\n\
   or SAPUser endswith SearchTerm and SearchKind == 'EndsWith'\n| extend SearchKey=\
-  \ SAPUser;\n_GetWatchlist('SAP_User_Config') | union UsersFromWildCards\n| extend\
+  \ SAPUser;\n(_GetWatchlist('SAP_User_Config') | union isfuzzy=true EmptyUserConfig) | union UsersFromWildCards\n| extend\
   \ SearchKey= replace_string(SearchKey, ' ','')\n// remove spaces\n| extend Tags\
   \ = replace_string(Tags, ' ', '')\n| extend TagsArr= split(Tags,';')\n| summarize\
   \ Tags=make_set(Tags, 100), TagsList= make_set(TagsArr, 200), arg_max(LastUpdatedTimeUTC,\
@@ -55,6 +55,6 @@ FunctionQuery: "// function gets tags which can either be SAP roles, SAP Profile
   \ = iff(array_length(set_intersect(TagsList, SpecialFocusTags)) > 0, true, false)\n\
   | extend IntersectionSize = array_length(TagsIntersect)\n| extend Tags= replace_string(tostring(Tags),',',';\
   \ ')\n| extend Tags= translate('[]\"','', Tags)\n| where (IntersectionSize > 0 or\
-  \ tostring(SearchForTags) == 'All Tags' or SpecialFocusTagged == true)\n| project-away\
+  \ tostring(SearchForTags) contains 'All Tags' or SpecialFocusTagged == true)\n| project-away\
   \ LastUpdatedTimeUTC, SAPUser1, SearchKey1\n| where SearchKey !startswith '*' and\
   \ not(SearchKey endswith '*' and SearchKey != 'SAP*')\n"
