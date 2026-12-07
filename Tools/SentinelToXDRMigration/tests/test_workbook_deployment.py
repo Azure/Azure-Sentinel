@@ -574,13 +574,13 @@ class WorkbookDeploymentTests(unittest.TestCase):
                 json.dumps(workbook_document()), encoding="utf-8"
             )
 
-            # 1. deploy-workbooks --no-workbooks returns nonzero (status == skipped)
+            # 1. deploy-workbooks --no-workbooks exits 0 (status == skipped)
             with mock.patch(
                 "sentinel_xdr_migration.workbook_deployment.require_locked_target",
                 return_value=TARGET,
             ):
                 rc_empty = cli_main(["deploy-workbooks", "--solution", str(root), "--no-workbooks"])
-            self.assertEqual(rc_empty, 1)
+            self.assertEqual(rc_empty, 0)
 
             # 2. deploy-workbooks with failed readback returns nonzero (1)
             bad_readback = {
@@ -1476,6 +1476,159 @@ class WorkbookDeploymentTests(unittest.TestCase):
         self.assertTrue(result["authenticated"])
         self.assertIsNone(result["username"])
         self.assertNotIn("operator.pii@contoso.com", json.dumps(result))
+
+    def test_cli_deploy_workbooks_no_workbooks_exits_zero_with_skipped_status(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Solutions" / "TestSolution"
+            wb_dir = root / "XDR Workbooks"
+            wb_dir.mkdir(parents=True)
+            self.write_package_context(root)
+            (wb_dir / "AtlassianJiraAudit.json").write_text(
+                json.dumps(workbook_document()), encoding="utf-8"
+            )
+
+            buf = io.StringIO()
+            with (
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment.require_locked_target",
+                    return_value=TARGET,
+                ),
+                redirect_stdout(buf),
+            ):
+                rc = cli_main(
+                    ["deploy-workbooks", "--solution", str(root), "--no-workbooks"]
+                )
+
+            self.assertEqual(rc, 0)
+            payload = json.loads(buf.getvalue())
+            self.assertEqual(payload["status"], "skipped")
+            self.assertEqual(payload["deployed"], 0)
+            self.assertEqual(payload["failed"], 0)
+
+    def test_readback_and_deploy_succeed_when_package_context_is_none(self) -> None:
+        doc = workbook_document()
+        instance_id, expected_payload, _ = graph_workbook_payload(
+            doc, package_context=None
+        )
+        self.assertNotIn("contentProvenance", expected_payload["content"])
+
+        readback_body = {
+            "id": instance_id,
+            "name": expected_payload["name"],
+            "content": expected_payload["content"],
+        }
+        content_ok, provenance_ok = _verify_workbook_readback(
+            readback_body,
+            expected_instance_id=instance_id,
+            expected_payload=expected_payload,
+        )
+        self.assertTrue(content_ok)
+        self.assertTrue(provenance_ok)
+
+        # Unexpected non-empty provenance when none was expected still fails provenance check
+        unexpected_prov = json.loads(json.dumps(readback_body))
+        unexpected_prov["content"]["contentProvenance"] = {"packageId": "stale.pkg"}
+        _, unexpected_ok = _verify_workbook_readback(
+            unexpected_prov,
+            expected_instance_id=instance_id,
+            expected_payload=expected_payload,
+        )
+        self.assertFalse(unexpected_ok)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Solutions" / "TestSolution"
+            wb_dir = root / "XDR Workbooks"
+            wb_dir.mkdir(parents=True)
+            (wb_dir / "AtlassianJiraAudit.json").write_text(
+                json.dumps(doc), encoding="utf-8"
+            )
+
+            with (
+                mock.patch(
+                    "solution_manager.authoring.dependencies.solution_package_context",
+                    return_value=None,
+                ),
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment.require_locked_target",
+                    return_value=TARGET,
+                ),
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._workbook_deployment_token",
+                    return_value="sample-token",
+                ),
+                mock.patch(
+                    "sentinel_xdr_migration.workbook_deployment._graph_request",
+                    side_effect=[(201, {"id": instance_id}), (200, readback_body)],
+                ),
+            ):
+                approve_workbook_deployment(root, target=TARGET)
+                report = deploy_workbooks(root)
+
+            self.assertEqual(report["status"], "passed")
+            self.assertEqual(report["failed"], 0)
+            self.assertEqual(report["partialWrites"], 0)
+            self.assertTrue(report["readbackReconciliation"]["readbackVerified"])
+            item = report["results"][0]
+            self.assertTrue(item["readbackVerified"])
+            self.assertFalse(item["partialWrite"])
+
+    def test_ensure_source_workbooks_unchanged_fails_closed_on_deleted_or_invalid_json(
+        self,
+    ) -> None:
+        import hashlib
+
+        # Case 1: Deleted Sentinel source workbook fails closed
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Solutions" / "AtlassianJiraAudit"
+            (root / "Workbooks").mkdir(parents=True, exist_ok=True)
+            (root / "XDR Workbooks").mkdir(parents=True, exist_ok=True)
+            source_file = root / "Workbooks" / "AtlassianJiraAudit.json"
+            original_bytes = b'{"version": "Notebook/1.0", "items": []}\n'
+            original_sha = hashlib.sha256(original_bytes).hexdigest()
+            # Intentionally do not write (or delete) source_file
+            self.assertFalse(source_file.exists())
+
+            doc = workbook_document()
+            doc["contentProvenance"]["source"]["sha256"] = original_sha
+            (root / "XDR Workbooks" / "AtlassianJiraAudit.json").write_text(
+                json.dumps(doc), encoding="utf-8"
+            )
+
+            with self.assertRaisesRegex(ValueError, "missing or was deleted"):
+                ensure_source_workbooks_unchanged(root)
+
+        # Case 2: Source workbook contains invalid JSON (even if sha matches) fails closed
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Solutions" / "AtlassianJiraAudit"
+            (root / "Workbooks").mkdir(parents=True, exist_ok=True)
+            (root / "XDR Workbooks").mkdir(parents=True, exist_ok=True)
+            source_file = root / "Workbooks" / "AtlassianJiraAudit.json"
+            corrupt_bytes = b"{not valid json"
+            source_file.write_bytes(corrupt_bytes)
+            corrupt_sha = hashlib.sha256(corrupt_bytes).hexdigest()
+
+            doc = workbook_document()
+            doc["contentProvenance"]["source"]["sha256"] = corrupt_sha
+            (root / "XDR Workbooks" / "AtlassianJiraAudit.json").write_text(
+                json.dumps(doc), encoding="utf-8"
+            )
+
+            with self.assertRaisesRegex(ValueError, "invalid JSON"):
+                ensure_source_workbooks_unchanged(root)
+
+        # Case 3: XDR workbook itself contains invalid JSON fails closed
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Solutions" / "AtlassianJiraAudit"
+            (root / "XDR Workbooks").mkdir(parents=True, exist_ok=True)
+            (root / "XDR Workbooks" / "AtlassianJiraAudit.json").write_text(
+                "{not valid json", encoding="utf-8"
+            )
+
+            with self.assertRaisesRegex(ValueError, "Failed to read XDR workbook"):
+                ensure_source_workbooks_unchanged(root)
 
 
 if __name__ == "__main__":

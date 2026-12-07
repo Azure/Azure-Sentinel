@@ -2341,7 +2341,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command in ("deploy", "deploy-analytic-rules") and result["failed"]:
         return 1
     if args.command == "deploy-workbooks" and (
-        result.get("failed") or result.get("status") not in {"passed", "not_applicable"}
+        result.get("failed")
+        or result.get("status") not in {"passed", "not_applicable", "skipped"}
     ):
         return 1
     if args.command == "plan-arm-template-acceptance-batch" and result.get(

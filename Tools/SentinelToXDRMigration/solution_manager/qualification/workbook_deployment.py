@@ -547,13 +547,16 @@ def _verify_workbook_readback(
         return False, False
     expected_provenance = expected_content.get("contentProvenance")
     actual_provenance = content.get("contentProvenance")
-    provenance_verified = (
-        isinstance(expected_provenance, dict)
-        and bool(expected_provenance)
-        and isinstance(actual_provenance, dict)
-        and bool(actual_provenance)
-        and actual_provenance == expected_provenance
-    )
+    if isinstance(expected_provenance, dict) and expected_provenance:
+        provenance_verified = (
+            isinstance(actual_provenance, dict)
+            and bool(actual_provenance)
+            and actual_provenance == expected_provenance
+        )
+    elif expected_provenance in (None, {}):
+        provenance_verified = actual_provenance in (None, {})
+    else:
+        provenance_verified = False
     return True, provenance_verified
 
 
@@ -572,42 +575,55 @@ def ensure_source_workbooks_unchanged(
     checked_sources: dict[str, str] = {}
     for path in wb_files:
         if not path.is_file():
-            continue
+            raise ValueError(
+                f"XDR workbook file '{path}' is missing or could not be read."
+            )
         try:
             doc = json.loads(path.read_text(encoding="utf-8-sig"))
-        except Exception:
-            continue
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError(
+                f"Failed to read XDR workbook '{path}': {exc}"
+            ) from exc
         if not isinstance(doc, Mapping):
-            continue
+            raise ValueError(
+                f"XDR workbook '{path}' must contain a JSON object."
+            )
         prov = doc.get("contentProvenance")
         if not isinstance(prov, Mapping):
             continue
         source = prov.get("source")
         if not isinstance(source, Mapping) and prov.get("format") == "public-workbook-v1":
-            try:
-                from solution_manager.authoring.workbook_publication import _receipt_path
+            from solution_manager.authoring.workbook_publication import _receipt_path
 
-                receipt_file = _receipt_path(root, dict(doc))
-                if receipt_file.is_file():
+            receipt_file = _receipt_path(root, dict(doc))
+            if receipt_file.is_file():
+                try:
                     receipt = json.loads(receipt_file.read_text(encoding="utf-8-sig"))
-                    evidence = (receipt.get("evidence") or {}) if isinstance(receipt, Mapping) else {}
-                    baseline_text = evidence.get("baselineArtifact") or evidence.get("inputArtifact")
-                    if isinstance(baseline_text, str) and baseline_text.strip():
+                except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    raise ValueError(
+                        f"Failed to read workbook publication receipt '{receipt_file}': {exc}"
+                    ) from exc
+                evidence = (receipt.get("evidence") or {}) if isinstance(receipt, Mapping) else {}
+                baseline_text = evidence.get("baselineArtifact") or evidence.get("inputArtifact")
+                if isinstance(baseline_text, str) and baseline_text.strip():
+                    try:
                         baseline_doc = json.loads(baseline_text)
-                        if isinstance(baseline_doc, Mapping):
-                            b_prov = baseline_doc.get("contentProvenance")
-                            if isinstance(b_prov, Mapping):
-                                source = b_prov.get("source")
-                    if not isinstance(source, Mapping):
-                        source_artifacts = evidence.get("sourceArtifacts")
-                        if isinstance(source_artifacts, Mapping):
-                            for s_rel, s_text in source_artifacts.items():
-                                if isinstance(s_rel, str) and s_rel.strip() and isinstance(s_text, str):
-                                    checked_sources[s_rel.strip().replace("\\", "/")] = (
-                                        hashlib.sha256(s_text.encode("utf-8")).hexdigest().lower()
-                                    )
-            except Exception:
-                source = None
+                    except json.JSONDecodeError as exc:
+                        raise ValueError(
+                            f"Failed to parse baseline artifact in receipt '{receipt_file}': {exc}"
+                        ) from exc
+                    if isinstance(baseline_doc, Mapping):
+                        b_prov = baseline_doc.get("contentProvenance")
+                        if isinstance(b_prov, Mapping):
+                            source = b_prov.get("source")
+                if not isinstance(source, Mapping):
+                    source_artifacts = evidence.get("sourceArtifacts")
+                    if isinstance(source_artifacts, Mapping):
+                        for s_rel, s_text in source_artifacts.items():
+                            if isinstance(s_rel, str) and s_rel.strip() and isinstance(s_text, str):
+                                checked_sources[s_rel.strip().replace("\\", "/")] = (
+                                    hashlib.sha256(s_text.encode("utf-8")).hexdigest().lower()
+                                )
         if isinstance(source, Mapping):
             src_rel = source.get("path")
             expected_sha = source.get("sha256")
@@ -624,8 +640,10 @@ def ensure_source_workbooks_unchanged(
         for state_file in sorted(logs_root.glob("*/workflow-state.json")):
             try:
                 state_doc = json.loads(state_file.read_text(encoding="utf-8-sig"))
-            except Exception:
-                continue
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ValueError(
+                    f"Failed to read workflow state '{state_file}': {exc}"
+                ) from exc
             wb_section = state_doc.get("workbooks") if isinstance(state_doc, Mapping) else None
             inventory = wb_section.get("inventory") if isinstance(wb_section, Mapping) else None
             if isinstance(inventory, list):
@@ -646,15 +664,39 @@ def ensure_source_workbooks_unchanged(
 
     for src_rel, expected_sha in sorted(checked_sources.items()):
         src_path = (root / src_rel).resolve()
-        if not src_path.is_relative_to(root) or not src_path.is_file():
-            continue
-        actual_sha = hashlib.sha256(src_path.read_bytes()).hexdigest().lower()
+        if not src_path.is_relative_to(root):
+            raise ValueError(
+                f"Sentinel source workbook path '{src_rel}' escapes solution root '{root}'."
+            )
+        if not src_path.is_file():
+            raise ValueError(
+                f"Sentinel source workbook '{src_rel}' is missing or was deleted after conversion. "
+                f"Never delete or modify Sentinel source workbooks under Workbooks/; "
+                f"restore '{src_rel}' before deploying XDR workbooks."
+            )
+        try:
+            raw_bytes = src_path.read_bytes()
+        except OSError as exc:
+            raise ValueError(
+                f"Failed to read Sentinel source workbook '{src_rel}': {exc}"
+            ) from exc
+        actual_sha = hashlib.sha256(raw_bytes).hexdigest().lower()
         if actual_sha != expected_sha:
             raise ValueError(
                 f"Sentinel source workbook '{src_rel}' was modified after conversion. "
                 f"Never modify Sentinel source workbooks under Workbooks/ to fix Defender XDR issues; "
                 f"revert '{src_rel}' and apply fixes only to 'XDR Workbooks/' via "
                 f"workbook-update-plan, workbook-update-review, and workbook-update-apply."
+            )
+        try:
+            parsed_source = json.loads(raw_bytes.decode("utf-8-sig"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError(
+                f"Sentinel source workbook '{src_rel}' contains invalid JSON: {exc}"
+            ) from exc
+        if not isinstance(parsed_source, Mapping):
+            raise ValueError(
+                f"Sentinel source workbook '{src_rel}' must contain a JSON object."
             )
 
 
