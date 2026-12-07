@@ -640,6 +640,7 @@ class SampleFixtureIngestionTests(unittest.TestCase):
         table_type="builtin",
         upload_results=None,
         delete_dcr=None,
+        api_responses=None,
     ):
         script_path = MODULE_PATH.with_name("ingestASimSampleData.py")
         tree = ast.parse(script_path.read_text(encoding="utf-8"))
@@ -676,6 +677,7 @@ class SampleFixtureIngestionTests(unittest.TestCase):
         namespace = {
             "os": os,
             "json": json,
+            "re": re,
             "yaml": TEMPLATE_VERIFIER.yaml,
             "current_directory": str(MODULE_PATH.parent),
             "parser_yaml_files": [
@@ -698,7 +700,7 @@ class SampleFixtureIngestionTests(unittest.TestCase):
             "create_table": Mock(return_value=({}, "table-url", "PUT")),
             "get_table_status": Mock(),
             "create_dcr": Mock(return_value=({}, "dcr-url", "PUT", "synthetic-stream")),
-            "hit_api": Mock(return_value=response),
+            "hit_api": Mock(side_effect=api_responses, return_value=response),
             "delete_dcr": delete_dcr,
             "_response_payload": lambda value: json.loads(value.text),
             "log_arm_response": Mock(),
@@ -786,6 +788,88 @@ class SampleFixtureIngestionTests(unittest.TestCase):
             )
 
         delete_dcr.assert_called_once_with("dcr-url", "Synthetic_CL")
+
+    def test_guid_error_retries_for_wrapped_and_legacy_responses(self):
+        message = (
+            "Types of transform output columns do not match the ones defined by the "
+            "output stream: AwsEventId [produced:'String', output:'Guid'], "
+            "AwsRequestId [produced:'String', output:'Guid'], "
+            "SharedEventId [produced:'String', output:'Guid']"
+        )
+        success = SimpleNamespace(
+            status_code=200,
+            text=json.dumps({"properties": {"immutableId": "synthetic-dcr"}}),
+        )
+        guid_detail = {
+            "code": "InvalidTransformOutput",
+            "target": "properties.dataFlows[0]",
+            "message": message,
+        }
+        other_detail = {
+            "code": "InvalidStream",
+            "message": "IgnoredId [produced:'String', output:'Guid']",
+        }
+        for code, details in (
+            ("InvalidPayload", [guid_detail]),
+            ("InvalidTransformOutput", [guid_detail]),
+            ("InvalidTransformOutput", [{"message": message}]),
+            ("InvalidPayload", [other_detail, guid_detail]),
+            ("InvalidPayload", [None, guid_detail]),
+            ("InvalidTransformOutput", [None, guid_detail]),
+            ("InvalidPayload", [
+                guid_detail, {**other_detail, "code": "InvalidTransformOutput"},
+            ]),
+        ):
+            with self.subTest(code=code, details=details):
+                error = SimpleNamespace(status_code=400, text=json.dumps({
+                    "error": {
+                        "code": code,
+                        "message": "Data collection rule is invalid",
+                        "details": details,
+                    },
+                }))
+                result = self.run_ingestion(
+                    [Path("fixtures/shared.csv")], ["AWSCloudTrail"],
+                    api_responses=[error, success],
+                )
+                self.assertEqual(
+                    ["AwsEventId", "AwsRequestId", "SharedEventId"],
+                    result["guid_columns"],
+                )
+                self.assertEqual(2, result["hit_api"].call_count)
+                self.assertEqual(2, result["create_dcr"].call_count)
+                self.assertEqual(2, result["get_schema_for_builtin"].call_count)
+                result["senddtosentinel"].assert_called_once()
+
+    def test_unrelated_wrapper_errors_and_non_400_responses_do_not_retry(self):
+        transform_error = {"code": "InvalidTransformOutput"}
+        for status, error in (
+            (400, {"code": "InvalidPayload", "details": [{
+                "code": "InvalidStream", "message": "InvalidTransformOutput",
+            }]}),
+            (400, {"code": "InvalidPayload", "message": "InvalidTransformOutput"}),
+            (400, {"code": "InvalidPayload", "details": [None],
+                   "message": "InvalidTransformOutput"}),
+            (400, {"code": "InvalidPayload", "details": "InvalidTransformOutput"}),
+            (400, {"code": "OtherError", "details": [transform_error]}),
+            (400, {"code": "InvalidWrapper", "details": [transform_error]}),
+            (403, {"code": "InvalidPayload", "details": [transform_error]}),
+        ):
+            with self.subTest(status=status, error=error):
+                response = SimpleNamespace(
+                    status_code=status, text=json.dumps({"error": error}),
+                )
+                api_responses = Mock(return_value=response)
+                delete_dcr = Mock()
+                with self.assertRaisesRegex(RuntimeError, f"DCR creation failed.*HTTP {status}"):
+                    self.run_ingestion(
+                        [Path("fixtures/shared.csv")], ["AWSCloudTrail"],
+                        api_responses=api_responses,
+                        upload_results=AssertionError("Unexpected upload"),
+                        delete_dcr=delete_dcr,
+                    )
+                api_responses.assert_called_once()
+                delete_dcr.assert_not_called()
 
 
 class SampleDcrCleanupTests(unittest.TestCase):
