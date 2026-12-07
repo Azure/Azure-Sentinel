@@ -11,6 +11,7 @@ from typing import Any, Callable
 from solution_manager.core.artifacts import report_directory, write_json_artifact
 from solution_manager.core.content_paths import content_path
 from solution_manager.migration.workbook_workflow import enabled, selected_workbook_references, verify_inventory
+from solution_manager.qualification.workbook_browser_contracts import REQUIRED_CHECK_KINDS
 from solution_manager.qualification.workbook_constants import REQUIRED_UI_KINDS
 
 WORKBOOK_VALIDATION_MODES: tuple[str, ...] = ("playwright", "kql-only")
@@ -149,7 +150,10 @@ def _playwright_workbook_entry_passed(entry: Any) -> bool:
     if not isinstance(raw_checked, (list, tuple, set)):
         return False
     checked = set(raw_checked)
-    if not checked or any(kind not in checked for kind in REQUIRED_UI_KINDS):
+    if not checked or not (
+        set(REQUIRED_UI_KINDS).issubset(checked)
+        or REQUIRED_CHECK_KINDS.issubset(checked)
+    ):
         return False
     return True
 

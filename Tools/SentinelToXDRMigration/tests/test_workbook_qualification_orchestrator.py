@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import pytest
 
@@ -16,12 +17,15 @@ from solution_manager.qualification import (
     evaluate_workbook_qualification_outcome,
     orchestrator as orchestrator_mod,
     validate_workbook_receipt_bindings,
+    workbook_browser,
     workbook_qualification as wb_qual_mod,
 )
+from solution_manager.qualification.workbook_browser_contracts import REQUIRED_CHECK_KINDS
 from solution_manager.qualification.workbook_playwright import (
     REQUIRED_UI_KINDS,
     verify_workbook_playwright_rendering,
 )
+from test_workbook_browser import Page, standalone_plan
 
 
 def _valid_pw_result(
@@ -384,12 +388,12 @@ def test_orchestrator_kql_failure_or_incomplete_makes_strictly_zero_browser_call
 
 
 @pytest.mark.parametrize(
-    ("raw_checked_kinds", "expected_missing_count"),
+    ("step_mode", "expected_passed"),
     [
-        (None, len(REQUIRED_UI_KINDS)),
-        ([], len(REQUIRED_UI_KINDS)),
-        ([REQUIRED_UI_KINDS[0]], len(REQUIRED_UI_KINDS) - 1),
-        (list(REQUIRED_UI_KINDS), 0),
+        ("missing-steps", False),
+        ("empty-steps", False),
+        ("partial-steps", False),
+        ("all-required-steps", True),
     ],
     ids=[
         "missing-checkedKinds-fails-closed",
@@ -400,34 +404,39 @@ def test_orchestrator_kql_failure_or_incomplete_makes_strictly_zero_browser_call
 )
 def test_playwright_checked_kinds_fail_closed(
     tmp_path: Path,
-    raw_checked_kinds: list[str] | None,
-    expected_missing_count: int,
+    step_mode: str,
+    expected_passed: bool,
 ) -> None:
-    def _runner(wb: str, target: dict[str, Any]) -> dict[str, Any]:
-        payload: dict[str, Any] = {
-            "status": "passed",
-            "tilesRendered": True,
-            "saveEditObserved": False,
-            "queryErrors": [],
-            "javascriptErrors": [],
-        }
-        if raw_checked_kinds is not None:
-            payload["checkedKinds"] = raw_checked_kinds
-        return payload
+    plan = standalone_plan()
+    plan["workbook"] = "XDR Workbooks/wb1.json"
+    target = dict(plan["target"])
+    capture = workbook_browser._DOMRun(plan, lambda: None).run(mock.Mock(), Page(plan))
+    if step_mode == "missing-steps":
+        capture.pop("steps")
+    elif step_mode == "empty-steps":
+        capture["steps"] = []
+    elif step_mode == "partial-steps":
+        capture["steps"] = capture["steps"][:1]
 
-    res = verify_workbook_playwright_rendering(
-        tmp_path,
-        workbooks=["XDR Workbooks/wb1.json"],
-        target={"tenantId": "t1", "workspaceId": "w1"},
-        playwright_runner=_runner,
-    )
+    with mock.patch(
+        "solution_manager.qualification.workbook_playwright.require_locked_target",
+        return_value=target,
+    ):
+        res = verify_workbook_playwright_rendering(
+            tmp_path,
+            workbooks=["XDR Workbooks/wb1.json"],
+            target=target,
+            playwright_runner=lambda wb, tgt: {"plan": plan, "capture": capture},
+        )
     entry = res["workbooks"][0]
-    assert len(entry["missingKinds"]) == expected_missing_count
-    if expected_missing_count > 0:
+    if not expected_passed:
+        assert len(entry["missingKinds"]) == len(REQUIRED_CHECK_KINDS)
         assert res["status"] == "failed"
         assert res["playwrightVerified"] is False
         assert entry["playwrightVerified"] is False
     else:
+        assert entry["missingKinds"] == []
+        assert set(entry["checkedKinds"]) >= REQUIRED_CHECK_KINDS
         assert res["status"] == "passed"
         assert res["playwrightVerified"] is True
         assert entry["playwrightVerified"] is True

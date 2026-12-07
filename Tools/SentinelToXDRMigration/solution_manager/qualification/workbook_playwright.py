@@ -13,8 +13,7 @@ from solution_manager.qualification.workbook_browser_contracts import (
     validate_browser_step_proofs,
     validate_portal_url,
 )
-
-REQUIRED_UI_KINDS: tuple[str, ...] = tuple(sorted(REQUIRED_CHECK_KINDS))
+from solution_manager.qualification.workbook_constants import REQUIRED_UI_KINDS
 
 
 def _target_matches_locked(target: Mapping[str, Any] | None, locked: Mapping[str, Any]) -> bool:
@@ -79,6 +78,7 @@ def verify_workbook_playwright_rendering(
                 "playwrightVerified": False,
                 "tilesRendered": False,
                 "checkedKinds": [],
+                "missingKinds": sorted(REQUIRED_CHECK_KINDS),
                 "reasons": ["locked-target-missing-or-mismatched"],
             }
             for wb in wb_list
@@ -119,6 +119,9 @@ def verify_workbook_playwright_rendering(
         if not wb_passed:
             all_passed = False
 
+        missing_kinds = [
+            kind for kind in sorted(REQUIRED_CHECK_KINDS) if kind not in set(checked_kinds)
+        ]
         results.append(
             {
                 "workbook": wb,
@@ -126,6 +129,7 @@ def verify_workbook_playwright_rendering(
                 "playwrightVerified": wb_passed,
                 "tilesRendered": wb_passed,
                 "checkedKinds": checked_kinds,
+                "missingKinds": missing_kinds,
                 "reasons": [] if wb_passed else [reason],
             }
         )
