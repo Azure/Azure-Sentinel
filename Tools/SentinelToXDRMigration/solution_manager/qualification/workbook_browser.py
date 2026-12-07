@@ -388,7 +388,9 @@ def capture_workbook_browser(
     No traces, HAR, storage-state export, raw error messages or page content are
     retained. Exact request allowlists reduce risk; they are not a no-write sandbox.
     Screenshots are disabled by default; when explicitly opted in, they are written
-    only to an isolated private (0o700) per-run diagnostics directory and cleaned up.
+    only to an isolated private (0o700) per-run diagnostics directory outside
+    ``Solutions/.../Evidence/screenshots/``, returned via ``screenshotPath`` on
+    success, and cleaned up automatically on failure.
     """
     config = plan.get("browserConfig")
     if config is None:
@@ -401,7 +403,6 @@ def capture_workbook_browser(
         )
     except ValueError:
         _fail("unsupported browser adapter options")
-    validate_portal_url(plan.get("url"))
     validate_browser_config(plan, config)
     before_action()
     state = _private_storage(storage_state, config["storageStateSha256"])
@@ -416,6 +417,8 @@ def capture_workbook_browser(
     if options["browserChannel"] != "chromium":
         launch_kwargs["channel"] = options["browserChannel"]
     diag_dir: Path | None = None
+    saved_screenshot: Path | None = None
+    succeeded = False
     engine = None
     try:
         if options["saveScreenshots"]:
@@ -432,13 +435,19 @@ def capture_workbook_browser(
                     engine = _DOMRun(plan, before_action)
                     result = engine.run(context, page)
                     if diag_dir is not None and callable(getattr(page, "screenshot", None)):
-                        page.screenshot(path=str(diag_dir / "final.png"))
+                        screenshot_path = diag_dir / "final.png"
+                        page.screenshot(path=str(screenshot_path))
+                        if screenshot_path.is_file():
+                            saved_screenshot = screenshot_path
                     result["browserOptions"] = options
-                    return result
+                    if saved_screenshot is not None:
+                        result["screenshotPath"] = str(saved_screenshot)
                 finally:
                     context.close()
             finally:
                 browser.close()
+        succeeded = True
+        return result
     except BrowserQualificationError as exc:
         exc.diagnostic_events = _failure_events(engine)
         raise
@@ -447,7 +456,7 @@ def capture_workbook_browser(
         failure.diagnostic_events = _failure_events(engine)
         raise failure from None
     finally:
-        if diag_dir is not None:
+        if diag_dir is not None and (not succeeded or saved_screenshot is None):
             shutil.rmtree(diag_dir, ignore_errors=True)
 
 

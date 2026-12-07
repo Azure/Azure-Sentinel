@@ -181,8 +181,23 @@ def validate_browser_config(plan: dict[str, Any], config: dict[str, Any]) -> Non
                 _fail("workspace readiness requires an exact locked target identity")
             identities[key] = plan["target"][key]
             selectors[key] = "workspace"
+    url_value = plan.get("url")
+    if not isinstance(url_value, str):
+        _fail("reviewed browser URL is required")
+    try:
+        origin_parts = urlsplit(url_value)
+        origin_parts.port
+    except ValueError:
+        _fail("browser URL is malformed")
+    is_local = origin_parts.hostname in {"127.0.0.1", "localhost"}
+    if is_local:
+        if origin_parts.scheme not in {"http", "https"}:
+            _fail("browser URLs must be exact approved URLs without credentials or signatures")
+        _url(url_value, f"{origin_parts.scheme}://{origin_parts.netloc}")
+    else:
+        validate_portal_url(url_value)
     if (
-        urlsplit(plan["url"]).hostname == "portal.azure.com" or plan["target"].get("workspaceResourceId")
+        origin_parts.hostname == "portal.azure.com" or plan["target"].get("workspaceResourceId")
     ) and "workspaceResourceId" not in identities:
         _fail("workspace-scoped browser testing requires observed exact workspace resource identity")
     for key, expected in identities.items():
@@ -207,7 +222,6 @@ def validate_browser_config(plan: dict[str, Any], config: dict[str, Any]) -> Non
             _selector(selector)
     _keys(config["network"], {"requests", "navigationUrls"})
     network = config["network"]
-    origin_parts = urlsplit(plan["url"])
     origin = origin_parts.scheme + "://" + origin_parts.netloc
     if not isinstance(network["navigationUrls"], list) or not 1 <= len(network["navigationUrls"]) <= 25:
         _fail("exact reviewed navigation URL allowlist is required")
@@ -219,7 +233,7 @@ def validate_browser_config(plan: dict[str, Any], config: dict[str, Any]) -> Non
         _fail("exact reviewed background request allowlist is required")
     for rule in network["requests"]:
         _keys(rule, {"url", "methods", "purpose"})
-        _url(rule["url"], origin if origin_parts.hostname in {"127.0.0.1", "localhost"} else None)
+        _url(rule["url"], origin if is_local else None)
         if not isinstance(rule["methods"], list) or not rule["methods"] or set(rule["methods"]) - {"GET", "HEAD", "POST"}:
             _fail("only specifically reviewed GET, HEAD or read-query POST requests are permitted")
         if rule["purpose"] not in {"asset", "read-query"} or "POST" in rule["methods"] and rule["purpose"] != "read-query":
@@ -234,7 +248,6 @@ def validate_browser_config(plan: dict[str, Any], config: dict[str, Any]) -> Non
         if "selector" in frame_cfg:
             _selector(frame_cfg["selector"])
         if "url" in frame_cfg:
-            is_local = origin_parts.hostname in {"127.0.0.1", "localhost"}
             _url(frame_cfg["url"], origin if is_local else None)
             if not is_local:
                 allowed_frame_hosts = PORTAL_HOSTS | {

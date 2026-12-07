@@ -417,10 +417,13 @@ def test_capture_workbook_browser_wires_options_channels_and_private_diagnostics
     )
     assert launch_calls[-1] == {"headless": True, "timeout": plan["browserConfig"]["timeoutMs"]}
     assert screenshot_paths == []
+    assert "screenshotPath" not in default_capture
     assert default_capture["browserOptions"]["browserChannel"] == "chromium"
     assert default_capture["browserOptions"]["saveScreenshots"] is False
 
-    # 2. Explicit msedge channel + opt-in private diagnostics dir with guaranteed cleanup.
+    # 2. Explicit msedge channel + opt-in private diagnostics dir returned & preserved on success.
+    import os
+
     diag_root = tmp_path / "private-diag"
     edge_capture = browser.capture_workbook_browser(
         plan,
@@ -439,10 +442,15 @@ def test_capture_workbook_browser_wires_options_channels_and_private_diagnostics
     assert edge_capture["browserOptions"]["browserChannel"] == "msedge"
     assert edge_capture["browserOptions"]["saveScreenshots"] is True
     assert len(screenshot_paths) == 1
-    assert screenshot_paths[0].parent.parent == diag_root.resolve()
-    assert not screenshot_paths[0].parent.exists()
+    saved_path = screenshot_paths[0]
+    assert edge_capture["screenshotPath"] == str(saved_path)
+    assert saved_path.is_file()
+    assert saved_path.parent.parent == diag_root.resolve()
+    if hasattr(os, "getuid"):
+        assert (saved_path.parent.stat().st_mode & 0o777) == 0o700
 
-    # 3. Guaranteed cleanup on failure.
+    # 3. Guaranteed cleanup on failure (no leftover per-run diagnostics directory).
+    fail_diag_root = tmp_path / "private-diag-fail"
     fail_on_run["enabled"] = True
     with pytest.raises(browser.BrowserQualificationError):
         browser.capture_workbook_browser(
@@ -450,9 +458,9 @@ def test_capture_workbook_browser_wires_options_channels_and_private_diagnostics
             storage_state=tmp_path / "state.json",
             before_action=lambda: None,
             save_screenshots=True,
-            diagnostics_root=diag_root,
+            diagnostics_root=fail_diag_root,
         )
-    assert list(diag_root.iterdir()) == []
+    assert list(fail_diag_root.iterdir()) == []
     fail_on_run["enabled"] = False
 
     # 4. Forbidden Evidence/screenshots directory fails closed.
@@ -845,4 +853,94 @@ def test_workbook_frame_url_restricts_external_hosts_for_portal_plans():
         "purpose": "asset",
     })
     browser.validate_browser_config(allowlisted_plan, allowlisted_plan["browserConfig"])
+
+
+def test_capture_workbook_browser_accepts_loopback_and_rejects_untrusted_external_urls(tmp_path, monkeypatch):
+    import sys
+    from types import ModuleType
+    from test_workbook_browser import reviewed_browser
+
+    def _plan_for_url(url: str) -> dict:
+        plan = standalone_plan()
+        plan["url"] = url
+        plan["steps"], plan["browserConfig"] = reviewed_browser(plan)
+        return plan
+
+    def _install_fake_playwright(active_plan: dict) -> None:
+        class _FakeContext:
+            def new_page(self):
+                return Page(active_plan)
+
+            def route(self, *args, **kwargs):
+                pass
+
+            def route_web_socket(self, *args, **kwargs):
+                pass
+
+            def on(self, *args, **kwargs):
+                pass
+
+            def close(self):
+                pass
+
+        class _FakeBrowser:
+            def new_context(self, **kwargs):
+                return _FakeContext()
+
+            def close(self):
+                pass
+
+        class _FakeChromium:
+            def launch(self, **kwargs):
+                return _FakeBrowser()
+
+        class _FakePlaywrightCM:
+            def __enter__(self):
+                return type("PW", (), {"chromium": _FakeChromium()})()
+
+            def __exit__(self, *args):
+                return False
+
+        fake_pw = ModuleType("playwright")
+        fake_sync = ModuleType("playwright.sync_api")
+        fake_sync.sync_playwright = lambda: _FakePlaywrightCM()
+        fake_pw.sync_api = fake_sync
+        monkeypatch.setitem(sys.modules, "playwright", fake_pw)
+        monkeypatch.setitem(sys.modules, "playwright.sync_api", fake_sync)
+        monkeypatch.setattr(
+            browser,
+            "_private_storage",
+            lambda path, digest: {"cookies": [{"name": "s"}], "origins": []},
+        )
+
+    # Valid local loopback URLs (127.0.0.1 and localhost) are accepted by capture_workbook_browser.
+    for loopback_url in ("http://127.0.0.1:43210/", "http://localhost:43210/fixture"):
+        loopback_plan = _plan_for_url(loopback_url)
+        _install_fake_playwright(loopback_plan)
+        capture = browser.capture_workbook_browser(
+            loopback_plan,
+            storage_state=tmp_path / "state.json",
+            before_action=lambda: None,
+        )
+        assert capture["url"] == loopback_url
+        assert len(capture["steps"]) == 7
+
+    # Untrusted external hosts, lookalikes, credentials, tokens, and non-HTTP schemes fail closed.
+    for bad_url in (
+        "https://evil.example.com/workbooks/fixture",
+        "https://127.0.0.1.evil.test/workbooks/fixture",
+        "http://127.0.0.1:43210/?access_token=PRIVATE",
+        "http://user@127.0.0.1:43210/",
+        "http://127.0.0.1:43210/#view?token=PRIVATE",
+        "file://localhost/etc/passwd",
+    ):
+        bad_plan = _plan_for_url(bad_url)
+        with pytest.raises(browser.BrowserQualificationError) as failure:
+            browser.capture_workbook_browser(
+                bad_plan,
+                storage_state=tmp_path / "state.json",
+                before_action=lambda: None,
+            )
+        assert "PRIVATE" not in str(failure.value)
+        assert "evil.example.com" not in str(failure.value)
 
