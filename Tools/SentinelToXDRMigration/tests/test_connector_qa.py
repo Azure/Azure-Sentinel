@@ -19,18 +19,15 @@ from solution_manager.qualification.connector_qa import (
     VERIFICATION_SOURCE_AUTOMATED,
     VERIFICATION_SOURCE_MANUAL,
     VERIFICATION_SOURCE_UNVERIFIED,
-    ConnectorBladeIncompleteError,
     ConnectorBladeIntegrityError,
     _safe_connector_filename,
     build_connector_blade_runner,
     compute_connector_plan_sha256,
     guard_evidence_output_path,
     load_connector_plan,
-    prepare_private_connector_session,
     run_connector_blade_fixture,
     validate_connector_blade_proof,
     validate_connector_plan,
-    validate_manual_approval,
     verify_data_connectors_ui,
 )
 
@@ -649,4 +646,44 @@ def test_cli_handles_unlocked_authoring_workflow_state_without_crashing(tmp_path
     assert out_plan["status"] == STATUS_PASSED
     assert out_plan["connectors"][0]["target"] == plan_target
     assert Path(out_plan["receiptPaths"][0]).parent == run_dir
+
+
+def test_cli_rejects_manual_approval_without_plan(tmp_path: Path, capsys):
+    target = {"tenantId": "tenant-1", "workspaceId": "ws-1"}
+    plan = _valid_plan("ContosoCEF", target)
+    approval = _valid_manual_approval("ContosoCEF", target, plan["planSha256"])
+    approval_file = tmp_path / "approval.json"
+    approval_file.write_text(json.dumps(approval), encoding="utf-8")
+
+    rc = cli_main(
+        [
+            "verify-data-connectors-ui",
+            "--solution",
+            str(tmp_path),
+            "--connector",
+            "ContosoCEF",
+            "--target",
+            json.dumps(target),
+            "--manual-approval-file",
+            str(approval_file),
+            "--run-id",
+            "run-no-plan",
+        ]
+    )
+    captured = capsys.readouterr()
+    assert rc != 0
+    assert "--plan" in captured.err
+    assert captured.out == ""
+
+    # Programmatic API also fails closed if manual_approval is supplied without a reviewed plan.
+    result = verify_data_connectors_ui(
+        tmp_path,
+        connectors=["ContosoCEF"],
+        target=target,
+        manual_approval=approval,
+        run_id="run-no-plan-api",
+    )
+    assert result["status"] == STATUS_FAILED
+    assert result["connectors"][0]["manualApproval"] is None
+    assert "reviewed plan is required" in result["connectors"][0]["reasons"][0]
 

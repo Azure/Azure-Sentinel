@@ -1231,7 +1231,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     connector_qa_parser.add_argument(
         "--manual-approval-file",
-        help="Path to an attributed manual approval JSON file (distinct from automated blade proof).",
+        help="Path to an attributed manual approval JSON file (requires --plan; distinct from automated blade proof).",
     )
     from solution_manager.qualification.workbook_qualification_cli import (
         register_workbook_qualification_commands, dispatch_workbook_qualification,
@@ -1378,6 +1378,11 @@ def main(argv: list[str] | None = None) -> int:
                 _reject_symlinks,
                 verify_data_connectors_ui,
             )
+
+            if args.manual_approval_file and not args.plan:
+                raise ValueError(
+                    "--manual-approval-file requires --plan so planSha256 is bound to a reviewed plan on disk"
+                )
 
             resolved_target = None
             if args.target:

@@ -686,6 +686,9 @@ def verify_data_connectors_ui(
                 elif not locked_target:
                     status = STATUS_FAILED
                     reason = "manual-approval-invalid: locked target is required"
+                elif plan_sha256 is None:
+                    status = STATUS_FAILED
+                    reason = "manual-approval-invalid: reviewed plan is required to bind planSha256"
                 else:
                     try:
                         validated_approval = validate_manual_approval(
@@ -694,7 +697,6 @@ def verify_data_connectors_ui(
                             target=locked_target,
                             expected_plan_sha256=plan_sha256,
                         )
-                        plan_sha256 = plan_sha256 or validated_approval["planSha256"]
                         status = STATUS_PASSED
                         automated_blade_proven = False
                         verification_source = VERIFICATION_SOURCE_MANUAL
