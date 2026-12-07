@@ -485,7 +485,7 @@ def _expected_workbook_contracts(template: Mapping[str, Any], selected: bool) ->
         if not isinstance(provenance, dict) or any(provenance.get(key) != value for key, value in installation["contentProvenance"].items()):
             raise ValueError("workbook registration provenance mismatches installation")
         iid = installation["instanceId"]
-        if not isinstance(iid, str) or not isinstance(cid, str) or str(uuid.UUID(iid)) != iid or str(uuid.UUID(cid)) != cid or iid.casefold() != cid.casefold():
+        if not isinstance(iid, str) or not isinstance(cid, str) or str(uuid.UUID(iid)) != iid or str(uuid.UUID(cid)) != cid or iid != cid:
             raise ValueError("installed workbook identity must match canonical content identity")
         if _canonical_sha256(registration.get("mainTemplate")) != install_templates[cid]:
             raise ValueError("registered workbook installation template differs from candidate install")
