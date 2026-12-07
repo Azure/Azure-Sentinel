@@ -826,6 +826,36 @@ class SampleFixtureIngestionTests(unittest.TestCase):
                 self.assertEqual(2, result["get_schema_for_builtin"].call_count)
                 result["senddtosentinel"].assert_called_once()
 
+    def test_unrelated_wrapper_errors_and_non_400_responses_do_not_retry(self):
+        transform_error = {"code": "InvalidTransformOutput"}
+        for status, error in (
+            (400, {"code": "InvalidPayload", "details": [{
+                "code": "InvalidStream", "message": "InvalidTransformOutput",
+            }]}),
+            (400, {"code": "InvalidPayload", "message": "InvalidTransformOutput"}),
+            (400, {"code": "InvalidPayload", "details": [None],
+                   "message": "InvalidTransformOutput"}),
+            (400, {"code": "InvalidPayload", "details": "InvalidTransformOutput"}),
+            (400, {"code": "OtherError", "details": [transform_error]}),
+            (400, {"code": "InvalidWrapper", "details": [transform_error]}),
+            (403, {"code": "InvalidPayload", "details": [transform_error]}),
+        ):
+            with self.subTest(status=status, error=error):
+                response = SimpleNamespace(
+                    status_code=status, text=json.dumps({"error": error}),
+                )
+                api_responses = Mock(return_value=response)
+                delete_dcr = Mock()
+                with self.assertRaisesRegex(RuntimeError, f"DCR creation failed.*HTTP {status}"):
+                    self.run_ingestion(
+                        [Path("fixtures/shared.csv")], ["AWSCloudTrail"],
+                        api_responses=api_responses,
+                        upload_results=AssertionError("Unexpected upload"),
+                        delete_dcr=delete_dcr,
+                    )
+                api_responses.assert_called_once()
+                delete_dcr.assert_not_called()
+
 
 class SampleDcrCleanupTests(unittest.TestCase):
     def setUp(self):

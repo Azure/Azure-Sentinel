@@ -690,7 +690,16 @@ for file in parser_yaml_files:
             error_details = error_payload.get('details', [])
             if (
                 response_body.status_code == 400
-                and "InvalidTransformOutput" in response_body.text
+                and (
+                    error_payload.get('code') == "InvalidTransformOutput"
+                    or (
+                        error_payload.get('code') == "InvalidPayload"
+                        and isinstance(error_details, list)
+                        and error_details
+                        and isinstance(error_details[0], dict)
+                        and error_details[0].get('code') == "InvalidTransformOutput"
+                    )
+                )
             ):
                 guid_flag=0
                 print("*********Checking if failure reason is GUID Type columns and present in schema***********")
