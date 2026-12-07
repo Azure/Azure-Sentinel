@@ -1,5 +1,6 @@
 | **Version** | **Date Modified (DD-MM-YYYY)** | **Change History**                          |
 |-------------|--------------------------------|---------------------------------------------|
+| 3.2.2       |   27-11-2026                   | Added the Infoblox IQ for TD Insight Status Change playbook. Updated the Infoblox IQ for TD analytic rules (API Source and CDC Source) to group alerts into one incident per insight. |
 | 3.1.2       |   01-09-2026                   | Migrated Dossier data ingestion in InfobloxCloudDataConnector to the Log Ingestion API (DCE/DCR) and updated the Data Connector UI page. |
 | 3.1.1       | 26-08-2026                     | Protected Infoblox API keys using secure workflow parameters and secured HTTP action inputs and outputs. |
 | 3.1.0       |   17-07-2026                   | Updated playbooks, parsers, workbooks and analytic rule from SOC insight v1 to Infoblox for IQ for Threat Defense (SOC insight v2). |
