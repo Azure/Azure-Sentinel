@@ -1,0 +1,100 @@
+schemaVersion: 1.0.0
+version: 3.3.1
+kind: CustomDetection
+resourceType: Microsoft.Security/detectionRules
+apiVersion: 2026-06-01-preview
+requiredDataConnectors:
+- connectorId: TaniumConnector
+  dataTypes:
+  - TaniumThreatResponse_CL
+contentProvenance:
+  requiredWorkloads:
+  - workload: sentinel
+    dataTypes:
+    - TaniumThreatResponse_CL
+  requiredDataConnectors:
+  - connectorId: TaniumConnector
+    dataTypes:
+    - TaniumThreatResponse_CL
+  dependencyReviewRequired: false
+  source:
+    platform: Microsoft Sentinel
+    kind: AnalyticsRule
+    id: dd9aa0ff-7ac1-4448-879c-e1a18d5890b4
+    path: Analytic Rules/TaniumThreatResponseAlerts.yaml
+    version: 1.2.1
+    querySha256: e93c32c8cec55564764cc5064f22b392ce621bdba6d421787769511d6d37d9d8
+    schedule:
+      queryFrequency: 5m
+      queryPeriod: 6m
+  conversion:
+    tool: sentinel-to-xdr-migration
+    version: 0.1.0
+    status: converted
+    reviewRequired: false
+    reviewReasons: []
+    requiredWorkloads:
+    - sentinel
+    warnings:
+    - 'Schedule assessment: source frequency=5m, lookback=6m; target frequency=PT5M, native lookback=unknown/unconfigured;
+      mixed, Sentinel-only, or unknown query surface; no custom lookback is configured in the payload. See https://learn.microsoft.com/en-us/defender-xdr/custom-detection-rules#lookback'
+    - customDetails 'IntelId' column `Intel_Id_d` requires runtime output-schema binding verification
+    - customDetails 'TaniumAlertId' column `Alert_Id_g` requires runtime output-schema binding verification
+    - Malware.Name value is retained as customDetails.MalwareName from query column `TaniumTHRLabel`, but its target output
+      binding requires runtime-schema verification; custom details do not restore entity identity or correlation
+    - Supplemental customDetails.MalwareName column `TaniumTHRLabel` requires runtime output-schema binding verification
+    - Custom-detail values must remain within the documented combined 4 KB per-alert limit; runtime values are unverified
+      and the service drops all custom details if exceeded
+    informational: []
+    errors: []
+    originalTactics:
+    - Execution
+    originalTechniques:
+    - T1059
+    reviewScope:
+      sourceDocumentSha256: f9f1a27c22fdea76c5555e1bae1fe8621e8faa83a322098e4888a9fdbdab5fa5
+      targetQuerySha256: ec8570392c19ed7b700f14482375257943c0429200423c30f68eee4d8db7eff9
+    supplementalEntityDetails:
+    - entityType: Malware
+      entityIndex: 4
+      identifier: Name
+      sourceColumn: TaniumTHRLabel
+      column: TaniumTHRLabel
+      status: runtime-binding-pending
+      customDetailKey: MalwareName
+properties:
+  id: xdr-dd9aa0ff-7ac1-4448-879c-e1a18d5890b4
+  displayName: Tanium Threat Response Alerts
+  status: disabled
+  queryCondition:
+    queryText: |-
+      let cap = (s:string) { strcat(toupper(substring(s,0,1)), substring(s,1))  };
+      TaniumThreatResponse_CL
+      | extend TaniumUrl = pack("computer_name", Computer_Name_s, "alert_guid", Alert_Id_g, "ip_address", Computer_IP_s, "platform", Match_Details_finding_system_info_platform_s)
+      | extend TaniumTHRLabel = strcat(cap(Intel_Type_s)," - ", cap(Intel_Name_s), " - ", cap(Match_Details_match_type_s))
+      | where Computer_IP_s !contains "N/A"
+  schedule:
+    frequency: PT5M
+  detectionAction:
+    alertTemplate:
+      title: Tanium Threat Response Alerts
+      description: Alerts from Tanium Threat Response (THR) that can be acted upon by Microsoft Sentinel Playbook
+      severity: high
+      entityMappings:
+        urls:
+        - id: url1
+          addressColumn: TaniumUrl
+        ips:
+        - id: ip1
+          addressColumn: Computer_IP_s
+        hosts:
+        - id: host1
+          nameColumn: Computer_Name_s
+      tactics:
+      - tactic: Execution
+        techniques:
+        - technique: T1059
+      customDetails:
+        IntelId: Intel_Id_d
+        TaniumAlertId: Alert_Id_g
+        MalwareName: TaniumTHRLabel
