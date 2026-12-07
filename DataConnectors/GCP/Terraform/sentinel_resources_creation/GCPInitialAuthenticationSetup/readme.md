@@ -6,9 +6,9 @@ A GCP project, the Microsoft Entra tenant ID for the Sentinel workspace, and per
 
 ## Configuration steps
 
-1. Copy [GCPInitialAuthenticationSetup.tf](GCPInitialAuthenticationSetup.tf) to its own directory in Google Cloud Shell. Run `export GOOGLE_PROJECT=PROJECT_ID` with the GCP authentication project ID.
-2. Set `tenant-id` to the Sentinel workspace's Microsoft Entra tenant ID. Set `workload-identity-pool-id-exists` to `yes` only if the expected pool already exists and should be referenced rather than created. The script still configures the provider and service account.
-3. Follow the [Terraform setup steps](../../../README.md#run-a-setup). Save the project number, provider ID, and service account email. If the complete authentication setup is already in use, verify and reuse it instead of running this script from a new state.
+1. Use [GCPInitialAuthenticationSetup.tf](GCPInitialAuthenticationSetup.tf) and follow the [authentication setup commands](../../../README.md#step-1-authentication-setup).
+2. At the `terraform apply` prompts, enter the Sentinel workspace's Microsoft Entra tenant ID and indicate whether the workload identity pool already exists. The script still configures the provider and service account when reusing a pool.
+3. Save the project number, provider ID, and service account email. If the complete authentication setup is already in use, verify and reuse it instead of running this script from a new state.
 
 ## Troubleshooting
 

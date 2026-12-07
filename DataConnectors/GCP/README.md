@@ -12,9 +12,30 @@ Use [`GCPInitialAuthenticationSetup.tf`](Terraform/sentinel_resources_creation/G
 2. Creates a workload identity provider with Sentinel's application settings.
 3. Creates a service account with permissions to read from the Pub/Sub subscription.
 
-In [Google Cloud Shell](https://cloud.google.com/shell/), run `gcloud config set project PROJECT_ID` for your authentication project and authorize Cloud Shell if prompted. Copy the selected authentication script into its own directory. Use the [commercial authentication guide](Terraform/sentinel_resources_creation/GCPInitialAuthenticationSetup/readme.md) or the [Azure Government authentication guide](Terraform/sentinel_resources_creation_gov/GCPInitialAuthenticationSetupGov/readme.md) to set `GOOGLE_PROJECT` and the script inputs.
+To set up authentication using [Microsoft Learn's Terraform steps](https://learn.microsoft.com/en-us/azure/sentinel/connect-google-cloud-platform?tabs=terraform%2Cterraformgke%2Cauditlogs#set-up-gcp-authentication):
 
-In that directory, run `terraform init`, then `terraform plan -out=setup.tfplan`. Review the plan before running `terraform apply setup.tfplan`. Save the values from `terraform output` for the Sentinel connector configuration. If the full authentication setup already exists, verify and reuse it rather than running the script from a new state.
+1. Open [Google Cloud Shell](https://cloud.google.com/shell/) and select your authentication project. Replace `PROJECT_ID` with your GCP project ID and authorize Cloud Shell if prompted.
+
+   ```bash
+   gcloud config set project PROJECT_ID
+   ```
+
+2. Create a separate directory and paste the contents of the selected authentication script into `initauth.tf` using the Cloud Shell editor.
+
+   ```bash
+   mkdir sentinel-auth && cd sentinel-auth && touch initauth.tf
+   ```
+
+3. Run `terraform init`. After it succeeds, run `terraform apply`.
+
+   ```bash
+   terraform init
+   terraform apply
+   ```
+
+4. Enter your Microsoft Entra tenant ID and answer `yes` or `no` when asked whether the workload identity pool already exists. Review the proposed changes, then enter `yes` to confirm. Save the Terraform outputs for the Sentinel connector configuration.
+
+If the full authentication setup already exists, verify and reuse it rather than running the script from a new state. For troubleshooting, see the [commercial authentication guide](Terraform/sentinel_resources_creation/GCPInitialAuthenticationSetup/readme.md) or the [Azure Government authentication guide](Terraform/sentinel_resources_creation_gov/GCPInitialAuthenticationSetupGov/readme.md).
 
 ## Step 2: Pub/Sub setup
 
