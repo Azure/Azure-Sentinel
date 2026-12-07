@@ -65,19 +65,27 @@ Choose the guide for the Google Cloud connector you want to configure. Use the c
 ### Run a setup
 
 1. In [Google Cloud Shell](https://cloud.google.com/shell/), copy the selected `.tf` file into its **own directory**. Set the script's project inputs using its setup guide. Do not combine the `.tf` files or reuse one script's Terraform state for another connector.
-2. Initialize Terraform and preview the changes:
+2. Initialize Terraform:
 
    ```bash
    terraform init
-   terraform plan -out=setup.tfplan
    ```
 
-3. Apply only after reviewing the plan, then use these outputs together with the authentication outputs from Step 1 to configure the data connector in the Azure portal:
+3. For project-level collection, run:
 
    ```bash
-   terraform apply setup.tfplan
-   terraform output
+   terraform apply
    ```
+
+   For organization-level collection, run this instead, replacing `ORGANIZATION_ID` with the numeric GCP organization ID:
+
+   ```bash
+   terraform apply -var="organization-id=ORGANIZATION_ID"
+   ```
+
+   All log setup scripts listed above accept `organization-id`. **Resource Manager requires it** and has no project sink option. Set any project inputs described in the connector's guide. The organization sink routes matching logs from the organization and its child resources to the connector's topic. Each script creates its own subscription or subscriptions; Cloud NAT creates two on one topic.
+
+4. Review the proposed changes before entering `yes`. If switching an existing setup to organization scope, check for removal of the project sink. Use the Terraform outputs together with the authentication outputs from Step 1 to configure the data connector in the Azure portal.
 
 For multiple connectors in one GCP project, use each connector's own subscription. The repeated Terraform label `sentinel-subscription` is not the GCP subscription name. Separate state does not isolate project-wide IAM: several scripts declare an authoritative `roles/pubsub.publisher` binding containing just their own sink writer. Review the plan with the IAM owner and do not apply a binding that would remove another sink's publishing access.
 
