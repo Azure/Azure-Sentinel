@@ -800,17 +800,32 @@ class SampleFixtureIngestionTests(unittest.TestCase):
             status_code=200,
             text=json.dumps({"properties": {"immutableId": "synthetic-dcr"}}),
         )
-        for code in ("InvalidPayload", "InvalidTransformOutput"):
-            with self.subTest(code=code):
+        guid_detail = {
+            "code": "InvalidTransformOutput",
+            "target": "properties.dataFlows[0]",
+            "message": message,
+        }
+        other_detail = {
+            "code": "InvalidStream",
+            "message": "IgnoredId [produced:'String', output:'Guid']",
+        }
+        for code, details in (
+            ("InvalidPayload", [guid_detail]),
+            ("InvalidTransformOutput", [guid_detail]),
+            ("InvalidTransformOutput", [{"message": message}]),
+            ("InvalidPayload", [other_detail, guid_detail]),
+            ("InvalidPayload", [None, guid_detail]),
+            ("InvalidTransformOutput", [None, guid_detail]),
+            ("InvalidPayload", [
+                guid_detail, {**other_detail, "code": "InvalidTransformOutput"},
+            ]),
+        ):
+            with self.subTest(code=code, details=details):
                 error = SimpleNamespace(status_code=400, text=json.dumps({
                     "error": {
                         "code": code,
                         "message": "Data collection rule is invalid",
-                        "details": [{
-                            "code": "InvalidTransformOutput",
-                            "target": "properties.dataFlows[0]",
-                            "message": message,
-                        }],
+                        "details": details,
                     },
                 }))
                 result = self.run_ingestion(

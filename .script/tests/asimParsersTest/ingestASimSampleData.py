@@ -688,26 +688,33 @@ for file in parser_yaml_files:
             response_payload = _response_payload(response_body)
             error_payload = response_payload.get('error', {})
             error_details = error_payload.get('details', [])
+            matching_detail = None
+            if isinstance(error_details, list):
+                for detail in error_details:
+                    if (
+                        isinstance(detail, dict)
+                        and detail.get('code') == "InvalidTransformOutput"
+                    ):
+                        matching_detail = detail
+                        break
             if (
                 response_body.status_code == 400
                 and (
                     error_payload.get('code') == "InvalidTransformOutput"
                     or (
                         error_payload.get('code') == "InvalidPayload"
-                        and isinstance(error_details, list)
-                        and error_details
-                        and isinstance(error_details[0], dict)
-                        and error_details[0].get('code') == "InvalidTransformOutput"
+                        and matching_detail is not None
                     )
                 )
             ):
                 guid_flag=0
                 print("*********Checking if failure reason is GUID Type columns and present in schema***********")
-                str_match = (
-                    error_details[0].get('message', '')
-                    if error_details and isinstance(error_details[0], dict)
-                    else ''
-                )
+                if matching_detail is not None:
+                    str_match = matching_detail.get('message', '')
+                elif error_details and isinstance(error_details[0], dict):
+                    str_match = error_details[0].get('message', '')
+                else:
+                    str_match = ''
                 match = re.findall(r'(\w+\s*\[produced:\s*\'String\',\s*output:\s*\'Guid\'\])', str_match)
                 print(f"Mismatched Column and there types : {match}")
                 for item in match:
