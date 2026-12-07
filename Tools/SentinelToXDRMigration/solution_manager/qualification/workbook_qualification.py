@@ -12,7 +12,7 @@ from urllib.parse import parse_qsl, urlsplit
 from solution_manager.core.artifacts import report_directory, write_json_artifact
 from solution_manager.core.content_paths import content_path
 from solution_manager.migration.workbook_workflow import enabled, selected_workbook_references, verify_inventory
-from solution_manager.qualification.workbook_playwright import REQUIRED_UI_KINDS
+from solution_manager.qualification.workbook_constants import REQUIRED_UI_KINDS
 
 WORKBOOK_VALIDATION_MODES: tuple[str, ...] = ("playwright", "kql-only")
 _TARGET_IDENTITY_KEYS: tuple[str, ...] = (
@@ -125,7 +125,7 @@ def validate_workbook_receipt_bindings(
                     errors.append("ui-receipt-workbook-sha256-mismatch")
             elif kind == "query":
                 embedded_plan = receipt.get("plan")
-                if isinstance(embedded_plan, Mapping) and embedded_plan.get("targetSha256") != expected_workbook_sha256:
+                if not isinstance(embedded_plan, Mapping) or embedded_plan.get("targetSha256") != expected_workbook_sha256:
                     errors.append("query-receipt-workbook-sha256-mismatch")
 
     return {"valid": not errors, "errors": errors}
@@ -309,7 +309,6 @@ def evaluate_workbook_qualification_outcome(
         for entry in normalized_query_results:
             wb_key = entry.get("workbook")
             if wb_key not in wb_list:
-                executed = entry.get("executedQueryCount")
                 failed = entry.get("failedQueryCount")
                 if entry.get("status") == "failed" or (type(failed) is int and failed > 0):
                     any_kql_failed = True
@@ -378,18 +377,42 @@ def evaluate_workbook_qualification_outcome(
     else:
         pw_res = dict(playwright_result)
         pw_workbooks = pw_res.get("workbooks")
-        pw_entries_ok = (
-            isinstance(pw_workbooks, Sequence)
-            and not isinstance(pw_workbooks, (str, bytes))
-            and len(pw_workbooks) > 0
-            and all(_playwright_workbook_entry_passed(item) for item in pw_workbooks)
-        )
-        pw_ok = bool(
-            pw_res.get("playwrightVerified") is True
-            and pw_res.get("status") == "passed"
-            and pw_entries_ok
-        )
-        browser_status = "passed" if pw_ok else "failed"
+        if not isinstance(pw_workbooks, Sequence) or isinstance(pw_workbooks, (str, bytes)):
+            pw_ok = False
+            browser_status = "failed"
+        else:
+            by_pw_wb: dict[str, list[Any]] = {}
+            any_pw_failed = False
+            any_pw_incomplete = False
+            for item in pw_workbooks:
+                if not isinstance(item, Mapping):
+                    any_pw_failed = True
+                    continue
+                wb_key = str(item.get("workbook") or "")
+                by_pw_wb.setdefault(wb_key, []).append(item)
+                if not _playwright_workbook_entry_passed(item):
+                    any_pw_failed = True
+
+            for wb_path in wb_list:
+                if not by_pw_wb.get(wb_path):
+                    any_pw_incomplete = True
+
+            if (
+                any_pw_failed
+                or pw_res.get("status") == "failed"
+                or (
+                    not any_pw_incomplete
+                    and (pw_res.get("playwrightVerified") is not True or pw_res.get("status") != "passed")
+                )
+            ):
+                pw_ok = False
+                browser_status = "failed"
+            elif any_pw_incomplete or pw_res.get("status") != "passed" or pw_res.get("playwrightVerified") is not True:
+                pw_ok = False
+                browser_status = "incomplete"
+            else:
+                pw_ok = True
+                browser_status = "passed"
 
     if receipt_binding is not None:
         binding_res = validate_workbook_receipt_bindings(

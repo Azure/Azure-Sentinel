@@ -45,11 +45,9 @@ from solution_manager.qualification.workbook_playwright import (
     verify_workbook_playwright_rendering,
 )
 from solution_manager.qualification.workbook_qualification import (
-    WORKBOOK_VALIDATION_MODES,
     evaluate_workbook_contract_gate,
     evaluate_workbook_qualification_outcome,
     normalize_workbook_validation_mode,
-    validate_workbook_receipt_bindings,
 )
 
 QUALIFICATION_STAGES: tuple[str, ...] = (

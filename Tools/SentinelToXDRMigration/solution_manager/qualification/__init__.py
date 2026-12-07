@@ -23,7 +23,17 @@ _LAZY_EXPORTS = (
 )
 
 
+_WORKBOOK_QUALIFICATION_EXPORTS = (
+    "WORKBOOK_VALIDATION_MODES",
+    "validate_workbook_receipt_bindings",
+)
+
+
 def __getattr__(name: str) -> Any:
+    if name in _WORKBOOK_QUALIFICATION_EXPORTS:
+        from solution_manager.qualification import workbook_qualification
+
+        return getattr(workbook_qualification, name)
     if name in _LAZY_EXPORTS:
         from solution_manager.qualification import orchestrator
 

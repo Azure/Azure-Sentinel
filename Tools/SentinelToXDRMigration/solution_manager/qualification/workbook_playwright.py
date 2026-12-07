@@ -8,14 +8,7 @@ from solution_manager.qualification.workbook_browser import (
     validate_browser_config,
     validate_browser_step_proofs,
 )
-
-REQUIRED_UI_KINDS: tuple[str, ...] = (
-    "open",
-    "parameters",
-    "tiles",
-    "tabs",
-    "conditional",
-)
+from solution_manager.qualification.workbook_constants import REQUIRED_UI_KINDS
 
 
 def verify_workbook_playwright_rendering(

@@ -162,10 +162,7 @@ def test_single_pure_evaluator_shared_between_orchestrator_and_workbook_qualific
         orchestrator_mod.evaluate_workbook_contract_gate
         is wb_qual_mod.evaluate_workbook_contract_gate
     )
-    assert (
-        orchestrator_mod.validate_workbook_receipt_bindings
-        is wb_qual_mod.validate_workbook_receipt_bindings
-    )
+    assert validate_workbook_receipt_bindings is wb_qual_mod.validate_workbook_receipt_bindings
 
 
 @pytest.mark.parametrize(
@@ -704,4 +701,97 @@ def test_orchestrator_run_workbook_qualification_wires_receipt_binding(tmp_path:
     assert state["workbookContractResult"]["status"] == "failed"
     assert state["workbookContractResult"]["receiptBinding"]["valid"] is False
     assert "deployment-receipt-run-id-mismatch" in state["workbookContractResult"]["receiptBinding"]["errors"]
+
+
+@pytest.mark.parametrize(
+    "plan_mutation",
+    [
+        lambda qr: qr.pop("plan"),
+        lambda qr: qr.__setitem__("plan", None),
+        lambda qr: qr.__setitem__("plan", "not-a-mapping"),
+        lambda qr: qr.__setitem__("plan", ["not-a-mapping"]),
+    ],
+    ids=[
+        "query-plan-missing",
+        "query-plan-none",
+        "query-plan-string",
+        "query-plan-list",
+    ],
+)
+def test_receipt_binding_query_missing_or_non_mapping_plan_fails_closed(
+    plan_mutation: Any,
+) -> None:
+    binding = _base_receipts()
+    plan_mutation(binding["queryReceipt"])
+
+    res = validate_workbook_receipt_bindings(
+        expected_run_id=binding["expectedRunId"],
+        expected_target=binding["expectedTarget"],
+        expected_content_id=binding["expectedContentId"],
+        query_receipt=binding["queryReceipt"],
+        expected_query_plan_sha256=binding["expectedQueryPlanSha256"],
+        expected_workbook_sha256=binding["expectedWorkbookSha256"],
+    )
+    assert res["valid"] is False
+    assert "query-receipt-workbook-sha256-mismatch" in res["errors"]
+
+
+def test_evaluate_outcome_playwright_partial_workbook_coverage_is_incomplete() -> None:
+    wb1 = "XDR Workbooks/wb1.json"
+    wb2 = "XDR Workbooks/wb2.json"
+
+    # 1 of 2 workbooks passes Playwright, 2nd is missing -> incomplete (must NOT pass)
+    partial = evaluate_workbook_qualification_outcome(
+        workbooks=[wb1, wb2],
+        mode="playwright",
+        kql_runner_present=True,
+        query_results=[_valid_query_result(wb1), _valid_query_result(wb2)],
+        playwright_runner_present=True,
+        playwright_result=_valid_pw_result(wb1),
+    )
+    assert partial["kqlStatus"] == "passed"
+    assert partial["browserStatus"] == "incomplete"
+    assert partial["status"] == "incomplete"
+    assert partial["accepted"] is False
+    assert partial["workbookQualificationVerified"] is False
+
+    # 1 of 2 workbooks fails Playwright, 2nd is missing -> failed
+    partial_failed = evaluate_workbook_qualification_outcome(
+        workbooks=[wb1, wb2],
+        mode="playwright",
+        kql_runner_present=True,
+        query_results=[_valid_query_result(wb1), _valid_query_result(wb2)],
+        playwright_runner_present=True,
+        playwright_result=_valid_pw_result(wb1, status="failed", playwright_verified=False),
+    )
+    assert partial_failed["kqlStatus"] == "passed"
+    assert partial_failed["browserStatus"] == "failed"
+    assert partial_failed["status"] == "failed"
+    assert partial_failed["accepted"] is False
+    assert partial_failed["workbookQualificationVerified"] is False
+
+    # Both workbooks pass Playwright -> passed
+    full_pw = {
+        "status": "passed",
+        "playwrightVerified": True,
+        "workbooks": [
+            _valid_pw_result(wb1)["workbooks"][0],
+            _valid_pw_result(wb2)["workbooks"][0],
+        ],
+        "reasons": [],
+    }
+    complete = evaluate_workbook_qualification_outcome(
+        workbooks=[wb1, wb2],
+        mode="playwright",
+        kql_runner_present=True,
+        query_results=[_valid_query_result(wb1), _valid_query_result(wb2)],
+        playwright_runner_present=True,
+        playwright_result=full_pw,
+    )
+    assert complete["kqlStatus"] == "passed"
+    assert complete["browserStatus"] == "passed"
+    assert complete["status"] == "passed"
+    assert complete["accepted"] is True
+    assert complete["workbookQualificationVerified"] is True
+
 
