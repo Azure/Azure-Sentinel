@@ -878,7 +878,7 @@ function PrepareSolutionMetadata($solutionMetadataRawContent, $contentResourceDe
 
     $global:baseMainTemplate.resources += $newMetadata;
     ### Removing the Non-Sentinel Resources if there are any:
-    $newobject = $global:baseMainTemplate.resources | ? { $_.type -in $contentResourceDetails.resources }
+    $newobject = @($global:baseMainTemplate.resources | ? { $_.type -in $contentResourceDetails.resources })
     $global:baseMainTemplate.resources = $newobject
 }
 
@@ -1127,7 +1127,7 @@ function GetWorkbookDataMetadata($file, $isPipelineRun, $contentResourceDetails,
         }
 
         $workbookOrderedProps = [ordered]@{
-            description = "$dependencies.description";
+            description = "$($dependencies.description)";
             parentId    = "[variables('workbookId$global:workbookCounter')]"
             contentId   = "[variables('_workbookContentId$global:workbookCounter')]";
             kind        = "Workbook";
