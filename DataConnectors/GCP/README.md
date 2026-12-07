@@ -43,7 +43,7 @@ Choose the guide for the Google Cloud connector you want to configure. Use the c
 
 ### Run a setup
 
-1. In [Google Cloud Shell](https://cloud.google.com/shell/), copy the selected `.tf` file into its **own directory**. Set the script's project inputs using its setup guide. To keep Terraform inputs consistent across commands, put variable values in `terraform.tfvars` in that directory (for example, `project-id = "your-gcp-project-id"` if the script declares that variable). Do not combine the `.tf` files or reuse one script's Terraform state for another connector.
+1. In [Google Cloud Shell](https://cloud.google.com/shell/), copy the selected `.tf` file into its **own directory**. Set the script's project inputs using its setup guide. Do not combine the `.tf` files or reuse one script's Terraform state for another connector.
 2. Initialize Terraform and preview the changes:
 
    ```bash
@@ -70,19 +70,17 @@ For multiple connectors in one GCP project, use each connector's own subscriptio
 
 #### HTTP 400: `invalid_grant` with `invalid_rapt`
 
-An error such as `oauth2: cannot fetch token: 400 Bad Request` with `error_subtype: invalid_rapt` can occur while Terraform reads `data.google_project.project`. It indicates that Google requires fresh authentication for the credentials being used. Follow your organization's [Google Cloud reauthentication requirements](https://cloud.google.com/docs/authentication/reauthentication). If using local Application Default Credentials, refresh them with `gcloud auth application-default login`. If the active `gcloud` session also requires reauthentication, complete it before retrying.
+If Terraform reports `oauth2: cannot fetch token: 400 Bad Request` with `invalid_rapt`, refresh your credentials according to your organization's [Google Cloud reauthentication requirements](https://cloud.google.com/docs/authentication/reauthentication). For local Application Default Credentials, run `gcloud auth application-default login`.
 
-If the active `gcloud` identity is the intended Terraform identity and can obtain a valid token, the Google provider can use that short-lived token directly instead of refreshing its default credentials. This does not bypass reauthentication policy or grant additional permissions. Confirm the active account with `gcloud auth list`. Do not print, log, or persist the token, and disable shell tracing before these commands.
+If `gcloud` is signed in with the account you intend to use for Terraform, the provider can use its short-lived access token directly. This does not bypass reauthentication requirements. Disable shell tracing before running these commands.
 
-**Option 1: Supply a fresh token for one Terraform command (recommended).**
+**Option 1: Supply a token for one command (recommended).**
 
 ```bash
 ( token=$(gcloud auth print-access-token) && GOOGLE_OAUTH_ACCESS_TOKEN="$token" terraform plan )
 ```
 
-Use the same pattern for `terraform import` or an approved `terraform apply` if needed. If token retrieval fails, Terraform is not run.
-
-**Option 2: Export the token temporarily for several commands.**
+**Option 2: Export the token for several commands.**
 
 ```bash
 unset GOOGLE_OAUTH_ACCESS_TOKEN
@@ -90,15 +88,13 @@ GOOGLE_OAUTH_ACCESS_TOKEN=$(gcloud auth print-access-token) &&
   export GOOGLE_OAUTH_ACCESS_TOKEN
 ```
 
-Continue only if the command succeeds. Tokens are short-lived (typically up to one hour) and are not automatically refreshed by Terraform in this mode. Obtain a fresh token if it expires and run `unset GOOGLE_OAUTH_ACCESS_TOKEN` when finished.
+Continue only if the export succeeds. Refresh the token if it expires (typically within an hour) and run `unset GOOGLE_OAUTH_ACCESS_TOKEN` when finished.
 
 #### HTTP 409: Resource already exists
 
-An error such as `Error 409: Resource already exists in the project (resource=sentinel-subscription-auditlogs)` or `Sink audit-logs-sentinel-sink already exists` means the configured name is already in use. Do not delete the resource to clear the error. Confirm the GCP project, resource scope, Terraform directory, and state. Check `terraform state list`. If another Terraform state already owns the resource, use that state or coordinate a state migration with its owner; do not import it twice.
+If a subscription or sink already exists, use [`terraform import`](https://developer.hashicorp.com/terraform/cli/commands/import) rather than deleting it. Run the commands from the correct Terraform directory and state. If another state already manages the resource, use that state instead of importing it again.
 
-If the resource is the one this configuration should own and is not tracked elsewhere, use [`terraform import`](https://developer.hashicorp.com/terraform/cli/commands/import). Import records the existing object in state without changing the cloud object. A later apply can still modify or replace it. Use `terraform import 'ADDRESS' 'IMPORT_ID'` with the values from the specific setup guide (replace `PROJECT_ID` or `ORG_ID`). Import only the sink matching your configured scope, and supply the same inputs for import and plan.
-
-For the Audit Logs project setup, replace `your-gcp-project-id` and import only the resources missing from the intended state:
+For Audit Logs with a project sink, replace `your-gcp-project-id` and run only the imports you need. If you need the token workaround, use Option 2 before running these commands.
 
 ```bash
 PROJECT_ID='your-gcp-project-id'
@@ -113,12 +109,4 @@ terraform import 'google_logging_project_sink.sentinel-sink[0]' \
 terraform plan
 ```
 
-If using the exported token option, run the commands as written. If using the per-command option, supply a fresh token to **each** import and plan. For example:
-
-```bash
-( token=$(gcloud auth print-access-token) && GOOGLE_OAUTH_ACCESS_TOKEN="$token" \
-  terraform import 'google_logging_project_sink.sentinel-sink[0]' \
-  "projects/$PROJECT_ID/sinks/audit-logs-sentinel-sink" )
-```
-
-For an organization sink, use its organization-level address and an `organizations/ORGANIZATION_ID/sinks/SINK_NAME` ID rather than the project sink command. Before applying, verify that the plan does not unexpectedly replace a topic or subscription, change sink routing, or remove existing IAM grants.
+For another connector or an organization sink, use the Terraform address and import ID in its setup guide. Use the same inputs for import and plan, and review the plan for unexpected changes before applying.
