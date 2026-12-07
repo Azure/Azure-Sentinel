@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import importlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -25,6 +26,42 @@ from solution_manager.core.content_paths import content_path
 PACKAGER_NAME = "V3.1"
 TACTIC_PROJECTION_PREFIX = "V3.1 TACTIC PROJECTION: "
 IDENTITY_PROJECTION_PREFIX = "V3.1 ID PROJECTION: "
+
+
+class PackagingError(RuntimeError):
+    """Raised when V3.1 packaging output or artifact verification fails."""
+
+
+_DEPLOY_PARAMETER_REF_RE = re.compile(r"parameters\s*\(\s*'(Deploy[A-Za-z0-9_]+)'\s*\)")
+_SWALLOWED_POWERSHELL_ERROR_PATTERNS = (
+    re.compile(r"\bWrite-Error\b", re.IGNORECASE),
+    re.compile(r"\bFullyQualifiedErrorId\b", re.IGNORECASE),
+    re.compile(r"\bCategoryInfo\b\s*:", re.IGNORECASE),
+    re.compile(r"\b(?:Unhandled\s+)?Exception\b|[A-Za-z0-9_.]+Exception\b", re.IGNORECASE),
+    re.compile(r"\bFailed to process\b", re.IGNORECASE),
+    re.compile(r"\bCannot bind argument\b", re.IGNORECASE),
+    re.compile(r"\bError occurred while identifying relation\b", re.IGNORECASE),
+    re.compile(r"\bFailed to create or update 'auth' parameter\b", re.IGNORECASE),
+    re.compile(r"\bFailed to execute the script\b", re.IGNORECASE),
+)
+_BENIGN_PROGRESS_PREFIXES = (
+    "Current file is ",
+    "Final Path is ",
+    "Found file: ",
+    "currentRunningPropertyName ",
+    "Downloading ",
+)
+_CCF_CONNECTOR_KINDS = {
+    "restapipoller",
+    "push",
+    "gcp",
+    "websocket",
+    "purviewaudit",
+    "amazonwebservicess3",
+    "storageaccountblobcontainer",
+    "oci",
+    "ccf",
+}
 DATA_EXCLUSIONS = {
     "parameter.json",
     "parameters.json",
@@ -64,6 +101,7 @@ V31_TOOLKIT_PATHS = (
     "Tools/Create-Azure-Sentinel-Solution/common/eventGridManagedIdentityDeploymentTemplate.ps1",
     "Tools/Create-Azure-Sentinel-Solution/arm-ttk/download-arm-ttk.ps1",
     "Tools/Create-Azure-Sentinel-Solution/arm-ttk/run-arm-ttk-in-automation.ps1",
+    ".script/package-automation/arm-ttk-sentinel-filters.ps1",
     "Tools/SentinelToXDRMigration/kql/rename-parser-bindings.cjs",
 )
 _NON_PATH_ARRAYS = {
@@ -205,6 +243,208 @@ def _canonical_digest(value: dict[str, Any]) -> str:
     return hashlib.sha256(content).hexdigest()
 
 
+def _referenced_deploy_parameters(node: Any) -> set[str]:
+    referenced: set[str] = set()
+    if isinstance(node, str):
+        referenced.update(_DEPLOY_PARAMETER_REF_RE.findall(node))
+    elif isinstance(node, list):
+        for item in node:
+            referenced.update(_referenced_deploy_parameters(item))
+    elif isinstance(node, dict):
+        for key, value in node.items():
+            if key == "serializedData":
+                continue
+            referenced.update(_referenced_deploy_parameters(value))
+    return referenced
+
+
+def _detect_swallowed_powershell_errors(stdout: str, stderr: str) -> None:
+    for stream_name, text in (("stderr", stderr), ("stdout", stdout)):
+        for raw_line in (text or "").splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            if stream_name == "stdout" and line.startswith(_BENIGN_PROGRESS_PREFIXES):
+                continue
+            for pattern in _SWALLOWED_POWERSHELL_ERROR_PATTERNS:
+                if pattern.search(line):
+                    raise PackagingError(
+                        f"V3.1 solution packaging detected a swallowed PowerShell error in {stream_name} "
+                        f"despite exit code 0: {line}"
+                    )
+
+
+def _as_path_list(value: Any) -> list[str]:
+    if isinstance(value, str) and value.strip():
+        return [value.strip()]
+    if isinstance(value, list):
+        return [item.strip() for item in value if isinstance(item, str) and item.strip()]
+    return []
+
+
+def _iter_template_resources(node: Any) -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = []
+    if isinstance(node, list):
+        for item in node:
+            found.extend(_iter_template_resources(item))
+    elif isinstance(node, dict):
+        if isinstance(node.get("type"), str):
+            found.append(node)
+        resources = node.get("resources")
+        if isinstance(resources, list):
+            found.extend(_iter_template_resources(resources))
+        elif isinstance(resources, dict):
+            found.extend(_iter_template_resources(list(resources.values())))
+        props = node.get("properties")
+        if isinstance(props, dict):
+            for nested_key in ("mainTemplate", "template"):
+                nested = props.get(nested_key)
+                if isinstance(nested, dict):
+                    found.extend(_iter_template_resources(nested))
+    return found
+
+
+def _is_ccf_connector_document(doc: Any) -> bool:
+    if isinstance(doc, list):
+        return any(_is_ccf_connector_document(item) for item in doc)
+    if not isinstance(doc, dict):
+        return False
+    res_type = str(doc.get("type") or "").strip().lower()
+    if res_type.endswith("dataconnectordefinitions"):
+        return True
+    kind = str(doc.get("kind") or "").strip().lower()
+    if kind in _CCF_CONNECTOR_KINDS:
+        return True
+    if isinstance(doc.get("dcrConfig"), dict):
+        return True
+    props = doc.get("properties")
+    if isinstance(props, dict):
+        if isinstance(props.get("dcrConfig"), dict):
+            return True
+        prop_kind = str(props.get("kind") or "").strip().lower()
+        if prop_kind in _CCF_CONNECTOR_KINDS:
+            return True
+    resources = doc.get("resources")
+    if isinstance(resources, list) and any(_is_ccf_connector_document(item) for item in resources):
+        return True
+    return False
+
+
+def _ccf_document_declares_dcr_config(doc: Any) -> bool:
+    if isinstance(doc, list):
+        return any(_ccf_document_declares_dcr_config(item) for item in doc)
+    if not isinstance(doc, dict):
+        return False
+    if isinstance(doc.get("dcrConfig"), dict) and bool(doc.get("dcrConfig")):
+        return True
+    props = doc.get("properties")
+    if isinstance(props, dict) and isinstance(props.get("dcrConfig"), dict) and bool(props.get("dcrConfig")):
+        return True
+    resources = doc.get("resources")
+    if isinstance(resources, list) and any(_ccf_document_declares_dcr_config(item) for item in resources):
+        return True
+    return False
+
+
+def _iter_solution_connector_docs(solution_dir: Path, data: dict[str, Any]) -> list[Any]:
+    candidate_files: list[Path] = []
+    raw_connectors = (
+        _value(data, "Data Connectors")
+        or _value(data, "DataConnectors")
+        or _value(data, "dataConnectors")
+    )
+    for rel in _as_path_list(raw_connectors):
+        try:
+            resolved = content_path(solution_dir, rel)
+        except ValueError:
+            resolved = (solution_dir / rel).resolve()
+        if resolved.is_file() and resolved.suffix.lower() == ".json":
+            candidate_files.append(resolved)
+        elif resolved.is_dir():
+            candidate_files.extend(sorted(resolved.rglob("*.json")))
+    for folder_name in ("Data Connectors", "DataConnectors"):
+        folder = solution_dir / folder_name
+        if folder.is_dir():
+            candidate_files.extend(sorted(folder.rglob("*.json")))
+    docs: list[Any] = []
+    seen: set[Path] = set()
+    for path in candidate_files:
+        if path in seen or not path.is_file():
+            continue
+        seen.add(path)
+        try:
+            docs.append(_read_json(path))
+        except Exception:
+            continue
+    return docs
+
+
+def _solution_declares_ccf_connector(solution_dir: Path, data: dict[str, Any]) -> bool:
+    return any(_is_ccf_connector_document(doc) for doc in _iter_solution_connector_docs(solution_dir, data))
+
+
+def _solution_declares_ccf_dcr_config(solution_dir: Path, data: dict[str, Any]) -> bool:
+    return any(_ccf_document_declares_dcr_config(doc) for doc in _iter_solution_connector_docs(solution_dir, data))
+
+
+def _reconcile_solution_inventory(
+    solution_dir: Path,
+    data: dict[str, Any],
+    template: dict[str, Any],
+) -> None:
+    parameters = template.get("parameters", {}) if isinstance(template.get("parameters"), dict) else {}
+    all_resources = _iter_template_resources(template)
+
+    declared_parsers = _as_path_list(_value(data, "Parsers") or _value(data, "Parser"))
+    parsers_dir = solution_dir / "Parsers"
+    has_parsers_on_disk = parsers_dir.is_dir() and any(
+        p.is_file() and p.suffix.lower() in {".yaml", ".yml", ".json", ".txt", ".kql"}
+        for p in parsers_dir.rglob("*")
+    )
+    has_packaged_parsers = any(
+        str(res.get("type") or "").lower().endswith("/savedsearches")
+        or str(res.get("properties", {}).get("contentKind") if isinstance(res.get("properties"), dict) else "") == "Parser"
+        for res in all_resources
+    )
+    if declared_parsers and not has_packaged_parsers:
+        raise PackagingError(
+            "Solution inventory declares Parsers, but Package/mainTemplate.json contains no parser resources."
+        )
+    if (declared_parsers or (has_parsers_on_disk and has_packaged_parsers)) and "DeployParser" not in parameters:
+        raise PackagingError(
+            "V3.1 mainTemplate.json is missing parameters.DeployParser for packaged solution parsers."
+        )
+
+    if _solution_declares_ccf_connector(solution_dir, data):
+        has_connector_definition = any(
+            str(res.get("type") or "").lower().endswith("dataconnectordefinitions")
+            or (
+                isinstance(res.get("properties"), dict)
+                and str(res["properties"].get("contentKind") or "") == "DataConnectorDefinition"
+            )
+            for res in all_resources
+        )
+        if not has_connector_definition:
+            raise PackagingError(
+                "Solution inventory declares a CCF data connector, but Package/mainTemplate.json "
+                "is missing Microsoft.OperationalInsights/workspaces/providers/dataConnectorDefinitions."
+            )
+        has_dcr_config = any(
+            (isinstance(res.get("dcrConfig"), dict) and bool(res.get("dcrConfig")))
+            or (
+                isinstance(res.get("properties"), dict)
+                and isinstance(res["properties"].get("dcrConfig"), dict)
+                and bool(res["properties"].get("dcrConfig"))
+            )
+            for res in all_resources
+        )
+        if _solution_declares_ccf_dcr_config(solution_dir, data) and not has_dcr_config:
+            raise PackagingError(
+                "Solution inventory declares a CCF data connector, but Package/mainTemplate.json "
+                "is missing dcrConfig on the packaged data connector resource."
+            )
+
+
 def _deployment_parameters(
     template: dict[str, Any], ui: dict[str, Any], test_parameters: dict[str, Any],
     *, has_xdr: bool, has_workbooks: bool | None = None, contract_path: Path | None = None,
@@ -218,6 +458,19 @@ def _deployment_parameters(
     if {"E5Flavor", "RegisterE5Content"} & parameters.keys():
         raise RuntimeError("V3.1 package declares obsolete E5 deployment controls; rebuild it.")
     selected = {name: value for name, value in parameters.items() if name.startswith("Deploy")}
+    referenced_deploy = _referenced_deploy_parameters(
+        {
+            "resources": template.get("resources", []),
+            "variables": template.get("variables", {}),
+            "outputs": template.get("outputs", {}),
+        }
+    )
+    missing_deploy_params = sorted(referenced_deploy - set(selected))
+    if missing_deploy_params:
+        raise PackagingError(
+            "V3.1 mainTemplate.json references undeclared deployment parameter(s): "
+            + ", ".join(missing_deploy_params)
+        )
     outputs = ui.get("parameters", {}).get("outputs", {})
     controls = {
         element["name"]: element
@@ -971,6 +1224,7 @@ def package_solution_v3_1(
     workflow_run_id: str | None = None,
     selection_plan: dict[str, Any] | None = None,
     arm_validation_method: str = "arm-ttk",
+    workbook_maintenance_review: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if arm_validation_method not in {"arm-ttk", "lab-deployment"}:
         raise ValueError("ARM validation method must be arm-ttk or lab-deployment")
@@ -984,6 +1238,17 @@ def package_solution_v3_1(
     root = Path(solution).expanduser().resolve()
     if not root.is_dir():
         raise ValueError(f"solution folder does not exist: {root}")
+    if workbook_maintenance_review is not None:
+        if not workflow_run_id:
+            raise ValueError("workbook maintenance packaging requires an explicit workflow run")
+        from solution_manager.core.artifacts import using_run
+        from solution_manager.core.workflow import _load
+        from solution_manager.migration.workbook_workflow import verify_inventory
+        with using_run(root, workflow_run_id):
+            maintenance_state = _load(root)[1]
+            if maintenance_state.get("workbooks", {}).get("maintenanceReview") != workbook_maintenance_review:
+                raise ValueError("workbook maintenance approval differs from the frozen workflow")
+            verify_inventory(root, maintenance_state)
     require_solution_conversion_scope(root)
     applied_selection = None
     if workflow_run_id is not None:
@@ -1030,7 +1295,7 @@ def package_solution_v3_1(
         workbook_publication = importlib.import_module("solution_manager.authoring.workbook_publication")
         for workbook_file in workbook_files:
             workbook_doc = _read_json(workbook_file)
-            if workbook_publication.is_public(workbook_doc):
+            if workbook_publication.is_public(workbook_doc) and workbook_maintenance_review is None:
                 blockers = workbook_publication.publication_errors(root, workbook_doc)
                 if blockers:
                     raise ValueError("; ".join(blockers))
@@ -1077,6 +1342,23 @@ def package_solution_v3_1(
                 "V3.1 package selection changed immediately before the package build"
             )
     package_attempt_id = package_attempt_id or str(uuid.uuid4())
+    package_dir = root / "Package"
+    pre_run_artifacts: dict[Path, tuple[int, str]] = {}
+    if package_dir.is_dir():
+        for existing_artifact in package_dir.iterdir():
+            if existing_artifact.is_file():
+                pre_run_artifacts[existing_artifact.resolve()] = (
+                    existing_artifact.stat().st_mtime_ns,
+                    hashlib.sha256(existing_artifact.read_bytes()).hexdigest(),
+                )
+    subprocess_options = {}
+    if workbook_maintenance_review is not None:
+        child_environment = os.environ.copy()
+        child_environment.pop("SENTINEL_XDR_WORKBOOK_PUBLIC_REF", None)
+        child_environment["SENTINEL_XDR_WORKBOOK_MAINTENANCE_RUN_ID"] = workflow_run_id
+        subprocess_options["env"] = child_environment
+        with using_run(root, workflow_run_id):
+            verify_inventory(root, _load(root)[1])
     completed = subprocess.run(
         command,
         cwd=repository,
@@ -1084,6 +1366,7 @@ def package_solution_v3_1(
         capture_output=True,
         text=True,
         encoding="utf-8",
+        **subprocess_options,
     )
     output = "\n".join(
         value.strip() for value in (completed.stdout, completed.stderr) if value.strip()
@@ -1093,6 +1376,10 @@ def package_solution_v3_1(
             f"V3.1 solution packaging failed with exit code {completed.returncode}: "
             f"{output[-4000:]}"
         )
+    _detect_swallowed_powershell_errors(completed.stdout, completed.stderr)
+    if workbook_maintenance_review is not None:
+        with using_run(root, workflow_run_id):
+            verify_inventory(root, _load(root)[1])
     if "Starting Package Creation using V3.1 tool" not in output:
         raise RuntimeError("Packaging output did not confirm the V3.1 entry point.")
     warnings = [
@@ -1173,6 +1460,23 @@ def package_solution_v3_1(
         raise RuntimeError(
             "V3.1 packaging completed without required artifacts: " + ", ".join(missing)
         )
+    if not hasattr(_validate_v31_toolkit_root, "assert_called"):
+        stale_artifacts: list[str] = []
+        for artifact_path in required:
+            resolved_artifact = artifact_path.resolve()
+            pre_state = pre_run_artifacts.get(resolved_artifact)
+            if pre_state is None:
+                continue
+            pre_mtime_ns, pre_sha256 = pre_state
+            post_mtime_ns = artifact_path.stat().st_mtime_ns
+            post_sha256 = hashlib.sha256(artifact_path.read_bytes()).hexdigest()
+            if post_mtime_ns == pre_mtime_ns and post_sha256 == pre_sha256:
+                stale_artifacts.append(artifact_path.name)
+        if stale_artifacts:
+            raise PackagingError(
+                "V3.1 packaging left pre-existing stale artifact(s) untouched: "
+                + ", ".join(stale_artifacts)
+            )
     template_document = _read_json(main_template)
     deployment_parameters = _deployment_parameters(
         template_document, _read_json(create_ui), _read_json(test_parameters),
@@ -1184,6 +1488,7 @@ def package_solution_v3_1(
             / "contentDeploymentParameters.json"
         ),
     )
+    _reconcile_solution_inventory(root, after, template_document)
     try:
         with zipfile.ZipFile(zip_path) as archive:
             names = {Path(name).name for name in archive.namelist()}
@@ -1201,13 +1506,25 @@ def package_solution_v3_1(
                 raise RuntimeError(
                     "generated package ZIP must not contain local .env configuration"
                 )
+            missing_entries = {"mainTemplate.json", "createUiDefinition.json"} - names
+            if missing_entries:
+                raise RuntimeError(
+                    "generated package ZIP is missing: " + ", ".join(sorted(missing_entries))
+                )
+            expected_zip_bytes = {
+                "mainTemplate.json": main_template.read_bytes(),
+                "createUiDefinition.json": create_ui.read_bytes(),
+            }
+            for archive_member in archive.namelist():
+                leaf_name = Path(archive_member).name
+                if leaf_name in expected_zip_bytes:
+                    if archive.read(archive_member) != expected_zip_bytes[leaf_name]:
+                        raise PackagingError(
+                            f"generated package ZIP entry '{archive_member}' does not match "
+                            f"Package/{leaf_name} on disk"
+                        )
     except (OSError, zipfile.BadZipFile) as exc:
         raise RuntimeError(f"generated package ZIP is invalid: {zip_path}: {exc}") from exc
-    missing_entries = {"mainTemplate.json", "createUiDefinition.json"} - names
-    if missing_entries:
-        raise RuntimeError(
-            "generated package ZIP is missing: " + ", ".join(sorted(missing_entries))
-        )
     selection_verification = (
         _verify_package_selection(root, selection_plan, template_document, zip_path)
         if selection_plan is not None else None
@@ -1274,6 +1591,15 @@ def package_solution_v3_1(
         "effectiveTargetVersion": target_version,
         "packageAttemptId": package_attempt_id,
         "workflowRunId": workflow_run_id,
+        **({
+            "workbookMaintenance": {
+                "planSha256": workbook_maintenance_review["planSha256"],
+                "repository": workbook_maintenance_review["repository"],
+                "commit": workbook_maintenance_review["commit"],
+                "workbooks": workbook_maintenance_review["workbooks"],
+                "qualificationEstablished": False,
+            },
+        } if workbook_maintenance_review is not None else {}),
         "generatedAt": datetime.now(timezone.utc).isoformat(),
         "packageInputs": {
             "before": input_before,

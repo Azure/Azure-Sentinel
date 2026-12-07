@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import hashlib
+import os
+import sys
 import threading
 import tempfile
 import unittest
@@ -12,6 +14,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+for _path in (
+    str(Path(__file__).resolve().parents[1]),
+    str(Path(__file__).resolve().parent),
+):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+
+import conftest  # noqa: E402
 import yaml
 
 from sentinel_xdr_migration import cli
@@ -1467,6 +1477,281 @@ class RuntimeQueryConsentTests(unittest.TestCase):
         self.assertFalse(plan["labReadConsent"]["operationFamilies"][SOURCE]["resourceMutation"])
         self.assertEqual("POST", plan["labReadConsent"]["operationFamilies"][XDR]["httpMethod"])
         self.assertFalse(plan["labReadConsent"]["operationFamilies"][XDR]["resourceMutation"])
+
+    def test_profiled_credential_get_token_info_uses_isolated_profile(self) -> None:
+        from solution_manager.qualification.graph_client_config import (
+            azure_cli_credential,
+            configure_azure_cli_profile,
+        )
+
+        state_root = self.base / "profiled-cred-state"
+        isolated_profile = (self.base / "isolated-cli-profile").resolve()
+        configure_azure_cli_profile(state_root, isolated_profile)
+        observed_profiles: list[str | None] = []
+
+        class StubCliCredential:
+            def __init__(self, *, tenant_id=None, subscription=None):
+                self.tenant_id = tenant_id
+                self.subscription = subscription
+
+            def get_token_info(self, *scopes, **kwargs):
+                observed_profiles.append(os.environ.get("AZURE_CONFIG_DIR"))
+                return SimpleNamespace(
+                    token="stub-token",
+                    expires_on=4070908800,
+                    refresh_on=None,
+                    scopes=scopes,
+                    kwargs=kwargs,
+                )
+
+        previous_env = os.environ.get("AZURE_CONFIG_DIR")
+        with mock.patch(
+            "azure.identity.AzureCliCredential",
+            side_effect=StubCliCredential,
+        ):
+            credential = azure_cli_credential(
+                tenant_id=TENANT_ID,
+                state_root=state_root,
+            )
+            token_info = credential.get_token_info(
+                "https://api.loganalytics.io/.default",
+                options={},
+            )
+
+        self.assertEqual("stub-token", token_info.token)
+        self.assertEqual([str(isolated_profile)], observed_profiles)
+        self.assertEqual(previous_env, os.environ.get("AZURE_CONFIG_DIR"))
+
+    def test_workbook_preflight_execution_profile_never_falls_back_to_home_azure(
+        self,
+    ) -> None:
+        from solution_manager.qualification.graph_client_config import (
+            configure_azure_cli_profile,
+        )
+        from solution_manager.qualification.workbook_preflight_workflow import (
+            execution_profile,
+        )
+
+        unconfigured_state = (self.base / "unconfigured-workbook-state").resolve()
+        ambient_home = str((Path.home() / ".azure").resolve())
+        with mock.patch.dict(
+            os.environ,
+            {"AZURE_CONFIG_DIR": ambient_home},
+            clear=False,
+        ):
+            resolved_default = execution_profile(unconfigured_state)
+
+        self.assertEqual(
+            str((unconfigured_state / "azure-cli-profile").resolve()),
+            resolved_default,
+        )
+        self.assertNotEqual(ambient_home, resolved_default)
+
+        configured_dir = (self.base / "configured-workbook-cli").resolve()
+        configure_azure_cli_profile(unconfigured_state, configured_dir)
+        self.assertEqual(
+            str(configured_dir),
+            execution_profile(unconfigured_state),
+        )
+
+    def test_conftest_guard_blocks_unmocked_live_interactive_browser_get_token(
+        self,
+    ) -> None:
+        from azure.identity import InteractiveBrowserCredential
+
+        with conftest.isolated_auth_guard() as isolated_dir:
+            self.assertEqual(
+                str(isolated_dir.resolve()),
+                os.environ.get("AZURE_CONFIG_DIR"),
+            )
+            credential = InteractiveBrowserCredential()
+            with self.assertRaisesRegex(
+                RuntimeError,
+                r"InteractiveBrowserCredential\.get_token",
+            ):
+                credential.get_token("https://graph.microsoft.com/.default")
+
+    def test_onboarding_and_preflight_azure_cli_checks_use_configured_profile(
+        self,
+    ) -> None:
+        from solution_manager.core.onboarding import doctor
+        from solution_manager.core.preflight import run_preflight
+        from solution_manager.qualification.graph_client_config import (
+            configure_azure_cli_profile,
+        )
+
+        state_root = (self.base / "cli-check-state").resolve()
+        isolated_profile = (self.base / "cli-check-profile").resolve()
+        configure_azure_cli_profile(state_root, isolated_profile)
+        observed_env: list[str | None] = []
+
+        def fake_runner(command: list[str], **_kwargs):
+            if Path(command[0]).stem.lower() == "az":
+                observed_env.append(os.environ.get("AZURE_CONFIG_DIR"))
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with mock.patch(
+            "solution_manager.core.onboarding.shutil.which",
+            return_value="/usr/bin/az",
+        ), mock.patch(
+            "solution_manager.core.onboarding._state_dir",
+            return_value=state_root,
+        ), mock.patch(
+            "solution_manager.core.preflight._state_dir",
+            return_value=state_root,
+        ):
+            doctor(state_dir=state_root, runner=fake_runner)
+            run_preflight(
+                self.solution,
+                runner=fake_runner,
+            )
+
+        self.assertEqual(
+            [str(isolated_profile), str(isolated_profile)],
+            observed_env,
+        )
+
+    def test_native_only_solution_without_analytic_rules_dir_supports_graph_runtime_consent(
+        self,
+    ) -> None:
+        import shutil
+
+        # Verify both an empty Analytic Rules directory and a missing Analytic Rules directory
+        for child in (self.solution / "Analytic Rules").glob("*"):
+            child.unlink()
+        native_doc = {
+            "kind": "CustomDetection",
+            "version": "1.0.0",
+            "contentProvenance": {"origin": "native"},
+            "properties": {
+                "id": "xdr-11111111-2222-4333-8444-555555555555",
+                "displayName": "Native Rule",
+                "isEnabled": True,
+                "queryCondition": {"queryText": "DeviceProcessEvents | take 1"},
+                "schedule": {"period": "1H"},
+                "detectionAction": {
+                    "alertTemplate": {
+                        "title": "Native Rule",
+                        "description": "Desc",
+                        "severity": "medium",
+                        "category": "Execution",
+                        "mitreTechniques": ["T1059"],
+                        "recommendedActions": "Check",
+                        "impactedAssets": [
+                            {"@odata.type": "#microsoft.graph.security.impactedDeviceAsset", "identifier": "deviceId"}
+                        ],
+                    }
+                },
+            },
+        }
+        (self.solution / "XDR Detections" / "Rule.yaml").write_text(
+            yaml.safe_dump(native_doc, sort_keys=False), encoding="utf-8"
+        )
+
+        empty_dir_plan = build_runtime_query_plan(self.solution)
+        self.assertEqual("ready", empty_dir_plan["status"])
+        self.assertEqual(
+            "not-applicable",
+            empty_dir_plan["families"][SOURCE]["status"],
+        )
+        shutil.rmtree(self.solution / "Analytic Rules")
+
+        plan = build_runtime_query_plan(self.solution)
+        self.assertEqual("ready", plan["status"])
+        self.assertEqual(
+            "not-applicable",
+            plan["families"][SOURCE]["status"],
+        )
+        self.assertEqual(
+            "ready",
+            plan["families"][XDR]["status"],
+        )
+
+        with mock.patch(
+            "sentinel_xdr_migration.runtime_consent._authentication_requirement",
+            return_value=self._cached_graph_authentication(),
+        ):
+            consent_receipt = self._approve(XDR)
+            self.assertEqual("approved", consent_receipt["status"])
+            verified = require_runtime_query_consent(
+                self.solution,
+                family=XDR,
+                provider="graph",
+            )
+            self.assertEqual("approved", verified["status"])
+            status_report = runtime_query_consent_status(self.solution)
+            self.assertEqual(
+                "not-applicable",
+                status_report["families"][SOURCE]["status"],
+            )
+            self.assertEqual(
+                "not-applicable",
+                status_report["families"][SOURCE]["executionStatus"],
+            )
+
+    def test_mixed_solution_sentinel_runtime_import_only_requires_migrated_detections(
+        self,
+    ) -> None:
+        from solution_manager.qualification.runtime import (
+            current_runtime_query_hash,
+            record_runtime_validation,
+        )
+
+        _query, cached, _client = self._prepare_sdk_detection()
+        native_id = "xdr-22222222-3333-4444-8555-666666666666"
+        (self.solution / "XDR Detections" / "Native.yaml").write_text(
+            yaml.safe_dump(
+                {
+                    "kind": "CustomDetection",
+                    "contentProvenance": {"origin": "native"},
+                    "properties": {
+                        "id": native_id,
+                        "displayName": "Native Rule",
+                        "queryCondition": {"queryText": "DeviceProcessEvents | take 1"},
+                        "detectionAction": {"alertTemplate": {}},
+                    },
+                },
+                sort_keys=False,
+            ),
+            encoding="utf-8",
+        )
+
+        with mock.patch(
+            "sentinel_xdr_migration.runtime_consent._authentication_requirement",
+            return_value=cached,
+        ):
+            self._approve(SOURCE)
+            q_hash = current_runtime_query_hash(
+                self.solution,
+                self.solution / "XDR Detections" / "Rule.yaml",
+                provider="azure-monitor-sdk",
+            )
+            receipt = record_runtime_validation(
+                self.solution,
+                provider="azure-monitor-sdk",
+                results_data=[
+                    {
+                        "detection": "Rule.yaml",
+                        "status": "passed",
+                        "valid": True,
+                        "querySha256": q_hash,
+                        "statusCode": 200,
+                        "rowCount": 1,
+                        "schema": [{"name": "Account", "type": "string"}],
+                    }
+                ],
+            )
+            self.assertEqual(1, receipt["valid"])
+            self.assertEqual(0, receipt["invalid"])
+            self.assertEqual(1, receipt["total"])
+            self.assertEqual(["Rule.yaml"], [r["detection"] for r in receipt["results"]])
+
+            with self.assertRaisesRegex(ValueError, "missing detections: Rule.yaml"):
+                record_runtime_validation(
+                    self.solution,
+                    provider="azure-monitor-sdk",
+                    results_data=[],
+                )
 
 
 if __name__ == "__main__":

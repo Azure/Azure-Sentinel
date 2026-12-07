@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import re
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+import uuid
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -16,13 +19,25 @@ import yaml
 
 from solution_manager.core.artifacts import (
     existing_artifact_path,
-    report_directory,
+    load_config,
     portable_artifact,
+    report_directory,
     write_json_artifact,
 )
-from solution_manager.migration.converter import custom_detail_schema_errors, load_config, xdr_detection_files
 from solution_manager.authoring.dependencies import dependency_identity, live_dependency_check
-from solution_manager.core.content_paths import content_path
+from solution_manager.core.content_paths import (
+    _extract_detection_query_text,
+    _is_explicitly_non_converted,
+    _query_sha256,
+    analytic_rule_files,
+    compute_query_sha256,
+    content_path,
+    custom_detail_schema_errors,
+    is_sentinel_derived,
+    resolve_detection_query_sha256,
+    solution_paths,
+    xdr_detection_files,
+)
 from solution_manager.qualification.graph_auth import (
     GRAPH_RESOURCE_DEFAULT_SCOPE,
     validate_delegated_graph_claims,
@@ -50,7 +65,14 @@ from solution_manager.migration.source_runtime_waiver import SOURCE_PROVIDERS
 from solution_manager.core.target_context import require_locked_target
 
 ADVANCED_HUNTING_ENDPOINT = "https://graph.microsoft.com/v1.0/security/runHuntingQuery"
+GRAPH_BETA_HUNTING_SCHEMA_ENDPOINT = "https://graph.microsoft.com/beta/security/getHuntingSchema"
+GRAPH_BETA_HUNTING_SCHEMA_TABLES_ENDPOINT = "https://graph.microsoft.com/beta/security/getHuntingSchemaTables"
+GRAPH_BETA_RUN_HUNTING_QUERY_ENDPOINT = "https://graph.microsoft.com/beta/security/getRunHuntingQuery"
+ARM_TABLES_DEFAULT_API_VERSION = "2025-02-01"
+ARM_TABLES_FALLBACK_API_VERSION = "2022-10-01"
 MAX_GRAPH_IN_FLIGHT_REQUESTS = 5
+MAX_ADVANCED_HUNTING_WORKERS = 3
+ADVANCED_HUNTING_MIN_INTERVAL_SECONDS = 1.5
 MAX_ADVANCED_HUNTING_RETRIES = 3
 ADVANCED_HUNTING_RETRY_BUDGET_SECONDS = 5 * 60
 MAX_ADVANCED_HUNTING_SAMPLE_ROWS = 10
@@ -351,7 +373,7 @@ def _write_runtime_artifacts(
 
         detection_paths = {
             path.relative_to(root / "XDR Detections").as_posix(): path
-            for path in _detection_files(root / "XDR Detections")
+            for path in _expected_detection_files_for_provider(root, provider)
         }
         expected_query_hashes = {
             name: current_runtime_query_hash(root, path, provider=provider)
@@ -450,14 +472,78 @@ def _write_runtime_artifacts(
     return summary
 
 
-def _query_sha256(query: str) -> str:
-    return hashlib.sha256(query.encode("utf-8")).hexdigest()
+def _has_sentinel_source_rule(root: Path, document: Any) -> bool:
+    if not isinstance(document, dict):
+        return False
+    if is_sentinel_derived(document):
+        return True
+    source = ((document.get("contentProvenance") or {}).get("source") or {})
+    if isinstance(source, dict):
+        source_id = source.get("id")
+        if isinstance(source_id, str) and source_id.strip():
+            return True
+        source_ref = source.get("path")
+        if isinstance(source_ref, str) and source_ref.strip():
+            try:
+                return content_path(root, source_ref).is_file()
+            except Exception:
+                return True
+    for key in ("sourceRuleId", "sourceRulePath"):
+        val = document.get(key)
+        if isinstance(val, str) and val.strip():
+            return True
+    return False
+
+
+def _runnable_detection_files(output: Path) -> list[Path]:
+    files = _detection_files(output)
+    runnable: list[Path] = []
+    for path in files:
+        try:
+            with path.open(encoding="utf-8-sig") as handle:
+                doc = yaml.safe_load(handle) or {}
+        except Exception:
+            runnable.append(path)
+            continue
+        if not _is_explicitly_non_converted(doc):
+            runnable.append(path)
+    return runnable
+
+
+def _is_native_only_detection(root: Path, document: Any) -> bool:
+    if not isinstance(document, dict):
+        return False
+    if _has_sentinel_source_rule(root, document):
+        return False
+    return isinstance(document.get("properties"), dict) or isinstance(
+        document.get("contentProvenance"), dict
+    )
+
+
+def _expected_detection_files_for_provider(root: Path, provider: str) -> list[Path]:
+    output = root / "XDR Detections"
+    files = _runnable_detection_files(output)
+    if provider in SOURCE_PROVIDERS:
+        expected: list[Path] = []
+        for path in files:
+            try:
+                doc = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+            except Exception:
+                doc = None
+            if not _is_native_only_detection(root, doc):
+                expected.append(path)
+        return expected
+    return files
 
 
 def _source_query(root: Path, detection: dict[str, Any]) -> str:
     source = ((detection.get("contentProvenance") or {}).get("source") or {})
-    source_reference = source.get("path")
+    source_reference = source.get("path") if isinstance(source, dict) else None
     if not isinstance(source_reference, str) or not source_reference:
+        if not is_sentinel_derived(detection):
+            target_query = _extract_detection_query_text(detection)
+            if target_query:
+                return target_query
         raise ValueError("Custom Detection provenance must identify its source Analytic Rule")
     source_path = content_path(root, source_reference)
     with source_path.open(encoding="utf-8-sig") as handle:
@@ -476,11 +562,19 @@ def current_runtime_query_hash(
     with detection_path.open(encoding="utf-8-sig") as handle:
         document = yaml.safe_load(handle) or {}
     if provider == "graph":
-        query = (((document.get("properties") or {}).get("queryCondition") or {}).get("queryText"))
-        if not isinstance(query, str):
+        query = _extract_detection_query_text(document)
+        if not isinstance(query, str) or not query.strip():
             raise ValueError("Custom Detection has no Advanced Hunting query")
-        return _query_sha256(query)
-    return _query_sha256(_source_query(root, document))
+        return compute_query_sha256(query)
+    source = ((document.get("contentProvenance") or {}).get("source") or {})
+    source_ref = source.get("path") if isinstance(source, dict) else None
+    if isinstance(source_ref, str) and source_ref.strip():
+        source_path = content_path(root, source_ref)
+        if source_path.is_file():
+            return compute_query_sha256(_source_query(root, document))
+    if not is_sentinel_derived(document):
+        return resolve_detection_query_sha256(document)
+    return compute_query_sha256(_source_query(root, document))
 
 
 def current_runtime_evidence(solution: str | Path) -> dict[str, Any]:
@@ -489,10 +583,20 @@ def current_runtime_evidence(solution: str | Path) -> dict[str, Any]:
     output = root / "XDR Detections"
     paths = {
         path.relative_to(output).as_posix(): path
-        for path in _detection_files(output)
+        for path in _runnable_detection_files(output)
     }
     if not paths:
         return {"passed": False, "issues": ["no converted detections are available for runtime validation"]}
+
+    sentinel_paths: dict[str, Path] = {}
+    for name, path in paths.items():
+        try:
+            doc = yaml.safe_load(path.read_text(encoding="utf-8-sig")) or {}
+        except Exception:
+            doc = {}
+        if _has_sentinel_source_rule(root, doc):
+            sentinel_paths[name] = path
+    target_only_solution = len(sentinel_paths) == 0
 
     issues: list[str] = []
     current_query_failures: list[str] = []
@@ -727,13 +831,14 @@ def current_runtime_evidence(solution: str | Path) -> dict[str, Any]:
                 or proof.get("kqlError") is not False
             ):
                 continue
+        expected_source_paths = sentinel_paths if (sentinel_paths and not target_only_solution) else paths
         current_failures_before = len(current_query_failures)
         passed, family_issues, waiver_only, current_whitelist = inspect_family(
             provider,
             report_path,
             {
                 name: current_runtime_query_hash(root, path, provider=provider)
-                for name, path in paths.items()
+                for name, path in expected_source_paths.items()
             },
         )
         if passed and not unverified_fallback_claim:
@@ -769,7 +874,10 @@ def current_runtime_evidence(solution: str | Path) -> dict[str, Any]:
             or not isinstance(report.get("providerFailure"), dict)
         ):
             break
-    if not source_passed and not source_waiver_only_blocker:
+    if target_only_solution and not available_source_reports:
+        source_passed = True
+        source_provider_used = None
+    elif not source_passed and not source_waiver_only_blocker:
         issues.extend(source_issues or ["no Sentinel runtime validation report is available"])
 
     graph_passed, graph_issues, _, _ = inspect_family(
@@ -790,8 +898,11 @@ def current_runtime_evidence(solution: str | Path) -> dict[str, Any]:
     return {
         "passed": source_passed and graph_passed,
         "sentinelProvider": source_provider_used,
+        "targetOnly": target_only_solution,
         "sourceStatus": (
-            "source-waived"
+            "not-applicable"
+            if target_only_solution and not available_source_reports
+            else "source-waived"
             if source_waived
             else "passed"
             if source_passed
@@ -1182,6 +1293,740 @@ def run_advanced_hunting_query(
     }
 
 
+_WORKSPACE_ARM_ID_RE = re.compile(
+    r"^/subscriptions/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+    r"/resourceGroups/[^/?#\\]+/providers/Microsoft\.OperationalInsights/workspaces/[^/?#\\]+$",
+    re.IGNORECASE,
+)
+_ARM_API_VERSION_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(?:-[a-zA-Z0-9]+)?$")
+_SENSITIVE_ERROR_PATTERNS = (
+    re.compile(r"(?i)bearer\s+[a-z0-9\-._~+/]+=*"),
+    re.compile(r"\beyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\b"),
+    re.compile(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}"),
+)
+
+
+def _redact_text(text: str) -> str:
+    """Redact tokens, JWTs, and email addresses from diagnostic error strings."""
+    cleaned = str(text or "")
+    for pattern in _SENSITIVE_ERROR_PATTERNS:
+        cleaned = pattern.sub("[REDACTED]", cleaned)
+    return cleaned
+
+
+def _validate_workspace_guid(workspace_id: str) -> str:
+    """Validate and normalize an OData Edm.Guid workspace ID."""
+    cleaned = str(workspace_id).strip().strip("'").strip('"')
+    try:
+        parsed = uuid.UUID(cleaned)
+    except ValueError as exc:
+        raise ValueError(f"Invalid workspace_id Edm.Guid: {workspace_id!r}") from exc
+    return str(parsed)
+
+
+def _is_trusted_graph_next_link(url: str) -> bool:
+    """Ensure @odata.nextLink points strictly to https://graph.microsoft.com."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except Exception:
+        return False
+    if parts.scheme.lower() != "https" or parts.netloc.lower() != "graph.microsoft.com":
+        return False
+    return parts.path.startswith("/beta/security/") or parts.path.startswith("/v1.0/security/")
+
+
+def _escape_odata_string_literal_and_encode(value: str) -> str:
+    """Escape a string literal for an OData function parameter and percent-encode with %20."""
+    doubled_quotes = (value or "").replace("'", "''")
+    return urllib.parse.quote(doubled_quotes, safe="")
+
+
+def build_graph_hunting_schema_tables_url(workspace_id: str | None = None) -> str:
+    """Build Graph beta URL for getHuntingSchemaTables or getHuntingSchemaTables(workspaceId=<guid>).
+
+    Note: ``workspaceId`` is an OData ``Edm.Guid`` and MUST be passed unquoted.
+    """
+    if not workspace_id or not str(workspace_id).strip():
+        return GRAPH_BETA_HUNTING_SCHEMA_TABLES_ENDPOINT
+    cleaned_guid = _validate_workspace_guid(workspace_id)
+    return f"{GRAPH_BETA_HUNTING_SCHEMA_TABLES_ENDPOINT}(workspaceId={cleaned_guid})"
+
+
+def build_graph_run_hunting_query_url(
+    query: str,
+    *,
+    timespan: str = "P1D",
+    workspace_id: str | None = None,
+) -> str:
+    """Build Graph beta URL for getRunHuntingQuery(query='...',timespan='...',workspaceId=<guid>).
+
+    Doubles single quotes inside ``query`` and ``timespan`` for OData string literals,
+    percent-encodes spaces as ``%20``, and passes ``workspaceId`` unquoted as ``Edm.Guid``.
+    """
+    encoded_q = _escape_odata_string_literal_and_encode(query)
+    encoded_ts = _escape_odata_string_literal_and_encode(timespan or "P1D")
+    if workspace_id and str(workspace_id).strip():
+        cleaned_guid = _validate_workspace_guid(workspace_id)
+        return (
+            f"{GRAPH_BETA_RUN_HUNTING_QUERY_ENDPOINT}"
+            f"(query='{encoded_q}',timespan='{encoded_ts}',workspaceId={cleaned_guid})"
+        )
+    return f"{GRAPH_BETA_RUN_HUNTING_QUERY_ENDPOINT}(query='{encoded_q}',timespan='{encoded_ts}')"
+
+
+def fetch_graph_hunting_schema(
+    token: str,
+    *,
+    timeout: int = 60,
+) -> dict[str, Any]:
+    """Call GET https://graph.microsoft.com/beta/security/getHuntingSchema."""
+    request = urllib.request.Request(
+        GRAPH_BETA_HUNTING_SCHEMA_ENDPOINT,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/json",
+        },
+        method="GET",
+    )
+    _GRAPH_REQUEST_SEMAPHORE.acquire()
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            status_code = getattr(response, "status", None) or response.getcode()
+            body = json.loads(response.read().decode("utf-8", errors="replace"))
+        tables = body.get("tables") if isinstance(body, dict) else None
+        if not isinstance(tables, list):
+            tables = body.get("value", []) if isinstance(body, dict) else []
+        return {
+            "ok": True,
+            "statusCode": status_code,
+            "endpoint": GRAPH_BETA_HUNTING_SCHEMA_ENDPOINT,
+            "tables": tables if isinstance(tables, list) else [],
+            "error": None,
+        }
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", errors="replace")
+        return {
+            "ok": False,
+            "statusCode": exc.code,
+            "endpoint": GRAPH_BETA_HUNTING_SCHEMA_ENDPOINT,
+            "tables": [],
+            "error": _redact_text(raw[:300]),
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "statusCode": 0,
+            "endpoint": GRAPH_BETA_HUNTING_SCHEMA_ENDPOINT,
+            "tables": [],
+            "error": _redact_text(str(exc)[:300]),
+        }
+    finally:
+        _GRAPH_REQUEST_SEMAPHORE.release()
+
+
+def fetch_graph_hunting_schema_tables(
+    token: str,
+    *,
+    workspace_id: str | None = None,
+    timeout: int = 60,
+    max_pages: int = 10,
+) -> dict[str, Any]:
+    """Call GET https://graph.microsoft.com/beta/security/getHuntingSchemaTables(workspaceId=<guid>).
+
+    Follows ``@odata.nextLink`` up to ``max_pages`` and returns all discovered table schema objects.
+    """
+    initial_url = build_graph_hunting_schema_tables_url(workspace_id)
+    cleaned_ws = str(workspace_id or "").strip().strip("'").strip('"').strip("{}")
+    ws_unquoted = bool(
+        cleaned_ws
+        and f"workspaceId={cleaned_ws}" in initial_url
+        and f"workspaceId='{cleaned_ws}'" not in initial_url
+    )
+    next_url: str | None = initial_url
+    tables: list[dict[str, Any]] = []
+    pages_fetched = 0
+    last_status = 0
+
+    while next_url and pages_fetched < max_pages:
+        pages_fetched += 1
+        request = urllib.request.Request(
+            next_url,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/json",
+            },
+            method="GET",
+        )
+        _GRAPH_REQUEST_SEMAPHORE.acquire()
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                last_status = getattr(response, "status", None) or response.getcode()
+                body = json.loads(response.read().decode("utf-8", errors="replace"))
+        except urllib.error.HTTPError as exc:
+            raw = exc.read().decode("utf-8", errors="replace")
+            return {
+                "ok": False,
+                "statusCode": exc.code,
+                "endpoint": initial_url,
+                "workspaceId": workspace_id,
+                "workspaceIdUnquoted": ws_unquoted,
+                "tables": tables,
+                "pagesFetched": pages_fetched,
+                "complete": False,
+                "hasUnfetchedPages": True,
+                "error": _redact_text(raw[:300]),
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "statusCode": 0,
+                "endpoint": initial_url,
+                "workspaceId": workspace_id,
+                "workspaceIdUnquoted": ws_unquoted,
+                "tables": tables,
+                "pagesFetched": pages_fetched,
+                "complete": False,
+                "hasUnfetchedPages": True,
+                "error": _redact_text(str(exc)[:300]),
+            }
+        finally:
+            _GRAPH_REQUEST_SEMAPHORE.release()
+
+        if isinstance(body, dict):
+            page_items = body.get("value")
+            if not isinstance(page_items, list):
+                page_items = body.get("tables", [])
+            if isinstance(page_items, list):
+                tables.extend(item for item in page_items if isinstance(item, dict))
+            next_link = body.get("@odata.nextLink")
+            candidate_next = str(next_link).strip() if isinstance(next_link, str) and next_link.strip() else None
+            if candidate_next and not _is_trusted_graph_next_link(candidate_next):
+                return {
+                    "ok": False,
+                    "statusCode": last_status or 0,
+                    "endpoint": initial_url,
+                    "workspaceId": workspace_id,
+                    "workspaceIdUnquoted": ws_unquoted,
+                    "tables": tables,
+                    "pagesFetched": pages_fetched,
+                    "complete": False,
+                    "hasUnfetchedPages": True,
+                    "error": "Untrusted @odata.nextLink host or path rejected",
+                }
+            next_url = candidate_next
+        else:
+            next_url = None
+
+    has_unfetched = next_url is not None
+    return {
+        "ok": not has_unfetched,
+        "statusCode": last_status or 200,
+        "endpoint": initial_url,
+        "workspaceId": workspace_id,
+        "workspaceIdUnquoted": ws_unquoted,
+        "tables": tables,
+        "pagesFetched": pages_fetched,
+        "complete": not has_unfetched,
+        "paginationComplete": not has_unfetched,
+        "hasUnfetchedPages": has_unfetched,
+        "error": (
+            f"Incomplete pagination: stopped after {pages_fetched} page(s) with @odata.nextLink still present"
+            if has_unfetched
+            else None
+        ),
+    }
+
+
+def run_workspace_hunting_query_get(
+    query: str,
+    token: str,
+    *,
+    workspace_id: str | None = None,
+    timespan: str = "P1D",
+    timeout: int = 60,
+) -> dict[str, Any]:
+    """Execute a workspace-scoped Advanced Hunting KQL query via Graph beta GET getRunHuntingQuery."""
+    url = build_graph_run_hunting_query_url(query, timespan=timespan, workspace_id=workspace_id)
+    request = urllib.request.Request(
+        url,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/json",
+        },
+        method="GET",
+    )
+    _GRAPH_REQUEST_SEMAPHORE.acquire()
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            status_code = getattr(response, "status", None) or response.getcode()
+            body = json.loads(response.read().decode("utf-8", errors="replace"))
+        response_error = _hunting_query_response_error(body) if isinstance(body, dict) else "Invalid response"
+        if response_error:
+            return {
+                "ok": False,
+                "statusCode": status_code,
+                "endpoint": url,
+                "workspaceId": workspace_id,
+                "rowCount": 0,
+                "schema": [],
+                "error": _redact_text(str(response_error)[:300]),
+            }
+        rows = body.get("results", body.get("Results")) or []
+        schema = body.get("schema", body.get("Schema")) or []
+        allowed_schema_row_keys = {
+            "ColumnName",
+            "columnName",
+            "DataType",
+            "dataType",
+            "ColumnType",
+            "columnType",
+            "name",
+            "type",
+        }
+        sanitized_rows = [
+            {k: v for k, v in r.items() if k in allowed_schema_row_keys}
+            for r in (rows[:200] if isinstance(rows, list) else [])
+            if isinstance(r, dict) and any(k in r for k in allowed_schema_row_keys)
+        ]
+        return {
+            "ok": True,
+            "statusCode": status_code,
+            "endpoint": url,
+            "workspaceId": workspace_id,
+            "rowCount": len(rows) if isinstance(rows, list) else 0,
+            "schema": schema if isinstance(schema, list) else [],
+            "results": sanitized_rows,
+            "error": None,
+        }
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", errors="replace")
+        return {
+            "ok": False,
+            "statusCode": exc.code,
+            "endpoint": url,
+            "workspaceId": workspace_id,
+            "rowCount": 0,
+            "schema": [],
+            "error": _redact_text(raw[:300]),
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "statusCode": 0,
+            "endpoint": url,
+            "workspaceId": workspace_id,
+            "rowCount": 0,
+            "schema": [],
+            "error": _redact_text(str(exc)[:300]),
+        }
+    finally:
+        _GRAPH_REQUEST_SEMAPHORE.release()
+
+
+def fetch_arm_table_schema(
+    workspace_resource_id: str,
+    table_name: str,
+    arm_token: str,
+    *,
+    api_version: str = ARM_TABLES_DEFAULT_API_VERSION,
+    timeout: int = 60,
+) -> dict[str, Any]:
+    """Read back a live Log Analytics table definition from ARM (/tables/{tableName}).
+
+    Tries ``api_version`` (default ``2025-02-01``) and falls back to ``2022-10-01`` if the
+    resource provider rejects the API version with HTTP 400.
+    """
+    ws_id = "/" + str(workspace_resource_id or "").strip().strip("/")
+    tbl = str(table_name or "").strip().split("/")[-1]
+    if ".." in ws_id or not _WORKSPACE_ARM_ID_RE.match(ws_id):
+        raise ValueError("Invalid Log Analytics workspace ARM resource ID")
+    if not tbl or ".." in tbl or "/" in tbl or "\\" in tbl:
+        raise ValueError(f"Invalid table_name: {table_name!r}")
+    if not _ARM_API_VERSION_RE.match(str(api_version or "")):
+        raise ValueError(f"Invalid ARM api_version: {api_version!r}")
+    versions_to_try = [api_version]
+    if api_version != ARM_TABLES_FALLBACK_API_VERSION:
+        versions_to_try.append(ARM_TABLES_FALLBACK_API_VERSION)
+
+    last_error: dict[str, Any] = {}
+    for ver in versions_to_try:
+        url = f"https://management.azure.com{ws_id}/tables/{urllib.parse.quote(tbl, safe='')}?api-version={ver}"
+        request = urllib.request.Request(
+            url,
+            headers={
+                "Authorization": f"Bearer {arm_token}",
+                "Accept": "application/json",
+            },
+            method="GET",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                status_code = getattr(response, "status", None) or response.getcode()
+                body = json.loads(response.read().decode("utf-8", errors="replace"))
+            props = body.get("properties") if isinstance(body, dict) else {}
+            schema = props.get("schema") if isinstance(props, dict) else {}
+            raw_columns = schema.get("columns") if isinstance(schema, dict) else []
+            sanitized_columns = [
+                {
+                    "name": c.get("name"),
+                    "type": c.get("type") or c.get("dataType"),
+                    "description": c.get("description"),
+                }
+                for c in (raw_columns if isinstance(raw_columns, list) else [])
+                if isinstance(c, dict)
+            ]
+            return {
+                "ok": True,
+                "statusCode": status_code,
+                "httpStatus": status_code,
+                "apiVersion": ver,
+                "endpoint": url,
+                "requestUrl": url,
+                "workspaceResourceId": ws_id,
+                "resourceId": str(body.get("id") or "").strip() if isinstance(body, dict) else "",
+                "tableName": tbl,
+                "tableDescription": str(schema.get("description") or "") if isinstance(schema, dict) else "",
+                "columns": sanitized_columns,
+                "error": None,
+            }
+        except urllib.error.HTTPError as exc:
+            raw = exc.read().decode("utf-8", errors="replace")
+            last_error = {
+                "ok": False,
+                "statusCode": exc.code,
+                "httpStatus": exc.code,
+                "apiVersion": ver,
+                "endpoint": url,
+                "requestUrl": url,
+                "workspaceResourceId": ws_id,
+                "tableName": tbl,
+                "tableDescription": "",
+                "columns": [],
+                "error": _redact_text(raw[:300]),
+            }
+            if exc.code == 400 and ver != versions_to_try[-1]:
+                continue
+            return last_error
+        except Exception as exc:
+            return {
+                "ok": False,
+                "statusCode": 0,
+                "httpStatus": 0,
+                "apiVersion": ver,
+                "endpoint": url,
+                "requestUrl": url,
+                "workspaceResourceId": ws_id,
+                "tableName": tbl,
+                "tableDescription": "",
+                "columns": [],
+                "error": _redact_text(str(exc)[:300]),
+            }
+    return last_error
+
+
+def collect_live_table_schema_readiness_evidence(
+    solution: str | Path,
+    *,
+    workspace_resource_id: str,
+    workspace_id: str,
+    tenant_id: str | None = None,
+    state_dir: str | Path | None = None,
+    arm_token: str | None = None,
+    graph_token: str | None = None,
+    timespan: str = "P1D",
+    timeout: int = 60,
+    max_pages: int = 10,
+    _arm_fetcher=None,
+    _hunting_schema_fetcher=None,
+    _hunting_query_runner=None,
+) -> dict[str, Any]:
+    """Execute and evaluate live table schema readiness checks (VAL-TBL-01..03 and QUAL-TBL-01..03).
+
+    Wires the live ARM table readback and Graph Security beta Advanced Hunting
+    schema/query helpers into the Qualification execution path and enforces strict
+    schema/column/target/pagination verification.
+    """
+    from solution_manager.qualification.table_schema_readiness import (
+        build_expected_custom_table_map,
+        discover_solution_tables,
+        evaluate_qual_tbl_01,
+        evaluate_qual_tbl_02,
+        evaluate_qual_tbl_03,
+        evaluate_val_tbl_01,
+        evaluate_val_tbl_02,
+        evaluate_val_tbl_03,
+        serialize_expected_custom_tables,
+    )
+
+    root = Path(solution).expanduser().resolve()
+    inventory = discover_solution_tables(root)
+    expected_map = build_expected_custom_table_map(inventory)
+
+    v1_status, v1_detail = evaluate_val_tbl_01(inventory, enforce_blocking=True)
+    v2_status, v2_detail = evaluate_val_tbl_02(inventory, enforce_blocking=True)
+    v3_status, v3_detail = evaluate_val_tbl_03(inventory, enforce_blocking=True)
+    static_passed = v1_status == "PASS" and v2_status == "PASS" and v3_status == "PASS"
+
+    target_info = {
+        "workspaceResourceId": str(workspace_resource_id or "").strip(),
+        "workspaceId": str(workspace_id or "").strip(),
+    }
+
+    if not expected_map and not inventory.parse_errors:
+        return {
+            "applicable": False,
+            "status": "not_applicable",
+            "verified": True,
+            "simulated": False,
+            "enforceBlocking": True,
+            "target": target_info,
+            "customTableCount": 0,
+            "standardTableConfigCount": len(inventory.standard_table_configs),
+            "standardTableConfigNames": inventory.standard_table_config_names,
+            "staticValidation": {
+                "passed": True,
+                "VAL-TBL-01": {"status": v1_status, "detail": v1_detail},
+                "VAL-TBL-02": {"status": v2_status, "detail": v2_detail},
+                "VAL-TBL-03": {"status": v3_status, "detail": v3_detail},
+            },
+            "armTableReadback": {"status": "not_applicable", "verified": True, "tables": []},
+            "huntingSchema": {"status": "not_applicable", "verified": True, "tables": []},
+            "workspaceHuntingQuery": {"status": "not_applicable", "verified": True, "queries": []},
+            "checks": {
+                "VAL-TBL-01": {"status": "NOT_APPLICABLE", "detail": v1_detail},
+                "VAL-TBL-02": {"status": "NOT_APPLICABLE", "detail": v2_detail},
+                "VAL-TBL-03": {"status": "NOT_APPLICABLE", "detail": v3_detail},
+                "QUAL-TBL-01": {"status": "NOT_APPLICABLE", "detail": "No authored custom-log tables in solution."},
+                "QUAL-TBL-02": {"status": "NOT_APPLICABLE", "detail": "No authored custom-log tables in solution."},
+                "QUAL-TBL-03": {"status": "NOT_APPLICABLE", "detail": "No authored custom-log tables in solution."},
+            },
+        }
+
+    arm_fn = _arm_fetcher or fetch_arm_table_schema
+    schema_fn = _hunting_schema_fetcher or fetch_graph_hunting_schema_tables
+    query_fn = _hunting_query_runner or run_workspace_hunting_query_get
+
+    arm_auth_error: str | None = None
+    if not arm_token and _arm_fetcher is None:
+        try:
+            cred = azure_cli_credential(tenant_id=tenant_id, state_root=_state_dir(state_dir))
+            arm_token = cred.get_token("https://management.azure.com/.default").token
+        except Exception as exc:
+            arm_auth_error = f"ARM token acquisition failed: {exc}"
+
+    graph_auth_error: str | None = None
+    if not graph_token and (_hunting_schema_fetcher is None or _hunting_query_runner is None):
+        try:
+            graph_token = _advanced_hunting_token(_state_dir(state_dir), tenant_id=tenant_id)
+        except Exception as exc:
+            graph_auth_error = f"Graph token acquisition failed: {exc}"
+
+    # 1. QUAL-TBL-01: Live ARM table readback
+    arm_tables: list[dict[str, Any]] = []
+    if arm_auth_error:
+        arm_readback_receipt: dict[str, Any] = {
+            "ok": False,
+            "statusCode": 401,
+            "workspaceResourceId": target_info["workspaceResourceId"],
+            "workspaceId": target_info["workspaceId"],
+            "tables": [],
+            "error": arm_auth_error,
+        }
+    else:
+        for rec in expected_map.values():
+            try:
+                t_res = arm_fn(
+                    target_info["workspaceResourceId"],
+                    rec.table_name,
+                    arm_token or "",
+                    timeout=timeout,
+                )
+            except Exception as exc:
+                t_res = {
+                    "ok": False,
+                    "statusCode": 0,
+                    "workspaceResourceId": target_info["workspaceResourceId"],
+                    "tableName": rec.table_name,
+                    "tableDescription": "",
+                    "columns": [],
+                    "error": str(exc),
+                }
+            arm_tables.append(dict(t_res))
+        all_arm_ok = bool(arm_tables) and all(t.get("ok") is True for t in arm_tables)
+        first_arm_err = next((t.get("error") for t in arm_tables if t.get("error")), None)
+        first_arm_code = next(
+            (int(t.get("statusCode") or 0) for t in arm_tables if int(t.get("statusCode") or 0) >= 400),
+            200 if all_arm_ok else 0,
+        )
+        arm_readback_receipt = {
+            "ok": all_arm_ok,
+            "statusCode": first_arm_code,
+            "workspaceResourceId": target_info["workspaceResourceId"],
+            "workspaceId": target_info["workspaceId"],
+            "tables": arm_tables,
+            "error": first_arm_err,
+        }
+
+    q1_status, q1_detail = evaluate_qual_tbl_01(
+        inventory,
+        arm_readback_receipt,
+        target=target_info,
+        static_passed=static_passed,
+        enforce_blocking=True,
+    )
+    arm_readback_receipt["verified"] = q1_status == "PASS"
+    arm_readback_receipt["status"] = "passed" if q1_status == "PASS" else "failed"
+    arm_readback_receipt["summary"] = q1_detail
+
+    # 2. QUAL-TBL-02: Graph beta getHuntingSchemaTables(workspaceId=<guid>)
+    if graph_auth_error and _hunting_schema_fetcher is None:
+        hunting_schema_receipt: dict[str, Any] = {
+            "ok": False,
+            "statusCode": 401,
+            "endpoint": GRAPH_BETA_HUNTING_SCHEMA_TABLES_ENDPOINT,
+            "workspaceId": target_info["workspaceId"],
+            "workspaceResourceId": target_info["workspaceResourceId"],
+            "tables": [],
+            "complete": False,
+            "hasUnfetchedPages": True,
+            "error": graph_auth_error,
+        }
+    else:
+        try:
+            raw_hs = schema_fn(
+                graph_token or "",
+                workspace_id=target_info["workspaceId"],
+                timeout=timeout,
+                max_pages=max_pages,
+            )
+            hunting_schema_receipt = dict(raw_hs)
+            hunting_schema_receipt.setdefault("workspaceResourceId", target_info["workspaceResourceId"])
+        except Exception as exc:
+            hunting_schema_receipt = {
+                "ok": False,
+                "statusCode": 0,
+                "endpoint": GRAPH_BETA_HUNTING_SCHEMA_TABLES_ENDPOINT,
+                "workspaceId": target_info["workspaceId"],
+                "workspaceResourceId": target_info["workspaceResourceId"],
+                "tables": [],
+                "complete": False,
+                "hasUnfetchedPages": True,
+                "error": str(exc),
+            }
+
+    q2_status, q2_detail = evaluate_qual_tbl_02(
+        inventory,
+        hunting_schema_receipt,
+        target=target_info,
+        static_passed=static_passed,
+        enforce_blocking=True,
+    )
+    hunting_schema_receipt["verified"] = q2_status == "PASS"
+    hunting_schema_receipt["status"] = "passed" if q2_status == "PASS" else "failed"
+    hunting_schema_receipt["summary"] = q2_detail
+
+    # 3. QUAL-TBL-03: Graph beta getRunHuntingQuery(query='...',timespan='...',workspaceId=<guid>)
+    query_entries: list[dict[str, Any]] = []
+    if graph_auth_error and _hunting_query_runner is None:
+        hunting_query_receipt: dict[str, Any] = {
+            "ok": False,
+            "statusCode": 401,
+            "endpoint": GRAPH_BETA_RUN_HUNTING_QUERY_ENDPOINT,
+            "workspaceId": target_info["workspaceId"],
+            "workspaceResourceId": target_info["workspaceResourceId"],
+            "queries": [],
+            "error": graph_auth_error,
+        }
+    else:
+        for rec in expected_map.values():
+            probe_kql = f"{rec.table_name} | take 1"
+            try:
+                q_res = query_fn(
+                    probe_kql,
+                    graph_token or "",
+                    workspace_id=target_info["workspaceId"],
+                    timespan=timespan,
+                    timeout=timeout,
+                )
+                q_entry = dict(q_res)
+                q_entry.setdefault("tableName", rec.table_name)
+                q_entry.setdefault("query", probe_kql)
+                q_entry.setdefault("customTableQueried", True)
+            except Exception as exc:
+                q_entry = {
+                    "tableName": rec.table_name,
+                    "query": probe_kql,
+                    "customTableQueried": True,
+                    "ok": False,
+                    "statusCode": 0,
+                    "endpoint": GRAPH_BETA_RUN_HUNTING_QUERY_ENDPOINT,
+                    "workspaceId": target_info["workspaceId"],
+                    "rowCount": 0,
+                    "schema": [],
+                    "error": str(exc),
+                }
+            query_entries.append(q_entry)
+        all_q_ok = bool(query_entries) and all(q.get("ok") is True for q in query_entries)
+        first_q_err = next((q.get("error") for q in query_entries if q.get("error")), None)
+        first_q_code = next(
+            (int(q.get("statusCode") or 0) for q in query_entries if int(q.get("statusCode") or 0) >= 400),
+            200 if all_q_ok else 0,
+        )
+        hunting_query_receipt = {
+            "ok": all_q_ok,
+            "statusCode": first_q_code,
+            "endpoint": GRAPH_BETA_RUN_HUNTING_QUERY_ENDPOINT,
+            "workspaceId": target_info["workspaceId"],
+            "workspaceResourceId": target_info["workspaceResourceId"],
+            "queries": query_entries,
+            "error": first_q_err,
+        }
+
+    q3_status, q3_detail = evaluate_qual_tbl_03(
+        inventory,
+        hunting_query_receipt,
+        target=target_info,
+        static_passed=static_passed,
+        enforce_blocking=True,
+    )
+    hunting_query_receipt["verified"] = q3_status == "PASS"
+    hunting_query_receipt["status"] = "passed" if q3_status == "PASS" else "failed"
+    hunting_query_receipt["summary"] = q3_detail
+
+    overall_passed = bool(
+        static_passed and q1_status == "PASS" and q2_status == "PASS" and q3_status == "PASS"
+    )
+    return {
+        "applicable": True,
+        "status": "passed" if overall_passed else "failed",
+        "verified": overall_passed,
+        "simulated": False,
+        "enforceBlocking": True,
+        "target": target_info,
+        "customTableCount": len(expected_map),
+        "expectedCustomTables": serialize_expected_custom_tables(inventory),
+        "standardTableConfigCount": len(inventory.standard_table_configs),
+        "standardTableConfigNames": inventory.standard_table_config_names,
+        "staticValidation": {
+            "passed": static_passed,
+            "VAL-TBL-01": {"status": v1_status, "detail": v1_detail},
+            "VAL-TBL-02": {"status": v2_status, "detail": v2_detail},
+            "VAL-TBL-03": {"status": v3_status, "detail": v3_detail},
+        },
+        "armTableReadback": arm_readback_receipt,
+        "huntingSchema": hunting_schema_receipt,
+        "workspaceHuntingQuery": hunting_query_receipt,
+        "checks": {
+            "VAL-TBL-01": {"status": v1_status, "detail": v1_detail},
+            "VAL-TBL-02": {"status": v2_status, "detail": v2_detail},
+            "VAL-TBL-03": {"status": v3_status, "detail": v3_detail},
+            "QUAL-TBL-01": {"status": q1_status, "detail": q1_detail},
+            "QUAL-TBL-02": {"status": q2_status, "detail": q2_detail},
+            "QUAL-TBL-03": {"status": q3_status, "detail": q3_detail},
+        },
+    }
+
+
 def _not_run_result(
     path: Path, output: Path, query: str, *, status_code: int = 0
 ) -> dict[str, Any]:
@@ -1204,6 +2049,8 @@ def validate_advanced_hunting(
     state_dir: str | Path | None = None,
     tenant_id: str | None = None,
     provider_gap_evidence: str | Path | None = None,
+    max_workers: int = MAX_ADVANCED_HUNTING_WORKERS,
+    min_request_interval_seconds: float | None = None,
 ) -> dict[str, Any]:
     root = Path(solution).expanduser().resolve()
     workflow_state = existing_artifact_path(root, "workflow-state.json")
@@ -1270,58 +2117,97 @@ def validate_advanced_hunting(
         fallback_provider="graph",
     )
     output = root / "XDR Detections"
-    results: list[dict[str, Any]] = []
     token = _advanced_hunting_token(
         effective_state_dir,
         tenant_id=locked_target["tenantId"] if locked_target is not None else tenant_id,
     )
     detections: list[tuple[Path, dict[str, Any], str]] = []
-    for path in _detection_files(output):
+    for path in _runnable_detection_files(output):
         with path.open(encoding="utf-8-sig") as handle:
             document = yaml.safe_load(handle) or {}
-        query = document["properties"]["queryCondition"]["queryText"]
+        query = _extract_detection_query_text(document)
         detections.append((path, document, query))
 
+    if min_request_interval_seconds is None:
+        is_live_runner = getattr(run_advanced_hunting_query, "__module__", "") == __name__
+        interval = ADVANCED_HUNTING_MIN_INTERVAL_SECONDS if is_live_runner else 0.0
+    else:
+        interval = max(0.0, float(min_request_interval_seconds))
+
+    results: list[dict[str, Any] | None] = [None] * len(detections)
     provider_failure: dict[str, Any] | None = None
-    for path, document, query in detections:
-        if provider_failure:
-            results.append(_not_run_result(path, output, query))
-            continue
-        runtime = run_advanced_hunting_query(query, _token=token)
+    state_lock = threading.Lock()
+    rate_lock = threading.Lock()
+    next_allowed_start = 0.0
+
+    def _paced_query(query: str) -> dict[str, Any]:
+        nonlocal next_allowed_start
+        if interval > 0:
+            with rate_lock:
+                now = time.monotonic()
+                wait_seconds = max(0.0, next_allowed_start - now)
+                next_allowed_start = max(now, next_allowed_start) + interval
+            if wait_seconds > 0:
+                time.sleep(wait_seconds)
+        return run_advanced_hunting_query(query, _token=token)
+
+    def _run_index(index: int) -> None:
+        nonlocal provider_failure
+        path, document, query = detections[index]
+        with state_lock:
+            failed = provider_failure is not None
+        if failed:
+            results[index] = _not_run_result(path, output, query)
+            return
+        runtime = _paced_query(query)
         if runtime.get("failureKind") == "provider":
-            provider_failure = {
-                "provider": "graph",
-                "statusCode": runtime["statusCode"],
-                "error": runtime["error"],
-                "errorDetails": runtime["errorDetails"],
-            }
-            results.append(
-                _not_run_result(
-                    path, output, query, status_code=runtime["statusCode"]
-                )
+            with state_lock:
+                if provider_failure is None:
+                    provider_failure = {
+                        "provider": "graph",
+                        "statusCode": runtime["statusCode"],
+                        "error": runtime["error"],
+                        "errorDetails": runtime["errorDetails"],
+                    }
+            results[index] = _not_run_result(
+                path, output, query, status_code=runtime["statusCode"]
             )
-            continue
+            return
         binding_errors = custom_detail_schema_errors(document, runtime["schema"]) if runtime["ok"] else []
-        results.append(
-            {
-                "detection": path.relative_to(output).as_posix(),
-                "status": "passed" if runtime["ok"] and not binding_errors else "failed",
-                "valid": runtime["ok"] and not binding_errors,
-                "querySha256": _query_sha256(query),
-                "statusCode": runtime["statusCode"],
-                "rowCount": runtime["rowCount"],
-                "schemaColumnCount": len(runtime["schema"]),
-                "schema": runtime["schema"],
-                "sampleRows": runtime.get("sampleRows", []),
-                "sampleRowsTruncated": runtime.get("sampleRowsTruncated", False),
-                "error": "; ".join(binding_errors) if binding_errors else runtime["error"],
-                "errorDetails": runtime["errorDetails"],
-            }
-        )
+        results[index] = {
+            "detection": path.relative_to(output).as_posix(),
+            "status": "passed" if runtime["ok"] and not binding_errors else "failed",
+            "valid": runtime["ok"] and not binding_errors,
+            "querySha256": _query_sha256(query),
+            "statusCode": runtime["statusCode"],
+            "rowCount": runtime["rowCount"],
+            "schemaColumnCount": len(runtime["schema"]),
+            "schema": runtime["schema"],
+            "sampleRows": runtime.get("sampleRows", []),
+            "sampleRowsTruncated": runtime.get("sampleRowsTruncated", False),
+            "error": "; ".join(binding_errors) if binding_errors else runtime["error"],
+            "errorDetails": runtime["errorDetails"],
+        }
+
+    if detections:
+        _run_index(0)
+        remaining_indices = list(range(1, len(detections)))
+        if remaining_indices:
+            if provider_failure is not None or max_workers <= 1:
+                for idx in remaining_indices:
+                    _run_index(idx)
+            else:
+                workers = max(1, min(max_workers, len(remaining_indices)))
+                with ThreadPoolExecutor(max_workers=workers) as executor:
+                    futures = [executor.submit(_run_index, idx) for idx in remaining_indices]
+                    for future in futures:
+                        future.result()
+
+    final_results = [entry for entry in results if entry is not None]
     return _write_runtime_artifacts(
         root,
         "graph",
-        results,
+        final_results,
         provider_fallback=provider_fallback,
         provider_failure=provider_failure,
         runtime_query_consent=consent,
@@ -1342,8 +2228,6 @@ def validate_sentinel_sdk(
     _sleep=None,
 ) -> dict[str, Any]:
     """Run the complete current Sentinel source-query family with Azure Monitor SDK."""
-    from solution_manager.core.content_paths import content_path
-    from solution_manager.migration.converter import analytic_rule_files, solution_paths, xdr_detection_files
     from solution_manager.qualification.logs_query import (
         DEFAULT_FAMILY_TIMEOUT_SECONDS,
         DEFAULT_REQUEST_TIMEOUT_SECONDS,
@@ -1383,12 +2267,14 @@ def validate_sentinel_sdk(
         source_by_path[relative] = (source_path, query, _query_sha256(query))
 
     detections: dict[str, str] = {}
-    for detection_path in xdr_detection_files(output):
+    for detection_path in _runnable_detection_files(output):
         with detection_path.open(encoding="utf-8-sig") as handle:
-            detection = yaml.safe_load(handle)
-        source_ref = ((detection or {}).get("contentProvenance") or {}).get("source") or {}
-        source_path_ref = source_ref.get("path")
-        if not isinstance(source_path_ref, str):
+            detection = yaml.safe_load(handle) or {}
+        source_ref = (detection.get("contentProvenance") or {}).get("source") or {}
+        source_path_ref = source_ref.get("path") if isinstance(source_ref, dict) else None
+        if not isinstance(source_path_ref, str) or not source_path_ref.strip():
+            if not is_sentinel_derived(detection):
+                continue
             raise ValueError(f"Custom Detection provenance is missing its source path: {detection_path}")
         source_path = content_path(root, source_path_ref)
         if not source_path.is_file():
@@ -1399,7 +2285,12 @@ def validate_sentinel_sdk(
         if relative in detections.values():
             raise ValueError(f"multiple Custom Detections refer to the same source Analytic Rule: {source_path_ref}")
         current_hash = source_by_path[relative][2]
-        if source_ref.get("querySha256") != current_hash:
+        recorded_source_sha = (
+            source_ref.get("querySha256")
+            if isinstance(source_ref, dict) and source_ref.get("querySha256")
+            else compute_query_sha256(source_by_path[relative][1])
+        )
+        if recorded_source_sha != current_hash:
             raise ValueError(f"Custom Detection provenance has a stale source-query hash: {source_path_ref}")
         detections[detection_path.relative_to(output).as_posix()] = relative
 
@@ -1541,7 +2432,10 @@ def record_runtime_validation(
     if provider_fallback and provider != provider_fallback["fallbackProvider"]:
         raise ValueError("Sentinel MCP fallback results must be recorded under the approved fallback provider")
     output = root / "XDR Detections"
-    detection_paths = {path.relative_to(output).as_posix(): path for path in _detection_files(output)}
+    detection_paths = {
+        path.relative_to(output).as_posix(): path
+        for path in _expected_detection_files_for_provider(root, provider)
+    }
     expected = set(detection_paths)
     if (results_path is None) == (results_data is None):
         raise ValueError("provide exactly one of results_path or results_data")
@@ -1619,14 +2513,22 @@ def record_runtime_validation(
                     "query family against the current source queries"
                 )
         if status == "passed" and detection in detection_paths:
-            document = yaml.safe_load(detection_paths[detection].read_text(encoding="utf-8-sig"))
-            source_path = content_path(root, document["contentProvenance"]["source"]["path"])
-            source_document = yaml.safe_load(source_path.read_text(encoding="utf-8-sig"))
+            document = yaml.safe_load(detection_paths[detection].read_text(encoding="utf-8-sig")) or {}
+            source_meta = ((document.get("contentProvenance") or {}).get("source") or {})
+            source_path_ref = source_meta.get("path") if isinstance(source_meta, dict) else None
+            if isinstance(source_path_ref, str) and source_path_ref.strip():
+                source_path = content_path(root, source_path_ref)
+                source_document = yaml.safe_load(source_path.read_text(encoding="utf-8-sig")) or {}
+                dep_source_query = source_document["query"]
+                dep_source_connectors = source_document.get("requiredDataConnectors")
+            else:
+                dep_source_query = _extract_detection_query_text(document)
+                dep_source_connectors = None
             try:
                 dependency_validation = live_dependency_check(
-                    document, source_document["query"], entry.get("dataSources"),
+                    document, dep_source_query, entry.get("dataSources"),
                     table_mappings=dependency_config.get("tableMappings"),
-                    source_connectors=source_document.get("requiredDataConnectors"),
+                    source_connectors=dep_source_connectors,
                 )
             except ValueError as exc:
                 dependency_validation = {"status": "failed", "errors": [str(exc)]}

@@ -52,17 +52,46 @@ def validate_public_document(solution, document):
                     if row["workload"] == "sentinel" for table in row["dataTypes"]}
         connectors = {table for row in provenance["requiredDataConnectors"] for table in row["dataTypes"]}
         used = set()
-        known = set(TABLE_WORKLOADS) | set(mapping_catalog.load_mapping_catalog()["tables"])
+        known = (
+            set(TABLE_WORKLOADS)
+            | set(mapping_catalog.load_mapping_catalog()["tables"])
+            | (sentinel & connectors)
+        )
         if not declared <= known:
             errors.append("Unknown public dependency tables: " + ", ".join(sorted(declared - known)))
         if not connectors <= declared:
             errors.append("Public connector tables must be covered by workload prerequisites.")
         native = provenance["origin"] == "native-xdr"
-        if native and (aliases or connectors or sentinel):
-            errors.append("Native public workbooks cannot declare Sentinel/function prerequisites.")
+        solution_connector_tables: set[str] = set()
+        if native:
+            from .native_workbooks import _solution_connectors_and_tables
+
+            solution_connectors, solution_connector_tables = _solution_connectors_and_tables(root)
+            expected_connectors = []
+            for connector in solution_connectors or ():
+                if not isinstance(connector, dict) or not isinstance(connector.get("connectorId"), str):
+                    continue
+                matched = sorted(
+                    table for table in connector.get("dataTypes", [])
+                    if isinstance(table, str) and table in sentinel
+                )
+                if matched:
+                    expected_connectors.append({"connectorId": connector["connectorId"], "dataTypes": matched})
+            if (
+                aliases
+                or sentinel != connectors
+                or not sentinel <= solution_connector_tables
+                or provenance["requiredDataConnectors"] != expected_connectors
+            ):
+                errors.append("Native public workbooks cannot declare Sentinel/function prerequisites.")
         for surface in workbook.query_surfaces(document):
-            lineage = _query(surface, allowed_tables=declared, allowed_functions=aliases,
-                             allow_sentinel=not native, include_lineage=True)
+            lineage = _query(
+                surface,
+                allowed_tables=declared if not native else (sentinel & connectors & solution_connector_tables),
+                allowed_functions=aliases,
+                allow_sentinel=not native,
+                include_lineage=True,
+            )
             tables = set(lineage["tables"])
             if not tables <= known:
                 errors.append("Unknown public query tables: " + ", ".join(sorted(tables - known)))
@@ -301,8 +330,28 @@ def main():
     if not (3, 11) <= sys.version_info[:2] < (3, 13):
         raise ValueError("Workbook publication requires Python 3.11 or 3.12.")
     document = json.loads(sys.stdin.read())
-    errors = publication_errors(sys.argv[1], document,
-                                public_ref=os.environ.get("SENTINEL_XDR_WORKBOOK_PUBLIC_REF"))
+    maintenance_run = os.environ.get("SENTINEL_XDR_WORKBOOK_MAINTENANCE_RUN_ID")
+    if maintenance_run:
+        from solution_manager.core.artifacts import using_run
+        from solution_manager.core.workflow import _load
+        from solution_manager.migration.workbook_workflow import verify_inventory
+        try:
+            with using_run(sys.argv[1], maintenance_run):
+                state = _load(sys.argv[1])[1]
+                review = state.get("workbooks", {}).get("maintenanceReview")
+                if review is None:
+                    raise ValueError("selected run has no approved workbook maintenance plan")
+                verify_inventory(sys.argv[1], state)
+                if not is_public(document) or sum(
+                    row["documentSha256"] == digest(document) for row in review["workbooks"]
+                ) != 1:
+                    raise ValueError("in-memory workbook differs from the approved maintenance selection")
+            errors = []
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            errors = [str(exc)]
+    else:
+        errors = publication_errors(sys.argv[1], document,
+                                    public_ref=os.environ.get("SENTINEL_XDR_WORKBOOK_PUBLIC_REF"))
     print(json.dumps({"errors": errors}))
     return int(bool(errors))
 

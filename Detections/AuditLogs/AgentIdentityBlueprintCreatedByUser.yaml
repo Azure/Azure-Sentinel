@@ -1,0 +1,87 @@
+id: 3b9d6f2e-7c41-4a8e-9d55-1f0e6b2a8c73
+name: Entra ID agent identity blueprint created by user
+description: |
+  Identifies when a user creates an agent identity blueprint (Microsoft Entra Agent ID), which AuditLogs record as "Add application" followed by "Add user sponsor" on the same application with the same CorrelationId, because the "Add application" record alone does not mark the object as a blueprint.
+  A sponsor is required when a blueprint is created, so the sponsor record is the reliable marker.
+  When the tenant setting "Users can create agent blueprints" is Yes, any member user can create a blueprint through Microsoft Graph, and in testing this still worked with "Users can register applications" set to No.
+  Confirm that the user is expected to build agents, for example holds the Agent ID Developer role, and check whether a credential was added to the new object, since a blueprint is an application identity that does not depend on the user's own sign-in.
+  Ref: https://learn.microsoft.com/entra/agent-id/create-blueprint
+severity: Medium
+status: InPreview
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - AuditLogs
+queryFrequency: 1h
+queryPeriod: 2h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Persistence
+  - PrivilegeEscalation
+relevantTechniques:
+  - T1098.001
+  - T1136.003
+query: |
+  let AppCreated = AuditLogs
+  | where TimeGenerated > ago(2h)
+  | where OperationName =~ "Add application"
+  | where Result !~ "failure"
+  | where isnotempty(tostring(InitiatedBy.user.id))
+  | extend AppIngestionTime = ingestion_time()
+  | extend InitiatingAadUserId = tostring(InitiatedBy.user.id)
+  | extend InitiatingUserPrincipalName = tostring(InitiatedBy.user.userPrincipalName)
+  | extend InitiatingIPAddress = tostring(InitiatedBy.user.ipAddress)
+  | extend AppDisplayName = tostring(TargetResources[0].displayName)
+  | extend AppObjectId = tostring(TargetResources[0].id)
+  | extend UserAgent = tostring(AdditionalDetails[0].value);
+  let SponsorAdded = AuditLogs
+  | where TimeGenerated > ago(2h)
+  | where OperationName =~ "Add user sponsor"
+  | where Result !~ "failure"
+  | extend SponsorTargetId = tostring(TargetResources[0].id)
+  | extend SponsorTargetType = tostring(TargetResources[0].type)
+  | where SponsorTargetType =~ "Application"
+  | project CorrelationId, SponsorTargetId, SponsorTime = TimeGenerated, SponsorIngestionTime = ingestion_time();
+  AppCreated
+  | join kind=inner SponsorAdded on CorrelationId
+  | where SponsorTargetId == AppObjectId
+  | summarize arg_min(SponsorIngestionTime, *) by AppObjectId
+  | extend PairAvailableTime = max_of(AppIngestionTime, SponsorIngestionTime)
+  | where PairAvailableTime > ago(1h)
+  | extend InitiatingAccountName = tostring(split(InitiatingUserPrincipalName, "@")[0]), InitiatingAccountUPNSuffix = tostring(split(InitiatingUserPrincipalName, "@")[1])
+  | project TimeGenerated, OperationName, AppDisplayName, AppObjectId, InitiatingUserPrincipalName, InitiatingAadUserId, InitiatingAccountName, InitiatingAccountUPNSuffix, InitiatingIPAddress, UserAgent, SponsorTime, CorrelationId
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: InitiatingUserPrincipalName
+      - identifier: Name
+        columnName: InitiatingAccountName
+      - identifier: UPNSuffix
+        columnName: InitiatingAccountUPNSuffix
+  - entityType: Account
+    fieldMappings:
+      - identifier: AadUserId
+        columnName: InitiatingAadUserId
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: InitiatingIPAddress
+customDetails:
+  BlueprintName: AppDisplayName
+  BlueprintObjectId: AppObjectId
+  UserAgent: UserAgent
+version: 1.0.0
+kind: Scheduled
+metadata:
+    source:
+        kind: Community
+    author:
+        name: descambiado
+    support:
+        tier: Community
+    categories:
+        domains: [ "Security - Threat Protection", "Identity" ]
