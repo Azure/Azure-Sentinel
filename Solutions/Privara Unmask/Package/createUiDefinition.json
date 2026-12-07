@@ -1,0 +1,379 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/0.1.2-preview/CreateUIDefinition.MultiVm.json#",
+  "handler": "Microsoft.Azure.CreateUIDef",
+  "version": "0.1.2-preview",
+  "parameters": {
+    "config": {
+      "isWizard": false,
+      "basics": {
+        "description": "<img src=\"https://raw.githubusercontent.com/Azure/Azure-Sentinel/master/Logos/PrivaraUnmask.svg\" width=\"75px\" height=\"75px\">\n\n**Note:** Please refer to the following before installing the solution: \n\n• Review the solution [Release Notes](https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/Privara%20Unmask/ReleaseNotes.md)\n\n • There may be [known issues](https://aka.ms/sentinelsolutionsknownissues) pertaining to this Solution, please refer to them before installing.\n\n[Privara Unmask](https://tajapps.com/unmask/) is an Android malware sandbox that recovers the command-and-control (C2) server of APK, XAPK, APKM and .apks samples. It detonates each sample on a sandboxed Android 17 phone (with an Android 14 retry), reports every C2 with its evidence, a liveness check and a confidence score, rejects SDK, CDN and analytics hosts, and has an AI verifier double-check the results. You pay per result: $25 for a live C2, $9 for a dead C2, nothing when no C2 is found.\n\nThis solution brings the results of your own Privara Unmask analyses into Microsoft Sentinel and puts them to work:\n\n- **Data connector** (Codeless Connector Framework): C2 servers and finished analyses, every five minutes, with a read-only API key.\n- **Analytics rules**: network sessions, DNS queries and web requests to a recovered C2 server, and analysed samples seen on devices, through ASIM, plus an informational rule for each new live C2.\n- **Hunting queries**: retro hunt for past contact with C2 servers, samples on devices, shared C2 infrastructure, and live C2 servers not yet in public feeds.\n- **Workbook**: C2 servers, outcomes, families, matches in your network and spend.\n- **Playbooks**: add the analysis of an incident's file hashes as a comment, and import the C2 servers into Microsoft Sentinel threat intelligence as STIX 2.1 indicators.\n\n**Prerequisites:** a Privara Unmask account ([free trial: 10 samples or one C2](https://tajapps.com/unmask/)) and an Unmask API key with the read scope from [app.tajapps.com/dashboard/unmask/api](https://app.tajapps.com/dashboard/unmask/api).\n\n**Underlying Microsoft Technologies used:**\n\nThis solution takes a dependency on the following technologies, and some of these dependencies either may be in [Preview](https://azure.microsoft.com/support/legal/preview-supplemental-terms/) state or might result in additional ingestion or operational costs:\n\na. [Codeless Connector Framework (CCF)](https://learn.microsoft.com/azure/sentinel/create-codeless-connector)\n\nb. [Azure Logic Apps](https://azure.microsoft.com/pricing/details/logic-apps/)\n\nc. [Azure Key Vault](https://azure.microsoft.com/pricing/details/key-vault/)\n\nd. [Threat intelligence upload API (Preview)](https://learn.microsoft.com/azure/sentinel/stix-objects-api)\n\ne. [Advanced Security Information Model (ASIM)](https://aka.ms/AboutASIM)\n\n**Data Connectors:** 1, **Workbooks:** 1, **Analytic Rules:** 5, **Hunting Queries:** 4, **Playbooks:** 2\n\n[Learn more about Microsoft Sentinel](https://aka.ms/azuresentinel) | [Learn more about Solutions](https://aka.ms/azuresentinelsolutionsdoc)",
+        "subscription": {
+          "resourceProviders": [
+            "Microsoft.OperationsManagement/solutions",
+            "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+            "Microsoft.Insights/workbooks",
+            "Microsoft.Logic/workflows"
+          ]
+        },
+        "location": {
+          "metadata": {
+            "hidden": "Hiding location, we get it from the log analytics workspace"
+          },
+          "visible": false
+        },
+        "resourceGroup": {
+          "allowExisting": true
+        }
+      }
+    },
+    "basics": [
+      {
+        "name": "getLAWorkspace",
+        "type": "Microsoft.Solutions.ArmApiControl",
+        "toolTip": "This filters by workspaces that exist in the Resource Group selected",
+        "condition": "[greater(length(resourceGroup().name),0)]",
+        "request": {
+          "method": "GET",
+          "path": "[concat(subscription().id,'/providers/Microsoft.OperationalInsights/workspaces?api-version=2020-08-01')]"
+        }
+      },
+      {
+        "name": "workspace",
+        "type": "Microsoft.Common.DropDown",
+        "label": "Workspace",
+        "placeholder": "Select a workspace",
+        "toolTip": "This dropdown will list only workspace that exists in the Resource Group selected",
+        "constraints": {
+          "allowedValues": "[map(filter(basics('getLAWorkspace').value, (filter) => contains(toLower(filter.id), toLower(resourceGroup().name))), (item) => parse(concat('{\"label\":\"', item.name, '\",\"value\":\"', item.name, '\"}')))]",
+          "required": true
+        },
+        "visible": true
+      }
+    ],
+    "steps": [
+      {
+        "name": "contentSelection",
+        "label": "Content selection",
+        "elements": [
+          {
+            "name": "DeployAnalyticsRule",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "DeployAnalyticsRule",
+            "defaultValue": true,
+            "toolTip": "Deploy the Microsoft Sentinel analytic rules carried by this solution (ContentKind AnalyticsRule and its AnalyticsRuleTemplate registration face)."
+          },
+          {
+            "name": "DeployPlaybook",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "DeployPlaybook",
+            "defaultValue": true,
+            "toolTip": "Deploy the playbooks carried by this solution and the automation assets they depend on (PlaybookTemplate, AzureFunction, LogicAppsCustomConnector). These are never shipped independently of the playbook they serve."
+          },
+          {
+            "name": "DeployWorkbook",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "DeployWorkbook",
+            "defaultValue": true,
+            "toolTip": "Deploy the Microsoft Sentinel workbook content and its Content Hub registration carried by this solution (ContentKind Workbook and WorkbookTemplate)."
+          },
+          {
+            "name": "DeployDataConnector",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "DeployDataConnector",
+            "defaultValue": true,
+            "toolTip": "Deploy the data connectors carried by this solution, together with their metadata and catalog entries (ContentKind DataConnector, ResourceDataConnector and DataType)."
+          },
+          {
+            "name": "DeployHuntingQuery",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "DeployHuntingQuery",
+            "defaultValue": true,
+            "toolTip": "Deploy the Microsoft Sentinel hunting queries carried by this solution."
+          }
+        ]
+      },
+      {
+        "name": "dataconnectors",
+        "label": "Data Connectors",
+        "bladeTitle": "Data Connectors",
+        "elements": [
+          {
+            "name": "dataconnectors1-text",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "text": "This Solution installs the data connector for Privara Unmask. You can get Privara Unmask data in your Microsoft Sentinel workspace. After installing the solution, configure and enable this data connector by following guidance in Manage solution view."
+            }
+          },
+          {
+            "name": "dataconnectors-link1",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "link": {
+                "label": "Learn more about connecting data sources",
+                "uri": "https://docs.microsoft.com/azure/sentinel/connect-data-sources"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "name": "workbooks",
+        "label": "Workbooks",
+        "subLabel": {
+          "preValidation": "Configure the workbooks",
+          "postValidation": "Done"
+        },
+        "bladeTitle": "Workbooks",
+        "elements": [
+          {
+            "name": "workbooks-text",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "text": "This solution installs workbook(s) to help you gain insights into the telemetry collected in Microsoft Sentinel. After installing the solution, start using the workbook in Manage solution view."
+            }
+          },
+          {
+            "name": "workbooks-link",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "link": {
+                "label": "Learn more",
+                "uri": "https://docs.microsoft.com/azure/sentinel/tutorial-monitor-your-data"
+              }
+            }
+          },
+          {
+            "name": "workbook1",
+            "type": "Microsoft.Common.Section",
+            "label": "Privara Unmask",
+            "elements": [
+              {
+                "name": "workbook1-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "See the command-and-control (C2) servers that Privara Unmask recovered from your Android malware samples, with liveness, confidence, malware family and a link to each analysis, and whether any device in your organization contacted them in your ASIM-normalized network, DNS, web or file events. Also shows analyses over time by outcome and what they cost."
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "analytics",
+        "label": "Analytics",
+        "subLabel": {
+          "preValidation": "Configure the analytics",
+          "postValidation": "Done"
+        },
+        "bladeTitle": "Analytics",
+        "elements": [
+          {
+            "name": "analytics-text",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "text": "This solution installs the following analytic rule templates. After installing the solution, create and enable analytic rules in Manage solution view."
+            }
+          },
+          {
+            "name": "analytics-link",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "link": {
+                "label": "Learn more",
+                "uri": "https://docs.microsoft.com/azure/sentinel/tutorial-detect-threats-custom?WT.mc_id=Portal-Microsoft_Azure_CreateUIDef"
+              }
+            }
+          },
+          {
+            "name": "analytic1",
+            "type": "Microsoft.Common.Section",
+            "label": "Privara Unmask - Network connection to a recovered Android C2 IP address (ASIM Network Session)",
+            "elements": [
+              {
+                "name": "analytic1-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Detects network sessions to an IP address that Privara Unmask recovered as the command-and-control (C2) server of an Android malware sample analysed by your organization in the last 14 days. When the C2 has a port, the session must use that port.\nC2 servers that the liveness check found unreachable are only matched for 7 days after the analysis, because their address may since have been handed to someone else. A C2 that was live at the check raises a High severity alert; any other matching C2 raises a Medium severity alert.\nThis rule uses [ASIM](https://aka.ms/AboutASIM) and supports any built-in or custom source that supports the ASIM Network Session schema. Without ASIM, replace _Im_NetworkSession with a source table such as DeviceNetworkEvents (RemoteIP, RemotePort) or CommonSecurityLog (DestinationIP, DestinationPort)."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic2",
+            "type": "Microsoft.Common.Section",
+            "label": "Privara Unmask - DNS query for a recovered Android C2 domain (ASIM DNS)",
+            "elements": [
+              {
+                "name": "analytic2-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Detects DNS queries for a domain that Privara Unmask recovered as the command-and-control (C2) server of an Android malware sample analysed by your organization in the last 14 days. Only exact domain matches alert (a C2 on a shared platform such as a dynamic DNS name does not match its parent domain).\nC2 servers that the liveness check found unreachable are only matched for 7 days after the analysis. A C2 that was live at the check raises a High severity alert; any other matching C2 raises a Medium severity alert.\nThis rule uses [ASIM](https://aka.ms/AboutASIM) and supports any built-in or custom source that supports the ASIM DNS schema. Without ASIM, replace _Im_Dns with a source table such as DnsEvents (Name, ClientIP) or DeviceNetworkEvents (RemoteUrl)."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic3",
+            "type": "Microsoft.Common.Section",
+            "label": "Privara Unmask - Web request to a recovered Android C2 host (ASIM Web Session)",
+            "elements": [
+              {
+                "name": "analytic3-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Detects web requests (proxy, web gateway or firewall URL logs) to a host name that Privara Unmask recovered as the command-and-control (C2) server of an Android malware sample analysed by your organization in the last 14 days. The requested host must match exactly; the custom detail ExactUrlMatch says whether the full C2 URL was requested.\nC2 servers that the liveness check found unreachable are only matched for 7 days after the analysis. A C2 that was live at the check raises a High severity alert; any other matching C2 raises a Medium severity alert. C2 servers given as an IP address are covered by the network session rule.\nThis rule uses [ASIM](https://aka.ms/AboutASIM) and supports any built-in or custom source that supports the ASIM Web Session schema. Without ASIM, replace _Im_WebSession with a source table such as CommonSecurityLog (RequestURL) or DeviceNetworkEvents (RemoteUrl)."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic4",
+            "type": "Microsoft.Common.Section",
+            "label": "Privara Unmask - Android malware sample with a recovered C2 seen on a device (ASIM File Event)",
+            "elements": [
+              {
+                "name": "analytic4-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Detects file events (for example a download or a copy) for an Android package whose SHA-256 matches a sample in which Privara Unmask recovered a command-and-control (C2) server, in an analysis your organization ran in the last 14 days. Samples without a C2 result are not matched.\nAnalytics rules can look back at most 14 days. To match older samples, run the playbook \"Import Privara Unmask C2 to Threat Intelligence\", which also imports each sample hash as a threat intelligence indicator, and use the built-in threat intelligence rules for file hashes.\nThis rule uses [ASIM](https://aka.ms/AboutASIM) and supports any built-in or custom source that supports the ASIM File Event schema, including Microsoft Defender XDR. Without ASIM, replace _Im_FileEvent with DeviceFileEvents (SHA256, DeviceName, InitiatingProcessAccountName)."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic5",
+            "type": "Microsoft.Common.Section",
+            "label": "Privara Unmask - New live Android C2 server recovered",
+            "elements": [
+              {
+                "name": "analytic5-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Informational. Raises one alert for each C2 server that was live at the liveness check in a Privara Unmask analysis that finished in the last hour. Use it to track new C2 infrastructure from your own samples, to start a blocking workflow, or to run the enrichment playbook. It does not mean that any device in your organization contacted the C2: the other Privara Unmask rules detect that.\nThe rule uses ingestion time, so a result is reported once even when it arrives late."
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "huntingqueries",
+        "label": "Hunting Queries",
+        "bladeTitle": "Hunting Queries",
+        "elements": [
+          {
+            "name": "huntingqueries-text",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "text": "This solution installs the following hunting queries. After installing the solution, run these hunting queries to hunt for threats in Manage solution view. "
+            }
+          },
+          {
+            "name": "huntingqueries-link",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "link": {
+                "label": "Learn more",
+                "uri": "https://docs.microsoft.com/azure/sentinel/hunting"
+              }
+            }
+          },
+          {
+            "name": "huntingquery1",
+            "type": "Microsoft.Common.Section",
+            "label": "Privara Unmask - Any contact with recovered Android C2 servers (retro hunt)",
+            "elements": [
+              {
+                "name": "huntingquery1-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Looks back over the hunting time range for any network session, DNS query or web request to a C2 server that Privara Unmask recovered in the last 90 days, including C2 servers found after the traffic happened. Uses ASIM, so it covers every source that supports the ASIM Network Session, DNS or Web Session schema. This hunting query depends on PrivaraUnmaskCCFDefinition data connector (PrivaraUnmaskIndicators_CL Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery2",
+            "type": "Microsoft.Common.Section",
+            "label": "Privara Unmask - Analysed Android samples found on devices",
+            "elements": [
+              {
+                "name": "huntingquery2-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Lists devices on which a file with the SHA-256 of an Android sample you analysed with Privara Unmask appeared during the hunting time range, with the analysis outcome (live C2, dead C2 or no C2 found). Samples analysed in the last 180 days are included. This hunting query depends on PrivaraUnmaskCCFDefinition MicrosoftThreatProtection data connector (PrivaraUnmaskJobs_CL DeviceFileEvents Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery3",
+            "type": "Microsoft.Common.Section",
+            "label": "Privara Unmask - C2 servers shared by several samples or families",
+            "elements": [
+              {
+                "name": "huntingquery3-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Finds C2 hosts that Privara Unmask recovered from more than one distinct sample in your analyses, for example a campaign that rebuilt its APK, or one operator running several malware families. Shared infrastructure is a good candidate for blocking and for wider hunting. This hunting query depends on PrivaraUnmaskCCFDefinition data connector (PrivaraUnmaskIndicators_CL Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery4",
+            "type": "Microsoft.Common.Section",
+            "label": "Privara Unmask - Live C2 servers not yet in public threat feeds",
+            "elements": [
+              {
+                "name": "huntingquery4-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Lists C2 servers that were live at the Privara Unmask liveness check and were not listed in the abuse.ch feeds (ThreatFox, URLhaus, Feodo Tracker) at analysis time. Public blocklists are unlikely to cover these yet, so they are the first to block at your proxy, firewall or DNS resolver. This hunting query depends on PrivaraUnmaskCCFDefinition data connector (PrivaraUnmaskIndicators_CL Parser or Table)"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "playbooks",
+        "label": "Playbooks",
+        "subLabel": {
+          "preValidation": "Configure the playbooks",
+          "postValidation": "Done"
+        },
+        "bladeTitle": "Playbooks",
+        "elements": [
+          {
+            "name": "playbooks-text",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "text": "This solution installs the Playbook templates to help implement your Security Orchestration, Automation and Response (SOAR) operations. After installing the solution, these will be deployed under Playbook Templates in the Automation blade in Microsoft Sentinel. They can be configured and managed from the Manage solution view in Content Hub."
+            }
+          },
+          {
+            "name": "playbooks-link",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "link": {
+                "label": "Learn more",
+                "uri": "https://docs.microsoft.com/azure/sentinel/tutorial-respond-threats-playbook?WT.mc_id=Portal-Microsoft_Azure_CreateUIDef"
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "outputs": {
+      "workspace-location": "[first(map(filter(basics('getLAWorkspace').value, (filter) => and(contains(toLower(filter.id), toLower(resourceGroup().name)),equals(filter.name,basics('workspace')))), (item) => item.location))]",
+      "location": "[location()]",
+      "workspace": "[basics('workspace')]",
+      "DeployAnalyticsRule": "[steps('contentSelection').DeployAnalyticsRule]",
+      "DeployPlaybook": "[steps('contentSelection').DeployPlaybook]",
+      "DeployWorkbook": "[steps('contentSelection').DeployWorkbook]",
+      "DeployDataConnector": "[steps('contentSelection').DeployDataConnector]",
+      "DeployHuntingQuery": "[steps('contentSelection').DeployHuntingQuery]"
+    }
+  }
+}

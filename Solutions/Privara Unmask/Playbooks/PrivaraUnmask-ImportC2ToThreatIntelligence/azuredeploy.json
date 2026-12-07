@@ -1,0 +1,894 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "title": "Import Privara Unmask C2 to Threat Intelligence",
+    "description": "Every hour, reads the C2 servers that Privara Unmask recovered from your finished analyses (GET /indicators) since the last import and uploads them to Microsoft Sentinel threat intelligence as STIX 2.1 indicators with the Upload STIX Objects API, with the same STIX id and pattern as the Privara Unmask STIX report. Optionally also imports each sample's SHA-256 as a file indicator. Indicators carry the malware family, liveness, confidence, a defanged name and a link to the analysis, and appear in the ThreatIntelIndicators table with SourceSystem 'Privara Unmask', where the built-in threat intelligence analytics rules use them. Uses the playbook's managed identity; reads only, never submits samples.",
+    "prerequisites": [
+      "1. A Privara Unmask account and an Unmask API key with the read scope, created at https://app.tajapps.com/dashboard/unmask/api.",
+      "2. An Azure Key Vault (Azure RBAC permission model) holding that key as a secret, by default named PrivaraUnmaskApiKey. Store the key itself (pvu_...), without 'Bearer'.",
+      "3. The 'Threat Intelligence' solution installed from the Content hub (it provides the threat intelligence pages and the ThreatIntelIndicators table)."
+    ],
+    "postDeployment": [
+      "1. Give the playbook's system-assigned managed identity the 'Key Vault Secrets User' role on the Key Vault.",
+      "2. On the Log Analytics workspace (open Access control (IAM) on the workspace itself, not on the playbook), give the same managed identity 'Microsoft Sentinel Contributor', for the Upload STIX Objects call, and 'Log Analytics Reader', for the import watermark query.",
+      "3. Open the playbook and select Run trigger once to check the first import; afterwards it runs every hour."
+    ],
+    "lastUpdateTime": "2026-11-28T00:00:00.000Z",
+    "entities": [
+      "ip",
+      "dnsresolution",
+      "url",
+      "filehash"
+    ],
+    "tags": [
+      "ThreatIntelligence"
+    ],
+    "support": {
+      "tier": "Partner",
+      "name": "TAJ APPS",
+      "email": "support@tajapps.com",
+      "link": "https://tajapps.com/unmask/"
+    },
+    "author": {
+      "name": "TAJ APPS"
+    }
+  },
+  "parameters": {
+    "PlaybookName": {
+      "type": "string",
+      "defaultValue": "PrivaraUnmask-ImportC2ToThreatIntelligence",
+      "metadata": {
+        "description": "Name of the playbook (Logic App)."
+      }
+    },
+    "KeyVaultName": {
+      "type": "string",
+      "metadata": {
+        "description": "Name of the Azure Key Vault that holds your Unmask API key. The vault must be in the same subscription. After deployment, give this playbook's managed identity the 'Key Vault Secrets User' role on it."
+      }
+    },
+    "KeyVaultSecretName": {
+      "type": "string",
+      "defaultValue": "PrivaraUnmaskApiKey",
+      "metadata": {
+        "description": "Name of the Key Vault secret that holds the Unmask API key (the whole key, starting with pvu_, without 'Bearer')."
+      }
+    },
+    "UnmaskApiBaseUrl": {
+      "type": "string",
+      "defaultValue": "https://unmask-api.tajapps.com/api/unmask/v1",
+      "metadata": {
+        "description": "Privara Unmask API address, without a trailing slash. Leave the default unless Privara Unmask support gave you another one."
+      }
+    },
+    "WorkspaceName": {
+      "type": "string",
+      "metadata": {
+        "description": "Name of the Microsoft Sentinel (Log Analytics) workspace to import into."
+      }
+    },
+    "WorkspaceResourceGroup": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().name]",
+      "metadata": {
+        "description": "Resource group of the workspace. Leave the default if it is the resource group of this deployment."
+      }
+    },
+    "LookBackHours": {
+      "type": "int",
+      "defaultValue": 24,
+      "minValue": 1,
+      "maxValue": 2160,
+      "metadata": {
+        "description": "First run only: import results of analyses that finished in this many hours before now. Later runs continue from the last import."
+      }
+    },
+    "ValidityDays": {
+      "type": "int",
+      "defaultValue": 90,
+      "minValue": 1,
+      "maxValue": 365,
+      "metadata": {
+        "description": "Days a C2 indicator stays valid after the analysis finished (live or unknown liveness)."
+      }
+    },
+    "UnreachableValidityDays": {
+      "type": "int",
+      "defaultValue": 30,
+      "minValue": 1,
+      "maxValue": 365,
+      "metadata": {
+        "description": "Days a C2 indicator stays valid when the C2 was unreachable at the check. Shorter, because its address may be handed to someone else."
+      }
+    },
+    "ImportSampleHashes": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Also import the SHA-256 of each sample with a C2 result as a file indicator."
+      }
+    },
+    "SampleValidityDays": {
+      "type": "int",
+      "defaultValue": 365,
+      "minValue": 1,
+      "maxValue": 3650,
+      "metadata": {
+        "description": "Days a sample hash indicator stays valid."
+      }
+    }
+  },
+  "variables": {
+    "MicrosoftSentinelConnectionName": "[concat('MicrosoftSentinel-', parameters('PlaybookName'))]",
+    "KeyVaultConnectionName": "[concat('KeyVault-', parameters('PlaybookName'))]",
+    "AzureMonitorLogsConnectionName": "[concat('AzureMonitorLogs-', parameters('PlaybookName'))]",
+    "WorkspaceResourceId": "[resourceId(parameters('WorkspaceResourceGroup'), 'Microsoft.OperationalInsights/workspaces', parameters('WorkspaceName'))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Web/connections",
+      "apiVersion": "2016-06-01",
+      "name": "[variables('MicrosoftSentinelConnectionName')]",
+      "location": "[resourceGroup().location]",
+      "kind": "V1",
+      "properties": {
+        "displayName": "[variables('MicrosoftSentinelConnectionName')]",
+        "customParameterValues": {},
+        "parameterValueType": "Alternative",
+        "api": {
+          "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/azuresentinel')]"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Web/connections",
+      "apiVersion": "2016-06-01",
+      "name": "[variables('KeyVaultConnectionName')]",
+      "location": "[resourceGroup().location]",
+      "kind": "V1",
+      "properties": {
+        "displayName": "[variables('KeyVaultConnectionName')]",
+        "customParameterValues": {},
+        "parameterValueType": "Alternative",
+        "api": {
+          "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/keyvault')]"
+        },
+        "alternativeParameterValues": {
+          "vaultName": "[parameters('KeyVaultName')]"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Web/connections",
+      "apiVersion": "2018-07-01-preview",
+      "name": "[variables('AzureMonitorLogsConnectionName')]",
+      "location": "[resourceGroup().location]",
+      "properties": {
+        "displayName": "[variables('AzureMonitorLogsConnectionName')]",
+        "parameterValueSet": {
+          "name": "managedIdentityAuth",
+          "values": {}
+        },
+        "api": {
+          "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/azuremonitorlogs')]"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Logic/workflows",
+      "apiVersion": "2017-07-01",
+      "name": "[parameters('PlaybookName')]",
+      "location": "[resourceGroup().location]",
+      "tags": {
+        "LogicAppsCategory": "security",
+        "hidden-SentinelTemplateName": "PrivaraUnmask-ImportC2ToThreatIntelligence",
+        "hidden-SentinelTemplateVersion": "1.0"
+      },
+      "identity": {
+        "type": "SystemAssigned"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/connections', variables('MicrosoftSentinelConnectionName'))]",
+        "[resourceId('Microsoft.Web/connections', variables('KeyVaultConnectionName'))]",
+        "[resourceId('Microsoft.Web/connections', variables('AzureMonitorLogsConnectionName'))]"
+      ],
+      "properties": {
+        "state": "Enabled",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "UnmaskApiBaseUrl": {
+              "defaultValue": "https://unmask-api.tajapps.com/api/unmask/v1",
+              "type": "String"
+            },
+            "WorkspaceID": {
+              "type": "String"
+            },
+            "WorkspaceName": {
+              "type": "String"
+            },
+            "WorkspaceResourceGroup": {
+              "type": "String"
+            },
+            "SubscriptionId": {
+              "type": "String"
+            },
+            "LookBackHours": {
+              "defaultValue": 24,
+              "type": "Int"
+            },
+            "ValidityDays": {
+              "defaultValue": 90,
+              "type": "Int"
+            },
+            "UnreachableValidityDays": {
+              "defaultValue": 30,
+              "type": "Int"
+            },
+            "ImportSampleHashes": {
+              "defaultValue": true,
+              "type": "Bool"
+            },
+            "SampleValidityDays": {
+              "defaultValue": 365,
+              "type": "Int"
+            },
+            "StixIdentity": {
+              "defaultValue": {
+                "type": "identity",
+                "spec_version": "2.1",
+                "id": "identity--1115de10-8fa2-4979-88ac-b2f3dccbcea3",
+                "created": "2026-11-28T00:00:00.000Z",
+                "modified": "2026-11-28T00:00:00.000Z",
+                "name": "Privara Unmask (TAJ APPS)",
+                "identity_class": "organization"
+              },
+              "type": "Object"
+            }
+          },
+          "triggers": {
+            "Recurrence": {
+              "type": "Recurrence",
+              "recurrence": {
+                "frequency": "Hour",
+                "interval": 1
+              },
+              "runtimeConfiguration": {
+                "concurrency": {
+                  "runs": 1
+                }
+              }
+            }
+          },
+          "actions": {
+            "Get_import_watermark": {
+              "type": "ApiConnection",
+              "runAfter": {},
+              "description": "Starts where the last import ended: the newest 'created' time (the analysis completion time) of the Privara Unmask indicators already in threat intelligence, minus 5 minutes. On the first run, LookBackHours before now. A failed run therefore never skips results, and re-uploading an indicator with the same id is harmless.",
+              "inputs": {
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azuremonitorlogs']['connectionId']"
+                  }
+                },
+                "method": "post",
+                "path": "/queryData",
+                "body": "union isfuzzy=true (ThreatIntelIndicators | where SourceSystem == 'Privara Unmask' | summarize MaxCreated = max(Created)), (print MaxCreated = datetime(null)) | summarize MaxCreated = max(MaxCreated) | extend StartTime = coalesce(MaxCreated, ago(@{parameters('LookBackHours')}h)) - 5m | project StartTime",
+                "queries": {
+                  "subscriptions": "@parameters('SubscriptionId')",
+                  "resourcegroups": "@parameters('WorkspaceResourceGroup')",
+                  "resourcetype": "Log Analytics Workspace",
+                  "resourcename": "@parameters('WorkspaceName')",
+                  "timerange": "Set in query"
+                },
+                "retryPolicy": {
+                  "type": "Exponential",
+                  "count": 3,
+                  "interval": "PT20S"
+                }
+              }
+            },
+            "Compose_since": {
+              "type": "Compose",
+              "runAfter": {
+                "Get_import_watermark": [
+                  "Succeeded"
+                ]
+              },
+              "description": "Unix seconds.",
+              "inputs": "@div(sub(ticks(first(body('Get_import_watermark')?['value'])?['StartTime']), ticks('1970-01-01T00:00:00Z')), 10000000)"
+            },
+            "Compose_until": {
+              "type": "Compose",
+              "runAfter": {
+                "Compose_since": [
+                  "Succeeded"
+                ]
+              },
+              "description": "Unix seconds (now).",
+              "inputs": "@div(sub(ticks(utcNow()), ticks('1970-01-01T00:00:00Z')), 10000000)"
+            },
+            "Get_Unmask_API_key": {
+              "type": "ApiConnection",
+              "description": "Reads the Unmask API key from Key Vault with this playbook's managed identity (role 'Key Vault Secrets User' on the vault). Inputs and outputs are hidden in run history.",
+              "inputs": {
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['keyvault']['connectionId']"
+                  }
+                },
+                "method": "get",
+                "path": "[concat('/secrets/@{encodeURIComponent(''', parameters('KeyVaultSecretName'), ''')}/value')]"
+              },
+              "runtimeConfiguration": {
+                "secureData": {
+                  "properties": [
+                    "inputs",
+                    "outputs"
+                  ]
+                }
+              },
+              "runAfter": {
+                "Compose_until": [
+                  "Succeeded"
+                ]
+              }
+            },
+            "Initialize_Cursor": {
+              "type": "InitializeVariable",
+              "runAfter": {
+                "Get_Unmask_API_key": [
+                  "Succeeded"
+                ]
+              },
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "Cursor",
+                    "type": "String",
+                    "value": ""
+                  }
+                ]
+              }
+            },
+            "Initialize_FirstPage": {
+              "type": "InitializeVariable",
+              "runAfter": {
+                "Initialize_Cursor": [
+                  "Succeeded"
+                ]
+              },
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "FirstPage",
+                    "type": "Boolean",
+                    "value": true
+                  }
+                ]
+              }
+            },
+            "Initialize_Imported": {
+              "type": "InitializeVariable",
+              "runAfter": {
+                "Initialize_FirstPage": [
+                  "Succeeded"
+                ]
+              },
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "Imported",
+                    "type": "Integer",
+                    "value": 0
+                  }
+                ]
+              }
+            },
+            "Initialize_Rejected": {
+              "type": "InitializeVariable",
+              "runAfter": {
+                "Initialize_Imported": [
+                  "Succeeded"
+                ]
+              },
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "Rejected",
+                    "type": "Integer",
+                    "value": 0
+                  }
+                ]
+              }
+            },
+            "Initialize_Failure": {
+              "type": "InitializeVariable",
+              "runAfter": {
+                "Initialize_Rejected": [
+                  "Succeeded"
+                ]
+              },
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "Failure",
+                    "type": "String",
+                    "value": ""
+                  }
+                ]
+              }
+            },
+            "Until_all_pages_imported": {
+              "type": "Until",
+              "runAfter": {
+                "Initialize_Failure": [
+                  "Succeeded"
+                ]
+              },
+              "expression": "@and(equals(variables('FirstPage'), false), empty(variables('Cursor')))",
+              "limit": {
+                "count": 200,
+                "timeout": "PT1H"
+              },
+              "actions": {
+                "Get_indicators_page": {
+                  "type": "Http",
+                  "description": "GET /indicators: C2 results of finished analyses in the window, oldest first. 45 per page so that one upload (C2 indicators, sample indicators and the identity) stays under the upload API's 100 objects per request.",
+                  "inputs": {
+                    "method": "GET",
+                    "uri": "@{parameters('UnmaskApiBaseUrl')}/indicators?since=@{outputs('Compose_since')}&until=@{outputs('Compose_until')}&limit=45@{if(empty(variables('Cursor')), '', '&cursor=')}@{if(empty(variables('Cursor')), '', encodeUriComponent(variables('Cursor')))}",
+                    "headers": {
+                      "Authorization": "Bearer @{body('Get_Unmask_API_key')?['value']}",
+                      "Accept": "application/json",
+                      "User-Agent": "PrivaraUnmask-MicrosoftSentinel/3.2.2 (ImportC2ToThreatIntelligence)"
+                    },
+                    "retryPolicy": {
+                      "type": "Exponential",
+                      "count": 4,
+                      "interval": "PT20S"
+                    }
+                  },
+                  "runtimeConfiguration": {
+                    "secureData": {
+                      "properties": [
+                        "inputs"
+                      ]
+                    }
+                  },
+                  "runAfter": {}
+                },
+                "Page_fetched": {
+                  "type": "If",
+                  "runAfter": {
+                    "Get_indicators_page": [
+                      "Succeeded",
+                      "Failed",
+                      "TimedOut"
+                    ]
+                  },
+                  "expression": {
+                    "and": [
+                      {
+                        "equals": [
+                          "@outputs('Get_indicators_page')?['statusCode']",
+                          200
+                        ]
+                      }
+                    ]
+                  },
+                  "actions": {
+                    "Keep_rows_with_a_STIX_pattern": {
+                      "type": "Query",
+                      "description": "stix_id and stix_pattern are null for the rare C2 that has no STIX form; those rows stay in the PrivaraUnmaskIndicators_CL table but are not uploaded.",
+                      "runAfter": {},
+                      "inputs": {
+                        "from": "@coalesce(body('Get_indicators_page')?['indicators'], json('[]'))",
+                        "where": "@and(not(empty(item()?['stix_id'])), not(empty(item()?['stix_pattern'])))"
+                      }
+                    },
+                    "Map_C2_to_STIX": {
+                      "type": "Select",
+                      "runAfter": {
+                        "Keep_rows_with_a_STIX_pattern": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": {
+                        "from": "@body('Keep_rows_with_a_STIX_pattern')",
+                        "select": {
+                          "type": "indicator",
+                          "spec_version": "2.1",
+                          "id": "@item()?['stix_id']",
+                          "created": "@{addSeconds('1970-01-01T00:00:00Z', int(item()?['completed_at']), 'yyyy-MM-ddTHH:mm:ss.fffZ')}",
+                          "modified": "@{addSeconds('1970-01-01T00:00:00Z', int(item()?['completed_at']), 'yyyy-MM-ddTHH:mm:ss.fffZ')}",
+                          "name": "@{concat('Privara Unmask C2: ', item()?['defanged'])}",
+                          "description": "@{concat('Command-and-control server of an Android malware sample', if(empty(item()?['family']), '', concat(' (', coalesce(item()?['family'], ''), ')')), ', recovered by Privara Unmask. Liveness at the check: ', coalesce(item()?['liveness_state'], 'unknown'), if(empty(item()?['liveness_reason']), '', concat(' (', coalesce(item()?['liveness_reason'], ''), ')')), '. Found in: ', coalesce(item()?['source'], 'unknown'), '. Sample SHA-256: ', coalesce(item()?['sha256'], 'unknown'), if(empty(item()?['package']), '', concat(', package ', coalesce(item()?['package'], ''))), '. Analysis: ', coalesce(item()?['web_url'], '-'))}",
+                          "indicator_types": [
+                            "malicious-activity"
+                          ],
+                          "pattern": "@item()?['stix_pattern']",
+                          "pattern_type": "stix",
+                          "pattern_version": "2.1",
+                          "valid_from": "@{addSeconds('1970-01-01T00:00:00Z', int(item()?['completed_at']), 'yyyy-MM-ddTHH:mm:ss.fffZ')}",
+                          "valid_until": "@{addSeconds('1970-01-01T00:00:00Z', add(int(item()?['completed_at']), mul(86400, if(equals(item()?['liveness_state'], 'unreachable'), parameters('UnreachableValidityDays'), parameters('ValidityDays')))), 'yyyy-MM-ddTHH:mm:ss.fffZ')}",
+                          "confidence": "@if(equals(item()?['confidence'], null), null, int(formatNumber(mul(float(coalesce(item()?['confidence'], 0)), 100), '0')))",
+                          "labels": "@if(empty(item()?['family']), createArray('privara-unmask', 'android-c2', concat('liveness-', coalesce(item()?['liveness_state'], 'unknown'))), createArray('privara-unmask', 'android-c2', concat('liveness-', coalesce(item()?['liveness_state'], 'unknown')), toLower(coalesce(item()?['family'], ''))))",
+                          "kill_chain_phases": [
+                            {
+                              "kill_chain_name": "mitre-attack",
+                              "phase_name": "command-and-control"
+                            }
+                          ],
+                          "created_by_ref": "identity--1115de10-8fa2-4979-88ac-b2f3dccbcea3",
+                          "external_references": [
+                            {
+                              "source_name": "Privara Unmask",
+                              "external_id": "@item()?['job_id']",
+                              "url": "@item()?['web_url']",
+                              "description": "Analysis on tajapps.com (sign-in required)"
+                            }
+                          ]
+                        }
+                      }
+                    },
+                    "Drop_empty_confidence": {
+                      "type": "Select",
+                      "description": "STIX confidence must be an integer, so it is left out when Privara Unmask gives none.",
+                      "runAfter": {
+                        "Map_C2_to_STIX": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": {
+                        "from": "@body('Map_C2_to_STIX')",
+                        "select": "@if(equals(item()?['confidence'], null), removeProperty(item(), 'confidence'), item())"
+                      }
+                    },
+                    "Map_samples_to_STIX": {
+                      "type": "Select",
+                      "runAfter": {
+                        "Drop_empty_confidence": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": {
+                        "from": "@if(parameters('ImportSampleHashes'), coalesce(body('Get_indicators_page')?['indicators'], json('[]')), json('[]'))",
+                        "select": {
+                          "type": "indicator",
+                          "spec_version": "2.1",
+                          "id": "@{coalesce(item()?['sample_stix_id'], concat('indicator--', substring(toLower(item()?['sha256']), 0, 8), '-', substring(toLower(item()?['sha256']), 8, 4), '-5', substring(toLower(item()?['sha256']), 13, 3), '-8', substring(toLower(item()?['sha256']), 17, 3), '-', substring(toLower(item()?['sha256']), 20, 12)))}",
+                          "created": "@{addSeconds('1970-01-01T00:00:00Z', int(item()?['completed_at']), 'yyyy-MM-ddTHH:mm:ss.fffZ')}",
+                          "modified": "@{addSeconds('1970-01-01T00:00:00Z', int(item()?['completed_at']), 'yyyy-MM-ddTHH:mm:ss.fffZ')}",
+                          "name": "@{concat('Privara Unmask sample: ', coalesce(item()?['package'], item()?['filename'], item()?['sha256']))}",
+                          "description": "@{concat('Android malware sample in which Privara Unmask recovered a command-and-control server', if(empty(item()?['family']), '', concat(' (', coalesce(item()?['family'], ''), ')')), '. Outcome: ', coalesce(item()?['outcome'], 'unknown'), '. Analysis: ', coalesce(item()?['web_url'], '-'))}",
+                          "indicator_types": [
+                            "malicious-activity"
+                          ],
+                          "pattern": "@{concat('[file:hashes.''SHA-256'' = ''', toLower(item()?['sha256']), ''']')}",
+                          "pattern_type": "stix",
+                          "pattern_version": "2.1",
+                          "valid_from": "@{addSeconds('1970-01-01T00:00:00Z', int(item()?['completed_at']), 'yyyy-MM-ddTHH:mm:ss.fffZ')}",
+                          "valid_until": "@{addSeconds('1970-01-01T00:00:00Z', add(int(item()?['completed_at']), mul(86400, parameters('SampleValidityDays'))), 'yyyy-MM-ddTHH:mm:ss.fffZ')}",
+                          "labels": "@if(empty(item()?['family']), createArray('privara-unmask', 'android-malware'), createArray('privara-unmask', 'android-malware', toLower(coalesce(item()?['family'], ''))))",
+                          "created_by_ref": "identity--1115de10-8fa2-4979-88ac-b2f3dccbcea3",
+                          "external_references": [
+                            {
+                              "source_name": "Privara Unmask",
+                              "external_id": "@item()?['job_id']",
+                              "url": "@item()?['web_url']",
+                              "description": "Analysis on tajapps.com (sign-in required)"
+                            }
+                          ]
+                        }
+                      }
+                    },
+                    "Compose_STIX_objects": {
+                      "type": "Compose",
+                      "description": "union() also removes duplicate sample indicators (one per C2 of the same analysis).",
+                      "runAfter": {
+                        "Map_samples_to_STIX": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": "@union(body('Drop_empty_confidence'), body('Map_samples_to_STIX'))"
+                    },
+                    "Anything_to_upload": {
+                      "type": "If",
+                      "runAfter": {
+                        "Compose_STIX_objects": [
+                          "Succeeded"
+                        ]
+                      },
+                      "expression": {
+                        "and": [
+                          {
+                            "greater": [
+                              "@length(outputs('Compose_STIX_objects'))",
+                              0
+                            ]
+                          }
+                        ]
+                      },
+                      "actions": {
+                        "Upload_STIX_objects": {
+                          "type": "ApiConnection",
+                          "runAfter": {},
+                          "inputs": {
+                            "host": {
+                              "connection": {
+                                "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                              }
+                            },
+                            "method": "post",
+                            "path": "/ThreatIntelligence/@{encodeURIComponent(uriComponent(parameters('WorkspaceID')))}/UploadStixObjects/",
+                            "body": {
+                              "sourcesystem": "Privara Unmask",
+                              "stixobjects": "@union(createArray(parameters('StixIdentity')), outputs('Compose_STIX_objects'))"
+                            },
+                            "retryPolicy": {
+                              "type": "Exponential",
+                              "count": 3,
+                              "interval": "PT20S"
+                            }
+                          }
+                        },
+                        "Count_imported": {
+                          "type": "IncrementVariable",
+                          "runAfter": {
+                            "Upload_STIX_objects": [
+                              "Succeeded"
+                            ]
+                          },
+                          "inputs": {
+                            "name": "Imported",
+                            "value": "@length(outputs('Compose_STIX_objects'))"
+                          }
+                        },
+                        "Upload_result": {
+                          "type": "Compose",
+                          "description": "The API answers a success with a plain string and errors with an object holding 'errors'; read it as an object either way.",
+                          "runAfter": {
+                            "Count_imported": [
+                              "Succeeded"
+                            ]
+                          },
+                          "inputs": "@json(if(startsWith(trim(string(body('Upload_STIX_objects'))), '{'), string(body('Upload_STIX_objects')), '{}'))"
+                        },
+                        "Upload_reported_errors": {
+                          "type": "If",
+                          "runAfter": {
+                            "Upload_result": [
+                              "Succeeded"
+                            ]
+                          },
+                          "expression": {
+                            "and": [
+                              {
+                                "greater": [
+                                  "@length(coalesce(outputs('Upload_result')?['errors'], json('[]')))",
+                                  0
+                                ]
+                              }
+                            ]
+                          },
+                          "actions": {
+                            "Count_rejected": {
+                              "type": "IncrementVariable",
+                              "runAfter": {},
+                              "inputs": {
+                                "name": "Rejected",
+                                "value": "@length(outputs('Upload_result')?['errors'])"
+                              }
+                            }
+                          },
+                          "else": {
+                            "actions": {}
+                          }
+                        },
+                        "Upload_failed": {
+                          "type": "SetVariable",
+                          "runAfter": {
+                            "Upload_STIX_objects": [
+                              "Failed",
+                              "TimedOut"
+                            ]
+                          },
+                          "inputs": {
+                            "name": "Failure",
+                            "value": "@{concat('Upload STIX Objects failed: ', string(outputs('Upload_STIX_objects')?['statusCode']), '. Check that the managed identity has Microsoft Sentinel Contributor on the workspace.')}"
+                          }
+                        },
+                        "Stop_after_upload_failure": {
+                          "type": "SetVariable",
+                          "runAfter": {
+                            "Upload_failed": [
+                              "Succeeded"
+                            ]
+                          },
+                          "inputs": {
+                            "name": "Cursor",
+                            "value": ""
+                          }
+                        }
+                      },
+                      "else": {
+                        "actions": {}
+                      }
+                    },
+                    "Set_next_cursor": {
+                      "type": "SetVariable",
+                      "runAfter": {
+                        "Anything_to_upload": [
+                          "Succeeded",
+                          "Failed"
+                        ]
+                      },
+                      "inputs": {
+                        "name": "Cursor",
+                        "value": "@{if(empty(variables('Failure')), coalesce(body('Get_indicators_page')?['next'], ''), '')}"
+                      }
+                    }
+                  },
+                  "else": {
+                    "actions": {
+                      "Record_fetch_failure": {
+                        "type": "SetVariable",
+                        "runAfter": {},
+                        "inputs": {
+                          "name": "Failure",
+                          "value": "@{concat('GET /indicators failed with HTTP ', string(coalesce(outputs('Get_indicators_page')?['statusCode'], 'no answer')), if(equals(outputs('Get_indicators_page')?['statusCode'], 401), ': the Unmask API key is invalid or revoked.', if(equals(outputs('Get_indicators_page')?['statusCode'], 403), ': the Unmask API key lacks the read scope.', concat(': ', coalesce(body('Get_indicators_page')?['error']?['message'], 'see run history.')))))}"
+                        }
+                      },
+                      "Stop_paging": {
+                        "type": "SetVariable",
+                        "runAfter": {
+                          "Record_fetch_failure": [
+                            "Succeeded"
+                          ]
+                        },
+                        "inputs": {
+                          "name": "Cursor",
+                          "value": ""
+                        }
+                      }
+                    }
+                  }
+                },
+                "Mark_first_page_done": {
+                  "type": "SetVariable",
+                  "runAfter": {
+                    "Page_fetched": [
+                      "Succeeded",
+                      "Failed"
+                    ]
+                  },
+                  "inputs": {
+                    "name": "FirstPage",
+                    "value": false
+                  }
+                }
+              }
+            },
+            "Run_failed": {
+              "type": "If",
+              "runAfter": {
+                "Until_all_pages_imported": [
+                  "Succeeded",
+                  "Failed"
+                ]
+              },
+              "expression": {
+                "or": [
+                  {
+                    "not": {
+                      "equals": [
+                        "@variables('Failure')",
+                        ""
+                      ]
+                    }
+                  },
+                  {
+                    "greater": [
+                      "@variables('Rejected')",
+                      0
+                    ]
+                  }
+                ]
+              },
+              "actions": {
+                "Terminate_as_failed": {
+                  "type": "Terminate",
+                  "runAfter": {},
+                  "inputs": {
+                    "runStatus": "Failed",
+                    "runError": {
+                      "code": "PrivaraUnmaskImport",
+                      "message": "@{concat(if(empty(variables('Failure')), '', concat(variables('Failure'), ' ')), string(variables('Rejected')), ' object(s) rejected by the upload API; ', string(variables('Imported')), ' object(s) sent.')}"
+                    }
+                  }
+                }
+              },
+              "else": {
+                "actions": {}
+              }
+            }
+          },
+          "outputs": {}
+        },
+        "parameters": {
+          "$connections": {
+            "value": {
+              "azuresentinel": {
+                "connectionId": "[resourceId('Microsoft.Web/connections', variables('MicrosoftSentinelConnectionName'))]",
+                "connectionName": "[variables('MicrosoftSentinelConnectionName')]",
+                "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/azuresentinel')]",
+                "connectionProperties": {
+                  "authentication": {
+                    "type": "ManagedServiceIdentity"
+                  }
+                }
+              },
+              "keyvault": {
+                "connectionId": "[resourceId('Microsoft.Web/connections', variables('KeyVaultConnectionName'))]",
+                "connectionName": "[variables('KeyVaultConnectionName')]",
+                "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/keyvault')]",
+                "connectionProperties": {
+                  "authentication": {
+                    "type": "ManagedServiceIdentity"
+                  }
+                }
+              },
+              "azuremonitorlogs": {
+                "connectionId": "[resourceId('Microsoft.Web/connections', variables('AzureMonitorLogsConnectionName'))]",
+                "connectionName": "[variables('AzureMonitorLogsConnectionName')]",
+                "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/azuremonitorlogs')]",
+                "connectionProperties": {
+                  "authentication": {
+                    "type": "ManagedServiceIdentity"
+                  }
+                }
+              }
+            }
+          },
+          "UnmaskApiBaseUrl": {
+            "value": "[parameters('UnmaskApiBaseUrl')]"
+          },
+          "WorkspaceID": {
+            "value": "[reference(variables('WorkspaceResourceId'), '2022-10-01').customerId]"
+          },
+          "WorkspaceName": {
+            "value": "[parameters('WorkspaceName')]"
+          },
+          "WorkspaceResourceGroup": {
+            "value": "[parameters('WorkspaceResourceGroup')]"
+          },
+          "SubscriptionId": {
+            "value": "[subscription().subscriptionId]"
+          },
+          "LookBackHours": {
+            "value": "[parameters('LookBackHours')]"
+          },
+          "ValidityDays": {
+            "value": "[parameters('ValidityDays')]"
+          },
+          "UnreachableValidityDays": {
+            "value": "[parameters('UnreachableValidityDays')]"
+          },
+          "ImportSampleHashes": {
+            "value": "[parameters('ImportSampleHashes')]"
+          },
+          "SampleValidityDays": {
+            "value": "[parameters('SampleValidityDays')]"
+          }
+        }
+      }
+    }
+  ]
+}
