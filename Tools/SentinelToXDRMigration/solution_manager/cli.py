@@ -1240,6 +1240,29 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Optional run number for qualification telemetry.",
     )
+    connector_qa_parser = subparsers.add_parser(
+        "verify-data-connectors-ui",
+        help="Verify Data Connector UI blades and emit separate per-connector receipts (ADO 65357912).",
+    )
+    connector_qa_parser.add_argument("--solution", required=True)
+    connector_qa_parser.add_argument(
+        "--connector",
+        action="append",
+        default=[],
+        help="Data Connector ID to verify (repeatable).",
+    )
+    connector_qa_parser.add_argument(
+        "--plan",
+        help="Path to a connector-specific reviewed UI plan JSON file.",
+    )
+    connector_qa_parser.add_argument(
+        "--target",
+        help="Locked target JSON string or path to a local target JSON file; falls back to workflow locked target if present.",
+    )
+    connector_qa_parser.add_argument(
+        "--manual-approval-file",
+        help="Path to an attributed manual approval JSON file (requires --plan; distinct from automated blade proof).",
+    )
     from solution_manager.qualification.workbook_qualification_cli import (
         register_workbook_qualification_commands, dispatch_workbook_qualification,
     )
@@ -1316,7 +1339,7 @@ def main(argv: list[str] | None = None) -> int:
         if getattr(args, "solution", None) and args.command not in isolated_permission_commands:
             selection = select_run(args.solution, args.run_id)
         # Read-only status and migration planning must not initialize or change artifacts.
-        if args.command not in {"migrate-reports", "workflow-status", "workflow-status-reminder", "workflow-execution-owner", "workflow-forward-approval", "workflow-next", "workflow-init", "workflow-runs", "workflow-verify-same-version-content-rebuild", "export-evidence", "preflight-deployment", "plan-deployment", "review-deployment-plan", "plan-runtime-query-consent", "confirm-primary-lab-setting", "review-runtime-query-consent", "revoke-lab-runtime-query-consent", "check-runtime-query-consent", "coordinator-enroll", "coordinator-status", "coordinator-reconcile", "coordinator-event", "coordinator-claim", "coordinator-heartbeat", "coordinator-ack", "review-packet", "consolidated-review-plan", *isolated_permission_commands} and not (
+        if args.command not in {"migrate-reports", "workflow-status", "workflow-status-reminder", "workflow-execution-owner", "workflow-forward-approval", "workflow-next", "workflow-init", "workflow-runs", "workflow-verify-same-version-content-rebuild", "export-evidence", "preflight-deployment", "plan-deployment", "review-deployment-plan", "plan-runtime-query-consent", "confirm-primary-lab-setting", "review-runtime-query-consent", "revoke-lab-runtime-query-consent", "check-runtime-query-consent", "coordinator-enroll", "coordinator-status", "coordinator-reconcile", "coordinator-event", "coordinator-claim", "coordinator-heartbeat", "coordinator-ack", "review-packet", "consolidated-review-plan", "verify-data-connectors-ui", *isolated_permission_commands} and not (
             args.command == "convert" and args.rule_id
         ):
             configure_logging(getattr(args, "solution", None))
@@ -1385,6 +1408,42 @@ def main(argv: list[str] | None = None) -> int:
                 delivery_id=args.delivery_id,
                 actor=args.actor,
                 registry_path=args.registry,
+            )
+        elif args.command == "verify-data-connectors-ui":
+            from solution_manager.qualification.connector_qa import (
+                _reject_symlinks,
+                verify_data_connectors_ui,
+            )
+
+            if args.manual_approval_file and not args.plan:
+                raise ValueError(
+                    "--manual-approval-file requires --plan so planSha256 is bound to a reviewed plan on disk"
+                )
+
+            resolved_target = None
+            if args.target:
+                raw_target_arg = str(args.target).strip()
+                if raw_target_arg.startswith("{"):
+                    resolved_target = json.loads(raw_target_arg)
+                else:
+                    target_path = Path(raw_target_arg).expanduser().absolute()
+                    _reject_symlinks(target_path, label="connector target file")
+                    resolved_target = json.loads(target_path.read_text(encoding="utf-8-sig"))
+                if not isinstance(resolved_target, dict) or not resolved_target:
+                    raise ValueError("--target must resolve to a non-empty JSON object")
+            elif list_runs(args.solution) and existing_artifact_path(args.solution, "workflow-state.json").is_file():
+                try:
+                    resolved_target = require_locked_target(args.solution, materialize_missing=False)
+                except ValueError:
+                    resolved_target = None
+
+            result = verify_data_connectors_ui(
+                args.solution,
+                connectors=args.connector,
+                target=resolved_target,
+                plan=args.plan,
+                manual_approval=args.manual_approval_file,
+                run_id=args.run_id,
             )
         elif args.command == "workflow-runs":
             result = {"runs": list_runs(args.solution)}
@@ -2205,6 +2264,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "dependency-plan" and args.results and any(
         item["validation"]["status"] != "passed" for item in result["results"]
     ):
+        return 1
+    if args.command == "verify-data-connectors-ui" and result.get("status") not in {
+        "passed",
+        "not_applicable",
+    }:
         return 1
     if (
         args.command == "workflow-complete-stage"
