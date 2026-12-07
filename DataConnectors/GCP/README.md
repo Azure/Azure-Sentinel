@@ -1,63 +1,107 @@
-# GCP Microsoft Sentinel Connector
+# Google Cloud connectors for Microsoft Sentinel
 
-## Introduction
+These Terraform scripts configure the Google Cloud resources used by Microsoft Sentinel. The authentication script sets up workload identity federation and a service account that can read Pub/Sub subscriptions. Each log setup script configures a Cloud Logging sink, a topic, and one or more pull subscriptions. It routes logs that Google Cloud already generates; it does not enable the source service's logging.
 
-GCP Sentinel connector is a platform for ingesting GCP service logs into Azure Sentinel. Currently supported logs: Audit logs.
+## Choose a setup guide
 
-This connector requires that each GCP service will publish its logs to a pub/sub. In addition you must configure workload identity pool and workload identity provider with permissions for the connector to receive an access token as well as a service account with permissions for the connector to read the logs from the pub/sub subscription.
+Use the column for the Azure cloud hosting your Sentinel workspace.
 
-More information on the connector and configuration instructions can be found on the Azure Sentinel data connector page in the Azure portal.
+| Setup | Commercial | Azure Government |
+| --- | --- | --- |
+| Workload identity | [Guide](Terraform/sentinel_resources_creation/GCPInitialAuthenticationSetup/readme.md) | [Guide](Terraform/sentinel_resources_creation_gov/GCPInitialAuthenticationSetupGov/readme.md) |
+| Apigee | [Guide](Terraform/sentinel_resources_creation/GCPApigeeLogSetup/readme.md) | [Guide](Terraform/sentinel_resources_creation_gov/GCPApigeeLogSetup/readme.md) |
+| Audit Logs | [Guide](Terraform/sentinel_resources_creation/GCPAuditLogsSetup/readme.md) | [Guide](Terraform/sentinel_resources_creation_gov/GCPAuditLogsSetup/readme.md) |
+| Cloud CDN | [Guide](Terraform/sentinel_resources_creation/GCPCDNLogsSetup/readme.md) | [Guide](Terraform/sentinel_resources_creation_gov/GCPCDNLogsSetup/readme.md) |
+| Cloud IDS | [Guide](Terraform/sentinel_resources_creation/GCPCloudIDSLogSetup/readme.md) | [Guide](Terraform/sentinel_resources_creation_gov/GCPCloudIDSLogSetup/readme.md) |
+| Cloud NAT | [Guide](Terraform/sentinel_resources_creation/GCPCloudNATLogsSetup/readme.md) | [Guide](Terraform/sentinel_resources_creation_gov/GCPCloudNATLogsSetup/readme.md) |
+| Cloud Run | [Guide](Terraform/sentinel_resources_creation/GCPCloudRunLogsSetup/readme.md) | [Guide](Terraform/sentinel_resources_creation_gov/GCPCloudRunLogsSetup/readme.md) |
+| Cloud SQL | [Guide](Terraform/sentinel_resources_creation/GCPCloudSQLLogsSetup/readme.md) | [Guide](Terraform/sentinel_resources_creation_gov/GCPCloudSQLLogsSetup/readme.md) |
+| Compute Engine | [Guide](Terraform/sentinel_resources_creation/GCPComputeEngineLogsSetup/readme.md) | [Guide](Terraform/sentinel_resources_creation_gov/GCPComputeEngineLogsSetup/readme.md) |
+| Cloud DNS | [Guide](Terraform/sentinel_resources_creation/GCPDNS_CCPLogsSetup/readme.md) | [Guide](Terraform/sentinel_resources_creation_gov/GCPDNS_CCPLogsSetupGov/readme.md) |
+| VPC Firewall | [Guide](Terraform/sentinel_resources_creation/GCPFirewallLogsSetup/readme.md) | No script in this directory |
+| IAM | [Guide](Terraform/sentinel_resources_creation/GCPIAMCCPLogsSetup/readme.md) | [Guide](Terraform/sentinel_resources_creation_gov/GCPIAMCCPLogsSetup/readme.md) |
+| Resource Manager | [Guide](Terraform/sentinel_resources_creation/GCPResourceManagerLogsSetup/readme.md) | [Guide](Terraform/sentinel_resources_creation_gov/GCPResourceManagerLogsSetup/readme.md) |
+| VPC Flow Logs | [Guide](Terraform/sentinel_resources_creation/GCPVPCFlowLogsSetup/readme.md) | No script in this directory |
+| Google Kubernetes Engine | [Guide](Terraform/sentinel_resources_creation/GoogleKubernetesEngineLogsSetup/readme.md) | No script in this directory |
 
-## Configuration process
+## Run a setup
 
-This set of Terraform scripts can be used to automatically configure the necessary resources.
+1. In [Google Cloud Shell](https://cloud.google.com/shell/), copy the selected `.tf` file into its **own directory**. Set the script's project inputs using its setup guide. To keep Terraform inputs consistent across commands, put variable values in `terraform.tfvars` in that directory (for example, `project-id = "your-gcp-project-id"` if the script declares that variable). Do not combine the `.tf` files or reuse one script's Terraform state for another connector.
+2. Initialize Terraform and preview the changes:
 
-At a high level, these scripts do the following:
+   ```bash
+   terraform init
+   terraform plan -out=setup.tfplan
+   ```
 
-### `GCPInitialAuthenticationSetup.tf` script:
+3. Apply only after reviewing the plan, then save the outputs for the connector configuration in Microsoft Sentinel:
 
-1. Create a workload identity pool (only if marked as not exist) with azure tenant id as its id.
-2. Create a workload identity provider with Sentinel's application settings.
-3. Create a service account with permissions to read from pub/sub subscription.
+   ```bash
+   terraform apply setup.tfplan
+   terraform output
+   ```
 
-For Microsoft Azure Government, please use GCPInitialAuthenticationSetupGov.tf script.
+For multiple connectors in one GCP project, use each connector's own subscription. The repeated Terraform label `sentinel-subscription` is not the GCP subscription name. Separate state does not isolate project-wide IAM: several scripts declare an authoritative `roles/pubsub.publisher` binding containing just their own sink writer. Review the plan with the IAM owner and do not apply a binding that would remove another sink's publishing access.
 
-### `Script that configures data to subscription` (for example GCPAuditLogsSetup.tf script):
+## Topic and sink scope
 
-1. Create a topic.
-2. Create a subscription.
-3. Configure the GCP service (for example: auditlogs) to export logs to the pub/sub.
-   
-## Using the scripts
+- Audit Logs defaults to `sentinel-auditlogs-topic`. An existing deployment can explicitly retain `sentinel-topic` without removing that topic from the script's management. Other topic names must already exist. IAM and VPC Firewall default to `sentineliam-topic` and `sentinel-firewalllogs-topic`.
+- In the Audit Logs script, leave `organization-id` empty for a project sink or set it for an organization sink that includes child resources. Both sink types select Admin Activity, Data Access, System Event, Policy Denied, and Access Transparency logs. Keep the Audit topic dedicated: the sink filter does not restrict other publishers.
+- For an upgrade, pin `topic-name` to the topic already used by the deployment before reviewing the plan. Changing a subscription's topic requires replacement, and the replacement does not inherit its backlog. Stage and verify a new subscription before retiring the old one. Sink filter changes affect new exports, not previously published records.
 
-Go to Terraform/sentinel_resource_creation folder, copy the GCPInitialAuthenticationSetup.tf script and the relevant script for configuring logs to pub/sub and paste it in the [GCP CloudShell](https://cloud.google.com/shell/) one by one, save them in *tf* format.
+## Troubleshooting
 
-Then run the following from GCP CloudShell:
-1. Run:
-    ```
-    gcloud config set project {your project Id}
-    ```
-    Select `authorize` in the pop-up window.
+### HTTP 400: `invalid_grant` with `invalid_rapt`
 
-2. Run:
-    ```
-    terraform init
-    ```
-3. Choose the script you want to run one by one and run:
-    ```
-    terraform apply
-    ```
-    Follow the prompts to complete the configuration.
-    
-When the scripts complete, you must complete the Azure Sentinel data connector configuration in the Azure portal.
+An error such as `oauth2: cannot fetch token: 400 Bad Request` with `error_subtype: invalid_rapt` can occur while Terraform reads `data.google_project.project`. It indicates that Google requires fresh authentication for the credentials being used. Follow your organization's [Google Cloud reauthentication requirements](https://cloud.google.com/docs/authentication/reauthentication). If using local Application Default Credentials, refresh them with `gcloud auth application-default login`. If the active `gcloud` session also requires reauthentication, complete it before retrying.
 
-## Advanced usage
+If the active `gcloud` identity is the intended Terraform identity and can obtain a valid token, the Google provider can use that short-lived token directly instead of refreshing its default credentials. This does not bypass reauthentication policy or grant additional permissions. Confirm the active account with `gcloud auth list`. Do not print, log, or persist the token, and disable shell tracing before these commands.
 
-The `GCPAuditLogsSetup.tf` script accepts two inputs:
-- `topic-name` defaults to `sentinel-auditlogs-topic`. The script manages the default topic or the legacy `sentinel-topic`; other names refer to existing topics.
-- `organization-id` selects an organization sink that includes child resources. Leave it empty to use a project sink. Both sinks export only Admin Activity, Data Access, System Event, Policy Denied, and Access Transparency log entries already generated by Google Cloud. The script does not enable these log types.
+**Option 1: Supply a fresh token for one Terraform command (recommended).**
 
-The IAM and VPC Firewall setups default to `sentineliam-topic` and `sentinel-firewalllogs-topic`, respectively. Keep the Audit Logs topic dedicated to Audit Logs: its sink filter does not restrict what other publishers can send to the same topic.
+```bash
+( token=$(gcloud auth print-access-token) && GOOGLE_OAUTH_ACCESS_TOKEN="$token" terraform plan )
+```
 
-If you're upgrading an existing deployment, pin `topic-name` to its current value (for example, `-var="topic-name=sentinel-topic"`) and review `terraform plan` before applying. Changing the topic can replace the subscription, and the replacement does not inherit the previous backlog. The Audit Logs filter affects new exports; it does not remove previously published messages. If you want to migrate to a new topic, stage and verify a new subscription before retiring the old one.
+Use the same pattern for `terraform import` or an approved `terraform apply` if needed. If token retrieval fails, Terraform is not run.
 
+**Option 2: Export the token temporarily for several commands.**
+
+```bash
+unset GOOGLE_OAUTH_ACCESS_TOKEN
+GOOGLE_OAUTH_ACCESS_TOKEN=$(gcloud auth print-access-token) &&
+  export GOOGLE_OAUTH_ACCESS_TOKEN
+```
+
+Continue only if the command succeeds. Tokens are short-lived (typically up to one hour) and are not automatically refreshed by Terraform in this mode. Obtain a fresh token if it expires and run `unset GOOGLE_OAUTH_ACCESS_TOKEN` when finished.
+
+### HTTP 409: Resource already exists
+
+An error such as `Error 409: Resource already exists in the project (resource=sentinel-subscription-auditlogs)` or `Sink audit-logs-sentinel-sink already exists` means the configured name is already in use. Do not delete the resource to clear the error. Confirm the GCP project, resource scope, Terraform directory, and state. Check `terraform state list`. If another Terraform state already owns the resource, use that state or coordinate a state migration with its owner; do not import it twice.
+
+If the resource is the one this configuration should own and is not tracked elsewhere, use [`terraform import`](https://developer.hashicorp.com/terraform/cli/commands/import). Import records the existing object in state without changing the cloud object. A later apply can still modify or replace it. Use `terraform import 'ADDRESS' 'IMPORT_ID'` with the values from the specific setup guide (replace `PROJECT_ID` or `ORG_ID`). Import only the sink matching your configured scope, and supply the same inputs for import and plan.
+
+For the Audit Logs project setup, replace `your-gcp-project-id` and import only the resources missing from the intended state:
+
+```bash
+PROJECT_ID='your-gcp-project-id'
+export GOOGLE_PROJECT="$PROJECT_ID"
+
+terraform import google_pubsub_subscription.sentinel-subscription \
+  "projects/$PROJECT_ID/subscriptions/sentinel-subscription-auditlogs"
+
+terraform import 'google_logging_project_sink.sentinel-sink[0]' \
+  "projects/$PROJECT_ID/sinks/audit-logs-sentinel-sink"
+
+terraform plan
+```
+
+If using the exported token option, run the commands as written. If using the per-command option, supply a fresh token to **each** import and plan. For example:
+
+```bash
+( token=$(gcloud auth print-access-token) && GOOGLE_OAUTH_ACCESS_TOKEN="$token" \
+  terraform import 'google_logging_project_sink.sentinel-sink[0]' \
+  "projects/$PROJECT_ID/sinks/audit-logs-sentinel-sink" )
+```
+
+For an organization sink, use its organization-level address and an `organizations/ORGANIZATION_ID/sinks/SINK_NAME` ID rather than the project sink command. Before applying, verify that the plan does not unexpectedly replace a topic or subscription, change sink routing, or remove existing IAM grants.
