@@ -374,6 +374,7 @@ def test_resumable_progression_across_all_5_stages_for_hybrid_solution():
                 "saveEditObserved": False,
                 "queryErrors": [],
                 "javascriptErrors": [],
+                "checkedKinds": ["open", "parameters", "tiles", "tabs", "conditional"],
             }
 
         # Step 1: Run up to deployment
@@ -466,6 +467,21 @@ def test_workbook_only_solution_like_aks_marks_rule_parity_not_applicable():
             runtime_query_consent=rq_consent,
             deployment_consent=dep_consent,
             mock_ingestion_consent=ing_consent,
+            workbook_query_runner=lambda wb, target: {
+                "workbook": wb,
+                "status": "passed",
+                "executedQueryCount": 4,
+                "failedQueryCount": 0,
+            },
+            playwright_runner=lambda wb, target: {
+                "workbook": wb,
+                "status": "passed",
+                "tilesRendered": True,
+                "saveEditObserved": False,
+                "queryErrors": [],
+                "javascriptErrors": [],
+                "checkedKinds": ["open", "parameters", "tiles", "tabs", "conditional"],
+            },
         )
 
         assert final_state["qualificationStages"]["rule_parity"]["status"] == "not_applicable"
@@ -481,11 +497,126 @@ def test_workbook_only_solution_like_aks_marks_rule_parity_not_applicable():
 
         wf_state = workflow._load(sol_root)[1]
         assert wf_state["stages"]["alertParity"]["status"] == "notRequired"
+
+        # Without live workbook runners, qualification must fail closed rather than synthesize a pass
+        unverified_state = run_qualification_pipeline(
+            sol_root,
+            target=LAB_TARGET,
+            runtime_query_consent=rq_consent,
+            deployment_consent=dep_consent,
+            mock_ingestion_consent=ing_consent,
+            resume=False,
+        )
+        assert unverified_state["workbookQualificationVerified"] is False
+        assert unverified_state["workbookContractResult"]["accepted"] is False
+        assert evaluate_qualification_promotion_gate(unverified_state)["passed"] is False
+    finally:
+        shutil.rmtree(scratch)
+
+
+def test_workbook_validation_modes_kql_only_vs_playwright():
+    scratch, sol_root = _create_solution_fixture(
+        num_rules=0,
+        num_sentinel_workbooks=1,
+        num_defender_workbooks=1,
+        num_detections=0,
+        table_name="KubeEvents",
+    )
+    try:
+        plan = plan_qualification_pipeline(sol_root, target=LAB_TARGET)
+        rq_consent, dep_consent, ing_consent = _valid_consents_for_plan(plan)
+
+        kql_calls: list[str] = []
+        pw_calls: list[str] = []
+
+        def kql_ok(wb, target):
+            kql_calls.append(wb)
+            return {"workbook": wb, "status": "passed", "executedQueryCount": 3, "failedQueryCount": 0}
+
+        def kql_fail(wb, target):
+            kql_calls.append(wb)
+            return {"workbook": wb, "status": "failed", "executedQueryCount": 3, "failedQueryCount": 1}
+
+        def pw_ok(wb, target):
+            pw_calls.append(wb)
+            return {
+                "workbook": wb,
+                "status": "passed",
+                "tilesRendered": True,
+                "saveEditObserved": False,
+                "queryErrors": [],
+                "javascriptErrors": [],
+            }
+
+        # 1. kql-only mode executes KQL, skips browser, and leaves promotion gate blocked pending browser verification
+        state_kql_only = run_qualification_pipeline(
+            sol_root,
+            target=LAB_TARGET,
+            runtime_query_consent=rq_consent,
+            deployment_consent=dep_consent,
+            mock_ingestion_consent=ing_consent,
+            workbook_query_runner=kql_ok,
+            playwright_runner=pw_ok,
+            workbook_validation_mode="kql-only",
+            resume=False,
+        )
+        assert len(kql_calls) == 1
+        assert pw_calls == []
+        wb_contract = state_kql_only["workbookContractResult"]
+        assert wb_contract["workbookValidationMode"] == "kql-only"
+        assert wb_contract["kqlStatus"] == "passed"
+        assert wb_contract["browserStatus"] == "incomplete"
+        assert wb_contract["playwrightVerification"]["status"] == "skipped"
+        assert wb_contract["playwrightVerification"]["reason"] == "kql-only-mode-selected"
+        assert wb_contract["status"] == "incomplete"
+        assert wb_contract["accepted"] is False
+        assert state_kql_only["workbookQualificationVerified"] is False
+        assert evaluate_qualification_promotion_gate(state_kql_only)["passed"] is False
+
+        # 2. playwright mode with KQL failure does NOT call browser (failed KQL = zero browser calls)
+        kql_calls.clear()
+        pw_calls.clear()
+        state_kql_failed = run_qualification_pipeline(
+            sol_root,
+            target=LAB_TARGET,
+            runtime_query_consent=rq_consent,
+            deployment_consent=dep_consent,
+            mock_ingestion_consent=ing_consent,
+            workbook_query_runner=kql_fail,
+            playwright_runner=pw_ok,
+            workbook_validation_mode="playwright",
+            resume=False,
+        )
+        assert len(kql_calls) == 1
+        assert pw_calls == []
+        wb_contract_fail = state_kql_failed["workbookContractResult"]
+        assert wb_contract_fail["workbookValidationMode"] == "playwright"
+        assert wb_contract_fail["kqlStatus"] == "failed"
+        assert wb_contract_fail["browserStatus"] == "skipped"
+        assert wb_contract_fail["playwrightVerification"]["reason"] == "kql-precondition-not-met"
+        assert wb_contract_fail["status"] == "failed"
+        assert wb_contract_fail["accepted"] is False
+        assert state_kql_failed["workbookQualificationVerified"] is False
     finally:
         shutil.rmtree(scratch)
 
 
 def test_evaluate_qualification_promotion_gate_pass_and_block_conditions():
+    valid_wb_contract = {
+        "accepted": True,
+        "status": "passed",
+        "kqlStatus": "passed",
+        "browserStatus": "passed",
+        "playwrightVerification": {
+            "status": "passed",
+            "playwrightVerified": True,
+            "workbooks": [{
+                "workbook": "XDR Workbooks/wb_1.json",
+                "status": "passed",
+                "checkedKinds": ["open", "parameters", "tiles", "tabs", "conditional"],
+            }],
+        },
+    }
     # 1. Hybrid solution with all gates satisfied -> passes
     passing_hybrid = evaluate_qualification_promotion_gate(
         {
@@ -499,6 +630,7 @@ def test_evaluate_qualification_promotion_gate_pass_and_block_conditions():
             "mockIngestionVerified": True,
             "ruleParityVerified": True,
             "workbookQualificationVerified": True,
+            "workbookContractResult": valid_wb_contract,
             "sanitizedEvidenceReady": True,
         }
     )
@@ -518,11 +650,30 @@ def test_evaluate_qualification_promotion_gate_pass_and_block_conditions():
             "deploymentVerified": True,
             "mockIngestionVerified": True,
             "workbookQualificationVerified": True,
+            "workbookContractResult": valid_wb_contract,
             "sanitizedEvidenceReady": True,
         }
     )
     assert passing_wb_only["passed"] is True
     assert passing_wb_only["ruleParityVerified"] == "not_applicable"
+
+    # 2b. Workbook solution claiming workbookQualificationVerified=True without valid workbookContractResult -> blocked
+    missing_wb_contract = evaluate_qualification_promotion_gate(
+        {
+            "expectedContentCounts": {
+                "sentinelRulesCount": 0,
+                "workbooksCount": 2,
+                "customDetectionsCount": 0,
+            },
+            "preflightPassed": True,
+            "deploymentVerified": True,
+            "mockIngestionVerified": True,
+            "workbookQualificationVerified": True,
+            "sanitizedEvidenceReady": True,
+        }
+    )
+    assert missing_wb_contract["passed"] is False
+    assert missing_wb_contract["workbookQualificationVerified"] is False
 
     # 3. Rules-only solution (0 workbooks) automatically marks workbookQualificationVerified="not_applicable" -> passes
     passing_rules_only = evaluate_qualification_promotion_gate(
