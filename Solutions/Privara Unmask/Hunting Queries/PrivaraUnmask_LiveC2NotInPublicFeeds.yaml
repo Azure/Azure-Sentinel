@@ -1,0 +1,32 @@
+id: e42c8376-46b4-47a5-9eff-4af76c010a47
+name: Privara Unmask - Live C2 servers not yet in public threat feeds
+description: |
+  'Lists C2 servers that were live at the Privara Unmask liveness check and were not listed in the abuse.ch feeds (ThreatFox, URLhaus, Feodo Tracker) at analysis time. Public blocklists are unlikely to cover these yet, so they are the first to block at your proxy, firewall or DNS resolver.'
+description-detailed: |
+  Uses the IntelKnown column, which Privara Unmask fills from abuse.ch for information only (it never changes the result or the charge). Rows are sorted by confidence. C2 servers are shown defanged.
+requiredDataConnectors:
+  - connectorId: PrivaraUnmaskCCFDefinition
+    dataTypes:
+      - PrivaraUnmaskIndicators_CL
+tactics:
+  - CommandAndControl
+relevantTechniques:
+  - T1071
+query: |
+  PrivaraUnmaskIndicators_CL
+  | where TimeGenerated > ago(30d)
+  | summarize arg_max(TimeGenerated, *) by IndicatorId
+  | where IsLive and not(IntelKnown)
+  | extend C2Ip = iff(HostType in ("ipv4", "ipv6"), Host, ""), C2Domain = iff(HostType == "domain", Host, "")
+  | project RecoveredAt = TimeGenerated, Defanged, Kind, Port, Confidence, EvidenceSource, LivenessReason, Family, PackageName, FileName, SampleSHA256, C2Ip, C2Domain, JobId, WebUrl
+  | sort by Confidence desc, RecoveredAt desc
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: C2Ip
+  - entityType: DNS
+    fieldMappings:
+      - identifier: DomainName
+        columnName: C2Domain
+version: 1.0.0

@@ -1,0 +1,3 @@
+| **Version** | **Date Modified (DD-MM-YYYY)** | **Change History**                                                       |
+|-------------|--------------------------------|--------------------------------------------------------------------------|
+| 3.2.2       | 26-11-2026                     | Initial solution release: indicators through Microsoft Sentinel's built-in **Threat Intelligence - TAXII** data connector from Malanta's TAXII 2.1 server; 8 **Parsers**, 8 **Analytic Rules**, 6 **Hunting Queries**, 1 **Workbook**, 1 **Watchlist** and 3 **Playbooks** (incident enrichment, on-demand lookup of a domain or IP, preventive response with Microsoft Defender for Endpoint). |

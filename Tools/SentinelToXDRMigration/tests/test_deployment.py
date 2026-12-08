@@ -231,7 +231,7 @@ class DeploymentTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no review required"):
             graph_detection_payload(value)
 
-    def test_payload_projects_first_tactic_and_keeps_compatible_techniques(self) -> None:
+    def test_payload_preserves_all_tactics_and_compatible_techniques(self) -> None:
         value = document()
         value["properties"]["detectionAction"]["alertTemplate"]["tactics"] = [
             {
@@ -264,7 +264,11 @@ class DeploymentTests(unittest.TestCase):
                             "subTechniques": ["T1059.001", "T1059.003"],
                         }
                     ],
-                }
+                },
+                {
+                    "tactic": "Persistence",
+                    "techniques": [{"technique": "T1547"}],
+                },
             ],
         )
         self.assertEqual(value, authored)
@@ -293,9 +297,9 @@ class DeploymentTests(unittest.TestCase):
         readiness = report["payloadReadiness"][0]
         self.assertEqual(readiness["status"], "ready")
         projection = readiness["graphTacticProjection"]
-        self.assertEqual(projection["projectedTactics"], ["Execution"])
-        self.assertEqual(projection["omittedTactics"], ["Persistence"])
-        self.assertEqual(projection["classificationParity"], "not-established")
+        self.assertEqual(projection["projectedTactics"], ["Execution", "Persistence"])
+        self.assertEqual(projection["omittedTactics"], [])
+        self.assertEqual(projection["classificationParity"], "preserved")
         self.assertEqual(report["permissions"]["writeAuthorization"], "not-tested")
 
     def test_preflight_read_only_rule_check_does_not_claim_write_readiness(self) -> None:
@@ -974,8 +978,12 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(result["succeeded"], 0)
         self.assertFalse(result["results"][0]["tacticProjectionVerified"])
         self.assertEqual(
+            result["results"][0]["tacticProjection"]["projectedTactics"],
+            ["Execution", "Persistence"],
+        )
+        self.assertEqual(
             result["results"][0]["tacticProjection"]["omittedTactics"],
-            ["Persistence"],
+            [],
         )
 
     @mock.patch(
@@ -1109,6 +1117,58 @@ class DeploymentTests(unittest.TestCase):
 
         result = self._deploy_with_readback(enabled)
         self.assertEqual(0, result["succeeded"])
+
+    def test_native_detection_graph_readiness_and_disabled_restoration_without_source_or_conversion(self):
+        from solution_manager.qualification.graph_readiness import (
+            compute_query_sha256,
+            graph_detection_payload_with_projection,
+            verify_graph_disabled_restoration,
+        )
+
+        native_doc = document()
+        native_doc["contentProvenance"].pop("source", None)
+        native_id = f"xdr-{RULE_ID}"
+        native_doc["contentProvenance"].pop("conversion", None)
+        native_doc["properties"]["id"] = native_id
+        query_text = native_doc["properties"]["queryCondition"]["queryText"]
+        expected_sha = compute_query_sha256(query_text)
+
+        payload, projection = graph_detection_payload_with_projection(native_doc)
+        self.assertEqual(native_id, payload["id"])
+        self.assertEqual("disabled", payload["status"])
+        self.assertEqual(expected_sha, projection["querySha256"])
+
+        restored = verify_graph_disabled_restoration(
+            native_doc,
+            {"id": native_id, "status": "disabled", "isEnabled": False},
+        )
+        self.assertEqual("passed", restored["status"])
+        self.assertTrue(restored["restoredToDisabled"])
+        self.assertEqual(expected_sha, restored["querySha256"])
+
+        not_restored = verify_graph_disabled_restoration(
+            native_doc,
+            {"id": native_id, "status": "enabled", "isEnabled": True},
+        )
+        self.assertEqual("failed", not_restored["status"])
+        self.assertFalse(not_restored["restoredToDisabled"])
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            detections = root / "XDR Detections"
+            detections.mkdir()
+            (detections / "native.yaml").write_text(
+                yaml.safe_dump(native_doc), encoding="utf-8"
+            )
+            with mock.patch(
+                "sentinel_xdr_migration.graph_readiness.require_locked_target",
+                return_value=TARGET,
+            ):
+                report = preflight_deployment(root)
+
+        self.assertEqual("ready", report["payloadReadiness"][0]["status"])
+        self.assertEqual(native_id, report["payloadReadiness"][0]["id"])
+        self.assertEqual(expected_sha, report["payloadReadiness"][0]["querySha256"])
 
 
 if __name__ == "__main__":

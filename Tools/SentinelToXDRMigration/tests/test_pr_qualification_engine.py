@@ -253,6 +253,7 @@ def _build_live_qualification_evidence(sol_dir: Path | None = None) -> dict[str,
             "returnedToDisabled": True,
         },
     ]
+    alert_parity_results: list[dict[str, Any]] = []
     if sol_dir is not None and sol_dir.is_dir():
         for folder_name in ("Analytic Rules", "XDR Detections"):
             folder = sol_dir / folder_name
@@ -266,6 +267,7 @@ def _build_live_qualification_evidence(sol_dir: Path | None = None) -> dict[str,
                     doc.get("originalRuleId")
                     or props.get("originalRuleId")
                     or (doc.get("conversion") or {}).get("sourceRuleId")
+                    or ((doc.get("contentProvenance") or {}).get("source") or {}).get("id")
                     or ""
                 ).strip()
                 q_str = str(
@@ -292,6 +294,25 @@ def _build_live_qualification_evidence(sol_dir: Path | None = None) -> dict[str,
                         lifecycle_entry["originalRuleId"] = orig_id
                     verified_rules.append(entry)
                     lifecycle_detections.append(lifecycle_entry)
+                if folder_name == "XDR Detections" and rid:
+                    parity_entry: dict[str, Any] = {
+                        "detection": yml.relative_to(folder).as_posix(),
+                        "id": rid,
+                        "passed": True,
+                        "parityPassed": True,
+                    }
+                    if orig_id:
+                        parity_entry["sourceRuleId"] = orig_id
+                    alert_parity_results.append(parity_entry)
+    if not alert_parity_results:
+        alert_parity_results.append(
+            {
+                "id": "xdr-6e76fd9d-8104-41eb-bad3-26054a3ad5f0",
+                "sourceRuleId": "6e76fd9d-8104-41eb-bad3-26054a3ad5f0",
+                "passed": True,
+                "parityPassed": True,
+            }
+        )
     return {
         "simulated": False,
         "dryRun": False,
@@ -353,9 +374,14 @@ def _build_live_qualification_evidence(sol_dir: Path | None = None) -> dict[str,
         },
         "alertParity": {
             "alertParityVerified": True,
-            "pairCount": 1,
-            "sentinelAlertCount": 1,
-            "xdrAlertCount": 1,
+            "pairCount": max(1, len(alert_parity_results)),
+            "sentinelAlertCount": max(1, len(alert_parity_results)),
+            "xdrAlertCount": max(1, len(alert_parity_results)),
+            **(
+                {"results": alert_parity_results}
+                if alert_parity_results
+                else {}
+            ),
         },
     }
 
@@ -1733,4 +1759,392 @@ class TestPrQualificationEngineUnittest(unittest.TestCase):
     def test_documents_link_validation_locale_scanning(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             test_documents_link_validation_locale_scanning_and_url_normalization(Path(tmp))
+
+    def test_modified_detection_patch_version_bump(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            test_modified_analytic_rule_and_xdr_detection_patch_version_bump(Path(tmp))
+
+
+def test_modified_analytic_rule_and_xdr_detection_patch_version_bump(tmp_path: Path) -> None:
+    """Verify modified Analytic Rules and XDR Detections bump patch version on reconversion and VAL-AR-01 enforces it."""
+    import subprocess
+    from solution_manager.migration.converter import convert_solution
+
+    repo = tmp_path / "git_repo"
+    sol = repo / "Solutions" / "PatchBumpSol"
+    _build_base_package(
+        sol,
+        version="3.1.0",
+        include_xdr_props=True,
+        data_lists={
+            "Analytic Rules": ["Analytic Rules/Rule1.yaml", "Analytic Rules/Rule2.yaml"],
+            "XDR Detections": ["XDR Detections/Rule1.yaml", "XDR Detections/Rule2.yaml"],
+        },
+    )
+    ar1 = sol / "Analytic Rules" / "Rule1.yaml"
+    ar2 = sol / "Analytic Rules" / "Rule2.yaml"
+    _build_valid_analytic_rule(ar1)
+    ar1_doc = yaml.safe_load(ar1.read_text(encoding="utf-8"))
+    ar1_doc["version"] = "1.0.0"
+    _write_yaml(ar1, ar1_doc)
+
+    ar2_doc = dict(ar1_doc)
+    ar2_doc["id"] = "7e76fd9d-8104-41eb-bad3-26054a3ad5f2"
+    ar2_doc["name"] = "Test Rule 2"
+    _write_yaml(ar2, ar2_doc)
+
+    convert_solution(sol)
+
+    subprocess.run(["git", "init"], cwd=str(repo), check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo), check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test User"], cwd=str(repo), check=True, capture_output=True)
+    subprocess.run(["git", "add", "."], cwd=str(repo), check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "initial"], cwd=str(repo), check=True, capture_output=True)
+
+    # Modify Rule1 Analytic Rule and XDR Detection without bumping version -> VAL-AR-01 must FAIL
+    ar1_modified = yaml.safe_load(ar1.read_text(encoding="utf-8"))
+    ar1_modified["description"] = "Updated description for Rule 1"
+    _write_yaml(ar1, ar1_modified)
+
+    xdr1 = sol / "XDR Detections" / "Rule1.yaml"
+    xdr2 = sol / "XDR Detections" / "Rule2.yaml"
+    xdr1_modified = yaml.safe_load(xdr1.read_text(encoding="utf-8"))
+    xdr1_modified["properties"]["description"] = "Updated description for Rule 1"
+    _write_yaml(xdr1, xdr1_modified)
+
+    qual_fail = run_pr_qualification_checks(sol, run_qualification=False)
+    assert qual_fail["checksById"]["VAL-AR-01"]["status"] == "FAIL"
+    assert "must bump patch version" in qual_fail["checksById"]["VAL-AR-01"]["whatWeObserved"]
+
+    # Reconverting with overwrite=True automatically bumps Rule1 AR (1.0.0 -> 1.0.1) and XDR (3.1.0 -> 3.1.1)
+    # while leaving unmodified Rule2 at 1.0.0 / 3.1.0
+    convert_solution(sol, overwrite=True)
+    assert yaml.safe_load(ar1.read_text(encoding="utf-8"))["version"] == "1.0.1"
+    assert yaml.safe_load(xdr1.read_text(encoding="utf-8"))["version"] == "3.1.1"
+    assert yaml.safe_load(ar2.read_text(encoding="utf-8"))["version"] == "1.0.0"
+    assert yaml.safe_load(xdr2.read_text(encoding="utf-8"))["version"] == "3.1.0"
+
+    # Re-running convert_solution(overwrite=True) again in the same working tree is idempotent at 1.0.1 / 3.1.1
+    convert_solution(sol, overwrite=True)
+    assert yaml.safe_load(ar1.read_text(encoding="utf-8"))["version"] == "1.0.1"
+    assert yaml.safe_load(xdr1.read_text(encoding="utf-8"))["version"] == "3.1.1"
+
+    qual_pass = run_pr_qualification_checks(sol, run_qualification=False)
+    assert qual_pass["checksById"]["VAL-AR-01"]["status"] == "PASS"
+
+
+def test_e2e_q03_rejects_partial_unrelated_and_aggregate_failed_receipts_and_accepts_mixed_complete_receipt(
+    tmp_path: Path,
+) -> None:
+    """Gap 2 regression: E2E-Q03 must reject partial, unrelated, duplicate, or aggregate-failed receipts."""
+    sol = tmp_path / "TwoRuleSol"
+    src1_id = "6e76fd9d-8104-41eb-bad3-26054a3ad5f0"
+    src2_id = "22222222-3333-4444-8555-666666666666"
+    _build_base_package(
+        sol,
+        include_xdr_props=True,
+        data_lists={
+            "Analytic Rules": ["Analytic Rules/SampleRule.yaml", "Analytic Rules/SecondRule.yaml"],
+            "XDR Detections": ["XDR Detections/SampleRule.yaml", "XDR Detections/SecondRule.yaml"],
+        },
+    )
+    sha1 = _build_valid_analytic_rule(sol / "Analytic Rules" / "SampleRule.yaml", rule_id=src1_id)
+    sha2 = _build_valid_analytic_rule(sol / "Analytic Rules" / "SecondRule.yaml", rule_id=src2_id)
+    _build_valid_xdr_detection(
+        sol / "XDR Detections" / "SampleRule.yaml",
+        source_rule_id=src1_id,
+        source_rule_path="Analytic Rules/SampleRule.yaml",
+        source_rule_sha256=sha1,
+    )
+    _build_valid_xdr_detection(
+        sol / "XDR Detections" / "SecondRule.yaml",
+        source_rule_id=src2_id,
+        source_rule_path="Analytic Rules/SecondRule.yaml",
+        source_rule_sha256=sha2,
+    )
+
+    # 1. Partial receipt (only 1 of 2 migrated detections present) -> FAIL
+    partial_ev = {
+        "dualSurfaceKql": {"dualSurfaceVerified": True},
+        "alertParity": {
+            "results": [
+                {"detection": "SampleRule.yaml", "id": f"xdr-{src1_id}", "passed": True}
+            ]
+        },
+    }
+    res_partial = run_pr_qualification_checks(
+        sol, run_qualification=True, qualification_evidence=partial_ev
+    )
+    assert res_partial["checksById"]["E2E-Q03"]["status"] == "FAIL"
+
+    # 2. Top-level-only receipt on multi-detection solution -> FAIL
+    top_only_ev = {
+        "dualSurfaceKql": {"dualSurfaceVerified": True},
+        "alertParity": {"alertParityVerified": True, "passed": True},
+    }
+    res_top_only = run_pr_qualification_checks(
+        sol, run_qualification=True, qualification_evidence=top_only_ev
+    )
+    assert res_top_only["checksById"]["E2E-Q03"]["status"] == "FAIL"
+
+    # 3. Unrelated item alongside valid items -> FAIL
+    unrelated_ev = {
+        "dualSurfaceKql": {"dualSurfaceVerified": True},
+        "alertParity": {
+            "results": [
+                {"detection": "SampleRule.yaml", "id": f"xdr-{src1_id}", "passed": True},
+                {"detection": "SecondRule.yaml", "id": f"xdr-{src2_id}", "passed": True},
+                {"detection": "UnrelatedRule.yaml", "id": "xdr-99999999-9999-4999-8999-999999999999", "passed": True},
+            ]
+        },
+    }
+    res_unrelated = run_pr_qualification_checks(
+        sol, run_qualification=True, qualification_evidence=unrelated_ev
+    )
+    assert res_unrelated["checksById"]["E2E-Q03"]["status"] == "FAIL"
+
+    # 4. Duplicate item for same detection -> FAIL
+    duplicate_ev = {
+        "dualSurfaceKql": {"dualSurfaceVerified": True},
+        "alertParity": {
+            "results": [
+                {"detection": "SampleRule.yaml", "id": f"xdr-{src1_id}", "passed": True},
+                {"detection": "SampleRule.yaml", "id": f"xdr-{src1_id}", "passed": True},
+                {"detection": "SecondRule.yaml", "id": f"xdr-{src2_id}", "passed": True},
+            ]
+        },
+    }
+    res_dup = run_pr_qualification_checks(
+        sol, run_qualification=True, qualification_evidence=duplicate_ev
+    )
+    assert res_dup["checksById"]["E2E-Q03"]["status"] == "FAIL"
+
+    # 5. Aggregate failure (e.g. comparisonError or status='failed') alongside passing items -> FAIL
+    agg_fail_ev = {
+        "dualSurfaceKql": {"dualSurfaceVerified": True},
+        "alertParity": {
+            "status": "failed",
+            "comparisonError": "Mismatch in alert entity counts",
+            "results": [
+                {"detection": "SampleRule.yaml", "id": f"xdr-{src1_id}", "passed": True},
+                {"detection": "SecondRule.yaml", "id": f"xdr-{src2_id}", "passed": True},
+            ],
+        },
+    }
+    res_agg_fail = run_pr_qualification_checks(
+        sol, run_qualification=True, qualification_evidence=agg_fail_ev
+    )
+    assert res_agg_fail["checksById"]["E2E-Q03"]["status"] == "FAIL"
+
+    # 6. Complete receipt with both migrated detections passing (and not cdOnly) -> PASS
+    complete_ev = {
+        "dualSurfaceKql": {"dualSurfaceVerified": True},
+        "alertParity": {
+            "results": [
+                {"detection": "SampleRule.yaml", "id": f"xdr-{src1_id}", "passed": True},
+                {"detection": "SecondRule.yaml", "id": f"xdr-{src2_id}", "passed": True},
+            ],
+        },
+    }
+    res_complete = run_pr_qualification_checks(
+        sol, run_qualification=True, qualification_evidence=complete_ev
+    )
+    assert res_complete["checksById"]["E2E-Q03"]["status"] == "PASS"
+
+    # 7. Mixed solution (1 migrated + 1 native) with migrated parity item + native cd-only item -> PASS
+    mixed_sol = tmp_path / "Solutions" / "MixedParitySol"
+    native_id = "xdr-33333333-3333-4333-8333-333333333333"
+    _build_base_package(
+        mixed_sol,
+        include_xdr_props=True,
+        data_lists={
+            "Analytic Rules": ["Analytic Rules/SampleRule.yaml"],
+            "XDR Detections": ["XDR Detections/SampleRule.yaml", "XDR Detections/NativeRule.yaml"],
+        },
+    )
+    mixed_sha = _build_valid_analytic_rule(
+        mixed_sol / "Analytic Rules" / "SampleRule.yaml", rule_id=src1_id
+    )
+    _build_valid_xdr_detection(
+        mixed_sol / "XDR Detections" / "SampleRule.yaml",
+        source_rule_id=src1_id,
+        source_rule_path="Analytic Rules/SampleRule.yaml",
+        source_rule_sha256=mixed_sha,
+    )
+    _write_yaml(
+        mixed_sol / "XDR Detections" / "NativeRule.yaml",
+        {
+            "id": native_id,
+            "displayName": "Native XDR Rule",
+            "severity": "Medium",
+            "queryFrequency": "PT1H",
+            "query": "DeviceProcessEvents | project Timestamp, DeviceId, ReportId",
+            "entityMappings": [
+                {
+                    "entityType": "Machine",
+                    "fieldMappings": [{"identifier": "DeviceId", "columnName": "DeviceId"}],
+                }
+            ],
+            "customDetails": {"Proc": "DeviceId"},
+        },
+    )
+    mixed_ev = {
+        "dualSurfaceKql": {"dualSurfaceVerified": True},
+        "alertParity": {
+            "results": [
+                {"detection": "SampleRule.yaml", "id": f"xdr-{src1_id}", "passed": True},
+                {"detection": "NativeRule.yaml", "id": native_id, "cdOnly": True, "passed": True},
+            ],
+        },
+    }
+    res_mixed = run_pr_qualification_checks(
+        mixed_sol, run_qualification=True, qualification_evidence=mixed_ev
+    )
+    assert res_mixed["checksById"]["E2E-Q03"]["status"] == "PASS"
+
+    # 8. alert-parity-state.json structure with both "rules" (config pairs) and "comparisons" (results) -> PASS
+    state_style_ev = {
+        "dualSurfaceKql": {"dualSurfaceVerified": True},
+        "alertParity": {
+            "status": "passed",
+            "rules": [
+                {
+                    "detection": "SampleRule.yaml",
+                    "customDetectionId": f"xdr-{src1_id}",
+                    "analyticRuleId": src1_id,
+                    "cdOnly": False,
+                },
+                {
+                    "detection": "NativeRule.yaml",
+                    "customDetectionId": native_id,
+                    "analyticRuleId": None,
+                    "cdOnly": True,
+                },
+            ],
+            "comparisons": [
+                {"detection": "SampleRule.yaml", "id": f"xdr-{src1_id}", "passed": True},
+                {"detection": "NativeRule.yaml", "id": native_id, "cdOnly": True, "passed": True},
+            ],
+        },
+    }
+    res_state_style = run_pr_qualification_checks(
+        mixed_sol, run_qualification=True, qualification_evidence=state_style_ev
+    )
+    assert res_state_style["checksById"]["E2E-Q03"]["status"] == "PASS"
+
+    # 9. Disambiguated matching when two detections in subdirectories share the same filename stem -> PASS
+    sub_sol = tmp_path / "Solutions" / "SubdirStemSol"
+    sub_id_b = "xdr-bbbb2222-2222-4222-8222-222222222222"
+    _build_base_package(
+        sub_sol,
+        include_xdr_props=True,
+        data_lists={
+            "Analytic Rules": ["Analytic Rules/SameStem.yaml"],
+            "XDR Detections": [
+                "XDR Detections/SubA/SameStem.yaml",
+                "XDR Detections/SubB/SameStem.yaml",
+            ],
+        },
+    )
+    sub_sha = _build_valid_analytic_rule(
+        sub_sol / "Analytic Rules" / "SameStem.yaml", rule_id=src1_id
+    )
+    _build_valid_xdr_detection(
+        sub_sol / "XDR Detections" / "SubA" / "SameStem.yaml",
+        source_rule_id=src1_id,
+        source_rule_path="Analytic Rules/SameStem.yaml",
+        source_rule_sha256=sub_sha,
+    )
+    _write_yaml(
+        sub_sol / "XDR Detections" / "SubB" / "SameStem.yaml",
+        {
+            "id": sub_id_b,
+            "displayName": "Sample XDR Detection",
+            "severity": "Medium",
+            "queryFrequency": "PT1H",
+            "query": "DeviceProcessEvents | project Timestamp, DeviceId, ReportId",
+            "entityMappings": [
+                {
+                    "entityType": "Machine",
+                    "fieldMappings": [{"identifier": "DeviceId", "columnName": "DeviceId"}],
+                }
+            ],
+            "customDetails": {"Proc": "DeviceId"},
+        },
+    )
+    sub_ev = {
+        "dualSurfaceKql": {"dualSurfaceVerified": True},
+        "alertParity": {
+            "comparisons": [
+                {"detection": "SubA/SameStem.yaml", "cdOnly": False, "passed": True},
+                {"detection": "SubB/SameStem.yaml", "cdOnly": True, "passed": True},
+            ],
+        },
+    }
+    res_sub = run_pr_qualification_checks(
+        sub_sol, run_qualification=True, qualification_evidence=sub_ev
+    )
+    assert res_sub["checksById"]["E2E-Q03"]["status"] == "PASS"
+
+    # 10. Single migrated detection with aggregate-only {"status": "passed"} (no per-file results) -> FAIL E2E-Q03
+    single_mig_sol = tmp_path / "Solutions" / "SingleMigSol"
+    single_src_id = "11111111-1111-4111-8111-111111111111"
+    _build_base_package(
+        single_mig_sol,
+        include_xdr_props=True,
+        data_lists={
+            "Analytic Rules": ["Analytic Rules/A.yaml"],
+            "XDR Detections": ["XDR Detections/A.yaml"],
+        },
+    )
+    single_sha = _build_valid_analytic_rule(
+        single_mig_sol / "Analytic Rules" / "A.yaml", rule_id=single_src_id
+    )
+    _build_valid_xdr_detection(
+        single_mig_sol / "XDR Detections" / "A.yaml",
+        source_rule_id=single_src_id,
+        source_rule_path="Analytic Rules/A.yaml",
+        source_rule_sha256=single_sha,
+    )
+    ev_single_unbound = _build_live_qualification_evidence(single_mig_sol)
+    ev_single_unbound["alertParity"] = {"status": "passed"}
+    res_single_unbound = run_pr_qualification_checks(
+        single_mig_sol,
+        run_qualification=True,
+        qualification_evidence=ev_single_unbound,
+    )
+    assert res_single_unbound["checksById"]["E2E-Q03"]["status"] == "FAIL"
+
+    # 11. Single migrated detection with conflicting path and/or conflicting rule ID -> FAIL E2E-Q03
+    for bad_parity_item in (
+        {
+            "detection": "Unrelated/A.yaml",
+            "id": "xdr-99999999-9999-4999-8999-999999999999",
+            "passed": True,
+        },
+        {
+            "detection": "Unrelated/A.yaml",
+            "passed": True,
+        },
+        {
+            "detection": "XDR Detections/A.yaml",
+            "id": "xdr-99999999-9999-4999-8999-999999999999",
+            "passed": True,
+        },
+    ):
+        ev_single_conflict = _build_live_qualification_evidence(single_mig_sol)
+        ev_single_conflict["alertParity"] = {
+            "status": "passed",
+            "results": [bad_parity_item],
+        }
+        res_single_conflict = run_pr_qualification_checks(
+            single_mig_sol,
+            run_qualification=True,
+            qualification_evidence=ev_single_conflict,
+        )
+        assert res_single_conflict["checksById"]["E2E-Q03"]["status"] == "FAIL"
+
+
+
+
 
