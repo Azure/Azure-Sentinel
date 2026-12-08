@@ -157,7 +157,7 @@ def infer_schema_from_data(data_result, datetime_keys):
     for key, value in first_row.items():
         if key in reserved_columns:
             continue
-        if key in datetime_keys:
+        if key == 'TimeGenerated' or key in datetime_keys:
             col_type = "datetime"
         elif isinstance(value, bool):
             col_type = "boolean"
