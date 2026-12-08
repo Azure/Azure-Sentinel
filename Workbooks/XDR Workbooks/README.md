@@ -2,20 +2,21 @@
 
 This folder contains standalone Microsoft Defender XDR workbooks (outside of `Solutions/`).
 
-Legacy Microsoft Sentinel standalone workbooks remain in [`Workbooks/`](../Workbooks/) to avoid breaking existing gallery sync, metadata, and links.
+Legacy Microsoft Sentinel standalone workbooks remain at the root of [`Workbooks/`](../) to avoid breaking existing gallery sync, metadata, and links.
 
 ## Folder Structure
 
-Organize standalone XDR workbooks by product or category:
+Organize standalone XDR workbooks by product or category under `Workbooks/XDR Workbooks/`:
 
 ```text
-XDR Workbooks/
-├── README.md
-└── <Product or Category>/
-    └── <WorkbookName>.json
+Workbooks/
+└── XDR Workbooks/
+    ├── README.md
+    └── <Product or Category>/
+        └── <WorkbookName>.json
 ```
 
-For example: `XDR Workbooks/Microsoft Defender for Endpoint/MicrosoftDefenderForEndPoint.json`.
+For example: `Workbooks/XDR Workbooks/Microsoft Defender for Endpoint/MicrosoftDefenderForEndPoint.json`.
 
 ## Format
 
