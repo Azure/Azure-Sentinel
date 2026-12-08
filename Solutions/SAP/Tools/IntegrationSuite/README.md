@@ -273,13 +273,15 @@ Plan an overlap when moving a connection to another SAP Integration Suite (CPI) 
 or endpoint. Saving a registration is not proof that the collector has started using the
 new settings.
 
-In the service-telemetry investigation of four connection changes on 10 November 2026,
+In the service-telemetry investigation of connection changes on 10 and 11 November 2026,
 updates under the same destination name preserved the polling position: the requested
-windows remained consecutive rather than restarting at the save time. However, cached
-connection settings took about 40 minutes to change. Calls to the previous tenant initially
-succeeded, then returned HTTP 401 after access there was withdrawn. Those failed windows
-were discarded, leaving gaps even though the polling windows themselves were continuous.
-This observed cache delay is not a guaranteed refresh interval.
+windows remained consecutive rather than restarting at the save time. However, the cached
+endpoint and the cached access token refresh independently, and either can lag the saved
+change by up to about 60 minutes. Until both refresh, requests can reach either tenant with
+mismatched credentials and return HTTP 401. Requests can go to the previous tenant after
+access there was withdrawn, or to the new tenant with the previous tenant's token. Those
+failed windows were discarded, leaving gaps even though the polling windows themselves were
+continuous. The observed delays (about 8 to 40 minutes) are not a guaranteed refresh interval.
 
 The seven-day automatic retry mechanism still applies to eligible transient failures;
 it does not recover windows discarded after HTTP 401. Do not rely on it to protect a tenant
