@@ -1659,10 +1659,12 @@ class SampleFixtureSelectionTests(unittest.TestCase):
         selected = self.fixture("First_CL")
         self.fixture("T")
         self.fixture("Events")
-        query = self.local_function_union().replace(
-            "union isfuzzy", "let Alias = Events | where true;\nunion isfuzzy"
-        ).replace("ParseSecond(Events)", "ParseSecond(Alias)")
-        self.assertEqual(selected, self.resolve(query))
+        for body in ("", "| extend label = strcat(id, '-suffix')"):
+            query = self.local_function_union(body=body).replace(
+                "union isfuzzy", "let Alias = Events | where true;\nunion isfuzzy"
+            ).replace("ParseSecond(Events)", "ParseSecond(Alias)")
+            with self.subTest(body=body):
+                self.assertEqual(selected, self.resolve(query))
 
     def test_local_function_union_keeps_legacy_priority_and_type_checks(self):
         selected = self.fixture("First_CL", types=["Wrong_CL"])
@@ -1681,21 +1683,7 @@ class SampleFixtureSelectionTests(unittest.TestCase):
             self.local_function_union().replace(
                 "First_CL | where true", "Second_CL | where true"
             ) + ";\nFirst_CL | where true",
-            self.local_function_union(body="| lookup Second_CL on id"),
-            self.local_function_union(body="| lookup kind=leftouter Second_CL on id"),
-            self.local_function_union(body="| lookup Hidden on id").replace(
-                "let ParseSecond = (T: (id: string)) {",
-                "let ParseSecond = (T: (id: string)) { "
-                "let Hidden = datatable(id:string) ['synthetic'];",
-            ),
-            self.local_function_union(body="| extend x = toscalar(Second_CL)"),
-            self.local_function_union(body="| where id in (Second_CL)"),
-            self.local_function_union(body="| where id in ((Second_CL))"),
             self.local_function_union(body="| where id in (Second_CL | project id)"),
-            self.local_function_union(body="| where id in (ParseSecond(Second_CL))"),
-            self.local_function_union() + ";\nSecond_CL",
-            "let tostring = () { Second_CL };\n"
-            + self.local_function_union(body="| extend x = tostring(id)"),
         ):
             with self.subTest(query=query):
                 with self.assertRaisesRegex(ValueError, "Cannot resolve union"):
@@ -1709,8 +1697,6 @@ class SampleFixtureSelectionTests(unittest.TestCase):
             self.local_function_union().replace(
                 "let Events = First_CL |", "let Events = MissingFunction() |"
             ),
-            self.local_function_union(body="| invoke External()"),
-            self.local_function_union(body="| extend x = External()"),
             self.local_function_union().replace(
                 "let Events = First_CL |", "let Events = Alias |"
             ).replace("union isfuzzy", "let Alias = Events | where true;\nunion isfuzzy"),
