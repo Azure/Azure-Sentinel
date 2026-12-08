@@ -104,7 +104,7 @@ Under `Solutions/JumpCloud/Package/`:
 2. Offer ID = `offerId` from `SolutionMetadata.json` (immutable after create)
 3. Publisher ID must match `publisherId` (`jumpcloud1796124689671`)
 4. Partner Center listing fields:
-   - Product name: `JumpCloud SIEM events`
+   - Product name: `JumpCloud Directory Insights`
    - Publisher string: `JumpCloud Inc.`
    - Support: `support@jumpcloud.com` / https://support.jumpcloud.com/
    - Docs: https://jumpcloud.com/support/siem-integration-in-directory-insights · https://docs.jumpcloud.com/api/data-export/0.1.0/index.html

@@ -1,6 +1,6 @@
 # JumpCloud Solution for Microsoft Sentinel
 
-This solution ingests JumpCloud Directory Insights (DI) events in OCSF format into Microsoft Sentinel using the Codeless Connector Framework (CCF).
+This solution ingests JumpCloud Directory Insights events in OCSF format into Microsoft Sentinel using the Codeless Connector Framework (CCF).
 
 ## Contents
 
@@ -28,7 +28,7 @@ The working VS Code / extension connector also lives at repo-adjacent `JumpCloud
 ## Open items before PR / publish
 
 - [x] Set `publisherId` in `SolutionMetadata.json` to Partner Center ID `jumpcloud1796124689671`
-- [x] Product name: JumpCloud SIEM events; publisher string: JumpCloud Inc.; support: support@jumpcloud.com
+- [x] Product / connector name: JumpCloud Directory Insights; publisher string: JumpCloud Inc.; support: support@jumpcloud.com
 - [x] Doc links: [SIEM Integration in Directory Insights](https://jumpcloud.com/support/siem-integration-in-directory-insights), [SIEM Integration API](https://docs.jumpcloud.com/api/data-export/0.1.0/index.html)
 - [ ] Update `Data/Solution_JumpCloud.json` `BasePath` to your local clone path used by the packaging tool
 - [ ] Run V3 packaging tool and commit `Package/` artifacts (`mainTemplate.json`, `createUiDefinition.json`, `3.2.2.zip`)
