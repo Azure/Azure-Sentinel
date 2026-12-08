@@ -1,0 +1,140 @@
+id: 5c9795b9-126a-4fe2-9ba0-0c264ccdfb23
+name: AI infrastructure service starts post-exploitation commands (LiteLLM, Langflow, Ollama, n8n, Ray)
+description: |
+  Identifies a self-hosted AI service such as LiteLLM, Langflow, Ollama, vLLM, MLflow, n8n or Ray starting recon, secret access, a download, a reverse shell or a miner, as seen after exploitation of KEV-listed flaws in these products.
+description-detailed: |
+  Identifies post-exploitation activity on self-hosted AI infrastructure. AI gateways, inference servers and agent
+  builders hold LLM API keys and cloud credentials, and many are exposed to the internet. Between March and November
+  2026 CISA added 13 vulnerabilities in AI and agent tooling to the KEV catalog (five in Langflow, three in LiteLLM,
+  and one each in n8n, Marimo, Ray, MLflow and GPUStack). When one of these flaws is exploited, the service process
+  itself starts the attacker's commands, as Microsoft described for a compromised LiteLLM gateway.
+  The query identifies AI service processes by command line and looks at the processes they start, directly or
+  through one intermediate shell or interpreter (matched on process ID and start time). Services are in two groups:
+  - Gateways, inference servers and app builders that do not normally start shells: LiteLLM, One API, New API,
+    Ollama, vLLM, Triton, Text Generation Inference, LocalAI, GPUStack, Open WebUI, MLflow server, Langflow,
+    Flowise, Dify, RAGFlow and ComfyUI.
+  - Services that run user code by design: n8n, Ray, Marimo and Jupyter. These are only reported for High signals.
+  Results are labelled:
+  - High: the child command runs recon (id, whoami, uname -a, /etc/passwd, environment dumps), reads secrets (.env
+    files, cloud credential files, SSH keys, Kubernetes service account tokens, the cloud metadata service), downloads
+    a payload (curl or wget piped to a shell or saved to /tmp, /dev/shm or /var/tmp, certutil, Invoke-WebRequest),
+    opens a reverse shell (/dev/tcp, nc -e, socat exec, mkfifo, python socket one-liners) or starts a miner.
+  - Medium: a gateway, inference server or app builder starts a shell, a script one-liner (-c or -e) or a network
+    tool such as curl, wget, nc or socat.
+  False positives and exclusions:
+  - Package installs and image builds (pip, uv, poetry, npm, apt, docker build) that mention a service name are
+    excluded, and Python multiprocessing workers (used by vLLM and others) are ignored.
+  - Langflow, Flowise and Dify custom components, and MLflow model serving, can legitimately start shells and will
+    appear as Medium. Add known commands to ExpectedChildCommands.
+  - Jobs on n8n, Ray, Marimo and Jupyter can run recon or env commands on purpose; review the workflow or job owner.
+  Known limits:
+  - Code that the exploit runs inside the service process (for example Python exec reading os.environ) without
+    starting a child process is not visible in process telemetry.
+  - Services launched under a name or path that does not include the product name are not identified. Extend the
+    service patterns as needed.
+  - Activity more than one process below the service is not linked.
+  References:
+  https://www.microsoft.com/en-us/security/blog/2026/08/26/when-ai-infrastructure-becomes-target-securing-gateways-control-points/
+  https://www.cisa.gov/known-exploited-vulnerabilities-catalog
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceProcessEvents
+tactics:
+  - InitialAccess
+  - Execution
+  - Discovery
+  - CredentialAccess
+  - CommandAndControl
+  - Impact
+relevantTechniques:
+  - T1190
+  - T1059
+  - T1082
+  - T1552
+  - T1105
+  - T1496
+query: |
+  let lookback = 7d;
+  let ExpectedChildCommands = dynamic([]);   // known commands started by your own components or jobs
+  let GatewayAppPattern = @"(?i)(\blitellm\b|\bone-api\b|\bnew-api\b|\bollama(\.exe)?\s+serve\b|\bvllm\b|tritonserver|text[-_]generation[-_](launcher|server)|\blocal-ai\b|\bgpustack\b|open[-_]webui|mlflow\s+(server|ui)\b|mlflow\.server|\blangflow\b|\bflowise\b|\bragflow|\bdify\b|comfyui)";
+  let CodeByDesignPattern = @"(?i)(\bn8n\b|\braylet\b|\bray\s+start\b|ray::|gcs_server|\bmarimo\s+(edit|run)\b|jupyter[-_ ](lab|notebook|server)|ipykernel_launcher)";
+  let InstallPattern = @"(?i)(\b(pip3?|uv|poetry|pipx|conda)\s+(install|add|sync)\b|-m\s+pip\b|\b(npm|yarn|pnpm)\s+(i|install|add|ci)\b|\b(apt|apt-get|yum|dnf|apk)\s+(install|add)\b|docker\s+(build|pull)\b)";
+  let Shells = dynamic(["sh", "bash", "dash", "zsh", "ash", "ksh", "cmd.exe", "powershell.exe", "pwsh", "pwsh.exe"]);
+  let NetTools = dynamic(["curl", "curl.exe", "wget", "nc", "ncat", "netcat", "socat", "certutil.exe", "bitsadmin.exe", "mshta.exe"]);
+  let Interpreters = dynamic(["python", "python3", "python.exe", "perl", "ruby", "node", "node.exe", "php"]);
+  let ReconPattern = @"(?i)((^|[;&|\s""'])(id|whoami|hostname)(\s*$|\s*[;&|""'])|uname\s+-a|cat\s+/etc/(passwd|shadow)|/proc/(self|\d+)/environ|\bprintenv\b|(^|[;&|\s""'])(env|set)(\s*$|\s*[;&|""']))";
+  let SecretPattern = @"(?i)([\\/]\.env\b|[\\/]\.aws[\\/]credentials|[\\/]\.ssh[\\/]|[\\/]\.kube[\\/]config|/var/run/secrets/kubernetes|169\.254\.169\.254|metadata\.google\.internal|[\\/]\.git-credentials)";
+  let DownloadPattern = @"(?i)(\b(curl|wget)\b[^|;]*https?://[^|;]*\|\s*(ba|da|z)?sh\b|\b(curl|wget)\b.*(-o|-O|>)\s*/(tmp|dev/shm|var/tmp)/|chmod\s+(\+x|7\d\d)\s+/(tmp|dev/shm|var/tmp)/|certutil.*urlcache|invoke-webrequest|\biwr\b|downloadstring|downloadfile)";
+  let RevShellPattern = @"(?i)(/dev/tcp/|\bnc(at)?\b.*\s-(e|c)\s|\bsocat\b.*\bexec|\bmkfifo\b|bash\s+-i\s*>&|socket\.socket.*connect|pty\.spawn)";
+  let MinerPattern = @"(?i)(xmrig|minerd|cpuminer|stratum\+(tcp|ssl)|cryptonight|nicehash|kdevtmpfsi|kinsing)";
+  // AI service process instances
+  let Services = DeviceProcessEvents
+  | where TimeGenerated >= ago(lookback)
+  | where not(FileName in~ (Shells))
+  | extend IsGateway = ProcessCommandLine matches regex GatewayAppPattern, IsCodeByDesign = ProcessCommandLine matches regex CodeByDesignPattern
+  | where IsGateway or IsCodeByDesign
+  | where not(ProcessCommandLine matches regex InstallPattern)
+  | summarize arg_min(TimeGenerated, ServiceProcess = FileName, ServiceCommandLine = ProcessCommandLine, IsGateway, IsCodeByDesign)
+      by DeviceId, ServicePid = ProcessId, ServiceStart = ProcessCreationTime;
+  // Candidate child processes
+  let Children = DeviceProcessEvents
+  | where TimeGenerated >= ago(lookback)
+  | where not(ProcessCommandLine has_any (ExpectedChildCommands))
+  | where not(ProcessCommandLine has "multiprocessing")
+  | extend Recon = ProcessCommandLine matches regex ReconPattern,
+      Secret = ProcessCommandLine matches regex SecretPattern,
+      Download = ProcessCommandLine matches regex DownloadPattern,
+      RevShell = ProcessCommandLine matches regex RevShellPattern,
+      Miner = ProcessCommandLine matches regex MinerPattern or FileName matches regex MinerPattern,
+      ShellOrTool = FileName in~ (Shells) or FileName in~ (NetTools)
+          or (FileName in~ (Interpreters) and ProcessCommandLine matches regex @"\s-(c|e)\s")
+  | where Recon or Secret or Download or RevShell or Miner or ShellOrTool
+  | project TimeGenerated, DeviceId, DeviceName, AccountName, FileName, ProcessCommandLine, Recon, Secret, Download, RevShell, Miner, ShellOrTool,
+      InitiatingProcessId, InitiatingProcessCreationTime, InitiatingProcessParentId, InitiatingProcessParentCreationTime;
+  let Direct = Children
+  | join kind=inner (Services | project DeviceId, InitiatingProcessId = ServicePid, InitiatingProcessCreationTime = ServiceStart, ServiceProcess, ServiceCommandLine, IsGateway, IsCodeByDesign)
+      on DeviceId, InitiatingProcessId, InitiatingProcessCreationTime
+  | extend ServicePid = InitiatingProcessId, Hops = 1;
+  let ViaIntermediate = Children
+  | join kind=inner (Services | project DeviceId, InitiatingProcessParentId = ServicePid, InitiatingProcessParentCreationTime = ServiceStart, ServiceProcess, ServiceCommandLine, IsGateway, IsCodeByDesign)
+      on DeviceId, InitiatingProcessParentId, InitiatingProcessParentCreationTime
+  | extend ServicePid = InitiatingProcessParentId, Hops = 2;
+  union Direct, ViaIntermediate
+  | summarize FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated),
+      Recon = max(toint(Recon)), Secret = max(toint(Secret)), Download = max(toint(Download)), RevShell = max(toint(RevShell)),
+      Miner = max(toint(Miner)), ShellOrTool = max(toint(ShellOrTool)),
+      ChildProcesses = make_set(FileName, 10), ChildCommandLines = make_set(ProcessCommandLine, 10), MaxHops = max(Hops)
+      by DeviceId, DeviceName, AccountName, ServicePid, ServiceProcess, ServiceCommandLine, IsGateway, IsCodeByDesign
+  | extend HighSignals = strcat_array(array_concat(
+      iff(Recon == 1, dynamic(["recon"]), dynamic([])), iff(Secret == 1, dynamic(["secret access"]), dynamic([])),
+      iff(Download == 1, dynamic(["payload download"]), dynamic([])), iff(RevShell == 1, dynamic(["reverse shell"]), dynamic([])),
+      iff(Miner == 1, dynamic(["miner"]), dynamic([]))), ", ")
+  | extend ServiceType = iff(IsGateway, "gateway, inference server or app builder", "service that runs code by design")
+  | where isnotempty(HighSignals) or (IsGateway and ShellOrTool == 1)
+  | extend Verdict = iff(isnotempty(HighSignals),
+      strcat("High - AI ", ServiceType, " started post-exploitation commands: ", HighSignals),
+      "Medium - AI gateway, inference server or app builder started a shell, script one-liner or network tool")
+  | extend AccountCustomEntity = AccountName, HostCustomEntity = DeviceName
+  | project FirstSeen, LastSeen, DeviceName, HostCustomEntity, AccountName, AccountCustomEntity, Verdict, ServiceProcess, ServiceCommandLine,
+      ChildProcesses, ChildCommandLines, MaxHops
+  | sort by Verdict asc, FirstSeen desc
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountCustomEntity
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: HostCustomEntity
+version: 1.0.0
+metadata:
+    source:
+        kind: Community
+    author:
+        name: Syed Ishrar Ali
+    support:
+        tier: Community
+    categories:
+        domains: [ "Security - Threat Protection" ]
