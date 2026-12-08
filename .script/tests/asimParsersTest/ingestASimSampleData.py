@@ -451,7 +451,7 @@ def get_access_token():
     token = credential.get_token('https://management.azure.com/')
     return token.token
 
-def hit_api(url,request,method,timeout=None):
+def hit_api(url,request,method):
     access_token = get_access_token()
     headers = {
     "Authorization": f"Bearer {access_token}",
@@ -459,38 +459,12 @@ def hit_api(url,request,method,timeout=None):
     }
     try:
         if method == "GET":
-            response = requests.request(method, url, headers=headers, timeout=timeout)
+            response = requests.request(method, url, headers=headers)
         else:
-            response = requests.request(method, url, headers=headers, json=request, timeout=timeout)
-    except requests.RequestException as e:
-        raise RuntimeError(
-            f"{method} request failed ({type(e).__name__})"
-        ) from e
+            response = requests.request(method, url, headers=headers, json=request)
+    except Exception as e:
+        print(f"Upload failed: {e}")       
     return response
-
-def wait_for_dcr_ready(url, table):
-    deadline = time.monotonic() + 120
-    while True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise RuntimeError(f"DCR readiness timed out for {table}")
-        response = hit_api(url, {}, "GET", timeout=min(30, remaining))
-        log_arm_response("DCR readiness", table, response)
-        if response.status_code == 200:
-            payload = _response_payload(response)
-            properties = payload.get("properties")
-            if not isinstance(properties, dict):
-                raise RuntimeError(f"DCR readiness response for {table} is invalid")
-            state = properties.get("provisioningState")
-            if state in ("Failed", "Canceled"):
-                raise RuntimeError(f"DCR provisioning failed for {table}: {state}")
-            if state in (None, "Succeeded") and properties.get("immutableId"):
-                return payload
-        elif response.status_code not in (202, 404):
-            raise RuntimeError(
-                f"DCR readiness failed for {table} (HTTP {response.status_code})"
-            )
-        time.sleep(min(5, max(0, deadline - time.monotonic())))
 
 def senddtosentinel(immutable_id,data_result,stream_name,flag_status):
     if flag_status == 0:
@@ -499,20 +473,13 @@ def senddtosentinel(immutable_id,data_result,stream_name,flag_status):
     print("Waiting for data to be sent to sentinel (This will take atleast 20 seconds)")
     time.sleep(20)
     credential = DefaultAzureCredential()
-    # An SDK upload may span batches; replaying it can duplicate accepted rows.
-    client = LogsIngestionClient(
-        endpoint=endpoint_uri, credential=credential, retry_total=0,
-    )
+    client = LogsIngestionClient(endpoint=endpoint_uri, credential=credential, logging_enable=True)
     try:
         client.upload(rule_id=immutable_id, stream_name=stream_name, logs=data_result)
         print(f"Data uploaded successfully to stream '{stream_name}' via DCR '{immutable_id}'")
         return True
     except HttpResponseError as e:
-        error_code = getattr(getattr(e, "error", None), "code", None)
-        print(
-            f"::error::Upload failed: HTTP {e.status_code}, "
-            f"Azure code: {error_code}, exception: {type(e).__name__}"
-        )
+        print(f"::error::Upload failed (HTTP {e.status_code}): {e}")
         return False
 
 
@@ -686,7 +653,7 @@ for file in parser_yaml_files:
                     f"(HTTP {response_body.status_code})"
                 )
             dcr_url = url_to_call
-            response_payload = wait_for_dcr_ready(dcr_url, table_name)
+            response_payload = _response_payload(response_body)
             immutable_id = response_payload.get(
                 'properties', {}
             ).get('immutableId')
@@ -773,7 +740,6 @@ for file in parser_yaml_files:
                     f"DCR creation failed for {table_name} "
                     f"(HTTP {response_body.status_code})"
                 )
-            response_payload = wait_for_dcr_ready(dcr_url, table_name)
             immutable_id = response_payload.get(
                 'properties', {}
             ).get('immutableId')

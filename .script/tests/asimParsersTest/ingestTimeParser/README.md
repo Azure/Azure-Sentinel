@@ -165,11 +165,8 @@ retains its original stage, message, counts, and observation details and adds
 and attempt count. An unconfirmed upload is not listed as accepted in
 `parserUpload` or `rawUpload`; zero expected output cannot prove acceptance.
 
-The legacy QTP sample ingester also polls DCR GET visibility/provisioning and
-requires an immutable ID before uploading (up to 120 seconds, with bounded
-GET timeouts). Its SDK upload disables automatic retries because one call can
-span multiple batches; failures log the HTTP status, Azure code, and exception
-type without assuming that a permission-verification error is a role defect.
+The legacy QTP sample ingester includes the HTTP status alongside the existing
+Azure error details on upload failure; its SDK retry policy is unchanged.
 The exact AWS AuditEvent union wrappers, including the filtering `vim` wrapper,
 are excluded from source-fixture ingestion, template, and filter loops. Their
 leaf source parsers remain subject to the existing strict fixture checks.

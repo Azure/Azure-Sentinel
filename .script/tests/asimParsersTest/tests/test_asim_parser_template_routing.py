@@ -13,7 +13,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-import requests
 from azure.core.exceptions import HttpResponseError
 
 
@@ -670,7 +669,6 @@ class SampleFixtureIngestionTests(unittest.TestCase):
         delete_dcr=None,
         api_responses=None,
         parser_files=None,
-        readiness_error=None,
     ):
         script_path = MODULE_PATH.with_name("ingestASimSampleData.py")
         tree = ast.parse(script_path.read_text(encoding="utf-8"))
@@ -734,10 +732,6 @@ class SampleFixtureIngestionTests(unittest.TestCase):
             "delete_dcr": delete_dcr,
             "_response_payload": lambda value: json.loads(value.text),
             "log_arm_response": Mock(),
-            "wait_for_dcr_ready": Mock(
-                side_effect=readiness_error,
-                return_value={"properties": {"immutableId": "synthetic-dcr"}},
-            ),
             "senddtosentinel": Mock(
                 side_effect=upload_results if upload_results is not None else None,
                 return_value=True,
@@ -760,33 +754,6 @@ class SampleFixtureIngestionTests(unittest.TestCase):
         result["resolve_sample_data_path"].assert_not_called()
         result["create_dcr"].assert_not_called()
         result["senddtosentinel"].assert_not_called()
-
-    def test_readiness_failure_cleans_up_without_uploading(self):
-        for table_type in ("builtin", "custom_log"):
-            delete_dcr = Mock()
-            with self.subTest(table_type=table_type), self.assertRaisesRegex(
-                RuntimeError, "DCR readiness failed"
-            ):
-                self.run_ingestion(
-                    [Path("fixtures/shared.csv")], ["Synthetic_CL"], table_type,
-                    readiness_error=RuntimeError("DCR readiness failed"),
-                    upload_results=AssertionError("Unexpected upload"),
-                    delete_dcr=delete_dcr,
-                )
-            delete_dcr.assert_called_once_with("dcr-url", "Synthetic_CL")
-
-    def test_async_dcr_creation_uses_immutable_id_from_ready_resource(self):
-        accepted = SimpleNamespace(status_code=202, text="{}")
-        for table_type in ("builtin", "custom_log"):
-            with self.subTest(table_type=table_type):
-                result = self.run_ingestion(
-                    [Path("fixtures/shared.csv")], ["Synthetic_CL"], table_type,
-                    api_responses=[accepted] * (2 if table_type == "custom_log" else 1),
-                )
-                result["wait_for_dcr_ready"].assert_called_once_with(
-                    "dcr-url", "Synthetic_CL",
-                )
-                self.assertEqual("synthetic-dcr", result["senddtosentinel"].call_args.args[0])
 
     def test_parser_and_fixture_lookup_use_separate_pr_data_root(self):
         data_dir = str(Path("approved PR data").resolve())
@@ -1000,27 +967,18 @@ class SampleDcrCleanupTests(unittest.TestCase):
             self.delete_dcr("dcr-url", "Contoso_CL")
 
 
-class SampleDcrReadinessTests(unittest.TestCase):
+class SampleUploadDiagnosticsTests(unittest.TestCase):
     def setUp(self):
         script_path = MODULE_PATH.with_name("ingestASimSampleData.py")
         tree = ast.parse(script_path.read_text(encoding="utf-8"))
         functions = [
             node for node in tree.body
             if isinstance(node, ast.FunctionDef)
-            and node.name in {
-                "_response_payload", "hit_api",
-                "wait_for_dcr_ready", "senddtosentinel",
-            }
+            and node.name == "senddtosentinel"
         ]
-        self.now = 0
-        self.clock = Mock()
-        self.clock.monotonic.side_effect = lambda: self.now
-        self.clock.sleep.side_effect = self.sleep
         self.client = Mock()
         self.namespace = {
-            "json": json, "requests": requests,
-            "time": self.clock, "log_arm_response": Mock(),
-            "get_access_token": Mock(return_value="synthetic-token"),
+            "time": Mock(),
             "DefaultAzureCredential": Mock(),
             "LogsIngestionClient": Mock(return_value=self.client),
             "HttpResponseError": HttpResponseError,
@@ -1030,79 +988,20 @@ class SampleDcrReadinessTests(unittest.TestCase):
             ast.Module(body=functions, type_ignores=[]), str(script_path), "exec",
         ), self.namespace)
 
-    def sleep(self, seconds):
-        self.now += seconds
-
-    def response(self, state="Succeeded", status=200, immutable_id="dcr-id"):
-        return SimpleNamespace(status_code=status, text=json.dumps({
-            "properties": {"provisioningState": state, "immutableId": immutable_id},
-        }))
-
-    def test_readiness_waits_for_get_visibility_and_provisioning(self):
-        ready = self.response()
-        self.namespace["hit_api"] = Mock(side_effect=[
-            self.response(status=404), self.response("Creating"), ready,
-        ])
-        result = self.namespace["wait_for_dcr_ready"]("dcr-url", "Contoso_CL")
-        self.assertEqual("dcr-id", result["properties"]["immutableId"])
-        self.assertEqual(10, self.now)
-        self.assertEqual(3, self.namespace["hit_api"].call_count)
-        self.namespace["hit_api"].assert_called_with(
-            "dcr-url", {}, "GET", timeout=30,
+    def test_upload_error_includes_status_and_preserves_service_message(self):
+        error = HttpResponseError(
+            message="(OperationFailed) Unable to verify permissions, please try again later."
         )
-
-    def test_readiness_fails_immediately_on_auth_and_failed_provisioning(self):
-        for response in (
-            self.response(status=401), self.response(status=403),
-            self.response("Failed"), self.response("Canceled"),
-            SimpleNamespace(status_code=200, text="{}"),
-        ):
-            with self.subTest(response=response):
-                self.namespace["hit_api"] = Mock(return_value=response)
-                with self.assertRaises(RuntimeError):
-                    self.namespace["wait_for_dcr_ready"]("dcr-url", "Contoso_CL")
-                self.namespace["hit_api"].assert_called_once()
-                self.assertEqual(0, self.now)
-
-    def test_readiness_requires_immutable_id_and_stops_at_deadline(self):
-        self.namespace["hit_api"] = Mock(
-            return_value=self.response(immutable_id=None),
-        )
-        with self.assertRaisesRegex(RuntimeError, "readiness timed out"):
-            self.namespace["wait_for_dcr_ready"]("dcr-url", "Contoso_CL")
-        self.assertEqual(120, self.now)
-        self.assertEqual(24, self.namespace["hit_api"].call_count)
-
-    def test_readiness_get_uses_bounded_timeout_and_explicit_transport_failure(self):
-        cause = requests.ReadTimeout("sensitive exception text")
-        with patch.object(requests, "request", side_effect=cause) as request:
-            with self.assertRaisesRegex(RuntimeError, "GET request failed") as caught:
-                self.namespace["wait_for_dcr_ready"]("dcr-url", "Contoso_CL")
-        request.assert_called_once_with(
-            "GET", "dcr-url",
-            headers={"Authorization": "Bearer synthetic-token",
-                     "Content-Type": "application/json"},
-            timeout=30,
-        )
-        self.assertIs(cause, caught.exception.__cause__)
-        self.assertNotIn("sensitive exception text", str(caught.exception))
-
-    def test_sdk_upload_does_not_replay_permission_errors_and_logs_status(self):
-        error = HttpResponseError(message="untrusted response text")
         error.status_code = 403
-        error.error = SimpleNamespace(code="OperationFailed")
         self.client.upload.side_effect = error
         output = io.StringIO()
         with patch("sys.stdout", output):
             result = self.namespace["senddtosentinel"]("dcr-id", [{}], "Custom-s", 1)
         self.assertFalse(result)
         self.client.upload.assert_called_once()
-        self.assertEqual(
-            0, self.namespace["LogsIngestionClient"].call_args.kwargs["retry_total"],
-        )
         self.assertIn("HTTP 403", output.getvalue())
         self.assertIn("OperationFailed", output.getvalue())
-        self.assertNotIn("untrusted response text", output.getvalue())
+        self.assertIn(str(error), output.getvalue())
 
 
 class LegacyKqlSecurityTests(unittest.TestCase):
