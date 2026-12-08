@@ -90,6 +90,7 @@ def test_native_import_preserves_notebook_and_stable_identity(solution):
     assert (solution / SOURCE).read_bytes() == original
     assert not (solution / "Workbooks").exists()
     assert first["validation"]["invalid"] == 0
+    assert first["contentId"] == first["instanceId"]
     assert imported(solution)["contentId"] == first["contentId"]
     assert candidate(solution).read_bytes() == raw
     other = solution.parent.parent / "relocated" / "Sample"

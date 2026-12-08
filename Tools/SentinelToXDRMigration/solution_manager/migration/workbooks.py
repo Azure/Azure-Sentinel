@@ -476,7 +476,7 @@ def convert_workbooks(solution, *, config=None, report_directory=None, overwrite
                 "path": "/xdrMetadata/version", "code": "release-version-required",
                 "message": "Select targetVersion >=3.2.2 and <4.0.0; source release is unchanged."})
         canonical = row["identity"]
-        instance = str(uuid5(NAMESPACE_URL, f"xdr-workbook-instance:{root.name}:{canonical}"))
+        instance = canonical
         target["xdrMetadata"] = {
             "contentId": canonical, "instanceId": instance, "version": version,
             "schemaVersion": "1.0.0",
@@ -592,8 +592,8 @@ def validate_workbooks(solution, *, selected_only=False, _documents=None) -> dic
             validated_functions = []
         approved_aliases = {record["functionAlias"] for record in validated_functions}
         identity, instance = _guid(metadata.get("contentId")), _guid(metadata.get("instanceId"))
-        if not identity or not instance or identity == instance:
-            errors.append("Canonical and instance identities must be distinct GUIDs.")
+        if not identity or not instance or identity != instance:
+            errors.append("Canonical and instance identities must be matching GUIDs.")
         if identity in identities or instance in instances or identity in instances or instance in identities:
             errors.append("Duplicate authored workbook identity.")
         identities.add(identity)
@@ -629,7 +629,7 @@ def validate_workbooks(solution, *, selected_only=False, _documents=None) -> dic
         if not row or row["sha256"] != source.get("sha256"):
             errors.append("Source provenance is missing or stale.")
         if row:
-            expected_instance = str(uuid5(NAMESPACE_URL, f"xdr-workbook-instance:{root.name}:{row['identity']}"))
+            expected_instance = row["identity"]
             if identity != row["identity"] or instance != expected_instance:
                 errors.append("Authored workbook identities do not match the stable source assignment.")
         if source.get("path") in source_paths:

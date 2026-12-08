@@ -60,8 +60,7 @@ def _valid_source_identity(source):
 
 def identities(root, relative):
     content = str(uuid5(NAMESPACE_URL, f"native-xdr-workbook:{root.name}:{relative}"))
-    instance = str(uuid5(NAMESPACE_URL, f"xdr-workbook-instance:{root.name}:{content}"))
-    return content, instance
+    return content, content
 
 
 def _query(surface, *, allowed_tables=(), allowed_functions=(), allow_sentinel=False,

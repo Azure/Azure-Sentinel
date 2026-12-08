@@ -473,7 +473,7 @@ def test_python_rejects_wrong_workbook_package_projection(emitted, change):
     elif change == "storedTemplate":
         registration["properties"]["mainTemplate"]["languageVersion"] = "1.0"
     elif change == "install":
-        install["properties"]["template"]["resources"]["workbook"]["properties"]["id"] = harness.notebook["xdrMetadata"]["contentId"]
+        install["properties"]["template"]["resources"]["workbook"]["properties"]["id"] = str(uuid4())
     elif change == "dependency":
         template["resources"][0]["properties"]["dependencies"]["criteria"] = []
     else:
@@ -586,6 +586,7 @@ def maintenance_case(tmp_path):
     (root / "Data").mkdir(parents=True)
     (root / "XDR Workbooks").mkdir()
     (repository / ".gitignore").write_text("Logs/\n")
+    workbook_id = str(uuid4())
     path = root / "XDR Workbooks/published.json"
     path.write_text(json.dumps({
         "version": "Notebook/1.0",
@@ -593,8 +594,8 @@ def maintenance_case(tmp_path):
             "queryType": "advancedHunting", "query": "DeviceEvents | take 1",
         }}],
         "xdrMetadata": {
-            "schemaVersion": "1.0.0", "contentId": str(uuid4()),
-            "instanceId": str(uuid4()), "displayName": "Published workbook", "version": "3.2.2",
+            "schemaVersion": "1.0.0", "contentId": workbook_id,
+            "instanceId": workbook_id, "displayName": "Published workbook", "version": "3.2.2",
         },
         "contentProvenance": {
             "format": "public-workbook-v1", "origin": "native-xdr",
