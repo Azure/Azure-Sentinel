@@ -11,7 +11,13 @@ from typing import Any
 
 import yaml
 
-from solution_manager.core.artifacts import conversion_scope, existing_artifact_path, report_directory, portable_artifact, write_json_artifact
+from solution_manager.core.artifacts import (
+    conversion_scope,
+    load_config,
+    portable_artifact,
+    report_directory,
+    write_json_artifact,
+)
 from jsonschema import Draft202012Validator
 
 from solution_manager import __version__
@@ -32,7 +38,21 @@ from solution_manager.migration.catalog import (
 )
 from solution_manager.authoring.columns import projected_columns
 from solution_manager.authoring.dependencies import dependency_plan, dependency_validation_errors
-from solution_manager.core.content_paths import content_path, yaml_files
+from solution_manager.core.content_paths import (
+    _bump_patch_version,
+    _git_head_tracked_files,
+    _load_git_head_yaml,
+    _version_tuple,
+    _without_version,
+    analytic_rule_files,
+    content_path,
+    custom_detail_schema_errors,
+    is_sentinel_derived,
+    scan_solution_urls,
+    solution_paths,
+    xdr_detection_files,
+    yaml_files,
+)
 from solution_manager.migration.parser_bindings import normalize_parser_bindings
 from solution_manager.reporting.report import write_transformation_report
 
@@ -251,7 +271,7 @@ class ConversionResult:
             "errors": list(self.errors),
             "informational": list(self.informational),
             "directGraphDeploymentReady": (
-                self.status == "converted" and not self.review_required and self.tactic_count <= 1
+                self.status == "converted" and not self.review_required
             ),
         }
 
@@ -309,54 +329,12 @@ def iso_duration(value: Any, default: str = "PT1H") -> tuple[str, str | None]:
     }[unit], None
 
 
-def solution_paths(solution: str | Path) -> tuple[Path, Path, Path]:
-    root = Path(solution).expanduser().resolve()
-    analytic = root / "Analytic Rules"
-    output = root / "XDR Detections"
-    if not root.is_dir():
-        raise ValueError(f"solution path does not exist: {root}")
-    if not analytic.is_dir():
-        legacy_analytic = root / "Analytics Rules"
-        if legacy_analytic.is_dir():
-            analytic = legacy_analytic
-        else:
-            raise ValueError(
-                f"solution has no 'Analytic Rules' or 'Analytics Rules' folder: {root}"
-            )
-    return root, analytic, output
-
-
-def load_config(output_dir: Path, explicit: str | Path | None = None) -> dict[str, Any]:
-    path = (
-        Path(explicit).expanduser().resolve()
-        if explicit
-        else existing_artifact_path(output_dir.parent, "migration-config.yaml")
-    )
-    if not path.exists():
-        return {}
-    with path.open(encoding="utf-8") as handle:
-        value = yaml.safe_load(handle) or {}
-    if not isinstance(value, dict):
-        raise ValueError(f"migration config must contain a YAML object: {path}")
-    return value
-
-
-def analytic_rule_files(solution: str | Path) -> list[Path]:
-    _, analytic, _ = solution_paths(solution)
-    return yaml_files(analytic)
-
-
-def xdr_detection_files(output: Path) -> list[Path]:
-    return list(
-        path
-        for path in yaml_files(output)
-        if path.name.lower() not in {"migration-config.yaml", "migration-config.yml"}
-    )
-
-
 def inspect_solution(solution: str | Path) -> dict[str, Any]:
-    root, analytic, output = solution_paths(solution)
-    files = analytic_rule_files(root)
+    root, analytic, output = solution_paths(
+        solution,
+        require_analytic_rules=not (Path(solution).expanduser().resolve() / "XDR Detections").is_dir(),
+    )
+    files = yaml_files(analytic) if analytic.is_dir() else []
     return {
         "solution": str(root),
         "analyticRulesDirectory": str(analytic),
@@ -438,7 +416,7 @@ def _parse_cosmetic_summarize_agg(item: str, default_time_col: str) -> tuple[str
         arg = args[0].strip()
         if arg not in COSMETIC_TIME_COLUMNS:
             return None, None, False, False
-        target_col = default_time_col if arg in {"TimeGenerated", "Timestamp"} else arg
+        target_col = arg
         out_alias = alias or f"{func}_{arg}"
         return out_alias, target_col, False, True
 
@@ -787,7 +765,7 @@ def rewrite_cosmetic_nrt_summarize(query: str) -> tuple[str, bool, list[str]]:
             g_expr = m_assign.group(2).strip()
             m_bin = re.match(r"^bin\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*,.*\)$", g_expr, re.IGNORECASE | re.DOTALL)
             if m_bin and m_bin.group(1) in COSMETIC_TIME_COLUMNS:
-                target_t = default_time_col if m_bin.group(1) in {"TimeGenerated", "Timestamp"} else m_bin.group(1)
+                target_t = m_bin.group(1)
                 if g_alias != target_t:
                     extend_assignments.append(f"{g_alias} = {target_t}")
             elif g_alias != g_expr:
@@ -797,7 +775,7 @@ def rewrite_cosmetic_nrt_summarize(query: str) -> tuple[str, bool, list[str]]:
             continue
         m_bin_unaliased = re.match(r"^bin\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*,.*\)$", item_stripped, re.IGNORECASE | re.DOTALL)
         if m_bin_unaliased and m_bin_unaliased.group(1) in COSMETIC_TIME_COLUMNS:
-            target_t = default_time_col if m_bin_unaliased.group(1) in {"TimeGenerated", "Timestamp"} else m_bin_unaliased.group(1)
+            target_t = m_bin_unaliased.group(1)
             if target_t not in group_projected_cols:
                 group_projected_cols.append(target_t)
             continue
@@ -1498,15 +1476,11 @@ def constrain_event_window(
             "but the source query does not establish an event-time column"
         )
     bound_query = target_query
-    if source_time_column == "TimeGenerated":
-        bound_query = _replace_event_time_column(
-            bound_query, "TimeGenerated", "Timestamp",
-        )
-        if bound_query is None:
-            return target_query, None, (
-                "Original Sentinel lookback is shorter than the native XDR service window, "
-                "but TimeGenerated cannot be safely bound to the target Timestamp column"
-            )
+    target_time_column = (
+        "TimeGenerated"
+        if "TimeGenerated" in _tokens(bound_query)
+        else ("Timestamp" if "Timestamp" in _tokens(bound_query) else source_time_column)
+    )
 
     source_bound, source_issue = _event_window(source_query, source_time_column)
     if source_issue and source_issue != "no explicit event-time bound proves equivalence to Defender ingestion-time evaluation":
@@ -1516,7 +1490,7 @@ def constrain_event_window(
         )
     effective_window = min(source_period, source_bound) if source_bound is not None else source_period
 
-    target_bound, target_issue = _event_window(bound_query, "Timestamp")
+    target_bound, target_issue = _event_window(bound_query, target_time_column)
     if target_issue and target_issue != "no explicit event-time bound proves equivalence to Defender ingestion-time evaluation":
         return target_query, None, (
             "Original Sentinel lookback is shorter than the native XDR service window, "
@@ -1551,7 +1525,7 @@ def constrain_event_window(
         span = _format_kql_duration(effective_window)
         bound_query = (
             bound_query[:first_table.end()]
-            + f" | where Timestamp >= ago({span})"
+            + f" | where {target_time_column} >= ago({span})"
             + bound_query[first_table.end():]
         )
 
@@ -1561,15 +1535,15 @@ def constrain_event_window(
         "effectiveEventWindowSeconds": effective_window,
         "xdrServiceWindowSeconds": service_window,
         "sourceTimeColumn": source_time_column,
-        "targetTimeColumn": "Timestamp",
+        "targetTimeColumn": target_time_column,
         "filterInjected": injected,
         "rationale": (
             "A conservative single-native-table pipeline proof established the source and target "
-            "input and time-column binding. The target Timestamp filter is placed immediately "
+            "input and time-column binding. The target event-time filter is placed immediately "
             "after the table input and before all filters, projections, and aggregations."
         ),
         "lateIngestionRisk": (
-            "Late-ingestion risk: events ingested after their Timestamp falls outside this "
+            "Late-ingestion risk: events ingested after their event time falls outside this "
             "constrained event-time window can be missed; runtime qualification is required."
         ),
     }
@@ -1622,8 +1596,9 @@ def assess_schedule(
     if reason:
         return [f"{summary}; {reason}. See {SCHEDULE_REFERENCE}"], []
     source_time = "TimeGenerated" if "TimeGenerated" in _tokens(source_query) else "Timestamp"
+    target_time = "TimeGenerated" if "TimeGenerated" in _tokens(target_query) else "Timestamp"
     source_bound, source_issue = _event_window(source_query, source_time)
-    target_bound, target_issue = _event_window(target_query, "Timestamp")
+    target_bound, target_issue = _event_window(target_query, target_time)
     narrower_source_period = source_period < target_period
     if (
         narrower_source_period
@@ -2097,23 +2072,6 @@ def _supplemental_custom_details(
     return details, evidence, warnings, information, errors
 
 
-def custom_detail_schema_errors(document: dict[str, Any], schema: list[dict[str, Any]]) -> list[str]:
-    alert = ((document.get("properties") or {}).get("detectionAction") or {}).get("alertTemplate") or {}
-    details = alert.get("customDetails") or {}
-    if not isinstance(details, dict):
-        return ["customDetails must be an object"]
-    if not isinstance(schema, list):
-        return ["customDetails binding verification requires a runtime output schema"]
-    columns = {
-        str(item.get("name") or item.get("Name") or "")
-        for item in schema if isinstance(item, dict)
-    }
-    return [
-        f"customDetails {key!r} column `{column}` is absent from the runtime output schema"
-        for key, column in details.items() if not isinstance(column, str) or column not in columns
-    ]
-
-
 def custom_detail_binding_warnings(document: dict[str, Any]) -> list[str]:
     properties = document.get("properties") or {}
     query = ((properties.get("queryCondition") or {}).get("queryText") or "")
@@ -2149,11 +2107,13 @@ def _extract_raw_yaml_version(raw_text: str, doc: dict[str, Any]) -> str:
     return str(doc.get("version") or "")
 
 
-def _version_tuple(version: str) -> tuple[int, int, int]:
-    parts = str(version).split(".")
-    if len(parts) == 3 and all(part.isdigit() for part in parts):
-        return int(parts[0]), int(parts[1]), int(parts[2])
-    return (0, 0, 0)
+def _replace_raw_yaml_top_level_version(raw_text: str, new_version: str) -> str:
+    pattern = re.compile(
+        r"(?m)^(version[ \t]*:[ \t]*)(['\"]?)[^'\"\r\n#]+?\2([ \t]*(?:#.*)?)$"
+    )
+    if pattern.search(raw_text):
+        return pattern.sub(rf"\g<1>\g<2>{new_version}\g<2>\g<3>", raw_text, count=1)
+    return raw_text
 
 
 def _solution_release_version(solution_root: Path, config: dict[str, Any] | None = None) -> str:
@@ -2463,12 +2423,6 @@ def build_xdr_document(source: Path, solution_root: Path, config: dict[str, Any]
     )
     errors.extend(classification_errors)
     warnings.extend(classification_warnings)
-    if len(tactic_payload) > 1:
-        informational.append(
-            "All source MITRE tactics are preserved in source order in authored YAML. "
-            "V3.1 ARM packaging carries only the first tactic and its compatible techniques; "
-            "this classification loss is not validated parity. Direct Graph deployment requires a single tactic."
-        )
     if not mappings:
         errors.append("no supported entity mappings were produced")
     elif not REQUIRED_ASSET_COLLECTIONS.intersection(mappings):
@@ -2643,16 +2597,6 @@ def xdr_version_error(version: Any) -> str | None:
     )
 
 
-def is_sentinel_derived(document: dict[str, Any]) -> bool:
-    provenance = document.get("contentProvenance") or {}
-    source = provenance.get("source") or {}
-    conversion = provenance.get("conversion") or {}
-    return (
-        source.get("platform") == "Microsoft Sentinel"
-        and source.get("kind") == "AnalyticsRule"
-    ) or conversion.get("tool") == "sentinel-to-xdr-migration"
-
-
 def _existing_identity_error(
     document: Any, source_id: str, source_path: str, source_name: str,
 ) -> str | None:
@@ -2723,16 +2667,12 @@ def validate_document(document: dict[str, Any]) -> list[str]:
     conversion = provenance.get("conversion") or {}
     properties = document.get("properties") or {}
     detection_id = properties.get("id")
-    id_is_guid = isinstance(detection_id, str) and re.fullmatch(SOURCE_ID_PATTERN, detection_id)
     id_is_prefixed_guid = isinstance(detection_id, str) and re.fullmatch(
         PREFIXED_SOURCE_ID_PATTERN, detection_id,
     )
-    if not id_is_guid and not id_is_prefixed_guid and not (
-        isinstance(detection_id, str) and re.fullmatch(GRAPH_DETECTION_ID_PATTERN, detection_id)
-    ):
+    if not id_is_prefixed_guid:
         errors.append(
-            "properties.id must be a Graph-compatible identifier beginning with a letter "
-            "and containing at most 100 letters, digits, dashes, or underscores"
+            "properties.id must use the canonical xdr- prefix plus a full hyphenated GUID (for example, xdr-11111111-2222-3333-4444-555555555555)"
         )
     if is_sentinel_derived(document):
         if not isinstance(source.get("id"), str) or not re.fullmatch(SOURCE_ID_PATTERN, source["id"]):
@@ -2744,24 +2684,44 @@ def validate_document(document: dict[str, Any]) -> list[str]:
                 "contentProvenance.source.id; reconvert with --overwrite to update local "
                 "artifacts only, not deployed rule migration"
             )
-    for field in ("platform", "kind", "id", "path", "querySha256"):
-        if not source.get(field):
-            errors.append(f"contentProvenance.source.{field} is required")
-    if conversion.get("status") not in {"converted", "needsReview"}:
-        errors.append("contentProvenance.conversion.status is invalid")
-    if conversion.get("errors"):
-        errors.extend(f"conversion: {value}" for value in conversion["errors"])
+        for field in ("platform", "kind", "id", "path", "querySha256"):
+            if not source.get(field):
+                errors.append(f"contentProvenance.source.{field} is required")
+        if conversion.get("status") not in {"converted", "needsReview"}:
+            errors.append("contentProvenance.conversion.status is invalid")
+        if conversion.get("errors"):
+            errors.extend(f"conversion: {value}" for value in conversion["errors"])
+    else:
+        if isinstance(provenance, dict) and ("source" in provenance or "conversion" in provenance):
+            if not isinstance(provenance.get("source"), dict):
+                errors.append("contentProvenance.source is required")
+            if not isinstance(provenance.get("conversion"), dict):
+                errors.append("contentProvenance.conversion is required")
+        if isinstance(provenance.get("source"), dict):
+            for field in ("platform", "kind"):
+                if not source.get(field):
+                    errors.append(f"contentProvenance.source.{field} is required")
+        if isinstance(provenance.get("conversion"), dict):
+            if conversion.get("status") not in {"converted", "needsReview"}:
+                errors.append("contentProvenance.conversion.status is invalid")
+            if conversion.get("errors"):
+                errors.extend(f"conversion: {value}" for value in conversion["errors"])
     if properties.get("status") != "disabled":
         errors.append("properties.status must be disabled")
     query = ((properties.get("queryCondition") or {}).get("queryText") or "")
     if not query:
         errors.append("properties.queryCondition.queryText is required")
     schedule = properties.get("schedule") or {}
+    if not isinstance(schedule, dict) or not str(schedule.get("frequency") or "").strip():
+        errors.append("properties.schedule.frequency is required")
     if isinstance(schedule, dict) and schedule.get("frequency") in {"PT0S", "NRT"}:
         nrt_eligible, nrt_reasons = _assess_nrt_eligibility(query, query)
         if not nrt_eligible and conversion.get("status") != "needsReview":
             errors.extend(f"NRT schedule: {reason}" for reason in nrt_reasons)
     alert = ((properties.get("detectionAction") or {}).get("alertTemplate") or {})
+    severity = alert.get("severity") if isinstance(alert, dict) else None
+    if not isinstance(severity, str) or severity not in SUPPORTED_SEVERITIES:
+        errors.append(f"alertTemplate.severity must be one of {sorted(SUPPORTED_SEVERITIES)}")
     mappings = alert.get("entityMappings") or {}
     if isinstance(mappings, dict):
         for collection_name in ("files", "processes"):
@@ -2832,6 +2792,9 @@ def validate_document(document: dict[str, Any]) -> list[str]:
     return errors
 
 
+validate_xdr_detection_document = validate_document
+
+
 def convert_solution(
     solution: str | Path,
     *,
@@ -2839,8 +2802,9 @@ def convert_solution(
     config_path: str | Path | None = None,
     rule_id: str | None = None,
 ) -> dict[str, Any]:
-    root, analytic, output = solution_paths(solution)
-    sources = analytic_rule_files(root)
+    has_xdr_detections = (Path(solution).expanduser().resolve() / "XDR Detections").is_dir()
+    root, analytic, output = solution_paths(solution, require_analytic_rules=not has_xdr_detections)
+    sources = analytic_rule_files(root, require_analytic_rules=not has_xdr_detections)
     existing_outputs = xdr_detection_files(output)
     existing_by_source: dict[str, list[Path]] = {}
     existing_by_id: dict[str, list[Path]] = {}
@@ -2868,12 +2832,26 @@ def convert_solution(
         raise ValueError("excludedRuleIds must contain an object of rule IDs and reasons")
 
     source_documents: dict[Path, dict[str, Any]] = {}
+    raw_source_texts: dict[Path, str] = {}
     sources_by_id: dict[str, list[Path]] = {}
+    repo_root, tracked_head_files = _git_head_tracked_files(root)
+    yolo_frozen = False
+    try:
+        from solution_manager.core.artifacts import current_workflow_state
+
+        wf_state = current_workflow_state(root)
+        if isinstance(wf_state, dict) and isinstance(wf_state.get("yolo"), dict):
+            yolo_frozen = bool(wf_state["yolo"].get("inventory"))
+    except Exception:
+        yolo_frozen = False
+
     for source in sources:
         with source.open(encoding="utf-8-sig") as handle:
-            source_document = yaml.safe_load(handle) or {}
+            raw_source_text = handle.read()
+        source_document = yaml.safe_load(raw_source_text) or {}
         if not isinstance(source_document, dict):
             raise ValueError(f"analytic rule must contain a YAML object: {source}")
+        raw_source_texts[source] = raw_source_text
         source_documents[source] = source_document
         source_id = str(source_document.get("id") or "")
         if source_id:
@@ -2992,7 +2970,24 @@ def convert_solution(
                 )
             )
             continue
+        if overwrite and not yolo_frozen and tracked_head_files:
+            head_source_doc = _load_git_head_yaml(source, repo_root, tracked_head_files)
+            if isinstance(head_source_doc, dict) and head_source_doc.get("version") is not None:
+                if _without_version(source_document) != _without_version(head_source_doc):
+                    raw_source_text = raw_source_texts[source]
+                    head_ver_str = str(head_source_doc.get("version")).strip()
+                    cur_ver_str = _extract_raw_yaml_version(raw_source_text, source_document)
+                    if _version_tuple(cur_ver_str) <= _version_tuple(head_ver_str):
+                        bumped_source_ver = _bump_patch_version(head_ver_str)
+                        updated_raw = _replace_raw_yaml_top_level_version(raw_source_text, bumped_source_ver)
+                        if updated_raw != raw_source_text:
+                            with source.open("w", encoding="utf-8", newline="") as handle:
+                                handle.write(updated_raw)
+                            raw_source_texts[source] = updated_raw
+                            source_document = yaml.safe_load(updated_raw) or {}
+                            source_documents[source] = source_document
         document = build_xdr_document(source, root, config)
+        head_target_doc = _load_git_head_yaml(target, repo_root, tracked_head_files) if tracked_head_files else None
         if target.exists():
             previous_provenance = existing_document.get("contentProvenance") or {}
             dependencies_current = (
@@ -3015,8 +3010,6 @@ def convert_solution(
                         )
                     )
                     continue
-                if _version_tuple(existing_document["version"]) >= _version_tuple(document["version"]):
-                    document["version"] = existing_document["version"]
             previous_id = existing_document["properties"]["id"]
             identity_change = (
                 (existing_document.get("contentProvenance") or {}).get("conversion") or {}
@@ -3046,6 +3039,48 @@ def convert_solution(
                     "were updated, deleted, or migrated. Review existing deployed rules "
                     "and reconcile their identities before any separately approved deployment."
                 )
+            if isinstance(existing_document, dict) and "version" in existing_document:
+                existing_ver_str = str(existing_document["version"]).strip()
+                if not overwrite:
+                    document["version"] = existing_ver_str
+                else:
+                    if (
+                        isinstance(head_target_doc, dict)
+                        and "version" in head_target_doc
+                        and not xdr_version_error(head_target_doc["version"])
+                    ):
+                        head_ver_str = str(head_target_doc["version"]).strip()
+                        if _without_version(document) != _without_version(head_target_doc):
+                            bumped_ver = _bump_patch_version(head_ver_str)
+                            document["version"] = (
+                                max((bumped_ver, existing_ver_str), key=_version_tuple)
+                                if not xdr_version_error(bumped_ver)
+                                else existing_ver_str
+                            )
+                        else:
+                            document["version"] = existing_ver_str
+                    elif _without_version(document) != _without_version(existing_document):
+                        bumped_ver = _bump_patch_version(existing_ver_str)
+                        document["version"] = (
+                            bumped_ver if not xdr_version_error(bumped_ver) else existing_ver_str
+                        )
+                    else:
+                        document["version"] = existing_ver_str
+            else:
+                document["version"] = INITIAL_XDR_VERSION
+        elif (
+            isinstance(head_target_doc, dict)
+            and "version" in head_target_doc
+            and not xdr_version_error(head_target_doc["version"])
+        ):
+            head_ver_str = str(head_target_doc["version"]).strip()
+            if _without_version(document) != _without_version(head_target_doc):
+                bumped_ver = _bump_patch_version(head_ver_str)
+                document["version"] = (
+                    bumped_ver if not xdr_version_error(bumped_ver) else head_ver_str
+                )
+            else:
+                document["version"] = head_ver_str
         rendered = yaml.dump(
             document,
             Dumper=XdrYamlDumper,
@@ -3094,6 +3129,12 @@ def convert_solution(
     reports = report_directory(root, create=True)
     transformation_report = reports / "transformation-report.html"
     manifest_path = reports / "manifest.json"
+    standalone_custom_detections = [
+        path.relative_to(root).as_posix()
+        for path in sorted(xdr_detection_files(output))
+        if isinstance(existing_documents.get(path), dict)
+        and not is_sentinel_derived(existing_documents[path])
+    ]
     summary = {
         "solution": str(root),
         "scope": {
@@ -3115,10 +3156,11 @@ def convert_solution(
         "needsReview": sum(result.status == "needsReview" for result in results),
         "reviewRequired": sum(result.review_required for result in results),
         "deploymentReady": sum(
-            result.status == "converted" and not result.review_required and result.tactic_count <= 1
+            result.status == "converted" and not result.review_required
             for result in results
         ),
         "conflicts": sum(result.status == "conflict" for result in results),
+        "standaloneCustomDetections": standalone_custom_detections,
         "results": [
             {
                 **result.as_dict(),
@@ -3142,7 +3184,7 @@ def convert_solution(
 
 
 def validate_solution(solution: str | Path) -> dict[str, Any]:
-    root, _, output = solution_paths(solution)
+    root, _, output = solution_paths(solution, require_analytic_rules=False)
     files = xdr_detection_files(output) if output.exists() else []
     results = []
     results_by_id: dict[str, list[dict[str, Any]]] = {}
@@ -3171,39 +3213,68 @@ def validate_solution(solution: str | Path) -> dict[str, Any]:
             for result in duplicates:
                 result["errors"].append(f"duplicate Custom Detection id {detection_id!r}")
                 result["valid"] = False
+    url_scan = scan_solution_urls(root)
+    locale_issues = url_scan["localeIssues"]
+    results_by_path = {
+        Path(item["file"]).resolve(): item for item in results if item.get("file")
+    }
+    non_detection_locale_issues = 0
+    for issue in locale_issues:
+        issue_path = (root / issue["file"]).resolve()
+        matched_detection = results_by_path.get(issue_path)
+        if matched_detection is not None:
+            matched_detection["errors"].append(issue["message"])
+            matched_detection["valid"] = False
+        else:
+            non_detection_locale_issues += 1
     return {
         "solution": str(root),
         "conversionScope": conversion_scope(root),
         "total": len(results),
         "valid": sum(item["valid"] for item in results),
-        "invalid": sum(not item["valid"] for item in results),
+        "invalid": sum(not item["valid"] for item in results) + non_detection_locale_issues,
         "results": results,
+        "documentsLinkValidation": {
+            "valid": not locale_issues,
+            "issueCount": len(locale_issues),
+            "issues": locale_issues,
+        },
     }
 
 
 def runtime_validation_plan(solution: str | Path) -> dict[str, Any]:
-    root, _, output = solution_paths(solution)
+    root, _, output = solution_paths(solution, require_analytic_rules=False)
     plan = []
     for path in xdr_detection_files(output):
         with path.open(encoding="utf-8-sig") as handle:
             document = yaml.safe_load(handle) or {}
-        source_path = content_path(root, document["contentProvenance"]["source"]["path"])
-        with source_path.open(encoding="utf-8-sig") as handle:
-            source = yaml.safe_load(handle) or {}
+        source_path_value = ((document.get("contentProvenance") or {}).get("source") or {}).get("path")
+        source_path: Path | None = None
+        source: dict[str, Any] = {}
+        if isinstance(source_path_value, str) and source_path_value.strip():
+            candidate = content_path(root, source_path_value)
+            if candidate.is_file():
+                source_path = candidate
+                with source_path.open(encoding="utf-8-sig") as handle:
+                    source = yaml.safe_load(handle) or {}
+        sentinel_query = str(source.get("query") or "")
+        ah_query = str(((document.get("properties") or {}).get("queryCondition") or {}).get("queryText") or "")
         plan.append(
             {
                 "detection": path.relative_to(output).as_posix(),
-                "sourceRule": str(source_path),
-                "sentinelQuery": str(source.get("query") or ""),
-                "advancedHuntingQuery": document["properties"]["queryCondition"]["queryText"],
-                "sentinelQuerySha256": hashlib.sha256(
-                    str(source.get("query") or "").encode("utf-8")
-                ).hexdigest(),
+                "sourceRule": str(source_path) if source_path is not None else None,
+                "sentinelQuery": sentinel_query,
+                "advancedHuntingQuery": ah_query,
+                "sentinelQuerySha256": (
+                    hashlib.sha256(sentinel_query.encode("utf-8")).hexdigest()
+                    if source_path is not None
+                    else str(((document.get("contentProvenance") or {}).get("source") or {}).get("querySha256") or "")
+                ),
                 "advancedHuntingQuerySha256": hashlib.sha256(
-                    document["properties"]["queryCondition"]["queryText"].encode("utf-8")
+                    ah_query.encode("utf-8")
                 ).hexdigest(),
                 "customDetailBindings": deepcopy(
-                    document["properties"]["detectionAction"]["alertTemplate"].get("customDetails") or {}
+                    (((document.get("properties") or {}).get("detectionAction") or {}).get("alertTemplate") or {}).get("customDetails") or {}
                 ),
             }
         )

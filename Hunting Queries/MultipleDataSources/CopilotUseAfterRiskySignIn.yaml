@@ -1,0 +1,101 @@
+id: 938f3d2c-39de-4c4d-93fd-0db621a41b86
+name: Copilot - Copilot used to access data shortly after a risky sign-in
+description: |
+  Identifies users who used Microsoft 365 Copilot within 2 hours of a successful medium or high risk sign-in. Shows how many files and labelled files Copilot read, and whether it was used from the risky sign-in IP.
+description-detailed: |
+  Identifies users who signed in successfully with medium or high sign-in risk (Microsoft Entra ID Protection) and then
+  used Microsoft 365 Copilot within the following 2 hours. After an account takeover (T1078.004), an attacker can ask
+  Copilot to search and summarise the victim's mail, chats and files, collecting sensitive data in minutes instead of
+  browsing for it (T1213.002). The first Copilot prompts after a risky sign-in are therefore a strong signal of what
+  the attacker was after.
+  The query matches each risky sign-in to the Copilot interactions of the same user that started after it and within
+  CorrelationWindow, and reports how many resources and sensitivity-labelled resources Copilot read, and whether the
+  Copilot activity came from the same IP address as the risky sign-in.
+  - High: sign-in risk was high, or Copilot read labelled files from the same IP address as the risky sign-in.
+  - Medium: Copilot read labelled files, or 10 or more resources.
+  - Low: any other Copilot use in the window.
+  Sign-ins whose risk was dismissed by an administrator are ignored.
+  Next steps: confirm with the user, revoke sessions and reset credentials if the sign-in was not theirs, and review
+  SampleFiles to understand what data may have been exposed.
+  False positives: travel, new devices and VPN changes can raise sign-in risk for legitimate users. Low results are
+  mainly context for an investigation that is already open.
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - SigninLogs
+  - connectorId: MicrosoftCopilot
+    dataTypes:
+      - CopilotActivity
+tactics:
+  - InitialAccess
+  - Collection
+relevantTechniques:
+  - T1078.004
+  - T1213.002
+query: |
+  let lookback = 1d;
+  let CorrelationWindow = 2h;
+  let RiskySignIns = SigninLogs
+      | where TimeGenerated > ago(lookback)
+      | where ResultType == "0"
+      | where RiskLevelDuringSignIn in~ ("medium", "high")
+      | where RiskState !~ "dismissed"
+      | extend UserKey = tolower(UserPrincipalName)
+      | summarize arg_min(TimeGenerated, RiskLevelDuringSignIn, RiskEventTypes_V2, LocationDetails, AppDisplayName)
+          by UserKey, RiskIP = IPAddress
+      | project RiskySignInTime = TimeGenerated, UserKey, RiskIP, RiskLevelDuringSignIn,
+          RiskEventTypes = tostring(RiskEventTypes_V2), Country = tostring(LocationDetails.countryOrRegion),
+          SignInApp = AppDisplayName;
+  let CopilotUse = CopilotActivity
+      | where TimeGenerated > ago(lookback)
+      | where RecordType == "CopilotInteraction"
+      | extend UserKey = tolower(ActorName)
+      | mv-expand Resource = LLMEventData.AccessedResources to typeof(dynamic)
+      | extend
+          ResourceName = tostring(Resource.Name),
+          ResourceKey = coalesce(tostring(Resource.SiteUrl), tostring(Resource.ID), tostring(Resource.Name)),
+          IsLabelled = isnotempty(tostring(Resource.SensitivityLabelId))
+      | project CopilotTime = TimeGenerated, UserKey, ActorName, RecordId, AppHost, SrcIpAddr, ResourceName, ResourceKey, IsLabelled;
+  RiskySignIns
+  | join kind=inner CopilotUse on UserKey
+  | where CopilotTime between (RiskySignInTime .. (RiskySignInTime + CorrelationWindow))
+  | summarize
+      FirstCopilotUse = min(CopilotTime),
+      LastCopilotUse = max(CopilotTime),
+      Interactions = dcount(RecordId),
+      ResourcesRead = dcountif(ResourceKey, isnotempty(ResourceKey)),
+      LabelledResources = dcountif(ResourceKey, IsLabelled),
+      SameIP = countif(SrcIpAddr == RiskIP) > 0,
+      CopilotIPs = make_set(SrcIpAddr, 10),
+      AppHosts = make_set(AppHost, 10),
+      SampleFiles = make_set_if(ResourceName, isnotempty(ResourceName), 20)
+      by ActorName, RiskySignInTime, RiskIP, RiskLevelDuringSignIn, RiskEventTypes, Country, SignInApp
+  | extend MinutesToFirstUse = datetime_diff('minute', FirstCopilotUse, RiskySignInTime)
+  | extend Severity = case(
+      RiskLevelDuringSignIn =~ "high" or (LabelledResources > 0 and SameIP), "High",
+      LabelledResources > 0 or ResourcesRead >= 10, "Medium",
+      "Low")
+  | extend AccountCustomEntity = ActorName, IPCustomEntity = RiskIP
+  | project RiskySignInTime, FirstCopilotUse, MinutesToFirstUse, Severity, ActorName, RiskLevelDuringSignIn, RiskEventTypes,
+      RiskIP, Country, SameIP, CopilotIPs, Interactions, ResourcesRead, LabelledResources, SampleFiles, AppHosts, SignInApp,
+      AccountCustomEntity, IPCustomEntity
+  | order by RiskySignInTime desc
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountCustomEntity
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPCustomEntity
+version: 1.0.0
+metadata:
+    source:
+        kind: Community
+    author:
+        name: Syed Ishrar Ali
+    support:
+        tier: Community
+    categories:
+        domains: [ "Security - Threat Protection", "Identity" ]

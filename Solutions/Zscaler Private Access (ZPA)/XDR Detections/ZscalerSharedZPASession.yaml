@@ -1,5 +1,5 @@
 schemaVersion: 1.0.0
-version: 3.2.2
+version: 3.2.3
 kind: CustomDetection
 resourceType: Microsoft.Security/detectionRules
 apiVersion: 2026-06-01-preview
@@ -22,8 +22,8 @@ contentProvenance:
     kind: AnalyticsRule
     id: 40a98355-0e52-479f-8c91-4ab659cba878
     path: Analytic Rules/ZscalerSharedZPASession.yaml
-    version: 1.0.2
-    querySha256: 372bdda9223b2d76b555dfc39be8669ae9cc8a10ef34f97d93cd7e7debb23412
+    version: 1.0.4
+    querySha256: 7f452ab514febbfeecd4f1ce02d67ee05dcfae9c5d8a816191c236a0ba5b4dc9
     schedule:
       queryFrequency: 1h
       queryPeriod: 24h
@@ -52,8 +52,8 @@ contentProvenance:
     - T1078
     - T1133
     reviewScope:
-      sourceDocumentSha256: 2c875b5179dac485aa1ca916ce293f69790333d9e656befaee3dcf378969516e
-      targetQuerySha256: 1744e5462253b7425e5b635a9b95762b1fa2a8ead426a7e5e84ac39c65d072bd
+      sourceDocumentSha256: d7e2e9b94733bb056e0c4a3e372bfaf574e5c04f06caff1994f08f73b009625d
+      targetQuerySha256: 3ada0586ab3096903267b8f5fc64d480b974a2a90fa57d2578308ab00c57e239
     supplementalEntityDetails:
     - entityType: Account
       entityIndex: 1
@@ -84,25 +84,22 @@ properties:
       let open_sessions =
       xdr_inline_ZPAEvent
       | where DvcAction == 'open'
-      | summarize timestampstart = min(TimeGenerated) by DstUserName, SrcIpAddr, NetworkSessionId
-      | sort by timestampstart asc;
+      | summarize timestampstart = min(TimeGenerated) by DstUserName, SrcIpAddr, NetworkSessionId;
       let closed_sessions =
       xdr_inline_ZPAEvent
-      | where TimeGenerated > ago(1h)
       | where DvcAction == 'close'
-      | summarize timestampend = max(TimeGenerated) by DstUserName, SrcIpAddr, NetworkSessionId
-      | sort by timestampend asc;
+      | summarize timestampend = max(TimeGenerated) by DstUserName, SrcIpAddr, NetworkSessionId;
+      let sessions =
       open_sessions
-      | join (closed_sessions) on DstUserName
-      | sort by DstUserName, timestampstart
-      | extend prev_session_closetime = prev(timestampend,1)
-      | extend prev_session_starttime = prev(timestampstart,1)
-      | extend PreviousSrcIpAddr = prev(SrcIpAddr, 1)
-      | extend prev_sessionuser = prev(DstUserName, 1)
-      | where DstUserName == prev_sessionuser
-      | where SrcIpAddr != PreviousSrcIpAddr
-      | where prev_session_closetime > timestampstart
-      | project DstUserName, SrcIpAddr, PreviousSrcIpAddr
+      | join kind=leftouter (closed_sessions) on DstUserName, SrcIpAddr, NetworkSessionId
+      | extend timestampend = coalesce(timestampend, now())
+      | project DstUserName, SrcIpAddr, NetworkSessionId, timestampstart, timestampend;
+      sessions
+      | join kind=inner (sessions | where timestampstart >= ago(1h)) on DstUserName
+      | where SrcIpAddr != SrcIpAddr1
+      | where timestampstart < timestampstart1 or (timestampstart == timestampstart1 and strcmp(SrcIpAddr, SrcIpAddr1) < 0)
+      | where timestampstart1 < timestampend
+      | project DstUserName, SrcIpAddr = SrcIpAddr1, PreviousSrcIpAddr = SrcIpAddr
       | extend IPCustomEntity = SrcIpAddr, AccountCustomEntity = DstUserName
   schedule:
     frequency: PT1H
