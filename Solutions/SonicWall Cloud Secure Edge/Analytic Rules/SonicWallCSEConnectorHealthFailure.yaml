@@ -8,7 +8,9 @@ description: |
   The rule matches both health records the poller writes: a "Data fetch status change" with
   Status Failure (written once, when the status changes) and the hourly "Data fetch failure
   summary" (written while failures continue). A poller that stops polling without failing
-  writes neither; the rule "SonicWall CSE - No events ingested" covers that case.'
+  writes neither; the rule "SonicWall CSE - No events ingested" covers that case. A change in
+  the CSE API response format is also not reported as a failure: the poller reports success
+  while it stores no events (2026-12-05). That rule covers it too.'
 severity: High
 requiredDataConnectors:
   - connectorId: SonicWallCSEEvents
@@ -28,7 +30,8 @@ query: |
   SentinelHealth
   | where ingestion_time() > ago(15m)
   | where SentinelResourceType == "Data connector" and SentinelResourceKind == "ApiPolling"
-  | where SentinelResourceName endswith "CSEEventsPoller"
+  // Poller names are CSEEventsPoller, or CSEEventsPoller followed by an ID (seen 2026-12-07).
+  | where SentinelResourceName contains "CSEEventsPoller"
   | where Status == "Failure" or OperationName == "Data fetch failure summary"
   | extend Failures = ExtendedProperties.FailureSummary
   | mv-expand Failure = iff(array_length(Failures) > 0, Failures, dynamic([{}]))
@@ -51,5 +54,5 @@ entityMappings:
     fieldMappings:
       - identifier: ResourceId
         columnName: SentinelResourceId
-version: 1.0.0
+version: 1.0.1
 kind: Scheduled

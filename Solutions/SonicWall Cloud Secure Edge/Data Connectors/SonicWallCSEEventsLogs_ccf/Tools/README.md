@@ -41,7 +41,7 @@ The tool finds the data collection rule used by the CSE connector in that worksp
    if it prints `FAILED`, delete the file and do not run it.
 
    ```bash
-   echo "e0fd8bea8e57c6f2c43d26da9b84c6c4c5403d9de0d98e4babdbb12bf2104b52  cse_backfill.py" | sha256sum -c -
+   echo "affd8e9f89d5fdd88bea97b6e3494c05e2f9a2431ed3670226ce6606bff0518e  cse_backfill.py" | sha256sum -c -
    ```
 
 4. Enter the CSE API key without it being shown:
@@ -79,22 +79,16 @@ The tool finds the data collection rule used by the CSE connector in that worksp
    unset CSE_API_TOKEN
    ```
 
-## More Than One CSE Connector in a Workspace
+## If the Tool Finds More Than One Connector
 
-If a workspace has more than one CSE connector, for example one per CSE organization, and they
-use different data collection rules, the tool cannot tell which connector the API key belongs
-to. If this is the case, the tool will list each of the rules with their connector names and stop.
-Record the correct data collection rule resource ID from the list and run the below command,
-inserting the resource ID as `--dcr-id`:
+The solution supports one CSE connector per workspace. If the workspace has more than one (for
+example, connectors created outside the connector page) and they use different data collection
+rules, the tool cannot tell which one the API key belongs to. It lists the rules with their
+connector names and stops. Run it again with the correct rule's resource ID as `--dcr-id`:
 
 ```bash
 python3 cse_backfill.py --dcr-id "<data collection rule resource ID>" --after 2026-10-28T16:40:00Z --before 2026-10-28T17:10:00Z
 ```
-
-Before sending, the tool also checks that the CSE organization of the events already has events
-in the workspace, so events are not sent to another organization's workspace by mistake. If it
-has none in the last 30 days, the tool reports it and does not send. When this is expected, for
-example for a connector added in the last few days, add `--allow-new-org`.
 
 ## The 48-Hour Limit
 
@@ -135,7 +129,7 @@ effects:
 | `Missing: 0` / `Nothing to backfill.` | Sentinel already has every event in the period |
 | `The CSE API key was not accepted (HTTP 401).` | The key is wrong, deleted, or for another region |
 | `No SonicWall CSE connector found in this workspace.` | The workspace has no CSE connector, or the account cannot read it (Microsoft Sentinel Reader) |
-| `This workspace has SonicWall CSE connectors that send to different DCRs` | See [More Than One CSE Connector in a Workspace](#more-than-one-cse-connector-in-a-workspace) |
+| `This workspace has SonicWall CSE connectors that send to different DCRs` | See [If the Tool Finds More Than One Connector](#if-the-tool-finds-more-than-one-connector) |
 | `Warning: the CSE organization of these events ... has no events in this workspace` | Check that the API key and the workspace belong to the same organization; add `--allow-new-org` if expected |
 | `Sending was refused (HTTP 403).` | The account lacks Monitoring Metrics Publisher on the rule; a new role can take a few minutes to apply |
 | `Warning: ... older than 47 hours` | Those events would be recorded at the backfill time; add `--allow-old` to send them anyway |
@@ -149,6 +143,10 @@ effects:
   time out on busy tenants. A window that still fails is split in half and retried.
 - Retries on HTTP 429 and server errors, honoring `Retry-After`.
 - Checks the `CSEEvents_CL` table for each event's ID, and sends only the missing events.
+- Before sending, checks that the CSE organization of the events already has events in the
+  workspace, so events are not sent to another organization's workspace by mistake. If it has
+  none in the last 30 days, the tool reports it and does not send. When this is expected, for
+  example for a connector added in the last few days, add `--allow-new-org`.
 - Uses only Python 3 and the Azure CLI, both included in Cloud Shell. The Azure CLI is started
   without a shell.
 - Accepts only workspace and data collection rule resource IDs of the expected form, and sends
