@@ -20,9 +20,9 @@ For example: `Workbooks/XDR Workbooks/Microsoft Defender for Endpoint/MicrosoftD
 
 ## Format
 
-Workbooks in this folder follow the Authored Defender XDR Workbook schema (`Tools/SentinelToXDRMigration/schema/xdr-workbook.schema.json`):
+Workbooks in this folder use the Defender XDR Workbook format:
 
 - `"version": "Notebook/1.0"`
 - Queries use `"queryType": "advancedHunting"`
-- `xdrMetadata` with unique `contentId` and `instanceId` GUIDs, `version` (`3.x.y`), `schemaVersion` (`1.0.0`), and `displayName`
-- `contentProvenance` using `"format": "public-workbook-v1"` with `origin`, `requiredWorkloads`, `requiredDataConnectors`, and `requiredWorkspaceFunctions`
+- `xdrMetadata` with `contentId`, `instanceId` (aligned to `contentId`), `version` (`3.x.y`), `schemaVersion` (`1.0.0`), and `displayName`
+- `contentProvenance` with `packageId` (`"azuresentinel.standalone-xdr-workbooks"`), `packageVersion`, `contentId`, `contentVersion`, `requiredWorkloads`, `requiredDataConnectors`, and `requiredWorkspaceFunctions`
