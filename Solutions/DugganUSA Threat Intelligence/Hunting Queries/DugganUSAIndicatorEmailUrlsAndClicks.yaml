@@ -70,20 +70,24 @@ query: |
           SenderIPv4, Subject, DeliveryAction, DeliveryLocation, ThreatTypes, EmailDirection
     ) on NetworkMessageId
   | extend Recipient = tolower(RecipientEmailAddress)
-  // Clicks are counted on the matched URL itself; for a sender match (no URL) any click in that message counts.
+  // Every click by the recipient in that message is counted. MatchedUrlClicked says whether the matched URL itself
+  // was clicked (for a sender match, with no URL, any click counts), so a click on another link is never dropped.
   | join kind=leftouter (
       UrlClickEvents
       | where Timestamp > ago(lookback)
       | extend ClickedBy = tolower(AccountUpn), UrlClicked = urlkey(Url)
-      | mv-expand ClickKey = pack_array(UrlClicked, "") to typeof(string)
       | summarize Clicks = count(), ClickedThrough = countif(IsClickedThrough == true),
+          ClickedKeys = make_set(UrlClicked, 100), ClickedThroughKeys = make_set_if(UrlClicked, IsClickedThrough == true, 100),
           ClickActions = make_set(ActionType, 5), LastClick = max(Timestamp)
-          by NetworkMessageId, ClickedBy, ClickKey
-    ) on NetworkMessageId, $left.Recipient == $right.ClickedBy, ClickKey
+          by NetworkMessageId, ClickedBy
+    ) on NetworkMessageId, $left.Recipient == $right.ClickedBy
+  | extend Clicks = coalesce(Clicks, 0), ClickedThrough = coalesce(ClickedThrough, 0)
+  | extend MatchedUrlClicked = iff(isempty(ClickKey), Clicks > 0, set_has_element(ClickedKeys, ClickKey)),
+      MatchedUrlClickedThrough = iff(isempty(ClickKey), ClickedThrough > 0, set_has_element(ClickedThroughKeys, ClickKey))
   | project Timestamp, ReportId, NetworkMessageId, RecipientEmailAddress, SenderFromAddress, SenderIPv4, Subject,
       DeliveryAction, DeliveryLocation, MatchedOn, Url, Confidence, IndicatorType, IndicatorName, IndicatorDescription,
-      IndicatorStixId, Clicks = coalesce(Clicks, 0), ClickedThrough = coalesce(ClickedThrough, 0), ClickActions, LastClick
-  | order by ClickedThrough desc, Confidence desc, Timestamp desc
+      IndicatorStixId, MatchedUrlClicked, MatchedUrlClickedThrough, Clicks, ClickedThrough, ClickActions, LastClick
+  | order by MatchedUrlClickedThrough desc, ClickedThrough desc, Confidence desc, Timestamp desc
 entityMappings:
   - entityType: Account
     fieldMappings:
@@ -93,4 +97,4 @@ entityMappings:
     fieldMappings:
       - identifier: Url
         columnName: Url
-version: 1.0.0
+version: 1.0.1
