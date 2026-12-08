@@ -13,6 +13,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from azure.core.exceptions import HttpResponseError
+
 
 MODULE_PATH = (
     Path(__file__).resolve().parents[1]
@@ -119,14 +121,16 @@ class QueryTimeParserFileSelectionTests(unittest.TestCase):
 
 
 class QueryTimeUnionParserClassificationTests(unittest.TestCase):
-    def test_only_exact_audit_event_aws_wrapper_is_an_additional_unifier(self):
-        self.assertTrue(PARSER_FILE_UTILS.is_union_parser(
-            "ASimAuditEventAWSCloudTrail.yaml", "AuditEvent"
-        ))
+    def test_only_exact_audit_event_aws_wrappers_are_additional_unifiers(self):
+        for prefix in ("ASim", "vim"):
+            self.assertTrue(PARSER_FILE_UTILS.is_union_parser(
+                f"{prefix}AuditEventAWSCloudTrail.yaml", "AuditEvent"
+            ))
         for filename, schema in (
             ("ASimAuditEventAWSCloudTrail.yaml", "Dns"),
             ("ASimAuditEventAWSCloudTrailChild.yaml", "AuditEvent"),
-            ("vimAuditEventAWSCloudTrail.yaml", "AuditEvent"),
+            ("vimAuditEventAWSCloudTrail.yaml", "Dns"),
+            ("vimAuditEventAWSCloudTrailChild.yaml", "AuditEvent"),
         ):
             with self.subTest(filename=filename, schema=schema):
                 self.assertFalse(PARSER_FILE_UTILS.is_union_parser(filename, schema))
@@ -478,6 +482,29 @@ class QueryTimeParserExecutionRoutingTests(unittest.TestCase):
                     expected,
                 )
 
+    def test_filtering_skips_aws_wrappers_but_runs_leaf_parsers(self):
+        leaf = "Parsers/ASimAuditEvent/Parsers/vimAuditEventAWSCloudTrailEC2.yaml"
+        with (
+            patch.object(FILTERING_VALIDATOR, "WORKSPACE_ID", "unit-test-workspace"),
+            patch.object(FILTERING_VALIDATOR, "attempt_to_connect"),
+            patch.object(
+                FILTERING_VALIDATOR.parser_file_utils,
+                "get_query_time_modified_files",
+                return_value=[
+                    "Parsers/ASimAuditEvent/Parsers/ASimAuditEventAWSCloudTrail.yaml",
+                    "Parsers/ASimAuditEvent/Parsers/vimAuditEventAWSCloudTrail.yaml",
+                    leaf,
+                ],
+            ),
+            patch.object(FILTERING_VALIDATOR, "FilteringTest") as test,
+            patch.object(FILTERING_VALIDATOR.unittest, "TestSuite"),
+            patch.object(FILTERING_VALIDATOR.unittest, "TextTestRunner") as runner,
+            patch("sys.stdout", io.StringIO()),
+        ):
+            runner.return_value.run.return_value.wasSuccessful.return_value = True
+            FILTERING_VALIDATOR.main()
+        test.assert_called_once_with("tests_main_func", leaf)
+
     def test_filtering_stops_when_local_change_discovery_fails(self):
         output = io.StringIO()
         with (
@@ -641,6 +668,7 @@ class SampleFixtureIngestionTests(unittest.TestCase):
         upload_results=None,
         delete_dcr=None,
         api_responses=None,
+        parser_files=None,
     ):
         script_path = MODULE_PATH.with_name("ingestASimSampleData.py")
         tree = ast.parse(script_path.read_text(encoding="utf-8"))
@@ -680,7 +708,7 @@ class SampleFixtureIngestionTests(unittest.TestCase):
             "re": re,
             "yaml": TEMPLATE_VERIFIER.yaml,
             "current_directory": str(MODULE_PATH.parent),
-            "parser_yaml_files": [
+            "parser_yaml_files": parser_files if parser_files is not None else [
                 f"Parsers/ASimAuditEvent/Parsers/ASimAuditEventContoso{index}.yaml"
                 for index in range(len(fixtures))
             ],
@@ -717,6 +745,15 @@ class SampleFixtureIngestionTests(unittest.TestCase):
         ):
             exec(code, namespace)
         return namespace
+
+    def test_aws_union_wrappers_never_resolve_source_fixtures(self):
+        result = self.run_ingestion([], [], parser_files=[
+            f"Parsers/ASimAuditEvent/Parsers/{prefix}AuditEventAWSCloudTrail.yaml"
+            for prefix in ("ASim", "vim")
+        ])
+        result["resolve_sample_data_path"].assert_not_called()
+        result["create_dcr"].assert_not_called()
+        result["senddtosentinel"].assert_not_called()
 
     def test_parser_and_fixture_lookup_use_separate_pr_data_root(self):
         data_dir = str(Path("approved PR data").resolve())
@@ -928,6 +965,43 @@ class SampleDcrCleanupTests(unittest.TestCase):
             self.assertRaisesRegex(RuntimeError, "cleanup failed"),
         ):
             self.delete_dcr("dcr-url", "Contoso_CL")
+
+
+class SampleUploadDiagnosticsTests(unittest.TestCase):
+    def setUp(self):
+        script_path = MODULE_PATH.with_name("ingestASimSampleData.py")
+        tree = ast.parse(script_path.read_text(encoding="utf-8"))
+        functions = [
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "senddtosentinel"
+        ]
+        self.client = Mock()
+        self.namespace = {
+            "time": Mock(),
+            "DefaultAzureCredential": Mock(),
+            "LogsIngestionClient": Mock(return_value=self.client),
+            "HttpResponseError": HttpResponseError,
+            "endpoint_uri": "https://example.ingest.monitor.azure.com",
+        }
+        exec(compile(
+            ast.Module(body=functions, type_ignores=[]), str(script_path), "exec",
+        ), self.namespace)
+
+    def test_upload_error_includes_status_and_preserves_service_message(self):
+        error = HttpResponseError(
+            message="(OperationFailed) Unable to verify permissions, please try again later."
+        )
+        error.status_code = 403
+        self.client.upload.side_effect = error
+        output = io.StringIO()
+        with patch("sys.stdout", output):
+            result = self.namespace["senddtosentinel"]("dcr-id", [{}], "Custom-s", 1)
+        self.assertFalse(result)
+        self.client.upload.assert_called_once()
+        self.assertIn("HTTP 403", output.getvalue())
+        self.assertIn("OperationFailed", output.getvalue())
+        self.assertIn(str(error), output.getvalue())
 
 
 class LegacyKqlSecurityTests(unittest.TestCase):

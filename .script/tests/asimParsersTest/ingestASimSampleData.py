@@ -479,7 +479,7 @@ def senddtosentinel(immutable_id,data_result,stream_name,flag_status):
         print(f"Data uploaded successfully to stream '{stream_name}' via DCR '{immutable_id}'")
         return True
     except HttpResponseError as e:
-        print(f"::error::Upload failed: {e}")
+        print(f"::error::Upload failed (HTTP {e.status_code}): {e}")
         return False
 
 
