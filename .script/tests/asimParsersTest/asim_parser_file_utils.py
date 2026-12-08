@@ -233,6 +233,78 @@ def get_query_time_modified_files():
         text=True,
     ).splitlines()
 
+def _resolve_local_function_union_sources(masked_query, union):
+    """Recognize only local single-tabular-argument functions over direct source aliases."""
+    operand_list = re.match(
+        r"union(?:\s+(?:kind|isfuzzy|withsource)\s*=\s*[A-Za-z0-9_]+)*\s+"
+        r"([A-Za-z_]\w*\s*\(\s*[A-Za-z_]\w*\s*\)"
+        r"(?:\s*,\s*[A-Za-z_]\w*\s*\(\s*[A-Za-z_]\w*\s*\))*)"
+        r"\s*(?=\||;|\Z)",
+        masked_query[union.start():],
+        flags=re.IGNORECASE,
+    )
+    if not operand_list:
+        return None
+    sources = set()
+    for function, argument in re.findall(
+        r"([A-Za-z_]\w*)\s*\(\s*([A-Za-z_]\w*)\s*\)", operand_list.group(1)
+    ):
+        definitions = list(re.finditer(
+            rf"\blet\s+{re.escape(function)}\s*=\s*"
+            r"\(\s*([A-Za-z_]\w*)\s*:\s*\([^()]+\)\s*\)\s*"
+            r"\{([^{}]*)\}\s*;",
+            masked_query[:union.start()],
+        ))
+        if len(definitions) != 1 or len(re.findall(
+            rf"\blet\s+{re.escape(function)}\s*=", masked_query
+        )) != 1:
+            return None
+        parameter, body = definitions[0].groups()
+        # Local datatables are safe lookup inputs; other nested tabular expressions
+        # and tabular operators would need more than this deliberately narrow trace.
+        datatable_pattern = (
+            r"\blet\s+([A-Za-z_]\w*)\s*=\s*datatable\s*"
+            r"\([^()]*\)\s*\[[^\[\]]*\]\s*;"
+        )
+        lookup_names = re.findall(datatable_pattern, body)
+        body = re.sub(datatable_pattern, "", body).strip()
+        if (
+            not re.match(rf"{re.escape(parameter)}\s*\|", body)
+            or re.search(r"\b(?:let|toscalar|table|cluster|database)\b", body)
+            or re.search(r"[;(]\s*[A-Za-z_]\w*\s*\|", body)
+            or any(
+                operator not in {"where", "extend", "lookup", "project", "project-away", "project-rename"}
+                for operator in re.findall(r"\|\s*([\w-]+)", body)
+            )
+            or any(
+                name not in lookup_names
+                for name in re.findall(r"\|\s*lookup\s+([A-Za-z_]\w*)", body)
+            )
+        ):
+            return None
+        aliases = re.findall(
+            rf"\blet\s+{re.escape(argument)}\s*=\s*([A-Za-z_]\w*)\s*(\|[^;{{}}]+);",
+            masked_query[:union.start()],
+        )
+        if len(aliases) != 1 or len(re.findall(
+            rf"\blet\s+{re.escape(argument)}\s*=", masked_query
+        )) != 1:
+            return None
+        source, pipeline = aliases[0]
+        if (
+            re.search(rf"\blet\s+{re.escape(source)}\s*=", masked_query)
+            or re.search(r"\b(?:toscalar|table|cluster|database)\b", pipeline)
+            or re.search(r"\(\s*[A-Za-z_]\w*\s*\|", pipeline)
+            or any(
+                operator not in {"where", "extend", "project", "project-away", "project-rename"}
+                for operator in re.findall(r"\|\s*([\w-]+)", pipeline)
+            )
+        ):
+            return None
+        sources.add(source)
+    return sources
+
+
 def resolve_sample_data_path(sample_data_dir, event_vendor, event_product, schema, parser_query):
     """Keep matching legacy data; use source-specific data for target collisions."""
     event_vendor = _validate_fixture_component(
@@ -272,6 +344,15 @@ def resolve_sample_data_path(sample_data_dir, event_vendor, event_product, schem
     ))
     for union in resolved_unions:
         source_tables.update(table.strip() for table in union.group(1).split(","))
+    unresolved_unions = [
+        union for union in unions
+        if not any(resolved.start() == union.start() for resolved in resolved_unions)
+    ]
+    for union in unresolved_unions:
+        local_sources = _resolve_local_function_union_sources(masked_query, union)
+        if local_sources:
+            source_tables.update(local_sources)
+            resolved_unions.append(union)
 
     sample_data_dir = Path(sample_data_dir)
     prefix = f"{event_vendor}_{event_product}_{schema}"

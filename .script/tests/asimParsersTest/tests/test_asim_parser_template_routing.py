@@ -1584,6 +1584,65 @@ class SampleFixtureSelectionTests(unittest.TestCase):
         )
         self.assertEqual(self.resolve(query), legacy)
 
+    def test_local_function_union_traces_one_physical_source(self):
+        selected = self.fixture("First_CL")
+        query = (
+            "let ParseFirst = (T: (Name: string)) { "
+            "let Names = datatable(Name:string) ['one']; "
+            "T | lookup Names on Name }; "
+            "let ParseSecond = (T: (Name: string)) { T | where true }; "
+            "let SupportedEvents = First_CL | where true; "
+            "union isfuzzy=false ParseFirst(SupportedEvents), "
+            "ParseSecond(SupportedEvents) | where true"
+        )
+        self.assertEqual(self.resolve(query), selected)
+        self.fixture("First_CL", types=["Wrong_CL"])
+        with self.assertRaisesRegex(ValueError, "must contain only Type"):
+            self.resolve(query)
+
+    def test_local_function_union_rejects_unproven_sources(self):
+        self.fixture("First_CL")
+        prefix = (
+            "let Parse = (T: (Name: string)) { T | where true }; "
+            "let SupportedEvents = First_CL | where true; "
+        )
+        for query in (
+            prefix + "union Parse(SupportedEvents), Unknown(SupportedEvents) | count",
+            prefix + "union Parse(SupportedEvents), Parse(UnknownEvents) | count",
+            prefix + "union Parse(SupportedEvents), table('Second_CL') | count",
+            prefix + "union hint.spread=2 Parse(SupportedEvents) | count",
+            prefix + "let SupportedEvents = Second_CL | where true; "
+            "union Parse(SupportedEvents) | count",
+            prefix.replace("T | where true", "Second_CL | where true")
+            + "union Parse(SupportedEvents) | count",
+            prefix.replace("T | where true", "T | union Second_CL")
+            + "union Parse(SupportedEvents) | count",
+            prefix.replace("T | where true", "T | join (Second_CL) on Name")
+            + "union Parse(SupportedEvents) | count",
+            prefix.replace("T | where true", "T | lookup Second_CL on Name")
+            + "union Parse(SupportedEvents) | count",
+            prefix.replace("First_CL | where true", "First_CL | invoke Unknown()")
+            + "union Parse(SupportedEvents) | count",
+            prefix.replace("T | where true", "T | extend Value=toscalar(Second_CL)")
+            + "union Parse(SupportedEvents) | count",
+            prefix.replace("T | where true", "Unknown(T)")
+            + "union Parse(SupportedEvents) | count",
+        ):
+            with self.subTest(query=query):
+                with self.assertRaisesRegex(ValueError, "Cannot resolve union"):
+                    self.resolve(query)
+
+    def test_local_function_union_rejects_multiple_physical_sources(self):
+        self.fixture("First_CL")
+        self.fixture("Second_CL")
+        with self.assertRaisesRegex(ValueError, "Multiple source-specific"):
+            self.resolve(
+                "let Parse = (T: (Name: string)) { T | where true }; "
+                "let First = First_CL | where true; "
+                "let Second = Second_CL | where true; "
+                "union Parse(First), Parse(Second) | count"
+            )
+
     def test_version_union_keeps_matching_legacy_even_with_multiple_fixtures(self):
         legacy = self.fixture(types=["First_CL"])
         self.fixture("First_CL")
