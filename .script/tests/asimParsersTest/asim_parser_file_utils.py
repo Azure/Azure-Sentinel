@@ -348,9 +348,15 @@ def resolve_sample_data_path(sample_data_dir, event_vendor, event_product, schem
         union for union in unions
         if not any(resolved.start() == union.start() for resolved in resolved_unions)
     ]
+    local_union_sources = set()
     for union in unresolved_unions:
         local_sources = _resolve_local_function_union_sources(masked_query, union)
         if local_sources:
+            local_union_sources.update(local_sources)
+            if len(local_union_sources) != 1:
+                raise ValueError(
+                    "Multiple source-specific physical sources in local function union"
+                )
             source_tables.update(local_sources)
             resolved_unions.append(union)
 

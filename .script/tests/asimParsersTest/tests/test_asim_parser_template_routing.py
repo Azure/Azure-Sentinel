@@ -1634,14 +1634,17 @@ class SampleFixtureSelectionTests(unittest.TestCase):
 
     def test_local_function_union_rejects_multiple_physical_sources(self):
         self.fixture("First_CL")
-        self.fixture("Second_CL")
-        with self.assertRaisesRegex(ValueError, "Multiple source-specific"):
-            self.resolve(
-                "let Parse = (T: (Name: string)) { T | where true }; "
-                "let First = First_CL | where true; "
-                "let Second = Second_CL | where true; "
-                "union Parse(First), Parse(Second) | count"
-            )
+        for second_fixture in (False, True):
+            with self.subTest(second_fixture=second_fixture):
+                if second_fixture:
+                    self.fixture("Second_CL")
+                with self.assertRaisesRegex(ValueError, "Multiple source-specific"):
+                    self.resolve(
+                        "let Parse = (T: (Name: string)) { T | where true }; "
+                        "let First = First_CL | where true; "
+                        "let Second = Second_CL | where true; "
+                        "union Parse(First), Parse(Second) | count"
+                    )
 
     def test_version_union_keeps_matching_legacy_even_with_multiple_fixtures(self):
         legacy = self.fixture(types=["First_CL"])
