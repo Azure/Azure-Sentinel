@@ -700,50 +700,11 @@ class AzureMonitorClient:
                 f"streams/{handle.stream_name}"
                 f"?api-version={INGESTION_API_VERSION}"
             )
-            try:
-                response = self.session.request(
-                    "POST",
-                    url,
-                    headers=self._auth_headers(INGESTION_SCOPE),
-                    data=_compact_json_bytes(batch),
-                    timeout=max(1, min(60, int(self._remaining()))),
-                )
-            except requests.RequestException as exc:
-                self._reconcile_unknown_upload(
-                    reconcile_table,
-                    expected_counts_by_timestamp,
-                    batch_counts,
-                    exc,
-                )
-                results.append(
-                    {
-                        "batch": batch_index,
-                        "rowCount": len(batch),
-                        "status": "reconciled",
-                        "attemptCount": 1,
-                    }
-                )
-                continue
-
-            if response.status_code in {200, 202, 204}:
-                results.append(
-                    {
-                        "batch": batch_index,
-                        "rowCount": len(batch),
-                        "status": "accepted",
-                        "attemptCount": 1,
-                    }
-                )
-                continue
-            if response.status_code == 429:
-                retry_after = response.headers.get("Retry-After", "1")
+            for attempt in range(1, 4):
+                if self._remaining() <= 0:
+                    raise HarnessError("upload", "Validation deadline expired.")
                 try:
-                    delay = float(retry_after)
-                except ValueError:
-                    delay = 1
-                self._sleep(delay)
-                try:
-                    retry_response = self.session.request(
+                    response = self.session.request(
                         "POST",
                         url,
                         headers=self._auth_headers(INGESTION_SCOPE),
@@ -753,38 +714,76 @@ class AzureMonitorClient:
                         ),
                     )
                 except requests.RequestException as exc:
+                    self._record_request(
+                        stage="upload", method="POST",
+                        attempt_count=attempt, status_code=None,
+                        error=type(exc).__name__,
+                    )
                     self._reconcile_unknown_upload(
                         reconcile_table,
                         expected_counts_by_timestamp,
                         batch_counts,
                         exc,
+                        upload_attempt={
+                            "batch": batch_index,
+                            "rowCount": len(batch),
+                            "attemptCount": attempt,
+                        },
                     )
                     results.append(
                         {
                             "batch": batch_index,
                             "rowCount": len(batch),
-                            "status": "reconciled-after-retry",
-                            "attemptCount": 2,
+                            "status": (
+                                "reconciled" if attempt == 1
+                                else "reconciled-after-retry"
+                            ),
+                            "attemptCount": attempt,
                         }
                     )
-                    continue
-                if retry_response.status_code in {200, 202, 204}:
+                    break
+                self._record_request(
+                    stage="upload", method="POST",
+                    attempt_count=attempt, status_code=response.status_code,
+                )
+                if response.status_code in {200, 202, 204}:
                     results.append(
                         {
                             "batch": batch_index,
                             "rowCount": len(batch),
-                            "status": "accepted-after-retry",
-                            "attemptCount": 2,
+                            "status": (
+                                "accepted" if attempt == 1
+                                else "accepted-after-retry"
+                            ),
+                            "attemptCount": attempt,
                         }
                     )
+                    break
+                payload = _safe_response_body(response)
+                error = payload.get("error") if isinstance(payload, dict) else None
+                # This explicit metadata rejection precedes ingestion. Other
+                # server errors can have unknown outcomes and must not be replayed.
+                metadata_not_ready = (
+                    response.status_code == 503
+                    and isinstance(error, dict)
+                    and error.get("code") == "CouldNotFetchResourceMetadata"
+                )
+                if metadata_not_ready and attempt < 3:
+                    self._sleep(5 * attempt)
                     continue
-                response = retry_response
-            raise HarnessError(
-                "upload",
-                f"Upload failed with HTTP {response.status_code}.",
-                status_code=response.status_code,
-                details=_safe_response_body(response),
-            )
+                if response.status_code == 429 and attempt < 2:
+                    try:
+                        delay = float(response.headers.get("Retry-After", "1"))
+                    except ValueError:
+                        delay = 1
+                    self._sleep(delay)
+                    continue
+                raise HarnessError(
+                    "upload",
+                    f"Upload failed with HTTP {response.status_code}.",
+                    status_code=response.status_code,
+                    details=payload,
+                )
         return results
 
     def _reconcile_unknown_upload(
@@ -793,7 +792,14 @@ class AzureMonitorClient:
         expected_counts_by_timestamp: Mapping[str, int] | None,
         batch_counts: Mapping[str, int],
         cause: Exception,
+        *,
+        upload_attempt: Mapping[str, Any],
     ) -> None:
+        upload_failure = {
+            **upload_attempt,
+            "outcome": "unknown",
+            "exceptionType": type(cause).__name__,
+        }
         if (
             reconcile_table is None
             or expected_counts_by_timestamp is None
@@ -802,6 +808,7 @@ class AzureMonitorClient:
                 "upload",
                 "Upload outcome is unknown and cannot be reconciled "
                 "without expected target counts.",
+                details={"uploadFailure": upload_failure},
             ) from cause
         expected_count = sum(
             expected_counts_by_timestamp.get(timestamp, 0)
@@ -812,15 +819,26 @@ class AzureMonitorClient:
                 "upload",
                 "Upload outcome is unknown and zero expected output "
                 "cannot prove whether the request was accepted.",
+                details={"uploadFailure": upload_failure},
             ) from cause
-        self.wait_for_exact_rows(
-            reconcile_table,
-            list(batch_counts),
-            {
-                timestamp: expected_counts_by_timestamp.get(
-                    timestamp, 0
-                )
-                for timestamp in batch_counts
-            },
-            stage="upload-reconciliation",
-        )
+        try:
+            self.wait_for_exact_rows(
+                reconcile_table,
+                list(batch_counts),
+                {
+                    timestamp: expected_counts_by_timestamp.get(
+                        timestamp, 0
+                    )
+                    for timestamp in batch_counts
+                },
+                stage="upload-reconciliation",
+            )
+        except HarnessError as exc:
+            details = (
+                dict(exc.details)
+                if isinstance(exc.details, Mapping)
+                else {"reconciliationDetails": exc.details}
+            )
+            details["uploadFailure"] = upload_failure
+            exc.details = details
+            raise

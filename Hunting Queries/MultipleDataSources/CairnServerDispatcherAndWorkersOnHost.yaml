@@ -1,0 +1,73 @@
+id: c21e77f5-a337-5183-b55d-630a9e90348c
+name: Cairn - server, dispatcher and worker containers on a host
+description: |
+  Identifies hosts running the Cairn agentic attack framework: the cairn serve and dispatch commands, cairn-dispatch worker containers, its prompt and provider-key folders under /tmp, and the unauthenticated server listening on port 8000.
+description-detailed: |
+  Cairn is an agentic attack framework that has been reported in live intrusions. Someone running it on your own
+  hosts is an authorized tester, an insider or an intruder. Signals from its source code:
+  - Server: "cairn serve" (uvicorn, FastAPI) on port 8000, bound to 0.0.0.0 by docker-compose, with no
+    authentication on any route. Data in ~/.local/share/cairn/cairn.db.
+  - Dispatcher: "cairn dispatch --config dispatch.yaml", with the Docker socket mounted.
+  - Workers: one container per project named cairn-dispatch-<project>, started as "sleep infinity" with host
+    networking from the cairn-worker-container image.
+  - Files: task prompts under /tmp/cairn-prompts/<phase>-<id>/, provider keys in /tmp/cairn-pi/<worker>/models.json,
+    and the tsec-actions skill in the workspace.
+  Container names, paths and flags need a code change to remove. The port and the compose file are easy to change.
+  Reference: https://github.com/ThreatDefence/agentic-attack-detections/tree/main/frameworks/cairn
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceProcessEvents
+      - DeviceFileEvents
+      - DeviceNetworkEvents
+tactics:
+  - ResourceDevelopment
+  - CommandAndControl
+relevantTechniques:
+  - T1588.002
+  - T1071.001
+query: |
+  let timeframe = 14d;
+  let CairnCommands = dynamic(["cairn serve", "cairn dispatch", "cairn-dispatch-", "cairn-worker-container", "--startup-healthcheck-only", "dispatch.local.example.yaml"]);
+  union isfuzzy=true
+    (DeviceProcessEvents
+      | where TimeGenerated > ago(timeframe)
+      | where ProcessCommandLine has_any (CairnCommands)
+          or (ProcessCommandLine contains "uv run" and ProcessCommandLine contains "--project cairn")
+          or ProcessCommandLine contains "/tmp/cairn-pi/" or ProcessCommandLine contains "/tmp/cairn-prompts/"
+          or ProcessCommandLine contains "TSEC_AGENT_TOKEN"
+      | project TimeGenerated, DeviceName, AccountName, Signal = "Cairn process",
+          Detail = substring(ProcessCommandLine, 0, 300), Actor = InitiatingProcessFileName),
+    (DeviceFileEvents
+      | where TimeGenerated > ago(timeframe)
+      | where FolderPath contains "/tmp/cairn-prompts/" or FolderPath contains "/tmp/cairn-pi/"
+          or FolderPath contains "/skills/tsec-actions/" or (FileName == "cairn.db" and FolderPath contains "/share/cairn/")
+      | project TimeGenerated, DeviceName, AccountName = InitiatingProcessAccountName, Signal = "Cairn file",
+          Detail = FolderPath, Actor = InitiatingProcessFileName),
+    (DeviceNetworkEvents
+      | where TimeGenerated > ago(timeframe)
+      | where ActionType == "ListeningConnectionCreated" and LocalPort == 8000
+      | where InitiatingProcessCommandLine has "cairn" or InitiatingProcessCommandLine has "uvicorn"
+      | project TimeGenerated, DeviceName, AccountName = InitiatingProcessAccountName, Signal = "Server listening on 8000",
+          Detail = InitiatingProcessCommandLine, Actor = InitiatingProcessFileName)
+  | extend HostCustomEntity = DeviceName, AccountCustomEntity = AccountName
+  | order by TimeGenerated desc
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: FullName
+        columnName: HostCustomEntity
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountCustomEntity
+version: 1.0.0
+metadata:
+  source:
+    kind: Community
+  author:
+    name: Anton Guzhevskiy
+  support:
+    tier: Community
+  categories:
+    domains: [ "Security - Threat Protection" ]
