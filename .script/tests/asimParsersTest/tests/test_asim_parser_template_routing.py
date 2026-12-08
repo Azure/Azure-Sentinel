@@ -1631,6 +1631,100 @@ class SampleFixtureSelectionTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             self.resolve("ProofPointTAPClicksBlockedV2_CL | where true")
 
+    def local_function_union(self, first="Events", second="Events", body=""):
+        return (
+            "let ParseFirst = (T: (id: string)) { T | where true " + body + " };\n"
+            "let ParseSecond = (T: (id: string)) { T | where true };\n"
+            "let Events = First_CL | where true;\n"
+            f"union isfuzzy=false ParseFirst({first}), ParseSecond({second}) "
+            "| project id"
+        )
+
+    def test_local_function_union_resolves_the_actual_aws_parser(self):
+        root = MODULE_PATH.parents[3]
+        document = TEMPLATE_VERIFIER.read_local_yaml(
+            root / "Parsers" / "ASimUserManagement" / "Parsers"
+            / "vimUserManagementAWSCloudTrail.yaml"
+        )
+        self.assertEqual(
+            root / "Sample Data" / "ASIM"
+            / "AWS_CloudTrail_UserManagement_AWSCloudTrail_IngestedLogs.csv",
+            PARSER_FILE_UTILS.resolve_sample_data_path(
+                root / "Sample Data" / "ASIM", "AWS", "CloudTrail",
+                "UserManagement", document["ParserQuery"],
+            ),
+        )
+
+    def test_local_function_union_traces_aliases_and_ignores_parameter_fixtures(self):
+        selected = self.fixture("First_CL")
+        self.fixture("T")
+        self.fixture("Events")
+        query = self.local_function_union().replace(
+            "union isfuzzy", "let Alias = Events | where true;\nunion isfuzzy"
+        ).replace("ParseSecond(Events)", "ParseSecond(Alias)")
+        self.assertEqual(selected, self.resolve(query))
+
+    def test_local_function_union_keeps_legacy_priority_and_type_checks(self):
+        selected = self.fixture("First_CL", types=["Wrong_CL"])
+        query = self.local_function_union()
+        with self.assertRaisesRegex(ValueError, "must contain only Type"):
+            self.resolve(query)
+        legacy = self.fixture(types=["First_CL"])
+        self.assertEqual(legacy, self.resolve(query))
+        self.assertNotEqual(selected, legacy)
+
+    def test_local_function_union_rejects_multiple_sources_with_one_fixture(self):
+        self.fixture("First_CL")
+        for query in (
+            "let OtherEvents = Second_CL | where true;\n"
+            + self.local_function_union(second="OtherEvents"),
+            self.local_function_union().replace(
+                "First_CL | where true", "Second_CL | where true"
+            ) + ";\nFirst_CL | where true",
+            self.local_function_union(body="| lookup Second_CL on id"),
+            self.local_function_union(body="| lookup kind=leftouter Second_CL on id"),
+            self.local_function_union(body="| lookup Hidden on id").replace(
+                "let ParseSecond = (T: (id: string)) {",
+                "let ParseSecond = (T: (id: string)) { "
+                "let Hidden = datatable(id:string) ['synthetic'];",
+            ),
+            self.local_function_union(body="| extend x = toscalar(Second_CL)"),
+            self.local_function_union(body="| where id in (Second_CL)"),
+            self.local_function_union(body="| where id in ((Second_CL))"),
+            self.local_function_union(body="| where id in (Second_CL | project id)"),
+            self.local_function_union(body="| where id in (ParseSecond(Second_CL))"),
+            self.local_function_union() + ";\nSecond_CL",
+            "let tostring = () { Second_CL };\n"
+            + self.local_function_union(body="| extend x = tostring(id)"),
+        ):
+            with self.subTest(query=query):
+                with self.assertRaisesRegex(ValueError, "Cannot resolve union"):
+                    self.resolve(query)
+
+    def test_local_function_union_rejects_unknown_functions_and_inputs(self):
+        self.fixture("First_CL")
+        for query in (
+            self.local_function_union().replace("ParseSecond(Events)", "External(Events)"),
+            self.local_function_union(second="Missing"),
+            self.local_function_union().replace(
+                "let Events = First_CL |", "let Events = MissingFunction() |"
+            ),
+            self.local_function_union(body="| invoke External()"),
+            self.local_function_union(body="| extend x = External()"),
+            self.local_function_union().replace(
+                "let Events = First_CL |", "let Events = Alias |"
+            ).replace("union isfuzzy", "let Alias = Events | where true;\nunion isfuzzy"),
+            self.local_function_union().replace(
+                "let Events = First_CL |", "let Events = T |"
+            ),
+            self.local_function_union().replace(
+                "T | where true  }", "Other_CL | where true }"
+            ),
+        ):
+            with self.subTest(query=query):
+                with self.assertRaisesRegex(ValueError, "Cannot resolve union"):
+                    self.resolve(query)
+
     def test_rejects_unsafe_fixture_name_components(self):
         cases = (
             ("../Proofpoint", "TAP", "EmailEvent", "EventVendor"),

@@ -234,7 +234,7 @@ def get_query_time_modified_files():
     ).splitlines()
 
 def resolve_sample_data_path(sample_data_dir, event_vendor, event_product, schema, parser_query):
-    """Keep matching legacy data; use source-specific data for target collisions."""
+    """Keep legacy priority; prove one physical source for local-function unions."""
     event_vendor = _validate_fixture_component(
         event_vendor, "EventVendor", FIXTURE_NAME_COMPONENT_RE
     )
@@ -273,6 +273,179 @@ def resolve_sample_data_path(sample_data_dir, event_vendor, event_product, schem
     for union in resolved_unions:
         source_tables.update(table.strip() for table in union.group(1).split(","))
 
+    def resolve_local_function_unions():
+        # This is deliberately a restricted grammar, not a general KQL resolver.
+        identifier = r"[A-Za-z_][A-Za-z0-9_]*"
+        functions = {}
+        parameters = set()
+        outside_functions = masked_query
+        for definition in re.finditer(
+            rf"\blet\s+({identifier})\s*=\s*\(\s*({identifier})\s*:"
+            rf"\s*\([^()]*\)\s*\)\s*\{{([^{{}}]*)\}}\s*;",
+            masked_query,
+        ):
+            name, parameter, body = definition.groups()
+            local_datatables = set(re.findall(
+                rf"\blet\s+({identifier})\s*=\s*datatable\s*\(", body
+            ))
+            local_lookups = re.findall(
+                rf"\|\s*lookup\s+({identifier})\s+on\b", body
+            )
+            if (
+                len(local_lookups) != len(re.findall(r"\|\s*lookup\b", body))
+                or not set(local_lookups) <= local_datatables
+            ):
+                return None
+            body = re.sub(
+                rf"\blet\s+{identifier}\s*=\s*datatable\s*\([^()]*\)"
+                r"\s*\[[^\[\]]*\]\s*;",
+                "", body,
+            ).strip()
+            if (
+                name in functions
+                or not re.match(rf"^{re.escape(parameter)}\s*\|", body)
+                or ";" in body
+                or re.search(r"\|\s*union\b", body)
+            ):
+                return None
+            expressions = body
+            while True:
+                reduced = re.sub(r"\([^()|]*\)", "", expressions)
+                if reduced == expressions:
+                    break
+                expressions = reduced
+            if "(" in expressions or ")" in expressions:
+                return None
+            functions[name] = parameter
+            parameters.add(parameter)
+            outside_functions = outside_functions.replace(
+                definition.group(), " " * len(definition.group()), 1
+            )
+        if not functions:
+            return None
+
+        calls_union = re.compile(
+            r"\bunion(?:\s+(?:kind|isfuzzy|withsource)\s*=\s*[A-Za-z0-9_]+)*\s+"
+            rf"({identifier}\s*\(\s*{identifier}\s*\)"
+            rf"(?:\s*,\s*{identifier}\s*\(\s*{identifier}\s*\))*)"
+            r"\s*(?=\||;|\}|\Z)",
+            flags=re.IGNORECASE,
+        )
+        function_unions = list(calls_union.finditer(masked_query))
+        if resolved_unions or len(function_unions) != len(unions) or len(unions) != 1:
+            return None
+        arguments = set()
+        union_calls = []
+        for union in function_unions:
+            for name, argument in re.findall(
+                rf"({identifier})\s*\(\s*({identifier})\s*\)", union.group(1)
+            ):
+                if name not in functions:
+                    return None
+                arguments.add(argument)
+                union_calls.append(name)
+
+        statements_query = outside_functions.strip()
+        wrapper = re.fullmatch(
+            r"let\s+parser\s*=\s*\([^{}]*\)\s*\{([^{}]*)\}\s*;"
+            r"\s*parser\s*\([^{};]*\)\s*",
+            statements_query, flags=re.DOTALL,
+        )
+        if wrapper:
+            statements_query = wrapper.group(1).strip()
+        statements = statements_query.rstrip(";").split(";")
+        if not re.match(r"^\s*union\b", statements[-1]):
+            return None
+        for statement in statements[:-1]:
+            if not re.fullmatch(
+                rf"\s*let\s+{identifier}\s*=\s*(?:"
+                r"datatable\s*\([^()]*\)\s*\[[^\[\]]*\]"
+                r"|dynamic\s*\([^;|{}]*\)"
+                rf"|{identifier}\s*\|[^;{{}}]+)\s*",
+                statement, flags=re.DOTALL,
+            ):
+                return None
+
+        aliases = dict(re.findall(
+            rf"\blet\s+({identifier})\s*=\s*({identifier})\s*(?=\|)",
+            masked_query,
+        ))
+        bindings = re.findall(rf"\blet\s+({identifier})\s*=", masked_query)
+        if len(bindings) != len(set(bindings)) or parameters.intersection(bindings):
+            return None
+        if not arguments or not arguments.issubset(aliases):
+            return None
+        datatables = set(re.findall(
+            rf"\blet\s+({identifier})\s*=\s*datatable\s*\(", outside_functions
+        ))
+        operators = re.findall(r"\|\s*([A-Za-z][A-Za-z-]*)", masked_query)
+        if len(operators) != masked_query.count("|") or not set(operators) <= {
+            "where", "extend", "project", "project-away", "project-rename",
+            "project-keep", "lookup", "union",
+        }:
+            return None
+        lookups = re.findall(
+            rf"\|\s*lookup\s+({identifier})\s+on\b", outside_functions
+        )
+        if (
+            len(lookups) != len(re.findall(r"\|\s*lookup\b", outside_functions))
+            or not set(lookups) <= datatables
+        ):
+            return None
+        # Unknown calls could read tables without a literal table pipeline.
+        scalar_functions = {
+            "array_length", "bag_merge", "bag_pack", "bool", "case", "coalesce",
+            "datetime", "dynamic", "has_any_ipv4_prefix", "iff", "int",
+            "ipv4_is_in_range", "isempty", "isnotempty", "isnull", "long",
+            "not", "real", "tobool", "todatetime", "todynamic", "toint", "tolong",
+            "toreal", "tostring", "datatable",
+        }
+        if scalar_functions.intersection(bindings):
+            return None
+        all_calls = re.findall(rf"\b({identifier})\s*\(", masked_query)
+        if any(all_calls.count(name) != union_calls.count(name) for name in functions):
+            return None
+        calls = set(all_calls)
+        if wrapper:
+            if all_calls.count("parser") != 1:
+                return None
+            calls.discard("parser")
+        # Set operands can be tabular unless they are known dynamic values.
+        dynamic_values = set(re.findall(
+            rf"\blet\s+({identifier})\s*=\s*dynamic\s*\(", masked_query
+        )) | set(re.findall(rf"\b({identifier})\s*:\s*dynamic\b", masked_query))
+        operands = re.findall(
+            rf"\b(?:in~?|has_any|has_all)\s*\(\s*({identifier})\s*\)",
+            masked_query,
+        )
+        if (
+            len(operands) != len(re.findall(
+                r"\b(?:in~?|has_any|has_all)\s*\(", masked_query
+            ))
+            or not set(operands) <= dynamic_values
+        ):
+            return None
+        calls.difference_update({"in", "has_any", "has_all", "where", "and", "or"})
+        if not calls <= scalar_functions | functions.keys():
+            return None
+
+        outside_sources = set(re.findall(
+            rf"(?:^|[({{;])\s*({identifier})\s*(?=\|)",
+            outside_functions, flags=re.MULTILINE,
+        ))
+        physical_sources = set()
+        for source in outside_sources | arguments | set(aliases.values()):
+            seen = set()
+            while source in aliases:
+                if source in seen:
+                    return None
+                seen.add(source)
+                source = aliases[source]
+            if source in bindings or source in parameters:
+                return None
+            physical_sources.add(source)
+        return physical_sources if len(physical_sources) == 1 else None
+
     sample_data_dir = Path(sample_data_dir)
     prefix = f"{event_vendor}_{event_product}_{schema}"
     legacy_path = _resolve_contained_path(
@@ -292,16 +465,18 @@ def resolve_sample_data_path(sample_data_dir, event_vendor, event_product, schem
             legacy_types = {row.get("Type") for row in csv.DictReader(legacy_file)}
         if any(legacy_types == {table} for _, table in candidates):
             return legacy_path
-    if len(candidates) > 1:
-        raise ValueError(
-            f"Multiple source-specific sample fixtures match the parser: "
-            f"{[path.name for path, _ in candidates]}"
-        )
     if len(unions) != len(resolved_unions):
+        physical_sources = resolve_local_function_unions()
+        if physical_sources is not None:
+            candidates = [
+                (path, table) for path, table in candidates
+                if table in physical_sources
+            ]
+            resolved_unions = unions
         source_fixture_pattern = re.compile(
             rf"{re.escape(prefix)}_[A-Za-z_][A-Za-z0-9_]*_IngestedLogs\.csv"
         )
-        if any(
+        if len(unions) != len(resolved_unions) and any(
             path.is_file() and source_fixture_pattern.fullmatch(path.name)
             for path in sample_data_dir.iterdir()
         ):
@@ -309,6 +484,11 @@ def resolve_sample_data_path(sample_data_dir, event_vendor, event_product, schem
                 "Cannot resolve union source tables safely for source-specific "
                 "sample selection"
             )
+    if len(candidates) > 1:
+        raise ValueError(
+            f"Multiple source-specific sample fixtures match the parser: "
+            f"{[path.name for path, _ in candidates]}"
+        )
     if candidates:
         sample_path, source_table = candidates[0]
         with sample_path.open(newline="", encoding="utf-8-sig") as sample_file:
