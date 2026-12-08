@@ -1,0 +1,84 @@
+id: 6f6815cf-dbe1-5271-982c-88d269d9168c
+name: AI model API traffic from servers through the proxy
+description: |
+  Identifies sources calling large language model APIs and gateways through the outbound proxy, scored by provider and client. A server or build agent calling a model API it does not need can be an agentic attack tool running on your infrastructure.
+description-detailed: |
+  Every agentic attack framework needs a model. The ones seen in intrusions mostly call DeepSeek, Qwen (Alibaba
+  DashScope), GLM (Zhipu and Z.ai), Kimi (Moonshot), MiniMax, Doubao (Volcano Engine), SiliconFlow or a gateway such as
+  OpenRouter. The consoles (ARTEX, PentAGI, CyberStrikeAI) call these APIs from Go or Python, and agent clients
+  (Qwen Code, Kimi CLI, opencode, Claude Code, Codex) call them with their own user agents. Endpoints are taken from the
+  provider lists in Qwen Code, Kimi CLI and opencode.
+  Set ServerNets to your server and container subnets, and AllowedNets to developer subnets and approved AI gateways,
+  then look at what started the traffic on the highest-scoring sources. Needs an outbound proxy that records the
+  destination host and user agent in CommonSecurityLog.
+  Reference: https://github.com/ThreatDefence/agentic-attack-detections/tree/main/behaviors
+requiredDataConnectors:
+  - connectorId: CEF
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: CefAma
+    dataTypes:
+      - CommonSecurityLog
+tactics:
+  - ResourceDevelopment
+  - CommandAndControl
+relevantTechniques:
+  - T1588.007
+  - T1071.001
+query: |
+  let timeframe = 14d;
+  // Server subnets to check, for example ["10.20.0.0/16"]; empty means every source
+  let ServerNets = dynamic([]);
+  // Developer subnets and approved AI gateways
+  let AllowedNets = dynamic([]);
+  let ChinaModels = dynamic(["api.deepseek.com", "dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com", "dashscope-us.aliyuncs.com",
+      "open.bigmodel.cn", "api.z.ai", "api.moonshot.cn", "api.moonshot.ai", "api.kimi.com", "code.kimi.com", "api.kimi.ai",
+      "api.minimax.io", "api.minimax.cn", "api.minimaxi.com", "ark.cn-beijing.volces.com", "api.siliconflow.cn", "api.siliconflow.com",
+      "api.stepfun.com", "api.stepfun.ai", "tokenhub.tencentmaas.com", "api.lkeap.cloud.tencent.com", "api.hunyuan.cloud.tencent.com",
+      "qianfan.baidubce.com", "api.xiaomimimo.com", "api-inference.modelscope.cn"]);
+  let Gateways = dynamic(["openrouter.ai", "api.novita.ai", "zenmux.ai", "api.ofox.ai", "api.together.xyz", "api.groq.com", "api.tensorx.ai"]);
+  let Western = dynamic(["api.openai.com", "api.anthropic.com", "generativelanguage.googleapis.com", "api.mistral.ai", "api.x.ai"]);
+  let AgentUA = @"^(claude-cli/|codex_exec/|codex_cli_rs/|pi/\d|QwenCode/|KimiCLI/|opencode/)";
+  let AgentClients = dynamic(["claude", "codex", "pi", "QwenCode", "KimiCLI", "opencode"]);
+  CommonSecurityLog
+  | where TimeGenerated > ago(timeframe)
+  | extend DestHost = tolower(coalesce(DestinationHostName, extract(@"https?://([^/:]+)", 1, RequestURL)))
+  | extend Provider = case(DestHost has_any (ChinaModels), "China-based model API", DestHost has_any (Gateways), "Model gateway",
+      DestHost has_any (Western), "Other model API", "")
+  | where isnotempty(Provider)
+  | where array_length(ServerNets) == 0 or ipv4_is_in_any_range(SourceIP, ServerNets)
+  | where not(ipv4_is_in_any_range(SourceIP, AllowedNets))
+  | extend UA = RequestClientApplication
+  | extend Client = case(
+      UA matches regex AgentUA, extract(@"^([A-Za-z]+)", 1, UA),
+      UA startswith "Go-http-client/", "Go program",
+      UA startswith "python-requests/" or UA startswith "OpenAI/Python" or UA startswith "AsyncOpenAI/Python" or UA startswith "Anthropic/Python", "Python program",
+      UA startswith "OpenAI/JS" or UA startswith "node", "Node program",
+      isempty(UA), "No user agent (TLS not inspected)",
+      "Other")
+  | summarize Requests = count(), Providers = make_set(Provider), Hosts = make_set(DestHost, 10), Clients = make_set(Client, 10), UserAgents = make_set(UA, 10),
+      StartTime = min(TimeGenerated), EndTime = max(TimeGenerated) by SourceIP, SourceUserName
+  | extend Score = toint(set_has_element(Providers, "China-based model API")) * 2 + toint(set_has_element(Providers, "Model gateway"))
+      + toint(array_length(set_intersect(Clients, AgentClients)) > 0)
+      + toint(array_length(Hosts) >= 2)
+  | extend IPCustomEntity = SourceIP, AccountCustomEntity = SourceUserName
+  | order by Score desc, Requests desc
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPCustomEntity
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountCustomEntity
+version: 1.0.0
+metadata:
+  source:
+    kind: Community
+  author:
+    name: Anton Guzhevskiy
+  support:
+    tier: Community
+  categories:
+    domains: [ "Security - Threat Protection" ]
