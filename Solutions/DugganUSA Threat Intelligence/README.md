@@ -46,12 +46,12 @@ ThreatIntelIndicators
 
 ## Tiers and polling
 
-Each page of 100 objects counts as one query against your daily quota. Current tiers and limits
-are at [analytics.dugganusa.com/pricing](https://analytics.dugganusa.com/pricing).
+Current tiers and limits are at [analytics.dugganusa.com/pricing](https://analytics.dugganusa.com/pricing).
 
-- **Free:** rate-limited to 10 feed queries a day, so the first import completes over several
-  days. Poll once a day.
-- **Paid tiers:** current data and enough daily queries for hourly polling after the first import.
+- **Free:** 24 feed pulls a day per TAXII collection, counted apart from the 10 daily queries.
+  Hourly or daily polling both fit.
+- **Paid tiers:** Pro and Enterprise, also sold as the DugganUSA Threat Intelligence SaaS offer in
+  Microsoft Marketplace.
 
 ## What ships
 
@@ -89,5 +89,5 @@ raise it for fewer, stronger matches. The workbook has the same dial. No indicat
 
 ## Support
 
-Community supported by DugganUSA LLC: butterbot@dugganusa.com,
+Supported by DugganUSA LLC (Partner-supported solution): butterbot@dugganusa.com,
 [www.dugganusa.com](https://www.dugganusa.com).
