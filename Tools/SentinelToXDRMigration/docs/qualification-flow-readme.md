@@ -249,13 +249,14 @@ sentinel-xdr-migration complete-alert-parity `
 When the solution includes Workbooks (`Workbooks/` or `XDR Workbooks/`):
 
 ```powershell
-# 1. Execute every workbook panel/parameter query against live lab telemetry
+# 1. Execute every workbook panel/parameter query against live lab telemetry (KQL-first gate)
 sentinel-xdr-migration workbook-query-plan --solution "Solutions/<SolutionName>" --run-id "<run-id>"
 sentinel-xdr-migration workbook-query-review --solution "Solutions/<SolutionName>" --run-id "<run-id>"
 sentinel-xdr-migration workbook-query-execute --solution "Solutions/<SolutionName>" --run-id "<run-id>"
 
-# 2. Run Playwright browser UI verification (7 interaction kinds: pickers, dependent refresh,
-#    filters, drill-down, reload, layout, conditional visibility) and capture screenshots
+# 2. Only when KQL query execution passes (failed KQL short-circuits browser execution with zero calls),
+#    run Playwright browser UI verification (7 interaction kinds: pickers, dependent refresh,
+#    filters, drill-down, reload, layout, conditional visibility)
 sentinel-xdr-migration workbook-ui-plan --solution "Solutions/<SolutionName>" --run-id "<run-id>"
 sentinel-xdr-migration workbook-ui-review --solution "Solutions/<SolutionName>" --run-id "<run-id>"
 sentinel-xdr-migration workbook-ui-execute --solution "Solutions/<SolutionName>" --run-id "<run-id>"

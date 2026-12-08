@@ -1,0 +1,66 @@
+id: 9df62ddd-7016-5475-b1e1-a30308e9d927
+name: Service principal requesting tokens for many resources
+description: |
+  Identifies service principals that sign in to three or more resources within 15 minutes when they did not do so in the previous two weeks. An agent holding stolen application credentials tries every API it can reach in minutes.
+description-detailed: |
+  An agent that has an application's credentials tries every API it can reach: Microsoft Graph, Azure Resource
+  Manager, Key Vault, Storage and more, inside a few minutes. Most applications use one or two resources. Microsoft
+  reported Storm-0940 signing in as compromised applications during its ARTEX-driven intrusions.
+  The hunt counts distinct resources per service principal in 15-minute windows over the last 7 days and removes
+  service principals that already showed this spread in the 14 days before. New multi-resource automation and
+  newly onboarded management tools can match.
+  Reference: https://github.com/ThreatDefence/agentic-attack-detections/tree/main/behaviors
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - AADServicePrincipalSignInLogs
+tactics:
+  - Discovery
+  - InitialAccess
+  - Persistence
+relevantTechniques:
+  - T1526
+  - T1078.004
+query: |
+  let lookback = 7d;
+  let baseline = 14d;
+  let MinResources = 3;
+  let Recent = AADServicePrincipalSignInLogs
+      | where TimeGenerated > ago(lookback)
+      | where ResultType == "0"
+      | summarize Resources = dcount(ResourceDisplayName), ResourceList = make_set(ResourceDisplayName, 20),
+          Sources = make_set(IPAddress, 10), StartTime = min(TimeGenerated), EndTime = max(TimeGenerated)
+          by ServicePrincipalName, ServicePrincipalId, Window = bin(TimeGenerated, 15m)
+      | where Resources >= MinResources;
+  let Known = AADServicePrincipalSignInLogs
+      | where TimeGenerated between (ago(lookback + baseline) .. ago(lookback))
+      | where ResultType == "0"
+      | summarize HistoricResources = dcount(ResourceDisplayName) by ServicePrincipalId, Window = bin(TimeGenerated, 15m)
+      | where HistoricResources >= MinResources
+      | distinct ServicePrincipalId;
+  Recent
+  | join kind=leftanti Known on ServicePrincipalId
+  | extend IPAddress = tostring(Sources[0])
+  | extend AccountCustomEntity = ServicePrincipalName, IPCustomEntity = IPAddress
+  | order by Resources desc
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountCustomEntity
+      - identifier: AadUserId
+        columnName: ServicePrincipalId
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPCustomEntity
+version: 1.0.0
+metadata:
+  source:
+    kind: Community
+  author:
+    name: Anton Guzhevskiy
+  support:
+    tier: Community
+  categories:
+    domains: [ "Security - Threat Protection", "Identity" ]
