@@ -659,6 +659,76 @@ run
                 self.assertEqual(json.loads(selected), expected)
 
 
+class SampleSchemaInferenceTests(unittest.TestCase):
+    def setUp(self):
+        script_path = MODULE_PATH.with_name("ingestASimSampleData.py")
+        tree = ast.parse(script_path.read_text(encoding="utf-8"))
+        nodes = [
+            node for node in tree.body
+            if (
+                isinstance(node, ast.FunctionDef)
+                and node.name == "infer_schema_from_data"
+            ) or (
+                isinstance(node, ast.Assign)
+                and any(
+                    isinstance(target, ast.Name) and target.id == "reserved_columns"
+                    for target in node.targets
+                )
+            )
+        ]
+        namespace = {}
+        exec(
+            compile(
+                ast.Module(body=nodes, type_ignores=[]),
+                str(script_path),
+                "exec",
+            ),
+            namespace,
+        )
+        self.infer_schema = namespace["infer_schema_from_data"]
+
+    def test_plain_time_generated_header_is_datetime(self):
+        rows = [{"TimeGenerated": "2026-01-01T00:00:00Z", "Message": "sample"}]
+        self.assertEqual(
+            [
+                {"name": "TimeGenerated", "type": "datetime"},
+                {"name": "Message", "type": "string"},
+            ],
+            self.infer_schema(rows, []),
+        )
+
+    def test_missing_time_generated_is_appended_as_datetime(self):
+        self.assertEqual(
+            [
+                {"name": "Message", "type": "string"},
+                {"name": "TimeGenerated", "type": "datetime"},
+            ],
+            self.infer_schema([{"Message": "sample"}], []),
+        )
+
+    def test_other_columns_keep_existing_inference(self):
+        rows = [{
+            "TimeGenerated": "2026-01-01T00:00:00Z",
+            "EventTime": "2026-01-01T00:00:00Z",
+            "UnmarkedTime": "2026-01-01T00:00:00Z",
+            "Enabled": True,
+            "Count": 2,
+            "Duration": 1.5,
+            "Type": "Synthetic_CL",
+        }]
+        self.assertEqual(
+            [
+                {"name": "TimeGenerated", "type": "datetime"},
+                {"name": "EventTime", "type": "datetime"},
+                {"name": "UnmarkedTime", "type": "string"},
+                {"name": "Enabled", "type": "boolean"},
+                {"name": "Count", "type": "int"},
+                {"name": "Duration", "type": "real"},
+            ],
+            self.infer_schema(rows, ["TimeGenerated", "EventTime"]),
+        )
+
+
 class SampleFixtureIngestionTests(unittest.TestCase):
     def run_ingestion(
         self,
