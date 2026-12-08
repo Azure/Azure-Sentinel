@@ -150,6 +150,30 @@ must use the supported stream-name format.
 available in `validation-result.json` when visibility detects unexpected,
 duplicate, or incomplete rows.
 
+Uploads retry only explicit rejections: HTTP 429 once, or HTTP 503 with Azure
+code `CouldNotFetchResourceMetadata` for at most three total attempts, waiting
+5 then 10 seconds within the shared deadline. Other HTTP failures, including
+401/403 and `OperationFailed`, are not retried. ARM provisioning success does
+not by itself prove ingestion-endpoint metadata readiness.
+
+Each upload attempt is recorded in `telemetry.requestAttempts`, including the
+exception type (without transport exception text) when no response is received.
+Network exceptions are never replayed: the harness reconciles exact per-timestamp
+counts, including duplicate multiplicity and settling. Failed reconciliation
+retains its original stage, message, counts, and observation details and adds
+`uploadFailure` with the unknown outcome, exception type, batch, row count,
+and attempt count. An unconfirmed upload is not listed as accepted in
+`parserUpload` or `rawUpload`; zero expected output cannot prove acceptance.
+
+The legacy QTP sample ingester also polls DCR GET visibility/provisioning and
+requires an immutable ID before uploading (up to 120 seconds, with bounded
+GET timeouts). Its SDK upload disables automatic retries because one call can
+span multiple batches; failures log the HTTP status, Azure code, and exception
+type without assuming that a permission-verification error is a role defect.
+The exact AWS AuditEvent union wrappers, including the filtering `vim` wrapper,
+are excluded from source-fixture ingestion, template, and filter loops. Their
+leaf source parsers remain subject to the existing strict fixture checks.
+
 Exact-row visibility timeouts include `expectedCounts`, the last successful
 `observedCounts`, `missingTimestamps` (timestamps with fewer rows than expected),
 and `observedQueryTable` in the error details, including when the shared deadline
