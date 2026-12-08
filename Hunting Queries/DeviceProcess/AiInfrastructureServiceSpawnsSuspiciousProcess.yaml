@@ -8,15 +8,18 @@ description-detailed: |
   2026 CISA added 13 vulnerabilities in AI and agent tooling to the KEV catalog (five in Langflow, three in LiteLLM,
   and one each in n8n, Marimo, Ray, MLflow and GPUStack). When one of these flaws is exploited, the service process
   itself starts the attacker's commands, as Microsoft described for a compromised LiteLLM gateway.
-  The query identifies AI service processes by command line and looks at the processes they start, directly or
-  through one intermediate shell or interpreter (matched on process ID and start time). Services are in two groups:
+  The query identifies AI service processes by command line, from their own process-creation events and from the
+  initiating-process fields of their children, so a long-running service started before the lookback is still found.
+  It then looks at the processes they start, directly or through one intermediate shell or interpreter, matched and
+  grouped on process ID and start time so a restarted service that reuses a PID is reported separately. Services are in two groups:
   - Gateways, inference servers and app builders that do not normally start shells: LiteLLM, One API, New API,
     Ollama, vLLM, Triton, Text Generation Inference, LocalAI, GPUStack, Open WebUI, MLflow server, Langflow,
     Flowise, Dify, RAGFlow and ComfyUI.
   - Services that run user code by design: n8n, Ray, Marimo and Jupyter. These are only reported for High signals.
   Results are labelled:
-  - High: the child command runs recon (id, whoami, uname -a, /etc/passwd, environment dumps), reads secrets (.env
-    files, cloud credential files, SSH keys, Kubernetes service account tokens, the cloud metadata service), downloads
+  - High: the child runs recon (id, whoami, uname -a, /etc/passwd, environment dumps, by command line or by executable
+    name), reads secrets (.env files, cloud credential files, SSH keys, Kubernetes service account tokens, the cloud
+    metadata service, including relative paths such as cat .env), downloads
     a payload (curl or wget piped to a shell or saved to /tmp, /dev/shm or /var/tmp, certutil, Invoke-WebRequest),
     opens a reverse shell (/dev/tcp, nc -e, socat exec, mkfifo, python socket one-liners) or starts a miner.
   - Medium: a gateway, inference server or app builder starts a shell, a script one-liner (-c or -e) or a network
@@ -63,26 +66,32 @@ query: |
   let Shells = dynamic(["sh", "bash", "dash", "zsh", "ash", "ksh", "cmd.exe", "powershell.exe", "pwsh", "pwsh.exe"]);
   let NetTools = dynamic(["curl", "curl.exe", "wget", "nc", "ncat", "netcat", "socat", "certutil.exe", "bitsadmin.exe", "mshta.exe"]);
   let Interpreters = dynamic(["python", "python3", "python.exe", "perl", "ruby", "node", "node.exe", "php"]);
-  let ReconPattern = @"(?i)((^|[;&|\s""'])(id|whoami|hostname)(\s*$|\s*[;&|""'])|uname\s+-a|cat\s+/etc/(passwd|shadow)|/proc/(self|\d+)/environ|\bprintenv\b|(^|[;&|\s""'])(env|set)(\s*$|\s*[;&|""']))";
-  let SecretPattern = @"(?i)([\\/]\.env\b|[\\/]\.aws[\\/]credentials|[\\/]\.ssh[\\/]|[\\/]\.kube[\\/]config|/var/run/secrets/kubernetes|169\.254\.169\.254|metadata\.google\.internal|[\\/]\.git-credentials)";
+  let ReconBinaries = dynamic(["id", "whoami", "whoami.exe", "printenv"]);
+  let ReconPattern = @"(?i)((^|[;&|\s""'/\\])(id|whoami|hostname)(\.exe)?(\s*$|\s*[;&|""'])|uname\s+-a|cat\s+/etc/(passwd|shadow)|/proc/(self|\d+)/environ|\bprintenv\b|(^|[;&|\s""'])(env|set)(\s*$|\s*[;&|""']))";
+  let SecretPattern = @"(?i)((^|[\s""'=:\\/])\.(env\b|aws[\\/]credentials|ssh[\\/]|kube[\\/]config|git-credentials)|/var/run/secrets/kubernetes|169\.254\.169\.254|metadata\.google\.internal)";
   let DownloadPattern = @"(?i)(\b(curl|wget)\b[^|;]*https?://[^|;]*\|\s*(ba|da|z)?sh\b|\b(curl|wget)\b.*(-o|-O|>)\s*/(tmp|dev/shm|var/tmp)/|chmod\s+(\+x|7\d\d)\s+/(tmp|dev/shm|var/tmp)/|certutil.*urlcache|invoke-webrequest|\biwr\b|downloadstring|downloadfile)";
   let RevShellPattern = @"(?i)(/dev/tcp/|\bnc(at)?\b.*\s-(e|c)\s|\bsocat\b.*\bexec|\bmkfifo\b|bash\s+-i\s*>&|socket\.socket.*connect|pty\.spawn)";
   let MinerPattern = @"(?i)(xmrig|minerd|cpuminer|stratum\+(tcp|ssl)|cryptonight|nicehash|kdevtmpfsi|kinsing)";
-  // AI service process instances
-  let Services = DeviceProcessEvents
+  // AI service process instances, from their own process-creation events and from the InitiatingProcess fields of
+  // their children (so a service started before the lookback window is still found)
+  let ServiceStarts = DeviceProcessEvents
   | where TimeGenerated >= ago(lookback)
-  | where not(FileName in~ (Shells))
-  | extend IsGateway = ProcessCommandLine matches regex GatewayAppPattern, IsCodeByDesign = ProcessCommandLine matches regex CodeByDesignPattern
+  | project TimeGenerated, DeviceId, ServicePid = ProcessId, ServiceStart = ProcessCreationTime, ServiceProcess = FileName, ServiceCommandLine = ProcessCommandLine;
+  let ServicesFromChildren = DeviceProcessEvents
+  | where TimeGenerated >= ago(lookback)
+  | project TimeGenerated, DeviceId, ServicePid = InitiatingProcessId, ServiceStart = InitiatingProcessCreationTime, ServiceProcess = InitiatingProcessFileName, ServiceCommandLine = InitiatingProcessCommandLine;
+  let Services = union ServiceStarts, ServicesFromChildren
+  | where isnotempty(ServiceCommandLine) and not(ServiceProcess in~ (Shells))
+  | extend IsGateway = ServiceCommandLine matches regex GatewayAppPattern, IsCodeByDesign = ServiceCommandLine matches regex CodeByDesignPattern
   | where IsGateway or IsCodeByDesign
-  | where not(ProcessCommandLine matches regex InstallPattern)
-  | summarize arg_min(TimeGenerated, ServiceProcess = FileName, ServiceCommandLine = ProcessCommandLine, IsGateway, IsCodeByDesign)
-      by DeviceId, ServicePid = ProcessId, ServiceStart = ProcessCreationTime;
+  | where not(ServiceCommandLine matches regex InstallPattern)
+  | summarize arg_min(TimeGenerated, ServiceProcess, ServiceCommandLine, IsGateway, IsCodeByDesign) by DeviceId, ServicePid, ServiceStart;
   // Candidate child processes
   let Children = DeviceProcessEvents
   | where TimeGenerated >= ago(lookback)
   | where not(ProcessCommandLine has_any (ExpectedChildCommands))
   | where not(ProcessCommandLine has "multiprocessing")
-  | extend Recon = ProcessCommandLine matches regex ReconPattern,
+  | extend Recon = FileName in~ (ReconBinaries) or ProcessCommandLine matches regex ReconPattern,
       Secret = ProcessCommandLine matches regex SecretPattern,
       Download = ProcessCommandLine matches regex DownloadPattern,
       RevShell = ProcessCommandLine matches regex RevShellPattern,
@@ -95,17 +104,17 @@ query: |
   let Direct = Children
   | join kind=inner (Services | project DeviceId, InitiatingProcessId = ServicePid, InitiatingProcessCreationTime = ServiceStart, ServiceProcess, ServiceCommandLine, IsGateway, IsCodeByDesign)
       on DeviceId, InitiatingProcessId, InitiatingProcessCreationTime
-  | extend ServicePid = InitiatingProcessId, Hops = 1;
+  | extend ServicePid = InitiatingProcessId, ServiceStart = InitiatingProcessCreationTime, Hops = 1;
   let ViaIntermediate = Children
   | join kind=inner (Services | project DeviceId, InitiatingProcessParentId = ServicePid, InitiatingProcessParentCreationTime = ServiceStart, ServiceProcess, ServiceCommandLine, IsGateway, IsCodeByDesign)
       on DeviceId, InitiatingProcessParentId, InitiatingProcessParentCreationTime
-  | extend ServicePid = InitiatingProcessParentId, Hops = 2;
+  | extend ServicePid = InitiatingProcessParentId, ServiceStart = InitiatingProcessParentCreationTime, Hops = 2;
   union Direct, ViaIntermediate
   | summarize FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated),
       Recon = max(toint(Recon)), Secret = max(toint(Secret)), Download = max(toint(Download)), RevShell = max(toint(RevShell)),
       Miner = max(toint(Miner)), ShellOrTool = max(toint(ShellOrTool)),
       ChildProcesses = make_set(FileName, 10), ChildCommandLines = make_set(ProcessCommandLine, 10), MaxHops = max(Hops)
-      by DeviceId, DeviceName, AccountName, ServicePid, ServiceProcess, ServiceCommandLine, IsGateway, IsCodeByDesign
+      by DeviceId, DeviceName, AccountName, ServicePid, ServiceStart, ServiceProcess, ServiceCommandLine, IsGateway, IsCodeByDesign
   | extend HighSignals = strcat_array(array_concat(
       iff(Recon == 1, dynamic(["recon"]), dynamic([])), iff(Secret == 1, dynamic(["secret access"]), dynamic([])),
       iff(Download == 1, dynamic(["payload download"]), dynamic([])), iff(RevShell == 1, dynamic(["reverse shell"]), dynamic([])),
@@ -116,7 +125,7 @@ query: |
       strcat("High - AI ", ServiceType, " started post-exploitation commands: ", HighSignals),
       "Medium - AI gateway, inference server or app builder started a shell, script one-liner or network tool")
   | extend AccountCustomEntity = AccountName, HostCustomEntity = DeviceName
-  | project FirstSeen, LastSeen, DeviceName, HostCustomEntity, AccountName, AccountCustomEntity, Verdict, ServiceProcess, ServiceCommandLine,
+  | project FirstSeen, LastSeen, DeviceName, HostCustomEntity, AccountName, AccountCustomEntity, Verdict, ServiceProcess, ServiceCommandLine, ServiceStart,
       ChildProcesses, ChildCommandLines, MaxHops
   | sort by Verdict asc, FirstSeen desc
 entityMappings:
