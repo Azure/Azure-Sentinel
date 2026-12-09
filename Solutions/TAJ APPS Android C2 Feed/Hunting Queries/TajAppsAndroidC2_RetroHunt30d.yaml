@@ -1,0 +1,90 @@
+id: 2a296f97-12fd-450c-b974-85f866de747b
+name: TAJ APPS Android C2 Feed - Retro hunt of contact with Android C2s in the last 30 days
+description: |
+  'Searches the last 30 days of network session, DNS and web data, and Microsoft Defender for Endpoint network events, for any contact with the live C2 servers of the TAJ APPS Android C2 Feed, including C2s published after the traffic happened.'
+description-detailed: |
+  The analytics rules look at the last hour only. This query takes every live indicator and searches 30 days back. ContactBeforeFeed is true when the first contact happened before the feed first saw the C2: such phones were infected before the C2 was known anywhere. C2 servers are shown defanged.
+requiredDataConnectors:
+  - connectorId: ThreatIntelligenceUploadIndicatorsAPI
+    dataTypes:
+      - ThreatIntelIndicators
+  - connectorId: ThreatIntelligence
+    dataTypes:
+      - ThreatIntelIndicators
+  - connectorId: TajAppsAndroidC2FeedCCFDefinition
+    dataTypes:
+      - TajAppsAndroidC2_CL
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceNetworkEvents
+tactics:
+  - CommandAndControl
+relevantTechniques:
+  - T1071
+query: |
+  let TajC2 = union isfuzzy=true
+      (ThreatIntelIndicators
+      | where TimeGenerated > ago(14d)
+      | where SourceSystem == "TAJ APPS Android C2 Feed"
+      | summarize arg_max(TimeGenerated, *) by Id
+      | where IsActive == true and IsDeleted != true and tobool(Data.revoked) != true and (isnull(ValidUntil) or ValidUntil > now())
+      | extend Labels = Data.labels
+      | where tostring(Labels) !has "historical"
+      | extend C2Ip = extract(@"(?:ipv4-addr:value|dst_ref\.value)\s*=\s*'([0-9.]+)'", 1, Pattern),
+          C2Port = toint(extract(@"dst_port\s*=\s*([0-9]+)", 1, Pattern)),
+          C2Domain = tolower(extract(@"domain-name:value\s*=\s*'([^']+)'", 1, Pattern)),
+          C2Url = extract(@"url:value\s*=\s*'([^']+)'", 1, Pattern)
+      | extend C2Value = coalesce(C2Url, C2Domain, iff(isnotempty(C2Ip) and isnotnull(C2Port), strcat(C2Ip, ":", C2Port), C2Ip)),
+          Family = tostring(set_difference(Labels, dynamic(["android", "c2", "live", "historical", "publicly-known", "revived", "unattributed"]))[0]),
+          SampleSHA256 = tolower(extract(@"([0-9a-fA-F]{64})", 1, tostring(Data.external_references))),
+          StixId = tostring(Data.id)
+      | where isnotempty(C2Value)
+      | extend Family = iff(isempty(Family), "unattributed", Family),
+          Defanged = replace_string(replace_string(C2Value, ".", "[.]"), "http", "hxxp"),
+          Confidence = toint(Confidence), FirstSeen = Created, Source = "Threat intelligence"
+      | project StixId, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, Family, Confidence, SampleSHA256, FirstSeen, ValidUntil, Source),
+      (TajAppsAndroidC2_CL
+      | where TimeGenerated > ago(3d)
+      | summarize arg_max(TimeGenerated, *) by IndicatorId
+      | where TimeGenerated > ago(50h)
+      | where Collection == "live" and State == "live" and Revoked != true and ValidUntil > now()
+      | extend C2Ip = iff(HostType == "ipv4", Host, ""), C2Port = Port, C2Domain = iff(ValueType == "domain", Host, ""), C2Url = iff(ValueType == "url", Value, "")
+      | extend C2Value = Value, Family = iff(isempty(Family), "unattributed", Family), Source = "Feed table"
+      | project StixId, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, Family, Confidence, SampleSHA256, FirstSeen, ValidUntil, Source)
+      | summarize arg_max(Confidence, *) by C2Value;
+  let TajHosts = TajC2
+      | extend C2Host = coalesce(C2Ip, C2Domain, tolower(extract(@"^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:[^@/]*@)?([^/:?#]+)", 1, C2Url)))
+      // A URL indicator is matched by host only in hunting, where a person reviews the result.
+      | summarize arg_max(Confidence, *) by C2Host;
+  let IpList = toscalar(TajHosts | where isnotempty(C2Ip) | summarize make_set(C2Host, 10000));
+  let HostList = toscalar(TajHosts | where isempty(C2Ip) | summarize make_set(C2Host, 10000));
+  let Contacts = union isfuzzy=true
+      (_Im_NetworkSession(starttime = ago(30d), dstipaddr_has_any_prefix = IpList)
+          | project TimeGenerated, SrcIpAddr, SrcHostname, C2Host = tolower(DstIpAddr), DstPortNumber, Evidence = "Network session"),
+      (_Im_Dns(starttime = ago(30d), domain_has_any = HostList)
+          | project TimeGenerated, SrcIpAddr, SrcHostname, C2Host = tolower(trim_end(@"\.", DnsQuery)), DstPortNumber = int(null), Evidence = "DNS query"),
+      (_Im_WebSession(starttime = ago(30d), url_has_any = HostList)
+          | extend C2Host = tolower(extract(@"^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:[^@/]*@)?([^/:?#]+)", 1, Url))
+          | project TimeGenerated, SrcIpAddr, SrcHostname, C2Host, DstPortNumber = int(null), Evidence = "Web request")
+      | where C2Host in (IpList) or C2Host in (HostList);
+  let MdeContacts = DeviceNetworkEvents
+      | where TimeGenerated > ago(30d)
+      | extend C2Host = iff(RemoteIP in (IpList), RemoteIP, tolower(extract(@"^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:[^@/]*@)?([^/:?#]+)", 1, RemoteUrl)))
+      | where C2Host in (IpList) or C2Host in (HostList)
+      | project TimeGenerated, SrcIpAddr = LocalIP, SrcHostname = DeviceName, C2Host, DstPortNumber = RemotePort, Evidence = "Defender for Endpoint";
+  union Contacts, MdeContacts
+  | join kind=inner TajHosts on C2Host
+  | where isnull(C2Port) or isnull(DstPortNumber) or DstPortNumber == C2Port
+  | summarize FirstContact = min(TimeGenerated), LastContact = max(TimeGenerated), Events = count(), Evidence = make_set(Evidence, 5) by SrcIpAddr, SrcHostname, C2 = Defanged, Family, Confidence, FirstSeen, SampleSHA256
+  | extend ContactBeforeFeed = FirstContact < FirstSeen
+  | sort by LastContact desc
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: SrcIpAddr
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: SrcHostname
+version: 1.0.0

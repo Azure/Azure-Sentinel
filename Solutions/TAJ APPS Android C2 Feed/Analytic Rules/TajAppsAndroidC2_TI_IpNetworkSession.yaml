@@ -1,0 +1,119 @@
+id: 879be53c-3527-4d27-bb80-4d2cc73bc2a7
+name: TAJ APPS Android C2 Feed - Network connection to an Android malware C2 IP address (ASIM Network Session)
+description: |
+  'Detects network sessions to an IP address that the TAJ APPS Android C2 Feed lists as a live command-and-control (C2) server of Android malware. When the indicator has a port, the session must use that port. Only live indicators of the TAJ APPS Android C2 Feed are used (threat intelligence source "TAJ APPS Android C2 Feed", active, not revoked, not expired). Historical (dead) C2s are never used in this rule: their addresses are often reassigned. Severity follows the feed confidence: 80 or more High, 50 to 79 Medium, below 50 Low.
+  This rule uses [ASIM](https://aka.ms/AboutASIM) and supports any built-in or custom source that supports the ASIM Network Session schema, including Microsoft Defender for Endpoint, Azure Firewall, network security groups and most firewalls. Without ASIM, use the Defender for Endpoint or CommonSecurityLog rules of this solution.'
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: ThreatIntelligenceUploadIndicatorsAPI
+    dataTypes:
+      - ThreatIntelIndicators
+  - connectorId: ThreatIntelligence
+    dataTypes:
+      - ThreatIntelIndicators
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceNetworkEvents
+  - connectorId: AzureFirewall
+    dataTypes:
+      - AzureDiagnostics
+  - connectorId: AzureNSG
+    dataTypes:
+      - AzureDiagnostics
+  - connectorId: Zscaler
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: PaloAltoNetworks
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: Fortinet
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: CheckPoint
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: CiscoASA
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: AWSS3
+    dataTypes:
+      - AWSVPCFlow
+queryFrequency: 1h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - CommandAndControl
+relevantTechniques:
+  - T1071
+  - T1571
+query: |
+  let dt_lookBack = 1h;
+  let TajC2 = ThreatIntelIndicators
+      | where TimeGenerated > ago(14d)
+      | where SourceSystem == "TAJ APPS Android C2 Feed"
+      | summarize arg_max(TimeGenerated, *) by Id
+      | where IsActive == true and IsDeleted != true and tobool(Data.revoked) != true and (isnull(ValidUntil) or ValidUntil > now())
+      | extend Labels = Data.labels
+      | where tostring(Labels) !has "historical"
+      | extend C2Ip = extract(@"(?:ipv4-addr:value|dst_ref\.value)\s*=\s*'([0-9.]+)'", 1, Pattern),
+          C2Port = toint(extract(@"dst_port\s*=\s*([0-9]+)", 1, Pattern)),
+          C2Domain = tolower(extract(@"domain-name:value\s*=\s*'([^']+)'", 1, Pattern)),
+          C2Url = extract(@"url:value\s*=\s*'([^']+)'", 1, Pattern)
+      | extend C2Value = coalesce(C2Url, C2Domain, iff(isnotempty(C2Ip) and isnotnull(C2Port), strcat(C2Ip, ":", C2Port), C2Ip)),
+          Family = tostring(set_difference(Labels, dynamic(["android", "c2", "live", "historical", "publicly-known", "revived", "unattributed"]))[0]),
+          SampleSHA256 = tolower(extract(@"([0-9a-fA-F]{64})", 1, tostring(Data.external_references))),
+          StixId = tostring(Data.id)
+      | where isnotempty(C2Value)
+      | extend Family = iff(isempty(Family), "unattributed", Family),
+          Defanged = replace_string(replace_string(C2Value, ".", "[.]"), "http", "hxxp"),
+          Confidence = toint(Confidence), FirstSeen = Created, Source = "Threat intelligence"
+      | project StixId, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, Family, Confidence, SampleSHA256, FirstSeen, ValidUntil, Source;
+  let C2Ips = TajC2 | where isnotempty(C2Ip);
+  let IpList = toscalar(C2Ips | summarize make_set(C2Ip, 10000));
+  _Im_NetworkSession(starttime = ago(dt_lookBack), dstipaddr_has_any_prefix = IpList)
+  | where isnotempty(DstIpAddr)
+  | summarize EventStartTime = min(TimeGenerated), EventEndTime = max(TimeGenerated), SessionCount = count() by SrcIpAddr, SrcHostname, C2Ip = DstIpAddr, DstPortNumber, Dvc, EventVendor, EventProduct
+  | join kind=inner C2Ips on C2Ip
+  | where isnull(C2Port) or DstPortNumber == C2Port
+  | summarize arg_max(Confidence, *) by SrcIpAddr, SrcHostname, C2Ip, DstPortNumber
+  | extend AlertSeverity = case(Confidence >= 80, "High", Confidence >= 50, "Medium", "Low")
+  | project EventStartTime, EventEndTime, SessionCount, SrcIpAddr, SrcHostname, C2Ip, DstPortNumber, C2Value, Defanged, Family, Confidence, SampleSHA256, StixId, Source, FirstSeen, Dvc, EventVendor, EventProduct, AlertSeverity
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: C2Ip
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: SrcIpAddr
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: SrcHostname
+customDetails:
+  C2Defanged: Defanged
+  MalwareFamily: Family
+  C2Confidence: Confidence
+  SampleSHA256: SampleSHA256
+  FeedStixId: StixId
+  IndicatorSource: Source
+  C2FirstSeen: FirstSeen
+  DestinationPort: DstPortNumber
+  SessionCount: SessionCount
+  EventStartTime: EventStartTime
+  EventEndTime: EventEndTime
+alertDetailsOverride:
+  alertDisplayNameFormat: 'TajApps Android C2: {{SrcIpAddr}} connected to {{Defanged}} ({{Family}})'
+  alertDescriptionFormat: |
+    {{SrcIpAddr}} opened network sessions to {{Defanged}}, a live Android malware C2 server in the TAJ APPS Android C2 Feed ({{Family}}). A phone or another device on this address is likely infected. See the custom details for the sample SHA-256 and confidence, and run the playbook TajAppsAndroidC2-EnrichIncident for the full feed record.
+  alertSeverityColumnName: AlertSeverity
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+tags:
+  - Schema: ASIMNetworkSession
+    SchemaVersion: 0.2.7
+version: 1.0.0
+kind: Scheduled

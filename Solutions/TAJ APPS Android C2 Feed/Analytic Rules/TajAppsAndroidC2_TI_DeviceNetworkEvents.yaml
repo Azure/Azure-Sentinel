@@ -1,0 +1,113 @@
+id: 211c9f0e-9d81-4817-8476-8864577804c9
+name: TAJ APPS Android C2 Feed - Device connected to an Android malware C2 (Microsoft Defender for Endpoint)
+description: |
+  'Detects Microsoft Defender for Endpoint network events (DeviceNetworkEvents) to an IP address, domain or URL that the TAJ APPS Android C2 Feed lists as a live command-and-control (C2) server of Android malware. IP indicators with a port match only that port. Failed connection attempts are included on purpose: an attempt to reach a C2 already shows an infection. Only live indicators of the TAJ APPS Android C2 Feed are used (threat intelligence source "TAJ APPS Android C2 Feed", active, not revoked, not expired). Historical (dead) C2s are never used in this rule: their addresses are often reassigned. Severity follows the feed confidence: 80 or more High, 50 to 79 Medium, below 50 Low.'
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: ThreatIntelligenceUploadIndicatorsAPI
+    dataTypes:
+      - ThreatIntelIndicators
+  - connectorId: ThreatIntelligence
+    dataTypes:
+      - ThreatIntelIndicators
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceNetworkEvents
+queryFrequency: 1h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - CommandAndControl
+relevantTechniques:
+  - T1071
+  - T1571
+query: |
+  let dt_lookBack = 1h;
+  let TajC2 = ThreatIntelIndicators
+      | where TimeGenerated > ago(14d)
+      | where SourceSystem == "TAJ APPS Android C2 Feed"
+      | summarize arg_max(TimeGenerated, *) by Id
+      | where IsActive == true and IsDeleted != true and tobool(Data.revoked) != true and (isnull(ValidUntil) or ValidUntil > now())
+      | extend Labels = Data.labels
+      | where tostring(Labels) !has "historical"
+      | extend C2Ip = extract(@"(?:ipv4-addr:value|dst_ref\.value)\s*=\s*'([0-9.]+)'", 1, Pattern),
+          C2Port = toint(extract(@"dst_port\s*=\s*([0-9]+)", 1, Pattern)),
+          C2Domain = tolower(extract(@"domain-name:value\s*=\s*'([^']+)'", 1, Pattern)),
+          C2Url = extract(@"url:value\s*=\s*'([^']+)'", 1, Pattern)
+      | extend C2Value = coalesce(C2Url, C2Domain, iff(isnotempty(C2Ip) and isnotnull(C2Port), strcat(C2Ip, ":", C2Port), C2Ip)),
+          Family = tostring(set_difference(Labels, dynamic(["android", "c2", "live", "historical", "publicly-known", "revived", "unattributed"]))[0]),
+          SampleSHA256 = tolower(extract(@"([0-9a-fA-F]{64})", 1, tostring(Data.external_references))),
+          StixId = tostring(Data.id)
+      | where isnotempty(C2Value)
+      | extend Family = iff(isempty(Family), "unattributed", Family),
+          Defanged = replace_string(replace_string(C2Value, ".", "[.]"), "http", "hxxp"),
+          Confidence = toint(Confidence), FirstSeen = Created, Source = "Threat intelligence"
+      | project StixId, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, Family, Confidence, SampleSHA256, FirstSeen, ValidUntil, Source;
+  let TajWeb = TajC2
+      | where isnotempty(C2Url) or isnotempty(C2Domain)
+      | extend C2Host = iff(isnotempty(C2Domain), C2Domain, tolower(extract(@"^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:[^@/]*@)?([^/:?#]+)", 1, C2Url))),
+          C2UrlBare = tolower(replace_regex(C2Url, @"^[a-zA-Z][a-zA-Z0-9+.-]*://", ""));
+  let IpList = toscalar(TajC2 | where isnotempty(C2Ip) | summarize make_set(C2Ip, 10000));
+  let HostList = toscalar(TajWeb | summarize make_set(C2Host, 10000));
+  let Events = DeviceNetworkEvents
+      | where TimeGenerated > ago(dt_lookBack)
+      | extend RemoteHost = tolower(extract(@"^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:[^@/]*@)?([^/:?#]+)", 1, RemoteUrl))
+      | where RemoteIP in (IpList) or RemoteHost in (HostList);
+  let IpHits = Events
+      | where RemoteIP in (IpList)
+      | join kind=inner (TajC2 | where isnotempty(C2Ip)) on $left.RemoteIP == $right.C2Ip
+      | where isnull(C2Port) or RemotePort == C2Port
+      | extend MatchedOn = "IP address", C2Host = C2Ip;
+  let HostHits = Events
+      | where RemoteHost in (HostList)
+      | join kind=inner TajWeb on $left.RemoteHost == $right.C2Host
+      | where isempty(C2Url) or tolower(replace_regex(RemoteUrl, @"^[a-zA-Z][a-zA-Z0-9+.-]*://", "")) startswith C2UrlBare
+      | extend MatchedOn = "Domain or URL";
+  union IpHits, HostHits
+  | summarize EventStartTime = min(TimeGenerated), EventEndTime = max(TimeGenerated), EventCount = count(), ActionTypes = make_set(ActionType, 10), RemoteIP = take_any(RemoteIP), RemotePort = take_any(RemotePort), RemoteUrl = take_any(RemoteUrl), InitiatingProcess = take_any(InitiatingProcessFileName), AccountUpn = take_any(InitiatingProcessAccountUpn) by DeviceName, DeviceId, C2Value, Defanged, C2Host, MatchedOn, Family, Confidence, SampleSHA256, StixId, Source, FirstSeen
+  | extend AlertSeverity = case(Confidence >= 80, "High", Confidence >= 50, "Medium", "Low"), C2Ip = iff(MatchedOn == "IP address", C2Host, ""), C2Domain = iff(MatchedOn == "IP address", "", C2Host)
+  | extend AccountName = tostring(split(AccountUpn, "@")[0]), AccountUPNSuffix = tostring(split(AccountUpn, "@")[1])
+  | project EventStartTime, EventEndTime, EventCount, DeviceName, DeviceId, C2Value, Defanged, C2Ip, C2Domain, RemoteIP, RemotePort, RemoteUrl, MatchedOn, ActionTypes, InitiatingProcess, AccountName, AccountUPNSuffix, Family, Confidence, SampleSHA256, StixId, Source, FirstSeen, AlertSeverity
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: DeviceName
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: C2Ip
+  - entityType: DNS
+    fieldMappings:
+      - identifier: DomainName
+        columnName: C2Domain
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountName
+      - identifier: UPNSuffix
+        columnName: AccountUPNSuffix
+customDetails:
+  C2Defanged: Defanged
+  MalwareFamily: Family
+  C2Confidence: Confidence
+  SampleSHA256: SampleSHA256
+  FeedStixId: StixId
+  IndicatorSource: Source
+  C2FirstSeen: FirstSeen
+  MatchedOn: MatchedOn
+  RemotePort: RemotePort
+  Process: InitiatingProcess
+  EventCount: EventCount
+  EventStartTime: EventStartTime
+alertDetailsOverride:
+  alertDisplayNameFormat: 'TajApps Android C2: {{DeviceName}} contacted {{Defanged}} ({{Family}})'
+  alertDescriptionFormat: |
+    The device {{DeviceName}} contacted {{Defanged}}, a live Android malware C2 server in the TAJ APPS Android C2 Feed ({{Family}}). See the custom details for the process, the sample SHA-256 and confidence.
+  alertSeverityColumnName: AlertSeverity
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+version: 1.0.0
+kind: Scheduled

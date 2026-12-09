@@ -1,0 +1,20 @@
+id: 5bb078c9-baff-4aee-bbf9-48a24a9affe3
+Function:
+  Title: Parser for the TAJ APPS Android C2 Feed (active live indicators)
+  Version: '1.0.0'
+  LastUpdated: '2026-12-09'
+Category: Microsoft Sentinel Parser
+FunctionName: TajAppsAndroidC2
+FunctionAlias: TajAppsAndroidC2
+FunctionQuery: |
+    // Active live indicators of the TAJ APPS Android C2 Feed from the connector table: the latest state of each
+    // indicator, not revoked, not expired, still in the live collection. Never returns historical indicators.
+    TajAppsAndroidC2_CL
+    | where TimeGenerated > ago(3d)
+    | summarize arg_max(TimeGenerated, *) by IndicatorId
+    | where TimeGenerated > ago(50h)
+    | where Collection == "live" and State == "live" and Revoked != true and ValidUntil > now()
+    | extend Family = iff(isempty(Family), "unattributed", Family),
+        C2Ip = iff(HostType == "ipv4", Host, ""), C2Domain = iff(ValueType == "domain", Host, ""), C2Url = iff(ValueType == "url", Value, ""),
+        Severity = case(Confidence >= 80, "High", Confidence >= 50, "Medium", "Low")
+    | project-away TimeGenerated

@@ -1,0 +1,806 @@
+{
+  "version": "Notebook/1.0",
+  "items": [
+    {
+      "type": 1,
+      "content": {
+        "json": "<img src=\"https://raw.githubusercontent.com/Azure/Azure-Sentinel/master/Logos/TajAppsAndroidC2Feed.svg\" alt=\"TAJ APPS Android C2 Feed\" width=\"64\" height=\"64\" align=\"left\"/>\n\n## TAJ APPS Android C2 Feed\nLive command-and-control (C2) servers of Android malware from the TAJ APPS feed: feed health, matches in your environment, top families, and the historical collection for hunting. C2 servers are always shown defanged."
+      },
+      "name": "header"
+    },
+    {
+      "type": 9,
+      "content": {
+        "version": "KqlParameterItem/1.0",
+        "crossComponentResources": [],
+        "parameters": [
+          {
+            "id": "4c1e6a52-8d3b-4f7a-9e21-6b0c5d8e1f01",
+            "version": "KqlParameterItem/1.0",
+            "name": "TimeRange",
+            "label": "Time range",
+            "type": 4,
+            "isRequired": true,
+            "typeSettings": {
+              "selectableValues": [
+                {
+                  "durationMs": 86400000
+                },
+                {
+                  "durationMs": 604800000
+                },
+                {
+                  "durationMs": 1209600000
+                },
+                {
+                  "durationMs": 2592000000
+                },
+                {
+                  "durationMs": 7776000000
+                }
+              ],
+              "allowCustom": true
+            },
+            "value": {
+              "durationMs": 604800000
+            },
+            "timeContext": {
+              "durationMs": 86400000
+            }
+          },
+          {
+            "id": "4c1e6a52-8d3b-4f7a-9e21-6b0c5d8e1f02",
+            "version": "KqlParameterItem/1.0",
+            "name": "Family",
+            "label": "Malware family",
+            "type": 2,
+            "multiSelect": true,
+            "quote": "'",
+            "delimiter": ",",
+            "query": "union isfuzzy=true\n    (ThreatIntelIndicators\n    | where TimeGenerated > ago(14d)\n    | where SourceSystem == \"TAJ APPS Android C2 Feed\"\n    | summarize arg_max(TimeGenerated, *) by Id\n    | where IsActive == true and IsDeleted != true and tobool(Data.revoked) != true and (isnull(ValidUntil) or ValidUntil > now())\n    | extend Labels = Data.labels\n    | where tostring(Labels) !has \"historical\"\n    | extend C2Ip = extract(@\"(?:ipv4-addr:value|dst_ref\\.value)\\s*=\\s*'([0-9.]+)'\", 1, Pattern),\n        C2Port = toint(extract(@\"dst_port\\s*=\\s*([0-9]+)\", 1, Pattern)),\n        C2Domain = tolower(extract(@\"domain-name:value\\s*=\\s*'([^']+)'\", 1, Pattern)),\n        C2Url = extract(@\"url:value\\s*=\\s*'([^']+)'\", 1, Pattern)\n    | extend C2Value = coalesce(C2Url, C2Domain, iff(isnotempty(C2Ip) and isnotnull(C2Port), strcat(C2Ip, \":\", C2Port), C2Ip)),\n        Family = tostring(set_difference(Labels, dynamic([\"android\", \"c2\", \"live\", \"historical\", \"publicly-known\", \"revived\", \"unattributed\"]))[0]),\n        SampleSHA256 = tolower(extract(@\"([0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F])\", 1, tostring(Data.external_references))),\n        StixId = tostring(Data.id)\n    | where isnotempty(C2Value)\n    | extend Family = iff(isempty(Family), \"unattributed\", Family),\n        Defanged = replace_string(replace_string(C2Value, \".\", \"[.]\"), \"http\", \"hxxp\"),\n        Confidence = toint(Confidence), FirstSeen = Created, Source = \"Threat intelligence\"\n    | project StixId, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, Family, Confidence, SampleSHA256, FirstSeen, ValidUntil, Source | project Family),\n    (TajAppsAndroidC2_CL\n    | where TimeGenerated > ago(3d)\n    | summarize arg_max(TimeGenerated, *) by IndicatorId\n    | where TimeGenerated > ago(50h)\n    | where Collection == \"live\" and State == \"live\" and Revoked != true and ValidUntil > now()\n    | extend C2Ip = iff(HostType == \"ipv4\", Host, \"\"), C2Port = Port, C2Domain = iff(ValueType == \"domain\", Host, \"\"), C2Url = iff(ValueType == \"url\", Value, \"\")\n    | extend C2Value = Value, Family = iff(isempty(Family), \"unattributed\", Family), Source = \"Feed table\"\n    | project StixId, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, Family, Confidence, SampleSHA256, FirstSeen, ValidUntil, Source | project Family),\n    (print Family = \"\" | where false)\n| summarize C2s = count() by Family\n| sort by C2s desc\n| project value = Family, label = strcat(Family, \" (\", C2s, \")\")",
+            "typeSettings": {
+              "additionalResourceOptions": [
+                "value::all"
+              ],
+              "selectAllValue": "*",
+              "showDefault": false
+            },
+            "defaultValue": "value::all",
+            "queryType": 0,
+            "resourceType": "microsoft.operationalinsights/workspaces"
+          },
+          {
+            "id": "4c1e6a52-8d3b-4f7a-9e21-6b0c5d8e1f03",
+            "version": "KqlParameterItem/1.0",
+            "name": "HasData",
+            "type": 1,
+            "isHiddenWhenLocked": true,
+            "query": "union isfuzzy=true\n    (TajAppsAndroidC2_CL | where TimeGenerated > ago(30d) | summarize n = count()),\n    (TajAppsAndroidC2Historical_CL | where TimeGenerated > ago(365d) | summarize n = count()),\n    (ThreatIntelIndicators | where TimeGenerated > ago(14d) | where SourceSystem == \"TAJ APPS Android C2 Feed\" | summarize n = count()),\n    (print n = 0)\n| summarize n = sum(n)\n| project HasData = iff(n > 0, \"yes\", \"no\")",
+            "queryType": 0,
+            "resourceType": "microsoft.operationalinsights/workspaces"
+          }
+        ],
+        "style": "pills",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces"
+      },
+      "name": "parameters"
+    },
+    {
+      "type": 1,
+      "content": {
+        "json": "## Getting started\nNo TAJ APPS Android C2 Feed data has reached this workspace yet.\n\n1. **Subscribe.** Get the **Android Malware C2 Threat Intelligence Feed** in Microsoft Marketplace (a free trial is available) and activate it.\n2. **Recommended: connect the threat intelligence push.** At [app.tajapps.com/dashboard/c2feed](https://app.tajapps.com/dashboard/c2feed) select **Connect with Microsoft**, grant admin consent and give the TAJ APPS app the **Microsoft Sentinel Contributor** role on this workspace. Live indicators then reach `ThreatIntelIndicators` every 15 minutes.\n3. **Connect the data connector.** Create a feed API key (it starts with `tcf_`) on the same page, then in Microsoft Sentinel open **Data connectors** > **TAJ APPS Android C2 Feed**, paste the key and select **Connect**. This fills `TajAppsAndroidC2_CL` (live) and `TajAppsAndroidC2Historical_CL` (historical, for hunting only).\n\nData appears within minutes of connecting.",
+        "style": "info"
+      },
+      "name": "getting-started",
+      "conditionalVisibilities": [
+        {
+          "parameterName": "HasData",
+          "comparison": "isEqualTo",
+          "value": "no"
+        }
+      ]
+    },
+    {
+      "type": 11,
+      "content": {
+        "version": "LinkItem/1.0",
+        "style": "tabs",
+        "links": [
+          {
+            "id": "7a2d4e61-1b3c-4d5e-8f70-a1b2c3d4e501",
+            "cellValue": "Tab",
+            "linkTarget": "parameter",
+            "linkLabel": "Feed health",
+            "subTarget": "health",
+            "style": "link"
+          },
+          {
+            "id": "7a2d4e61-1b3c-4d5e-8f70-a1b2c3d4e502",
+            "cellValue": "Tab",
+            "linkTarget": "parameter",
+            "linkLabel": "Matches in your environment",
+            "subTarget": "matches",
+            "style": "link"
+          },
+          {
+            "id": "7a2d4e61-1b3c-4d5e-8f70-a1b2c3d4e503",
+            "cellValue": "Tab",
+            "linkTarget": "parameter",
+            "linkLabel": "Top families",
+            "subTarget": "families",
+            "style": "link"
+          },
+          {
+            "id": "7a2d4e61-1b3c-4d5e-8f70-a1b2c3d4e504",
+            "cellValue": "Tab",
+            "linkTarget": "parameter",
+            "linkLabel": "Live indicators",
+            "subTarget": "indicators",
+            "style": "link"
+          },
+          {
+            "id": "7a2d4e61-1b3c-4d5e-8f70-a1b2c3d4e505",
+            "cellValue": "Tab",
+            "linkTarget": "parameter",
+            "linkLabel": "Historical (hunting only)",
+            "subTarget": "historical",
+            "style": "link"
+          },
+          {
+            "id": "7a2d4e61-1b3c-4d5e-8f70-a1b2c3d4e506",
+            "cellValue": "Tab",
+            "linkTarget": "parameter",
+            "linkLabel": "Help",
+            "subTarget": "help",
+            "style": "link"
+          }
+        ]
+      },
+      "conditionalVisibility": {
+        "parameterName": "HasData",
+        "comparison": "isEqualTo",
+        "value": "yes"
+      },
+      "name": "tabs"
+    },
+    {
+      "type": 12,
+      "content": {
+        "version": "NotebookGroup/1.0",
+        "groupType": "editable",
+        "items": [
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "let TajC2 = union isfuzzy=true\n    (ThreatIntelIndicators\n    | where TimeGenerated > ago(14d)\n    | where SourceSystem == \"TAJ APPS Android C2 Feed\"\n    | summarize arg_max(TimeGenerated, *) by Id\n    | where IsActive == true and IsDeleted != true and tobool(Data.revoked) != true and (isnull(ValidUntil) or ValidUntil > now())\n    | extend Labels = Data.labels\n    | where tostring(Labels) !has \"historical\"\n    | extend C2Ip = extract(@\"(?:ipv4-addr:value|dst_ref\\.value)\\s*=\\s*'([0-9.]+)'\", 1, Pattern),\n        C2Port = toint(extract(@\"dst_port\\s*=\\s*([0-9]+)\", 1, Pattern)),\n        C2Domain = tolower(extract(@\"domain-name:value\\s*=\\s*'([^']+)'\", 1, Pattern)),\n        C2Url = extract(@\"url:value\\s*=\\s*'([^']+)'\", 1, Pattern)\n    | extend C2Value = coalesce(C2Url, C2Domain, iff(isnotempty(C2Ip) and isnotnull(C2Port), strcat(C2Ip, \":\", C2Port), C2Ip)),\n        Family = tostring(set_difference(Labels, dynamic([\"android\", \"c2\", \"live\", \"historical\", \"publicly-known\", \"revived\", \"unattributed\"]))[0]),\n        SampleSHA256 = tolower(extract(@\"([0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F])\", 1, tostring(Data.external_references))),\n        StixId = tostring(Data.id)\n    | where isnotempty(C2Value)\n    | extend Family = iff(isempty(Family), \"unattributed\", Family),\n        Defanged = replace_string(replace_string(C2Value, \".\", \"[.]\"), \"http\", \"hxxp\"),\n        Confidence = toint(Confidence), FirstSeen = Created, Source = \"Threat intelligence\"\n    | project StixId, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, Family, Confidence, SampleSHA256, FirstSeen, ValidUntil, Source),\n    (TajAppsAndroidC2_CL\n    | where TimeGenerated > ago(3d)\n    | summarize arg_max(TimeGenerated, *) by IndicatorId\n    | where TimeGenerated > ago(50h)\n    | where Collection == \"live\" and State == \"live\" and Revoked != true and ValidUntil > now()\n    | extend C2Ip = iff(HostType == \"ipv4\", Host, \"\"), C2Port = Port, C2Domain = iff(ValueType == \"domain\", Host, \"\"), C2Url = iff(ValueType == \"url\", Value, \"\")\n    | extend C2Value = Value, Family = iff(isempty(Family), \"unattributed\", Family), Source = \"Feed table\"\n    | project StixId, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, Family, Confidence, SampleSHA256, FirstSeen, ValidUntil, Source)\n    | summarize arg_max(Confidence, *) by C2Value\n    | where Family in ({Family}) or '*' in ({Family});\nTajC2\n| summarize Active = count(), Families = dcountif(Family, Family != \"unattributed\"), New24h = countif(FirstSeen > ago(24h)), High = countif(Confidence >= 80), NewestHours = datetime_diff(\"hour\", now(), max(FirstSeen))\n| extend Rows = pack_array(pack(\"Order\", 1, \"Metric\", \"Active live C2s\", \"Value\", Active, \"Note\", \"in the feed now\"), pack(\"Order\", 2, \"Metric\", \"New in 24 hours\", \"Value\", New24h, \"Note\", \"first seen in the last day\"), pack(\"Order\", 3, \"Metric\", \"High confidence\", \"Value\", High, \"Note\", \"confidence 80 or more\"), pack(\"Order\", 4, \"Metric\", \"Families\", \"Value\", Families, \"Note\", \"attributed families\"), pack(\"Order\", 5, \"Metric\", \"Hours since newest C2\", \"Value\", NewestHours, \"Note\", \"freshness\"))\n| mv-expand Row = Rows\n| project Order = toint(Row.Order), Metric = tostring(Row.Metric), Value = tolong(Row.Value), Note = tostring(Row.Note)",
+              "size": 4,
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "visualization": "tiles",
+              "tileSettings": {
+                "titleContent": {
+                  "columnMatch": "Metric",
+                  "formatter": 1
+                },
+                "leftContent": {
+                  "columnMatch": "Value",
+                  "formatter": 12,
+                  "formatOptions": {
+                    "palette": "auto"
+                  },
+                  "numberFormat": {
+                    "unit": 17,
+                    "options": {
+                      "style": "decimal",
+                      "maximumFractionDigits": 0
+                    }
+                  }
+                },
+                "secondaryContent": {
+                  "columnMatch": "Note",
+                  "formatter": 1
+                },
+                "showBorder": true,
+                "sortCriteriaField": "Order",
+                "sortOrderField": 1
+              }
+            },
+            "name": "kpi"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "let Channels = datatable(Order: int, Channel: string, Table: string, Expected: string, MaxAgeHours: int) [\n    1, \"Threat intelligence push\", \"ThreatIntelIndicators\", \"every 15 minutes when there are changes\", 24,\n    2, \"Data connector: live\", \"TajAppsAndroidC2_CL\", \"changes every 5 minutes, full set daily\", 26,\n    3, \"Data connector: historical\", \"TajAppsAndroidC2Historical_CL\", \"changes every hour\", 0\n];\nlet Seen = union isfuzzy=true\n    (ThreatIntelIndicators | where TimeGenerated > ago(30d) | where SourceSystem == \"TAJ APPS Android C2 Feed\" | summarize LastIngestion = max(TimeGenerated), Rows = count() | extend Table = \"ThreatIntelIndicators\"),\n    (TajAppsAndroidC2_CL | where TimeGenerated > ago(30d) | summarize LastIngestion = max(TimeGenerated), Rows = count() | extend Table = \"TajAppsAndroidC2_CL\"),\n    (TajAppsAndroidC2Historical_CL | where TimeGenerated > ago(365d) | summarize LastIngestion = max(TimeGenerated), Rows = count() | extend Table = \"TajAppsAndroidC2Historical_CL\"),\n    (print LastIngestion = datetime(null), Rows = long(0), Table = \"\" | where false);\nChannels\n| join kind=leftouter Seen on Table\n| extend AgeHours = datetime_diff(\"hour\", now(), LastIngestion)\n| extend Status = case(isnull(LastIngestion) or Rows == 0, \"Not connected\", MaxAgeHours == 0 or AgeHours <= MaxAgeHours, \"OK\", \"Check the connection\")\n| project Order, Channel, Status, [\"Last ingestion (UTC)\"] = LastIngestion, [\"Hours ago\"] = AgeHours, [\"Rows (30 days)\"] = Rows, Expected\n| sort by Order asc\n| project-away Order",
+              "size": 4,
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "visualization": "table",
+              "title": "Delivery status",
+              "gridSettings": {
+                "formatters": [
+                  {
+                    "columnMatch": "Status",
+                    "formatter": 18,
+                    "formatOptions": {
+                      "thresholdsOptions": "icons",
+                      "thresholdsGrid": [
+                        {
+                          "operator": "==",
+                          "thresholdValue": "OK",
+                          "representation": "success",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Not connected",
+                          "representation": "disabled",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "Default",
+                          "representation": "warning",
+                          "text": "{0}{1}"
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            },
+            "name": "status"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "union isfuzzy=true\n    (TajAppsAndroidC2_CL\n| where TimeGenerated {TimeRange}\n| summarize arg_max(TimeGenerated, *) by IndicatorId\n| extend Family = iff(isempty(Family), \"unattributed\", Family)\n| where Family in ({Family}) or '*' in ({Family})\n        | where FirstSeen {TimeRange}\n        | summarize C2s = dcount(IndicatorId) by Day = bin(FirstSeen, 1d), Kind = iff(LiveAtDiscovery == true, \"Answered at discovery\", \"Seen in traffic or config\")),\n    (ThreatIntelIndicators\n        | where TimeGenerated > ago(14d) and SourceSystem == \"TAJ APPS Android C2 Feed\" and Created {TimeRange}\n        | where toscalar(TajAppsAndroidC2_CL | where TimeGenerated {TimeRange} | count) == 0\n        | summarize C2s = dcount(Id) by Day = bin(Created, 1d), Kind = \"Threat intelligence\")",
+              "size": 0,
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "visualization": "barchart",
+              "title": "New indicators per day",
+              "noDataMessage": "No new indicators in the selected time range.",
+              "noDataMessageStyle": 4,
+              "chartSettings": {
+                "seriesLabelSettings": [
+                  {
+                    "seriesName": "Answered at discovery",
+                    "color": "redBright"
+                  },
+                  {
+                    "seriesName": "Seen in traffic or config",
+                    "color": "orange"
+                  },
+                  {
+                    "seriesName": "Threat intelligence",
+                    "color": "blue"
+                  }
+                ]
+              }
+            },
+            "name": "per-day",
+            "customWidth": "60"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "union isfuzzy=true\n    (TajAppsAndroidC2_CL | where TimeGenerated > ago(3d) | summarize arg_max(TimeGenerated, *) by IndicatorId | extend Collection = iff(Revoked == true, \"revoked\", Collection)),\n    (TajAppsAndroidC2Historical_CL | summarize arg_max(TimeGenerated, *) by IndicatorId | extend Collection = iff(Revoked == true, \"revoked\", \"historical\"))\n| summarize Indicators = dcount(IndicatorId) by Collection",
+              "size": 0,
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "visualization": "piechart",
+              "title": "Indicators by collection (feed tables)",
+              "noDataMessage": "The data connector has not ingested anything yet.",
+              "noDataMessageStyle": 4,
+              "chartSettings": {
+                "seriesLabelSettings": [
+                  {
+                    "seriesName": "live",
+                    "color": "redBright"
+                  },
+                  {
+                    "seriesName": "historical",
+                    "color": "gray"
+                  },
+                  {
+                    "seriesName": "revoked",
+                    "color": "purple"
+                  }
+                ]
+              }
+            },
+            "name": "collections",
+            "customWidth": "40"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "TajAppsAndroidC2_CL\n| where TimeGenerated {TimeRange}\n| summarize arg_max(TimeGenerated, *) by IndicatorId\n| extend Family = iff(isempty(Family), \"unattributed\", Family)\n| where Family in ({Family}) or '*' in ({Family})\n| where isnotnull(PublishedAt) and isnotnull(FirstSeen) and PublishedAt >= FirstSeen\n| summarize [\"Median minutes\"] = round(percentile(datetime_diff(\"minute\", PublishedAt, FirstSeen), 50), 0), [\"90th percentile minutes\"] = round(percentile(datetime_diff(\"minute\", PublishedAt, FirstSeen), 90), 0), Indicators = count()",
+              "size": 4,
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "visualization": "table",
+              "title": "From first sighting to publication",
+              "noDataMessage": "Needs the data connector (published and first seen times).",
+              "noDataMessageStyle": 4
+            },
+            "name": "latency",
+            "customWidth": "40"
+          },
+          {
+            "type": 1,
+            "content": {
+              "json": "**Freshness** is the time since the newest live C2 was first seen. **Delivery status** reads the last ingestion of each channel: the threat intelligence push (managed on [app.tajapps.com/dashboard/c2feed](https://app.tajapps.com/dashboard/c2feed), where the push status and errors are shown) and the two tables of the data connector. A channel you did not set up shows *Not connected*."
+            },
+            "name": "health-note",
+            "customWidth": "60"
+          }
+        ]
+      },
+      "conditionalVisibilities": [
+        {
+          "parameterName": "HasData",
+          "comparison": "isEqualTo",
+          "value": "yes"
+        },
+        {
+          "parameterName": "Tab",
+          "comparison": "isEqualTo",
+          "value": "health"
+        }
+      ],
+      "name": "health"
+    },
+    {
+      "type": 12,
+      "content": {
+        "version": "NotebookGroup/1.0",
+        "groupType": "editable",
+        "items": [
+          {
+            "type": 1,
+            "content": {
+              "json": "Contacts from your network with the **live** feed C2s in the selected time range: network sessions, DNS queries and web requests through the [ASIM](https://aka.ms/AboutASIM) parsers, so every normalized source counts (Defender for Endpoint, firewalls, proxies, DNS servers). Contact before a C2 was published is still shown: that is often how an infected phone is found. Historical C2s are on their own tab."
+            },
+            "name": "m-intro"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "let TajC2 = union isfuzzy=true\n    (ThreatIntelIndicators\n    | where TimeGenerated > ago(14d)\n    | where SourceSystem == \"TAJ APPS Android C2 Feed\"\n    | summarize arg_max(TimeGenerated, *) by Id\n    | where IsActive == true and IsDeleted != true and tobool(Data.revoked) != true and (isnull(ValidUntil) or ValidUntil > now())\n    | extend Labels = Data.labels\n    | where tostring(Labels) !has \"historical\"\n    | extend C2Ip = extract(@\"(?:ipv4-addr:value|dst_ref\\.value)\\s*=\\s*'([0-9.]+)'\", 1, Pattern),\n        C2Port = toint(extract(@\"dst_port\\s*=\\s*([0-9]+)\", 1, Pattern)),\n        C2Domain = tolower(extract(@\"domain-name:value\\s*=\\s*'([^']+)'\", 1, Pattern)),\n        C2Url = extract(@\"url:value\\s*=\\s*'([^']+)'\", 1, Pattern)\n    | extend C2Value = coalesce(C2Url, C2Domain, iff(isnotempty(C2Ip) and isnotnull(C2Port), strcat(C2Ip, \":\", C2Port), C2Ip)),\n        Family = tostring(set_difference(Labels, dynamic([\"android\", \"c2\", \"live\", \"historical\", \"publicly-known\", \"revived\", \"unattributed\"]))[0]),\n        SampleSHA256 = tolower(extract(@\"([0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F])\", 1, tostring(Data.external_references))),\n        StixId = tostring(Data.id)\n    | where isnotempty(C2Value)\n    | extend Family = iff(isempty(Family), \"unattributed\", Family),\n        Defanged = replace_string(replace_string(C2Value, \".\", \"[.]\"), \"http\", \"hxxp\"),\n        Confidence = toint(Confidence), FirstSeen = Created, Source = \"Threat intelligence\"\n    | project StixId, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, Family, Confidence, SampleSHA256, FirstSeen, ValidUntil, Source),\n    (TajAppsAndroidC2_CL\n    | where TimeGenerated > ago(3d)\n    | summarize arg_max(TimeGenerated, *) by IndicatorId\n    | where TimeGenerated > ago(50h)\n    | where Collection == \"live\" and State == \"live\" and Revoked != true and ValidUntil > now()\n    | extend C2Ip = iff(HostType == \"ipv4\", Host, \"\"), C2Port = Port, C2Domain = iff(ValueType == \"domain\", Host, \"\"), C2Url = iff(ValueType == \"url\", Value, \"\")\n    | extend C2Value = Value, Family = iff(isempty(Family), \"unattributed\", Family), Source = \"Feed table\"\n    | project StixId, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, Family, Confidence, SampleSHA256, FirstSeen, ValidUntil, Source)\n    | summarize arg_max(Confidence, *) by C2Value\n    | where Family in ({Family}) or '*' in ({Family});\nlet TajHosts = TajC2\n    | extend C2Host = coalesce(C2Ip, C2Domain, tolower(extract(@\"^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:[^@/]*@)?([^/:?#]+)\", 1, C2Url)))\n    | summarize arg_max(Confidence, *) by C2Host;\nlet IpList = toscalar(TajHosts | where isnotempty(C2Ip) | summarize make_set(C2Host, 10000));\nlet HostList = toscalar(TajHosts | where isempty(C2Ip) | summarize make_set(C2Host, 10000));\nlet Contacts = union isfuzzy=true\n    (_Im_NetworkSession(starttime = {TimeRange:start}, dstipaddr_has_any_prefix = IpList)\n        | project TimeGenerated, SrcIpAddr, SrcHostname, C2Host = tolower(DstIpAddr), DstPortNumber, Evidence = \"Network session\"),\n    (_Im_Dns(starttime = {TimeRange:start}, domain_has_any = HostList)\n        | project TimeGenerated, SrcIpAddr, SrcHostname, C2Host = tolower(trim_end(@\"\\.\", DnsQuery)), DstPortNumber = int(null), Evidence = \"DNS query\"),\n    (_Im_WebSession(starttime = {TimeRange:start}, url_has_any = HostList)\n        | extend C2Host = tolower(extract(@\"^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:[^@/]*@)?([^/:?#]+)\", 1, Url))\n        | project TimeGenerated, SrcIpAddr, SrcHostname, C2Host, DstPortNumber = int(null), Evidence = \"Web request\")\n    | where C2Host in (IpList) or C2Host in (HostList);\nlet Matches = Contacts\n    | join kind=inner TajHosts on C2Host\n    | where isnull(C2Port) or isnull(DstPortNumber) or DstPortNumber == C2Port;\nMatches\n| summarize C2s = dcount(C2Host), Sources = dcount(SrcIpAddr), Families = dcount(Family), Events = count()\n| extend Rows = pack_array(pack(\"Order\", 1, \"Metric\", \"C2s contacted\", \"Value\", C2s, \"Note\", \"live feed C2s\"), pack(\"Order\", 2, \"Metric\", \"Sources\", \"Value\", Sources, \"Note\", \"addresses or hosts\"), pack(\"Order\", 3, \"Metric\", \"Families\", \"Value\", Families, \"Note\", \"malware families\"), pack(\"Order\", 4, \"Metric\", \"Matching events\", \"Value\", Events, \"Note\", \"network, DNS, web\"))\n| mv-expand Row = Rows\n| project Order = toint(Row.Order), Metric = tostring(Row.Metric), Value = tolong(Row.Value), Note = tostring(Row.Note)",
+              "size": 4,
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "visualization": "tiles",
+              "tileSettings": {
+                "titleContent": {
+                  "columnMatch": "Metric",
+                  "formatter": 1
+                },
+                "leftContent": {
+                  "columnMatch": "Value",
+                  "formatter": 12,
+                  "formatOptions": {
+                    "palette": "redBright"
+                  },
+                  "numberFormat": {
+                    "unit": 17,
+                    "options": {
+                      "style": "decimal",
+                      "maximumFractionDigits": 0
+                    }
+                  }
+                },
+                "secondaryContent": {
+                  "columnMatch": "Note",
+                  "formatter": 1
+                },
+                "showBorder": true,
+                "sortCriteriaField": "Order",
+                "sortOrderField": 1
+              }
+            },
+            "name": "m-tiles",
+            "customWidth": "50"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "let TajC2 = union isfuzzy=true\n    (ThreatIntelIndicators\n    | where TimeGenerated > ago(14d)\n    | where SourceSystem == \"TAJ APPS Android C2 Feed\"\n    | summarize arg_max(TimeGenerated, *) by Id\n    | where IsActive == true and IsDeleted != true and tobool(Data.revoked) != true and (isnull(ValidUntil) or ValidUntil > now())\n    | extend Labels = Data.labels\n    | where tostring(Labels) !has \"historical\"\n    | extend C2Ip = extract(@\"(?:ipv4-addr:value|dst_ref\\.value)\\s*=\\s*'([0-9.]+)'\", 1, Pattern),\n        C2Port = toint(extract(@\"dst_port\\s*=\\s*([0-9]+)\", 1, Pattern)),\n        C2Domain = tolower(extract(@\"domain-name:value\\s*=\\s*'([^']+)'\", 1, Pattern)),\n        C2Url = extract(@\"url:value\\s*=\\s*'([^']+)'\", 1, Pattern)\n    | extend C2Value = coalesce(C2Url, C2Domain, iff(isnotempty(C2Ip) and isnotnull(C2Port), strcat(C2Ip, \":\", C2Port), C2Ip)),\n        Family = tostring(set_difference(Labels, dynamic([\"android\", \"c2\", \"live\", \"historical\", \"publicly-known\", \"revived\", \"unattributed\"]))[0]),\n        SampleSHA256 = tolower(extract(@\"([0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F])\", 1, tostring(Data.external_references))),\n        StixId = tostring(Data.id)\n    | where isnotempty(C2Value)\n    | extend Family = iff(isempty(Family), \"unattributed\", Family),\n        Defanged = replace_string(replace_string(C2Value, \".\", \"[.]\"), \"http\", \"hxxp\"),\n        Confidence = toint(Confidence), FirstSeen = Created, Source = \"Threat intelligence\"\n    | project StixId, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, Family, Confidence, SampleSHA256, FirstSeen, ValidUntil, Source),\n    (TajAppsAndroidC2_CL\n    | where TimeGenerated > ago(3d)\n    | summarize arg_max(TimeGenerated, *) by IndicatorId\n    | where TimeGenerated > ago(50h)\n    | where Collection == \"live\" and State == \"live\" and Revoked != true and ValidUntil > now()\n    | extend C2Ip = iff(HostType == \"ipv4\", Host, \"\"), C2Port = Port, C2Domain = iff(ValueType == \"domain\", Host, \"\"), C2Url = iff(ValueType == \"url\", Value, \"\")\n    | extend C2Value = Value, Family = iff(isempty(Family), \"unattributed\", Family), Source = \"Feed table\"\n    | project StixId, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, Family, Confidence, SampleSHA256, FirstSeen, ValidUntil, Source)\n    | summarize arg_max(Confidence, *) by C2Value\n    | where Family in ({Family}) or '*' in ({Family});\nlet TajHosts = TajC2\n    | extend C2Host = coalesce(C2Ip, C2Domain, tolower(extract(@\"^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:[^@/]*@)?([^/:?#]+)\", 1, C2Url)))\n    | summarize arg_max(Confidence, *) by C2Host;\nlet IpList = toscalar(TajHosts | where isnotempty(C2Ip) | summarize make_set(C2Host, 10000));\nlet HostList = toscalar(TajHosts | where isempty(C2Ip) | summarize make_set(C2Host, 10000));\nlet Contacts = union isfuzzy=true\n    (_Im_NetworkSession(starttime = {TimeRange:start}, dstipaddr_has_any_prefix = IpList)\n        | project TimeGenerated, SrcIpAddr, SrcHostname, C2Host = tolower(DstIpAddr), DstPortNumber, Evidence = \"Network session\"),\n    (_Im_Dns(starttime = {TimeRange:start}, domain_has_any = HostList)\n        | project TimeGenerated, SrcIpAddr, SrcHostname, C2Host = tolower(trim_end(@\"\\.\", DnsQuery)), DstPortNumber = int(null), Evidence = \"DNS query\"),\n    (_Im_WebSession(starttime = {TimeRange:start}, url_has_any = HostList)\n        | extend C2Host = tolower(extract(@\"^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:[^@/]*@)?([^/:?#]+)\", 1, Url))\n        | project TimeGenerated, SrcIpAddr, SrcHostname, C2Host, DstPortNumber = int(null), Evidence = \"Web request\")\n    | where C2Host in (IpList) or C2Host in (HostList);\nlet Matches = Contacts\n    | join kind=inner TajHosts on C2Host\n    | where isnull(C2Port) or isnull(DstPortNumber) or DstPortNumber == C2Port;\nMatches\n| summarize Events = count() by bin(TimeGenerated, {TimeRange:grain}), Evidence",
+              "size": 1,
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "visualization": "barchart",
+              "title": "Contacts over time",
+              "noDataMessage": "No contact with live feed C2s in the selected time range.",
+              "noDataMessageStyle": 4,
+              "chartSettings": {
+                "seriesLabelSettings": [
+                  {
+                    "seriesName": "Network session",
+                    "color": "redBright"
+                  },
+                  {
+                    "seriesName": "DNS query",
+                    "color": "orange"
+                  },
+                  {
+                    "seriesName": "Web request",
+                    "color": "purple"
+                  }
+                ]
+              }
+            },
+            "name": "m-chart",
+            "customWidth": "50"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "let TajC2 = union isfuzzy=true\n    (ThreatIntelIndicators\n    | where TimeGenerated > ago(14d)\n    | where SourceSystem == \"TAJ APPS Android C2 Feed\"\n    | summarize arg_max(TimeGenerated, *) by Id\n    | where IsActive == true and IsDeleted != true and tobool(Data.revoked) != true and (isnull(ValidUntil) or ValidUntil > now())\n    | extend Labels = Data.labels\n    | where tostring(Labels) !has \"historical\"\n    | extend C2Ip = extract(@\"(?:ipv4-addr:value|dst_ref\\.value)\\s*=\\s*'([0-9.]+)'\", 1, Pattern),\n        C2Port = toint(extract(@\"dst_port\\s*=\\s*([0-9]+)\", 1, Pattern)),\n        C2Domain = tolower(extract(@\"domain-name:value\\s*=\\s*'([^']+)'\", 1, Pattern)),\n        C2Url = extract(@\"url:value\\s*=\\s*'([^']+)'\", 1, Pattern)\n    | extend C2Value = coalesce(C2Url, C2Domain, iff(isnotempty(C2Ip) and isnotnull(C2Port), strcat(C2Ip, \":\", C2Port), C2Ip)),\n        Family = tostring(set_difference(Labels, dynamic([\"android\", \"c2\", \"live\", \"historical\", \"publicly-known\", \"revived\", \"unattributed\"]))[0]),\n        SampleSHA256 = tolower(extract(@\"([0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F])\", 1, tostring(Data.external_references))),\n        StixId = tostring(Data.id)\n    | where isnotempty(C2Value)\n    | extend Family = iff(isempty(Family), \"unattributed\", Family),\n        Defanged = replace_string(replace_string(C2Value, \".\", \"[.]\"), \"http\", \"hxxp\"),\n        Confidence = toint(Confidence), FirstSeen = Created, Source = \"Threat intelligence\"\n    | project StixId, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, Family, Confidence, SampleSHA256, FirstSeen, ValidUntil, Source),\n    (TajAppsAndroidC2_CL\n    | where TimeGenerated > ago(3d)\n    | summarize arg_max(TimeGenerated, *) by IndicatorId\n    | where TimeGenerated > ago(50h)\n    | where Collection == \"live\" and State == \"live\" and Revoked != true and ValidUntil > now()\n    | extend C2Ip = iff(HostType == \"ipv4\", Host, \"\"), C2Port = Port, C2Domain = iff(ValueType == \"domain\", Host, \"\"), C2Url = iff(ValueType == \"url\", Value, \"\")\n    | extend C2Value = Value, Family = iff(isempty(Family), \"unattributed\", Family), Source = \"Feed table\"\n    | project StixId, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, Family, Confidence, SampleSHA256, FirstSeen, ValidUntil, Source)\n    | summarize arg_max(Confidence, *) by C2Value\n    | where Family in ({Family}) or '*' in ({Family});\nlet TajHosts = TajC2\n    | extend C2Host = coalesce(C2Ip, C2Domain, tolower(extract(@\"^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:[^@/]*@)?([^/:?#]+)\", 1, C2Url)))\n    | summarize arg_max(Confidence, *) by C2Host;\nlet IpList = toscalar(TajHosts | where isnotempty(C2Ip) | summarize make_set(C2Host, 10000));\nlet HostList = toscalar(TajHosts | where isempty(C2Ip) | summarize make_set(C2Host, 10000));\nlet Contacts = union isfuzzy=true\n    (_Im_NetworkSession(starttime = {TimeRange:start}, dstipaddr_has_any_prefix = IpList)\n        | project TimeGenerated, SrcIpAddr, SrcHostname, C2Host = tolower(DstIpAddr), DstPortNumber, Evidence = \"Network session\"),\n    (_Im_Dns(starttime = {TimeRange:start}, domain_has_any = HostList)\n        | project TimeGenerated, SrcIpAddr, SrcHostname, C2Host = tolower(trim_end(@\"\\.\", DnsQuery)), DstPortNumber = int(null), Evidence = \"DNS query\"),\n    (_Im_WebSession(starttime = {TimeRange:start}, url_has_any = HostList)\n        | extend C2Host = tolower(extract(@\"^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:[^@/]*@)?([^/:?#]+)\", 1, Url))\n        | project TimeGenerated, SrcIpAddr, SrcHostname, C2Host, DstPortNumber = int(null), Evidence = \"Web request\")\n    | where C2Host in (IpList) or C2Host in (HostList);\nlet Matches = Contacts\n    | join kind=inner TajHosts on C2Host\n    | where isnull(C2Port) or isnull(DstPortNumber) or DstPortNumber == C2Port;\nMatches\n| summarize FirstContact = min(TimeGenerated), LastContact = max(TimeGenerated), Events = count(), Evidence = strcat_array(make_set(Evidence), \", \") by Source = SrcIpAddr, Host = SrcHostname, C2 = Defanged, Family, Confidence, [\"Sample SHA-256\"] = SampleSHA256\n| sort by LastContact desc",
+              "size": 0,
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "visualization": "table",
+              "title": "Contacts with live Android C2s",
+              "noDataMessage": "No contact with live feed C2s in the selected time range.",
+              "noDataMessageStyle": 4,
+              "showExportToExcel": true,
+              "gridSettings": {
+                "filter": true,
+                "formatters": [
+                  {
+                    "columnMatch": "Confidence",
+                    "formatter": 18,
+                    "formatOptions": {
+                      "thresholdsOptions": "colors",
+                      "thresholdsGrid": [
+                        {
+                          "operator": ">=",
+                          "thresholdValue": "80",
+                          "representation": "redBright",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": ">=",
+                          "thresholdValue": "50",
+                          "representation": "orange",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "Default",
+                          "representation": "yellow",
+                          "text": "{0}{1}"
+                        }
+                      ]
+                    }
+                  }
+                ],
+                "rowLimit": 1000
+              }
+            },
+            "name": "m-grid"
+          }
+        ]
+      },
+      "conditionalVisibilities": [
+        {
+          "parameterName": "HasData",
+          "comparison": "isEqualTo",
+          "value": "yes"
+        },
+        {
+          "parameterName": "Tab",
+          "comparison": "isEqualTo",
+          "value": "matches"
+        }
+      ],
+      "name": "matches"
+    },
+    {
+      "type": 12,
+      "content": {
+        "version": "NotebookGroup/1.0",
+        "groupType": "editable",
+        "items": [
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "let TajC2 = union isfuzzy=true\n    (ThreatIntelIndicators\n    | where TimeGenerated > ago(14d)\n    | where SourceSystem == \"TAJ APPS Android C2 Feed\"\n    | summarize arg_max(TimeGenerated, *) by Id\n    | where IsActive == true and IsDeleted != true and tobool(Data.revoked) != true and (isnull(ValidUntil) or ValidUntil > now())\n    | extend Labels = Data.labels\n    | where tostring(Labels) !has \"historical\"\n    | extend C2Ip = extract(@\"(?:ipv4-addr:value|dst_ref\\.value)\\s*=\\s*'([0-9.]+)'\", 1, Pattern),\n        C2Port = toint(extract(@\"dst_port\\s*=\\s*([0-9]+)\", 1, Pattern)),\n        C2Domain = tolower(extract(@\"domain-name:value\\s*=\\s*'([^']+)'\", 1, Pattern)),\n        C2Url = extract(@\"url:value\\s*=\\s*'([^']+)'\", 1, Pattern)\n    | extend C2Value = coalesce(C2Url, C2Domain, iff(isnotempty(C2Ip) and isnotnull(C2Port), strcat(C2Ip, \":\", C2Port), C2Ip)),\n        Family = tostring(set_difference(Labels, dynamic([\"android\", \"c2\", \"live\", \"historical\", \"publicly-known\", \"revived\", \"unattributed\"]))[0]),\n        SampleSHA256 = tolower(extract(@\"([0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F])\", 1, tostring(Data.external_references))),\n        StixId = tostring(Data.id)\n    | where isnotempty(C2Value)\n    | extend Family = iff(isempty(Family), \"unattributed\", Family),\n        Defanged = replace_string(replace_string(C2Value, \".\", \"[.]\"), \"http\", \"hxxp\"),\n        Confidence = toint(Confidence), FirstSeen = Created, Source = \"Threat intelligence\"\n    | project StixId, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, Family, Confidence, SampleSHA256, FirstSeen, ValidUntil, Source),\n    (TajAppsAndroidC2_CL\n    | where TimeGenerated > ago(3d)\n    | summarize arg_max(TimeGenerated, *) by IndicatorId\n    | where TimeGenerated > ago(50h)\n    | where Collection == \"live\" and State == \"live\" and Revoked != true and ValidUntil > now()\n    | extend C2Ip = iff(HostType == \"ipv4\", Host, \"\"), C2Port = Port, C2Domain = iff(ValueType == \"domain\", Host, \"\"), C2Url = iff(ValueType == \"url\", Value, \"\")\n    | extend C2Value = Value, Family = iff(isempty(Family), \"unattributed\", Family), Source = \"Feed table\"\n    | project StixId, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, Family, Confidence, SampleSHA256, FirstSeen, ValidUntil, Source)\n    | summarize arg_max(Confidence, *) by C2Value\n    | where Family in ({Family}) or '*' in ({Family});\nTajC2\n| summarize C2s = count() by Family\n| top 15 by C2s desc",
+              "size": 0,
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "visualization": "categoricalbar",
+              "title": "Top families by active live C2s",
+              "noDataMessage": "No active live C2s.",
+              "noDataMessageStyle": 4,
+              "chartSettings": {
+                "showLegend": false
+              }
+            },
+            "name": "f-bar",
+            "customWidth": "40"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "TajAppsAndroidC2_CL\n| where TimeGenerated {TimeRange}\n| summarize arg_max(TimeGenerated, *) by IndicatorId\n| extend Family = iff(isempty(Family), \"unattributed\", Family)\n| where Family in ({Family}) or '*' in ({Family})\n| where FirstSeen {TimeRange}\n| summarize C2s = dcount(IndicatorId) by bin(FirstSeen, {TimeRange:grain}), Family",
+              "size": 0,
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "visualization": "barchart",
+              "title": "New C2s per family over time",
+              "noDataMessage": "Needs the data connector table TajAppsAndroidC2_CL.",
+              "noDataMessageStyle": 4
+            },
+            "name": "f-trend",
+            "customWidth": "60"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "let TajC2 = union isfuzzy=true\n    (ThreatIntelIndicators\n    | where TimeGenerated > ago(14d)\n    | where SourceSystem == \"TAJ APPS Android C2 Feed\"\n    | summarize arg_max(TimeGenerated, *) by Id\n    | where IsActive == true and IsDeleted != true and tobool(Data.revoked) != true and (isnull(ValidUntil) or ValidUntil > now())\n    | extend Labels = Data.labels\n    | where tostring(Labels) !has \"historical\"\n    | extend C2Ip = extract(@\"(?:ipv4-addr:value|dst_ref\\.value)\\s*=\\s*'([0-9.]+)'\", 1, Pattern),\n        C2Port = toint(extract(@\"dst_port\\s*=\\s*([0-9]+)\", 1, Pattern)),\n        C2Domain = tolower(extract(@\"domain-name:value\\s*=\\s*'([^']+)'\", 1, Pattern)),\n        C2Url = extract(@\"url:value\\s*=\\s*'([^']+)'\", 1, Pattern)\n    | extend C2Value = coalesce(C2Url, C2Domain, iff(isnotempty(C2Ip) and isnotnull(C2Port), strcat(C2Ip, \":\", C2Port), C2Ip)),\n        Family = tostring(set_difference(Labels, dynamic([\"android\", \"c2\", \"live\", \"historical\", \"publicly-known\", \"revived\", \"unattributed\"]))[0]),\n        SampleSHA256 = tolower(extract(@\"([0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F])\", 1, tostring(Data.external_references))),\n        StixId = tostring(Data.id)\n    | where isnotempty(C2Value)\n    | extend Family = iff(isempty(Family), \"unattributed\", Family),\n        Defanged = replace_string(replace_string(C2Value, \".\", \"[.]\"), \"http\", \"hxxp\"),\n        Confidence = toint(Confidence), FirstSeen = Created, Source = \"Threat intelligence\"\n    | project StixId, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, Family, Confidence, SampleSHA256, FirstSeen, ValidUntil, Source),\n    (TajAppsAndroidC2_CL\n    | where TimeGenerated > ago(3d)\n    | summarize arg_max(TimeGenerated, *) by IndicatorId\n    | where TimeGenerated > ago(50h)\n    | where Collection == \"live\" and State == \"live\" and Revoked != true and ValidUntil > now()\n    | extend C2Ip = iff(HostType == \"ipv4\", Host, \"\"), C2Port = Port, C2Domain = iff(ValueType == \"domain\", Host, \"\"), C2Url = iff(ValueType == \"url\", Value, \"\")\n    | extend C2Value = Value, Family = iff(isempty(Family), \"unattributed\", Family), Source = \"Feed table\"\n    | project StixId, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, Family, Confidence, SampleSHA256, FirstSeen, ValidUntil, Source)\n    | summarize arg_max(Confidence, *) by C2Value\n    | where Family in ({Family}) or '*' in ({Family});\nlet Extra = TajAppsAndroidC2_CL\n    | where TimeGenerated > ago(3d)\n    | summarize arg_max(TimeGenerated, *) by IndicatorId\n    | summarize AnsweredAtDiscovery = countif(LiveAtDiscovery == true), Samples = sum(SamplesCount), PubliclyKnown = countif(PubliclyKnown == true) by Family = iff(isempty(Family), \"unattributed\", Family);\nTajC2\n| summarize [\"Active C2s\"] = count(), [\"Avg confidence\"] = round(avg(Confidence), 0), [\"Newest C2\"] = max(FirstSeen), Example = take_any(Defanged) by Family\n| join kind=leftouter Extra on Family\n| project Family, [\"Active C2s\"], [\"Answered at discovery\"] = AnsweredAtDiscovery, [\"Avg confidence\"], Samples, [\"Already public at discovery\"] = PubliclyKnown, [\"Newest C2\"], Example\n| sort by [\"Active C2s\"] desc",
+              "size": 0,
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "visualization": "table",
+              "title": "Families",
+              "noDataMessage": "No active live C2s.",
+              "noDataMessageStyle": 4,
+              "showExportToExcel": true,
+              "gridSettings": {
+                "filter": true
+              }
+            },
+            "name": "f-grid"
+          }
+        ]
+      },
+      "conditionalVisibilities": [
+        {
+          "parameterName": "HasData",
+          "comparison": "isEqualTo",
+          "value": "yes"
+        },
+        {
+          "parameterName": "Tab",
+          "comparison": "isEqualTo",
+          "value": "families"
+        }
+      ],
+      "name": "families"
+    },
+    {
+      "type": 12,
+      "content": {
+        "version": "NotebookGroup/1.0",
+        "groupType": "editable",
+        "items": [
+          {
+            "type": 1,
+            "content": {
+              "json": "Active live indicators from the data connector table `TajAppsAndroidC2_CL` (latest state of each indicator ingested in the selected time range; choose at least 1 day). Raw values are kept in the `Value` column for matching and are not shown here. **TLP:AMBER** indicators are in their first 48 hours: share them only inside your organization."
+            },
+            "name": "i-intro"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "TajAppsAndroidC2_CL\n| where TimeGenerated {TimeRange}\n| summarize arg_max(TimeGenerated, *) by IndicatorId\n| extend Family = iff(isempty(Family), \"unattributed\", Family)\n| where Family in ({Family}) or '*' in ({Family})\n| where Collection == \"live\" and State == \"live\" and Revoked != true and ValidUntil > now()\n| project [\"First seen\"] = FirstSeen, C2 = Defanged, Type = ValueType, Port, Family, Confidence, [\"Answered at discovery\"] = iff(LiveAtDiscovery == true, \"yes\", \"no\"), [\"Last seen\"] = LastSeen, [\"Valid until\"] = ValidUntil, Samples = SamplesCount, [\"Sample SHA-256\"] = SampleSHA256, TLP, [\"Public at discovery\"] = iff(PubliclyKnown == true, \"yes\", \"\"), Revived = iff(Revived == true, \"yes\", \"\"), [\"ThreatFox IOC\"] = ThreatFoxIocId\n| sort by [\"First seen\"] desc",
+              "size": 0,
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "visualization": "table",
+              "title": "Live indicators (defanged)",
+              "noDataMessage": "Needs the data connector: no live indicators in TajAppsAndroidC2_CL for the selected time range.",
+              "noDataMessageStyle": 4,
+              "showExportToExcel": true,
+              "gridSettings": {
+                "filter": true,
+                "rowLimit": 2000,
+                "formatters": [
+                  {
+                    "columnMatch": "Confidence",
+                    "formatter": 18,
+                    "formatOptions": {
+                      "thresholdsOptions": "colors",
+                      "thresholdsGrid": [
+                        {
+                          "operator": ">=",
+                          "thresholdValue": "80",
+                          "representation": "redBright",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": ">=",
+                          "thresholdValue": "50",
+                          "representation": "orange",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "Default",
+                          "representation": "yellow",
+                          "text": "{0}{1}"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "columnMatch": "C2",
+                    "formatter": 0,
+                    "formatOptions": {
+                      "customColumnWidthSetting": "36ch"
+                    }
+                  }
+                ]
+              }
+            },
+            "name": "i-grid"
+          }
+        ]
+      },
+      "conditionalVisibilities": [
+        {
+          "parameterName": "HasData",
+          "comparison": "isEqualTo",
+          "value": "yes"
+        },
+        {
+          "parameterName": "Tab",
+          "comparison": "isEqualTo",
+          "value": "indicators"
+        }
+      ],
+      "name": "indicators"
+    },
+    {
+      "type": 12,
+      "content": {
+        "version": "NotebookGroup/1.0",
+        "groupType": "editable",
+        "items": [
+          {
+            "type": 1,
+            "content": {
+              "json": "## Historical C2s: for hunting, not blocking\nThese C2 servers are **no longer live**. Their addresses are often handed to someone else, so they are **never used for blocking, in Defender, or in analytics rules**. Use them to find past infections (incident response, retro hunts). A contact *while the C2 was live* (between first seen and went dead) is a strong signal; a later contact may be unrelated traffic to a reassigned address. Data: `TajAppsAndroidC2Historical_CL` (data connector).",
+              "style": "warning"
+            },
+            "name": "h-warning"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "let TajHist = TajAppsAndroidC2Historical_CL\n    | summarize arg_max(TimeGenerated, *) by IndicatorId\n    | where Collection == \"historical\" and Revoked != true\n    | extend Family = iff(isempty(Family), \"unattributed\", Family), C2Host = case(ValueType == \"url\", tolower(extract(@\"^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:[^@/]*@)?([^/:?#]+)\", 1, Value)), Host)\n    | where Family in ({Family}) or '*' in ({Family});\nTajHist\n| summarize Indicators = count(), Families = dcountif(Family, Family != \"unattributed\"), Died30d = countif(ValidUntil > ago(30d))\n| extend Rows = pack_array(pack(\"Order\", 1, \"Metric\", \"Historical C2s\", \"Value\", Indicators, \"Note\", \"searchable, 12 months\"), pack(\"Order\", 2, \"Metric\", \"Families\", \"Value\", Families, \"Note\", \"attributed families\"), pack(\"Order\", 3, \"Metric\", \"Went dead in 30 days\", \"Value\", Died30d, \"Note\", \"recently live\"))\n| mv-expand Row = Rows\n| project Order = toint(Row.Order), Metric = tostring(Row.Metric), Value = tolong(Row.Value), Note = tostring(Row.Note)",
+              "size": 4,
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "visualization": "tiles",
+              "tileSettings": {
+                "titleContent": {
+                  "columnMatch": "Metric",
+                  "formatter": 1
+                },
+                "leftContent": {
+                  "columnMatch": "Value",
+                  "formatter": 12,
+                  "formatOptions": {
+                    "palette": "gray"
+                  },
+                  "numberFormat": {
+                    "unit": 17,
+                    "options": {
+                      "style": "decimal",
+                      "maximumFractionDigits": 0
+                    }
+                  }
+                },
+                "secondaryContent": {
+                  "columnMatch": "Note",
+                  "formatter": 1
+                },
+                "showBorder": true,
+                "sortCriteriaField": "Order",
+                "sortOrderField": 1
+              }
+            },
+            "name": "h-tiles",
+            "customWidth": "50"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "let TajHist = TajAppsAndroidC2Historical_CL\n    | summarize arg_max(TimeGenerated, *) by IndicatorId\n    | where Collection == \"historical\" and Revoked != true\n    | extend Family = iff(isempty(Family), \"unattributed\", Family), C2Host = case(ValueType == \"url\", tolower(extract(@\"^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:[^@/]*@)?([^/:?#]+)\", 1, Value)), Host)\n    | where Family in ({Family}) or '*' in ({Family});\nlet IpList = toscalar(TajHist | where HostType == \"ipv4\" | summarize make_set(C2Host, 10000));\nlet HostList = toscalar(TajHist | where HostType != \"ipv4\" | summarize make_set(C2Host, 10000));\nlet Contacts = union isfuzzy=true\n    (_Im_NetworkSession(starttime = {TimeRange:start}, dstipaddr_has_any_prefix = IpList)\n        | project TimeGenerated, SrcIpAddr, SrcHostname, C2Host = tolower(DstIpAddr), DstPortNumber, Evidence = \"Network session\"),\n    (_Im_Dns(starttime = {TimeRange:start}, domain_has_any = HostList)\n        | project TimeGenerated, SrcIpAddr, SrcHostname, C2Host = tolower(trim_end(@\"\\.\", DnsQuery)), DstPortNumber = int(null), Evidence = \"DNS query\"),\n    (_Im_WebSession(starttime = {TimeRange:start}, url_has_any = HostList)\n        | extend C2Host = tolower(extract(@\"^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:[^@/]*@)?([^/:?#]+)\", 1, Url))\n        | project TimeGenerated, SrcIpAddr, SrcHostname, C2Host, DstPortNumber = int(null), Evidence = \"Web request\")\n    | where C2Host in (IpList) or C2Host in (HostList);\nContacts\n| join kind=inner (TajHist | project C2Host, C2Port = Port, Defanged, Family, Confidence, FirstSeen, WentDeadAt = ValidUntil, SampleSHA256) on C2Host\n| where isnull(C2Port) or isnull(DstPortNumber) or DstPortNumber == C2Port\n| summarize FirstContact = min(TimeGenerated), LastContact = max(TimeGenerated), Events = count() by Source = SrcIpAddr, Host = SrcHostname, C2 = Defanged, Family, Confidence, FirstSeen, WentDeadAt, [\"Sample SHA-256\"] = SampleSHA256\n| extend [\"Contact while live\"] = iff(FirstContact between (FirstSeen .. WentDeadAt) or LastContact between (FirstSeen .. WentDeadAt), \"yes\", \"no\")\n| sort by [\"Contact while live\"] desc, LastContact desc",
+              "size": 0,
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "visualization": "table",
+              "title": "Contacts with historical C2s in the selected time range",
+              "noDataMessage": "No contact with historical C2s in the selected time range.",
+              "noDataMessageStyle": 4,
+              "showExportToExcel": true,
+              "gridSettings": {
+                "filter": true,
+                "rowLimit": 1000
+              }
+            },
+            "name": "h-contacts"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "let TajHist = TajAppsAndroidC2Historical_CL\n    | summarize arg_max(TimeGenerated, *) by IndicatorId\n    | where Collection == \"historical\" and Revoked != true\n    | extend Family = iff(isempty(Family), \"unattributed\", Family), C2Host = case(ValueType == \"url\", tolower(extract(@\"^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:[^@/]*@)?([^/:?#]+)\", 1, Value)), Host)\n    | where Family in ({Family}) or '*' in ({Family});\nTajHist\n| project [\"First seen\"] = FirstSeen, [\"Went dead\"] = ValidUntil, C2 = Defanged, Type = ValueType, Family, Confidence, [\"Answered at discovery\"] = iff(LiveAtDiscovery == true, \"yes\", \"no\"), Samples = SamplesCount, [\"Sample SHA-256\"] = SampleSHA256\n| sort by [\"Went dead\"] desc",
+              "size": 0,
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "visualization": "table",
+              "title": "Historical C2s (defanged)",
+              "noDataMessage": "Needs the data connector: TajAppsAndroidC2Historical_CL is empty.",
+              "noDataMessageStyle": 4,
+              "showExportToExcel": true,
+              "gridSettings": {
+                "filter": true,
+                "rowLimit": 2000
+              }
+            },
+            "name": "h-grid"
+          }
+        ]
+      },
+      "conditionalVisibilities": [
+        {
+          "parameterName": "HasData",
+          "comparison": "isEqualTo",
+          "value": "yes"
+        },
+        {
+          "parameterName": "Tab",
+          "comparison": "isEqualTo",
+          "value": "historical"
+        }
+      ],
+      "name": "historical"
+    },
+    {
+      "type": 12,
+      "content": {
+        "version": "NotebookGroup/1.0",
+        "groupType": "editable",
+        "items": [
+          {
+            "type": 1,
+            "content": {
+              "json": "## About this feed\nThe **Android Malware C2 Threat Intelligence Feed** by TAJ APPS lists command-and-control (C2) servers of Android malware, recovered by detonating each sample in a sandbox on virtual devices that look like real phones. Each indicator passes automated cleaning (shared infrastructure such as Firebase, Google, GitHub, CDNs, public DNS and Telegram is excluded) and carries the family, a confidence score, first and last seen times, whether the C2 answered at discovery, the SHA-256 of the sample and how many samples share it. False positives are revoked within one hour.\n\n| Where | What | Used by |\n|---|---|---|\n| `ThreatIntelIndicators` (source *TAJ APPS Android C2 Feed*) | live indicators pushed by TAJ APPS every 15 minutes (recommended) | the solution's threat intelligence rules, Microsoft's built-in threat intelligence rules |\n| `TajAppsAndroidC2_CL` | live collection with every feed field (data connector) | workbook, hunting queries, the fallback rule |\n| `TajAppsAndroidC2Historical_CL` | historical collection (dead C2s), free with every plan | historical hunting queries and the historical tab only |\n\n**Confidence.** 100: the C2 answered as the C2 at discovery. 75: seen in the sample's traffic, not answering. 50: found in the configuration only. Plus 5 when the family is known and 5 when two or more samples share it. Alert severity: 80 or more High, 50 to 79 Medium, below 50 Low.\n\n**TLP.** Indicators are TLP:AMBER for their first 48 hours (share inside your organization only), then TLP:CLEAR.\n\n**Related content.** Analytics rules: IP (ASIM network session), domain (ASIM DNS), URL (ASIM web session), Microsoft Defender for Endpoint, CommonSecurityLog, and a fallback rule on the feed table. Playbook *TajAppsAndroidC2-EnrichIncident* adds the feed record (family, sample hash, first seen) to an incident. Parsers `TajAppsAndroidC2`, `TajAppsAndroidC2Historical` and `TajAppsAndroidC2Indicators` normalize the data for your own queries.\n\n**Support.** [tajapps.com/feed](https://tajapps.com/feed/) \u00b7 support@tajapps.com"
+            },
+            "name": "help-text"
+          }
+        ]
+      },
+      "conditionalVisibilities": [
+        {
+          "parameterName": "Tab",
+          "comparison": "isEqualTo",
+          "value": "help"
+        }
+      ],
+      "name": "help"
+    }
+  ],
+  "fallbackResourceIds": [],
+  "fromTemplateId": "sentinel-TajAppsAndroidC2Feed",
+  "$schema": "https://github.com/Microsoft/Application-Insights-Workbooks/blob/master/schema/workbook.json"
+}

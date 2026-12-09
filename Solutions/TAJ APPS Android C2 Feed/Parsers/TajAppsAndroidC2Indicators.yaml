@@ -1,0 +1,44 @@
+id: 7e0a2331-f3f6-458d-bef3-d919398d99e7
+Function:
+  Title: Parser for the TAJ APPS Android C2 Feed (live indicators from threat intelligence and the feed table, normalized)
+  Version: '1.0.0'
+  LastUpdated: '2026-12-09'
+Category: Microsoft Sentinel Parser
+FunctionName: TajAppsAndroidC2Indicators
+FunctionAlias: TajAppsAndroidC2Indicators
+FunctionQuery: |
+    // Live indicators of the TAJ APPS Android C2 Feed in one normalized shape, from threat intelligence (the push,
+    // source "TAJ APPS Android C2 Feed") and from the connector table, one row per C2 value. Columns: C2Value,
+    // Defanged, C2Ip, C2Port, C2Domain, C2Url, Family, Confidence, Severity, SampleSHA256, FirstSeen, ValidUntil,
+    // StixId, Source. Use it to match the feed against any log source. Never returns historical indicators.
+    union isfuzzy=true
+        (ThreatIntelIndicators
+        | where TimeGenerated > ago(14d)
+        | where SourceSystem == "TAJ APPS Android C2 Feed"
+        | summarize arg_max(TimeGenerated, *) by Id
+        | where IsActive == true and IsDeleted != true and tobool(Data.revoked) != true and (isnull(ValidUntil) or ValidUntil > now())
+        | extend Labels = Data.labels
+        | where tostring(Labels) !has "historical"
+        | extend C2Ip = extract(@"(?:ipv4-addr:value|dst_ref\.value)\s*=\s*'([0-9.]+)'", 1, Pattern),
+            C2Port = toint(extract(@"dst_port\s*=\s*([0-9]+)", 1, Pattern)),
+            C2Domain = tolower(extract(@"domain-name:value\s*=\s*'([^']+)'", 1, Pattern)),
+            C2Url = extract(@"url:value\s*=\s*'([^']+)'", 1, Pattern)
+        | extend C2Value = coalesce(C2Url, C2Domain, iff(isnotempty(C2Ip) and isnotnull(C2Port), strcat(C2Ip, ":", C2Port), C2Ip)),
+            Family = tostring(set_difference(Labels, dynamic(["android", "c2", "live", "historical", "publicly-known", "revived", "unattributed"]))[0]),
+            SampleSHA256 = tolower(extract(@"([0-9a-fA-F]{64})", 1, tostring(Data.external_references))),
+            StixId = tostring(Data.id)
+        | where isnotempty(C2Value)
+        | extend Family = iff(isempty(Family), "unattributed", Family),
+            Defanged = replace_string(replace_string(C2Value, ".", "[.]"), "http", "hxxp"),
+            Confidence = toint(Confidence), FirstSeen = Created, Source = "Threat intelligence"
+        | project StixId, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, Family, Confidence, SampleSHA256, FirstSeen, ValidUntil, Source),
+        (TajAppsAndroidC2_CL
+        | where TimeGenerated > ago(3d)
+        | summarize arg_max(TimeGenerated, *) by IndicatorId
+        | where TimeGenerated > ago(50h)
+        | where Collection == "live" and State == "live" and Revoked != true and ValidUntil > now()
+        | extend C2Ip = iff(HostType == "ipv4", Host, ""), C2Port = Port, C2Domain = iff(ValueType == "domain", Host, ""), C2Url = iff(ValueType == "url", Value, "")
+        | extend C2Value = Value, Family = iff(isempty(Family), "unattributed", Family), Source = "Feed table"
+        | project StixId, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, Family, Confidence, SampleSHA256, FirstSeen, ValidUntil, Source)
+    | summarize arg_max(Confidence, *) by C2Value
+    | extend Severity = case(Confidence >= 80, "High", Confidence >= 50, "Medium", "Low")

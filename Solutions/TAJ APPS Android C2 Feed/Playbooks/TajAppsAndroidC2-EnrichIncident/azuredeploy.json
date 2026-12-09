@@ -1,0 +1,796 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "title": "Enrich incident with the TAJ APPS Android C2 Feed",
+    "description": "When an incident is created, looks up every IP address, domain and URL entity of the incident in the TAJ APPS Android C2 Feed (GET /v1/indicator/{value}) and adds a comment with each match: the C2 (defanged), live or historical, malware family, confidence, first seen, valid until, sample SHA-256, samples sharing it and TLP. Tags the incident when a live C2 is found. An optional step, off by default, adds live high-confidence C2s to Microsoft Defender for Endpoint as custom indicators (Audit or Block, with the feed's expiry; never historical or revoked C2s).",
+    "prerequisites": [
+      "1. A subscription to the Android Malware C2 Threat Intelligence Feed and a feed API key (starts with tcf_), created at https://app.tajapps.com/dashboard/c2feed.",
+      "2. An Azure Key Vault (Azure RBAC permission model) holding that key as a secret, by default named TajAppsAndroidC2FeedApiKey. Store the key itself, without 'Bearer'.",
+      "3. Only for the optional Defender step: Microsoft Defender for Endpoint, with Network Protection in block mode and the 'Custom network indicators' advanced feature turned on."
+    ],
+    "postDeployment": [
+      "1. Give the playbook's system-assigned managed identity the 'Key Vault Secrets User' role on the Key Vault (Key Vault > Access control (IAM) > Add role assignment > Managed identity > Logic app).",
+      "2. Give the same managed identity the 'Microsoft Sentinel Responder' role on the workspace's resource group, so it can add comments and tags.",
+      "3. Create an automation rule that runs this playbook when an incident is created by the TAJ APPS Android C2 Feed analytics rules (Microsoft Sentinel > Automation > Create > Automation rule, condition Analytic rule name contains 'TAJ APPS Android C2 Feed'), or run it by hand from any incident. The Microsoft Sentinel service account needs the 'Microsoft Sentinel Automation Contributor' role on the playbook's resource group.",
+      "4. Optional Defender step: grant the managed identity the WindowsDefenderATP application permission Ti.ReadWrite.All (PowerShell, see the readme), then redeploy or edit the playbook with EnableDefenderStep = true."
+    ],
+    "lastUpdateTime": "2026-12-09T00:00:00.000Z",
+    "entities": [
+      "Ip",
+      "DnsResolution",
+      "Url"
+    ],
+    "tags": [
+      "Enrichment",
+      "Remediation"
+    ],
+    "support": {
+      "tier": "Partner",
+      "name": "TAJ APPS",
+      "email": "support@tajapps.com",
+      "link": "https://tajapps.com/feed/"
+    },
+    "author": {
+      "name": "TAJ APPS"
+    }
+  },
+  "parameters": {
+    "PlaybookName": {
+      "type": "string",
+      "defaultValue": "TajAppsAndroidC2-EnrichIncident",
+      "metadata": {
+        "description": "Name of the playbook (Logic App)."
+      }
+    },
+    "KeyVaultName": {
+      "type": "string",
+      "metadata": {
+        "description": "Name of the Azure Key Vault that holds your feed API key. The vault must be in the same subscription. After deployment, give this playbook's managed identity the 'Key Vault Secrets User' role on it."
+      }
+    },
+    "KeyVaultSecretName": {
+      "type": "string",
+      "defaultValue": "TajAppsAndroidC2FeedApiKey",
+      "metadata": {
+        "description": "Name of the Key Vault secret that holds the feed API key (the whole key, starting with tcf_, without 'Bearer')."
+      }
+    },
+    "FeedApiBaseUrl": {
+      "type": "string",
+      "defaultValue": "https://feed.tajapps.com",
+      "metadata": {
+        "description": "Feed API address, without a trailing slash. Leave the default unless TAJ APPS support gave you another one."
+      }
+    },
+    "AddIncidentTag": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Add a tag to the incident when one of its entities is a live C2 in the feed."
+      }
+    },
+    "IncidentTag": {
+      "type": "string",
+      "defaultValue": "TajApps Android C2",
+      "metadata": {
+        "description": "Tag to add when AddIncidentTag is true."
+      }
+    },
+    "EnableDefenderStep": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Optional, off by default. When true, live feed C2s of the incident with at least DefenderMinConfidence (IP addresses only at confidence 100) are added to Microsoft Defender for Endpoint as custom indicators. Needs Ti.ReadWrite.All for the managed identity."
+      }
+    },
+    "DefenderAction": {
+      "type": "string",
+      "defaultValue": "Audit",
+      "allowedValues": [
+        "Audit",
+        "Block"
+      ],
+      "metadata": {
+        "description": "Action of the Defender indicators: Audit (default, alert only) or Block."
+      }
+    },
+    "DefenderMinConfidence": {
+      "type": "int",
+      "defaultValue": 80,
+      "minValue": 50,
+      "maxValue": 100,
+      "metadata": {
+        "description": "Minimum feed confidence for the Defender step."
+      }
+    }
+  },
+  "variables": {
+    "MicrosoftSentinelConnectionName": "[concat('MicrosoftSentinel-', parameters('PlaybookName'))]",
+    "KeyVaultConnectionName": "[concat('KeyVault-', parameters('PlaybookName'))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Web/connections",
+      "apiVersion": "2016-06-01",
+      "name": "[variables('MicrosoftSentinelConnectionName')]",
+      "location": "[resourceGroup().location]",
+      "kind": "V1",
+      "properties": {
+        "displayName": "[variables('MicrosoftSentinelConnectionName')]",
+        "customParameterValues": {},
+        "parameterValueType": "Alternative",
+        "api": {
+          "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/azuresentinel')]"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Web/connections",
+      "apiVersion": "2016-06-01",
+      "name": "[variables('KeyVaultConnectionName')]",
+      "location": "[resourceGroup().location]",
+      "kind": "V1",
+      "properties": {
+        "displayName": "[variables('KeyVaultConnectionName')]",
+        "customParameterValues": {},
+        "parameterValueType": "Alternative",
+        "api": {
+          "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/keyvault')]"
+        },
+        "alternativeParameterValues": {
+          "vaultName": "[parameters('KeyVaultName')]"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Logic/workflows",
+      "apiVersion": "2017-07-01",
+      "name": "[parameters('PlaybookName')]",
+      "location": "[resourceGroup().location]",
+      "tags": {
+        "LogicAppsCategory": "security",
+        "hidden-SentinelTemplateName": "TajAppsAndroidC2-EnrichIncident",
+        "hidden-SentinelTemplateVersion": "1.0"
+      },
+      "identity": {
+        "type": "SystemAssigned"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/connections', variables('MicrosoftSentinelConnectionName'))]",
+        "[resourceId('Microsoft.Web/connections', variables('KeyVaultConnectionName'))]"
+      ],
+      "properties": {
+        "state": "Enabled",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "FeedApiBaseUrl": {
+              "defaultValue": "https://feed.tajapps.com",
+              "type": "String"
+            },
+            "AddIncidentTag": {
+              "defaultValue": true,
+              "type": "Bool"
+            },
+            "IncidentTag": {
+              "defaultValue": "TajApps Android C2",
+              "type": "String"
+            },
+            "EnableDefenderStep": {
+              "defaultValue": false,
+              "type": "Bool"
+            },
+            "DefenderAction": {
+              "defaultValue": "Audit",
+              "type": "String"
+            },
+            "DefenderMinConfidence": {
+              "defaultValue": 80,
+              "type": "Int"
+            }
+          },
+          "triggers": {
+            "Microsoft_Sentinel_incident": {
+              "type": "ApiConnectionWebhook",
+              "inputs": {
+                "body": {
+                  "callback_url": "@{listCallbackUrl()}"
+                },
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                  }
+                },
+                "path": "/incident-creation"
+              }
+            }
+          },
+          "actions": {
+            "C2_entities": {
+              "type": "Query",
+              "runAfter": {},
+              "description": "IP address, DNS and URL entities of the incident.",
+              "inputs": {
+                "from": "@coalesce(triggerBody()?['object']?['properties']?['relatedEntities'], json('[]'))",
+                "where": "@or(equals(item()?['kind'], 'Ip'), equals(item()?['kind'], 'DnsResolution'), equals(item()?['kind'], 'Url'))"
+              }
+            },
+            "Entity_value_list": {
+              "type": "Select",
+              "runAfter": {
+                "C2_entities": [
+                  "Succeeded"
+                ]
+              },
+              "inputs": {
+                "from": "@body('C2_entities')",
+                "select": "@toLower(trim(string(coalesce(item()?['properties']?['address'], item()?['properties']?['domainName'], item()?['properties']?['url'], ''))))"
+              }
+            },
+            "Non_empty_values": {
+              "type": "Query",
+              "runAfter": {
+                "Entity_value_list": [
+                  "Succeeded"
+                ]
+              },
+              "inputs": {
+                "from": "@body('Entity_value_list')",
+                "where": "@not(empty(item()))"
+              }
+            },
+            "Entity_values": {
+              "type": "Compose",
+              "runAfter": {
+                "Non_empty_values": [
+                  "Succeeded"
+                ]
+              },
+              "description": "Distinct values, at most 15 lookups per run.",
+              "inputs": "@take(union(body('Non_empty_values'), body('Non_empty_values')), 15)"
+            },
+            "Initialize_Records": {
+              "type": "InitializeVariable",
+              "runAfter": {
+                "Entity_values": [
+                  "Succeeded"
+                ]
+              },
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "Records",
+                    "type": "Array",
+                    "value": []
+                  }
+                ]
+              }
+            },
+            "Initialize_Errors": {
+              "type": "InitializeVariable",
+              "runAfter": {
+                "Initialize_Records": [
+                  "Succeeded"
+                ]
+              },
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "Errors",
+                    "type": "Array",
+                    "value": []
+                  }
+                ]
+              }
+            },
+            "Any_entity_to_look_up": {
+              "type": "If",
+              "runAfter": {
+                "Initialize_Errors": [
+                  "Succeeded"
+                ]
+              },
+              "description": "Incidents without IP, domain or URL entities are left unchanged.",
+              "expression": {
+                "and": [
+                  {
+                    "greater": [
+                      "@length(outputs('Entity_values'))",
+                      0
+                    ]
+                  }
+                ]
+              },
+              "actions": {
+                "Get_feed_API_key": {
+                  "type": "ApiConnection",
+                  "runAfter": {},
+                  "description": "Reads the feed API key from Key Vault with this playbook's managed identity (role 'Key Vault Secrets User' on the vault). Inputs and outputs are hidden in run history.",
+                  "inputs": {
+                    "host": {
+                      "connection": {
+                        "name": "@parameters('$connections')['keyvault']['connectionId']"
+                      }
+                    },
+                    "method": "get",
+                    "path": "[concat('/secrets/@{encodeURIComponent(''', parameters('KeyVaultSecretName'), ''')}/value')]"
+                  },
+                  "runtimeConfiguration": {
+                    "secureData": {
+                      "properties": [
+                        "inputs",
+                        "outputs"
+                      ]
+                    }
+                  }
+                },
+                "Add_key_failed_comment": {
+                  "type": "ApiConnection",
+                  "runAfter": {
+                    "Get_feed_API_key": [
+                      "Failed",
+                      "TimedOut"
+                    ]
+                  },
+                  "inputs": {
+                    "host": {
+                      "connection": {
+                        "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                      }
+                    },
+                    "method": "post",
+                    "path": "/Incidents/Comment",
+                    "body": {
+                      "incidentArmId": "@triggerBody()?['object']?['id']",
+                      "message": "<p><b>TAJ APPS Android C2 Feed</b>: the playbook could not read the feed API key from Key Vault. Give the playbook's managed identity the 'Key Vault Secrets User' role on the vault and check the secret name.</p>"
+                    }
+                  }
+                },
+                "For_each_entity_value": {
+                  "type": "Foreach",
+                  "foreach": "@outputs('Entity_values')",
+                  "runAfter": {
+                    "Get_feed_API_key": [
+                      "Succeeded"
+                    ]
+                  },
+                  "runtimeConfiguration": {
+                    "concurrency": {
+                      "repetitions": 1
+                    }
+                  },
+                  "actions": {
+                    "Look_up_in_feed": {
+                      "type": "Http",
+                      "description": "GET /v1/indicator/{value}: the feed record(s) for this IP address, domain or URL (live, historical or revoked). found false (or an empty list, or 404) means not in the feed.",
+                      "inputs": {
+                        "method": "GET",
+                        "uri": "@{parameters('FeedApiBaseUrl')}/v1/indicator/@{encodeUriComponent(items('For_each_entity_value'))}",
+                        "headers": {
+                          "Authorization": "Bearer @{body('Get_feed_API_key')?['value']}",
+                          "Accept": "application/json",
+                          "User-Agent": "TajAppsAndroidC2-MicrosoftSentinel/3.2.2 (EnrichIncident)"
+                        },
+                        "retryPolicy": {
+                          "type": "Exponential",
+                          "count": 3,
+                          "interval": "PT10S"
+                        }
+                      },
+                      "runtimeConfiguration": {
+                        "secureData": {
+                          "properties": [
+                            "inputs"
+                          ]
+                        }
+                      },
+                      "runAfter": {}
+                    },
+                    "Compose_records": {
+                      "type": "Compose",
+                      "description": "Records of this value: the indicators list when found is true (a bare IP or domain can match several records); none when found is false, the list is empty or the answer is 404. A single object is accepted too.",
+                      "inputs": "@if(and(equals(outputs('Look_up_in_feed')?['statusCode'], 200), not(equals(body('Look_up_in_feed')?['found'], false))), coalesce(body('Look_up_in_feed')?['indicators'], if(empty(body('Look_up_in_feed')?['value']), json('[]'), createArray(body('Look_up_in_feed')))), json('[]'))",
+                      "runAfter": {
+                        "Look_up_in_feed": [
+                          "Succeeded",
+                          "Failed",
+                          "TimedOut"
+                        ]
+                      }
+                    },
+                    "For_each_record": {
+                      "type": "Foreach",
+                      "foreach": "@outputs('Compose_records')",
+                      "runAfter": {
+                        "Compose_records": [
+                          "Succeeded"
+                        ]
+                      },
+                      "runtimeConfiguration": {
+                        "concurrency": {
+                          "repetitions": 1
+                        }
+                      },
+                      "actions": {
+                        "Collect_record": {
+                          "type": "AppendToArrayVariable",
+                          "runAfter": {},
+                          "inputs": {
+                            "name": "Records",
+                            "value": "@item()"
+                          }
+                        }
+                      }
+                    },
+                    "Lookup_failed": {
+                      "type": "If",
+                      "runAfter": {
+                        "Compose_records": [
+                          "Succeeded"
+                        ]
+                      },
+                      "expression": {
+                        "and": [
+                          {
+                            "not": {
+                              "equals": [
+                                "@outputs('Look_up_in_feed')?['statusCode']",
+                                200
+                              ]
+                            }
+                          },
+                          {
+                            "not": {
+                              "equals": [
+                                "@outputs('Look_up_in_feed')?['statusCode']",
+                                404
+                              ]
+                            }
+                          }
+                        ]
+                      },
+                      "actions": {
+                        "Collect_error": {
+                          "type": "AppendToArrayVariable",
+                          "runAfter": {},
+                          "inputs": {
+                            "name": "Errors",
+                            "value": "@{concat('HTTP ', string(coalesce(outputs('Look_up_in_feed')?['statusCode'], 'no answer')), if(equals(outputs('Look_up_in_feed')?['statusCode'], 401), ' (the feed API key in Key Vault is invalid or revoked)', if(equals(outputs('Look_up_in_feed')?['statusCode'], 403), ' (the subscription is not active)', if(equals(outputs('Look_up_in_feed')?['statusCode'], 429), ' (rate limit, run the playbook again later)', ''))))}"
+                          }
+                        }
+                      },
+                      "else": {
+                        "actions": {}
+                      }
+                    }
+                  }
+                },
+                "Unique_records": {
+                  "type": "Compose",
+                  "runAfter": {
+                    "For_each_entity_value": [
+                      "Succeeded",
+                      "Failed"
+                    ]
+                  },
+                  "inputs": "@union(variables('Records'), variables('Records'))"
+                },
+                "Live_records": {
+                  "type": "Query",
+                  "runAfter": {
+                    "Unique_records": [
+                      "Succeeded"
+                    ]
+                  },
+                  "inputs": {
+                    "from": "@outputs('Unique_records')",
+                    "where": "@and(equals(item()?['collection'], 'live'), not(equals(item()?['revoked'], true)))"
+                  }
+                },
+                "Historical_records": {
+                  "type": "Query",
+                  "runAfter": {
+                    "Live_records": [
+                      "Succeeded"
+                    ]
+                  },
+                  "inputs": {
+                    "from": "@outputs('Unique_records')",
+                    "where": "@equals(item()?['collection'], 'historical')"
+                  }
+                },
+                "Format_rows": {
+                  "type": "Select",
+                  "runAfter": {
+                    "Historical_records": [
+                      "Succeeded"
+                    ]
+                  },
+                  "inputs": {
+                    "from": "@take(outputs('Unique_records'), 25)",
+                    "select": "@concat('<tr><td><code>', replace(replace(replace(string(coalesce(item()?['defanged'], replace(replace(string(item()?['value']), '.', '[.]'), 'http', 'hxxp'))), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '</code></td><td>', if(equals(item()?['revoked'], true), '<b>revoked</b> (do not use)', if(equals(item()?['collection'], 'historical'), 'historical (for hunting, not blocking)', concat('<b>live</b>', if(equals(item()?['live_at_discovery'], true), ', answered at discovery', '')))), '</td><td>', replace(replace(replace(string(coalesce(item()?['family'], 'unattributed')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '</td><td>', replace(replace(replace(string(coalesce(item()?['confidence'], '-')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '</td><td>', replace(replace(replace(string(coalesce(item()?['first_seen'], '-')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '</td><td>', replace(replace(replace(string(coalesce(item()?['valid_until'], '-')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '</td><td><code>', replace(replace(replace(string(coalesce(item()?['sample_sha256'], item()?['first_sample_sha256'], '-')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '</code>', if(greater(int(coalesce({I}?['samples_count'], 0)), 1), concat(' (', string({I}?['samples_count']), ' samples)'), ''), '</td><td>', replace(replace(replace(string(toUpper(coalesce(item()?['tlp'], '-'))), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), if(empty({I}?['threatfox_ioc_id']), '', concat('<br/>ThreatFox ', replace(replace(replace(string(item()?['threatfox_ioc_id']), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'))), '</td></tr>')"
+                  }
+                },
+                "Anything_found": {
+                  "type": "If",
+                  "runAfter": {
+                    "Format_rows": [
+                      "Succeeded"
+                    ]
+                  },
+                  "expression": {
+                    "and": [
+                      {
+                        "greater": [
+                          "@length(outputs('Unique_records'))",
+                          0
+                        ]
+                      }
+                    ]
+                  },
+                  "actions": {
+                    "Add_feed_comment": {
+                      "type": "ApiConnection",
+                      "runAfter": {},
+                      "inputs": {
+                        "host": {
+                          "connection": {
+                            "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                          }
+                        },
+                        "method": "post",
+                        "path": "/Incidents/Comment",
+                        "body": {
+                          "incidentArmId": "@triggerBody()?['object']?['id']",
+                          "message": "@{concat('<p><b>TAJ APPS Android C2 Feed</b>: ', string(length(outputs('Unique_records'))), ' of the incident''s IP, domain or URL entities are in the feed.</p>', '<table><tr><th>C2 (defanged)</th><th>Collection</th><th>Family</th><th>Confidence</th><th>First seen (UTC)</th><th>Valid until (UTC)</th><th>Sample SHA-256</th><th>TLP</th></tr>', join(body('Format_rows'), ''), '</table>', if(greater(length(body('Historical_records')), 0), '<p>Historical C2s are no longer live: their addresses may belong to someone else now. Use them for hunting, not for blocking.</p>', ''), if(greater(length(variables('Errors')), 0), concat('<p>Some lookups failed: ', replace(replace(replace(string(join(variables('Errors'), '; ')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '.</p>'), ''), '<p>C2 values are defanged: do not visit them. Feed details: <a href=\"https://tajapps.com/feed/\">tajapps.com/feed</a>.</p>')}"
+                        }
+                      }
+                    },
+                    "Tag_incident_when_live_C2": {
+                      "type": "If",
+                      "runAfter": {
+                        "Add_feed_comment": [
+                          "Succeeded",
+                          "Failed"
+                        ]
+                      },
+                      "expression": {
+                        "and": [
+                          {
+                            "equals": [
+                              "@parameters('AddIncidentTag')",
+                              true
+                            ]
+                          },
+                          {
+                            "greater": [
+                              "@length(body('Live_records'))",
+                              0
+                            ]
+                          }
+                        ]
+                      },
+                      "actions": {
+                        "Add_incident_tag": {
+                          "type": "ApiConnection",
+                          "runAfter": {},
+                          "inputs": {
+                            "host": {
+                              "connection": {
+                                "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                              }
+                            },
+                            "method": "put",
+                            "path": "/Incidents",
+                            "body": {
+                              "incidentArmId": "@triggerBody()?['object']?['id']",
+                              "tagsToAdd": {
+                                "TagsToAdd": [
+                                  {
+                                    "Tag": "@parameters('IncidentTag')"
+                                  }
+                                ]
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "else": {
+                        "actions": {}
+                      }
+                    },
+                    "Defender_step_enabled": {
+                      "type": "If",
+                      "runAfter": {
+                        "Add_feed_comment": [
+                          "Succeeded",
+                          "Failed"
+                        ]
+                      },
+                      "description": "Optional, OFF by default (parameter EnableDefenderStep). Adds live, high-confidence feed C2s of this incident as Microsoft Defender for Endpoint custom indicators. Never historical or revoked ones; IP addresses only at confidence 100 (an IP indicator has no port and covers the whole server); always with the feed's expiry.",
+                      "expression": {
+                        "and": [
+                          {
+                            "equals": [
+                              "@parameters('EnableDefenderStep')",
+                              true
+                            ]
+                          }
+                        ]
+                      },
+                      "actions": {
+                        "Records_to_send_to_Defender": {
+                          "type": "Query",
+                          "runAfter": {},
+                          "inputs": {
+                            "from": "@outputs('Unique_records')",
+                            "where": "@and(equals(item()?['collection'], 'live'), not(equals(item()?['revoked'], true)), greaterOrEquals(int(coalesce(item()?['confidence'], 0)), parameters('DefenderMinConfidence')), or(equals(item()?['value_type'], 'domain'), equals(item()?['value_type'], 'url'), equals(int(coalesce(item()?['confidence'], 0)), 100)))"
+                          }
+                        },
+                        "For_each_Defender_indicator": {
+                          "type": "Foreach",
+                          "foreach": "@body('Records_to_send_to_Defender')",
+                          "runAfter": {
+                            "Records_to_send_to_Defender": [
+                              "Succeeded"
+                            ]
+                          },
+                          "runtimeConfiguration": {
+                            "concurrency": {
+                              "repetitions": 1
+                            }
+                          },
+                          "actions": {
+                            "Submit_Defender_indicator": {
+                              "type": "Http",
+                              "runAfter": {},
+                              "description": "Defender for Endpoint 'Submit or Update Indicator' with the playbook's managed identity (application permission Ti.ReadWrite.All, see the readme).",
+                              "inputs": {
+                                "method": "POST",
+                                "uri": "https://api.securitycenter.microsoft.com/api/indicators",
+                                "headers": {
+                                  "Content-Type": "application/json",
+                                  "User-Agent": "TajAppsAndroidC2-MicrosoftSentinel/3.2.2 (EnrichIncident)"
+                                },
+                                "body": {
+                                  "indicatorValue": "@{if(or(equals(item()?['value_type'], 'ipv4_port'), equals(item()?['value_type'], 'ipv4')), coalesce(item()?['host'], first(split(string(item()?['value']), ':'))), item()?['value'])}",
+                                  "indicatorType": "@{if(equals(item()?['value_type'], 'domain'), 'DomainName', if(equals(item()?['value_type'], 'url'), 'Url', 'IpAddress'))}",
+                                  "action": "@parameters('DefenderAction')",
+                                  "title": "@{concat('TajApps Android C2: ', coalesce(item()?['sample_sha256'], item()?['first_sample_sha256'], 'feed indicator'))}",
+                                  "description": "@{concat('Android malware C2 (', coalesce(item()?['family'], 'unattributed'), ', confidence ', string(coalesce(item()?['confidence'], '-')), ') from the TAJ APPS Android C2 Feed. Sample SHA-256: ', coalesce(item()?['sample_sha256'], item()?['first_sample_sha256'], '-'), '. Added by playbook ', workflow()?['name'], ' for incident ', string(triggerBody()?['object']?['properties']?['incidentNumber']), '.')}",
+                                  "expirationTime": "@{coalesce(item()?['valid_until'], addDays(utcNow(), 30))}",
+                                  "severity": "@{if(greaterOrEquals(int(coalesce(item()?['confidence'], 0)), 80), 'High', 'Medium')}",
+                                  "generateAlert": true
+                                },
+                                "authentication": {
+                                  "type": "ManagedServiceIdentity",
+                                  "audience": "https://api.securitycenter.microsoft.com"
+                                },
+                                "retryPolicy": {
+                                  "type": "Exponential",
+                                  "count": 3,
+                                  "interval": "PT20S"
+                                }
+                              },
+                              "runtimeConfiguration": {
+                                "secureData": {
+                                  "properties": [
+                                    "inputs"
+                                  ]
+                                }
+                              }
+                            }
+                          }
+                        },
+                        "Add_Defender_comment": {
+                          "type": "ApiConnection",
+                          "runAfter": {
+                            "For_each_Defender_indicator": [
+                              "Succeeded",
+                              "Failed"
+                            ]
+                          },
+                          "inputs": {
+                            "host": {
+                              "connection": {
+                                "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                              }
+                            },
+                            "method": "post",
+                            "path": "/Incidents/Comment",
+                            "body": {
+                              "incidentArmId": "@triggerBody()?['object']?['id']",
+                              "message": "@{concat('<p><b>TAJ APPS Android C2 Feed</b>: sent ', string(length(body('Records_to_send_to_Defender'))), ' live indicator(s) to Microsoft Defender for Endpoint with action ', parameters('DefenderAction'), '. Devices apply new indicators within minutes to hours. Indicators expire with the feed record.</p>')}"
+                            }
+                          }
+                        }
+                      },
+                      "else": {
+                        "actions": {}
+                      }
+                    }
+                  },
+                  "else": {
+                    "actions": {
+                      "Add_not_found_comment": {
+                        "type": "ApiConnection",
+                        "runAfter": {},
+                        "inputs": {
+                          "host": {
+                            "connection": {
+                              "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                            }
+                          },
+                          "method": "post",
+                          "path": "/Incidents/Comment",
+                          "body": {
+                            "incidentArmId": "@triggerBody()?['object']?['id']",
+                            "message": "@{concat('<p><b>TAJ APPS Android C2 Feed</b>: none of the ', string(length(outputs('Entity_values'))), ' IP, domain or URL entities of this incident is in the feed.</p>', if(greater(length(variables('Errors')), 0), concat('<p>Some lookups failed: ', replace(replace(replace(string(join(variables('Errors'), '; ')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '.</p>'), ''))}"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "else": {
+                "actions": {}
+              }
+            }
+          },
+          "outputs": {}
+        },
+        "parameters": {
+          "$connections": {
+            "value": {
+              "azuresentinel": {
+                "connectionId": "[resourceId('Microsoft.Web/connections', variables('MicrosoftSentinelConnectionName'))]",
+                "connectionName": "[variables('MicrosoftSentinelConnectionName')]",
+                "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/azuresentinel')]",
+                "connectionProperties": {
+                  "authentication": {
+                    "type": "ManagedServiceIdentity"
+                  }
+                }
+              },
+              "keyvault": {
+                "connectionId": "[resourceId('Microsoft.Web/connections', variables('KeyVaultConnectionName'))]",
+                "connectionName": "[variables('KeyVaultConnectionName')]",
+                "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/keyvault')]",
+                "connectionProperties": {
+                  "authentication": {
+                    "type": "ManagedServiceIdentity"
+                  }
+                }
+              }
+            }
+          },
+          "FeedApiBaseUrl": {
+            "value": "[parameters('FeedApiBaseUrl')]"
+          },
+          "AddIncidentTag": {
+            "value": "[parameters('AddIncidentTag')]"
+          },
+          "IncidentTag": {
+            "value": "[parameters('IncidentTag')]"
+          },
+          "EnableDefenderStep": {
+            "value": "[parameters('EnableDefenderStep')]"
+          },
+          "DefenderAction": {
+            "value": "[parameters('DefenderAction')]"
+          },
+          "DefenderMinConfidence": {
+            "value": "[parameters('DefenderMinConfidence')]"
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,138 @@
+{
+  "name": "TajAppsAndroidC2FeedCCFDefinition",
+  "apiVersion": "2022-09-01-preview",
+  "type": "Microsoft.SecurityInsights/dataConnectorDefinitions",
+  "location": "{{location}}",
+  "kind": "Customizable",
+  "properties": {
+    "connectorUiConfig": {
+      "id": "TajAppsAndroidC2FeedCCFDefinition",
+      "title": "TAJ APPS Android C2 Feed",
+      "publisher": "TAJ APPS",
+      "descriptionMarkdown": "The **Android Malware C2 Threat Intelligence Feed** by TAJ APPS delivers command-and-control (C2) servers of Android malware, recovered by detonating each sample in a sandbox on virtual devices that look like real phones. Every indicator comes with the malware family, a confidence score, first and last seen times, whether the C2 answered at discovery, the SHA-256 of the sample and how many samples share it. Shared infrastructure (Firebase, Google, GitHub, CDNs, public DNS, Telegram and similar services) is filtered out, and false positives are revoked within one hour.\n\n**Two ways to receive the feed. Use both.**\n\n1. **Threat intelligence push (recommended, primary).** Sign in at [app.tajapps.com/dashboard/c2feed](https://app.tajapps.com/dashboard/c2feed), select **Connect with Microsoft**, grant admin consent and give the TAJ APPS app the **Microsoft Sentinel Contributor** role on this workspace. TAJ APPS then uploads every live indicator to Microsoft Sentinel threat intelligence (table `ThreatIntelIndicators`, source **TAJ APPS Android C2 Feed**) every 15 minutes with the STIX upload API, and removes revoked ones. The dashboard shows the connection status and the last delivery. The analytics rules of this solution and Microsoft's own threat intelligence rules use these indicators.\n2. **This data connector.** It reads the feed's REST API with your feed API key and writes two tables:\n   - **TajAppsAndroidC2_CL**: the live collection (changes every 5 minutes, the full active set once a day), with all feed fields, for the workbook, the hunting queries and the fallback analytics rule.\n   - **TajAppsAndroidC2Historical_CL**: the historical collection (C2s that are no longer live), included free with every plan, **for hunting and incident response only, never for blocking**. Dead C2 addresses are often handed to someone else, so this table is used only by the historical hunting queries and the workbook's historical tab, never by an analytics rule, and it never reaches `ThreatIntelIndicators` as an active indicator.\n\nC2 values are live malware infrastructure. The tables keep the raw value for matching (`Value`) and a defanged form for display (`Defanged`): show `Defanged` to people.\n\nMicrosoft Sentinel bills the data it ingests. The feed adds well under 5 MB a day.",
+      "graphQueriesTableName": "TajAppsAndroidC2_CL",
+      "graphQueries": [
+        {
+          "metricName": "Live indicators ingested",
+          "legend": "TajAppsAndroidC2_CL",
+          "baseQuery": "TajAppsAndroidC2_CL"
+        },
+        {
+          "metricName": "Historical indicators ingested",
+          "legend": "TajAppsAndroidC2Historical_CL",
+          "baseQuery": "TajAppsAndroidC2Historical_CL"
+        }
+      ],
+      "sampleQueries": [
+        {
+          "description": "Active live C2s, newest first (defanged)",
+          "query": "TajAppsAndroidC2_CL\n| where TimeGenerated > ago(2d)\n| summarize arg_max(TimeGenerated, *) by IndicatorId\n| where Collection == \"live\" and State == \"live\" and Revoked != true and ValidUntil > now()\n| project FirstSeen, Defanged, ValueType, Family, Confidence, LiveAtDiscovery, SamplesCount, SampleSHA256\n| sort by FirstSeen desc"
+        },
+        {
+          "description": "Live C2s per family",
+          "query": "TajAppsAndroidC2_CL\n| where TimeGenerated > ago(2d)\n| summarize arg_max(TimeGenerated, *) by IndicatorId\n| where Collection == \"live\" and State == \"live\" and Revoked != true\n| summarize C2s = count() by Family = iff(isempty(Family), \"unattributed\", Family)\n| sort by C2s desc"
+        },
+        {
+          "description": "Historical C2s (hunting only, never for blocking)",
+          "query": "TajAppsAndroidC2Historical_CL\n| summarize arg_max(TimeGenerated, *) by IndicatorId\n| where Revoked != true\n| project FirstSeen, ValidUntil, Defanged, Family, Confidence, SampleSHA256\n| sort by ValidUntil desc"
+        }
+      ],
+      "dataTypes": [
+        {
+          "name": "TajAppsAndroidC2_CL",
+          "lastDataReceivedQuery": "TajAppsAndroidC2_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+        },
+        {
+          "name": "TajAppsAndroidC2Historical_CL",
+          "lastDataReceivedQuery": "TajAppsAndroidC2Historical_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+        }
+      ],
+      "connectivityCriteria": [
+        {
+          "type": "HasDataConnectors"
+        }
+      ],
+      "availability": {
+        "status": 1,
+        "isPreview": false
+      },
+      "permissions": {
+        "resourceProvider": [
+          {
+            "provider": "Microsoft.OperationalInsights/workspaces",
+            "permissionsDisplayText": "Read and write permissions on the workspace are required.",
+            "providerDisplayName": "Workspace",
+            "scope": "Workspace",
+            "requiredPermissions": {
+              "write": true,
+              "read": true,
+              "delete": true
+            }
+          }
+        ],
+        "customs": [
+          {
+            "name": "Feed subscription and API key",
+            "description": "A subscription to the **Android Malware C2 Threat Intelligence Feed** (Microsoft Marketplace, free trial available) and a feed API key, created at [app.tajapps.com/dashboard/c2feed](https://app.tajapps.com/dashboard/c2feed). The key starts with `tcf_` and only reads the feed."
+          },
+          {
+            "name": "Threat intelligence push (optional, recommended)",
+            "description": "An administrator who can grant tenant-wide admin consent, and Owner or User Access Administrator on the workspace to give the TAJ APPS app the **Microsoft Sentinel Contributor** role. Nothing else is installed in your tenant."
+          }
+        ]
+      },
+      "instructionSteps": [
+        {
+          "title": "1. Create a feed API key",
+          "description": "1. Subscribe to the **Android Malware C2 Threat Intelligence Feed** in Microsoft Marketplace (or start the free trial) and activate it.\n2. Sign in at [app.tajapps.com/dashboard/c2feed](https://app.tajapps.com/dashboard/c2feed) and create an API key named, for example, **Microsoft Sentinel**.\n3. Copy the key. It starts with `tcf_` and is shown only once. You can revoke it on the same page at any time."
+        },
+        {
+          "title": "2. Recommended: push live indicators to Microsoft Sentinel threat intelligence",
+          "description": "On [app.tajapps.com/dashboard/c2feed](https://app.tajapps.com/dashboard/c2feed):\n\n1. Select **Connect with Microsoft** and sign in with an administrator of this tenant. Review and accept the consent screen of the **TAJ APPS Android C2 Feed** app.\n2. In the Azure portal open this workspace, **Access control (IAM)** > **Add role assignment** > **Microsoft Sentinel Contributor** > assign it to the **TAJ APPS Android C2 Feed** app.\n3. Back on the dashboard, pick this workspace. The page shows the connection status, the last delivery and any error.\n\nTAJ APPS uploads live indicators every 15 minutes (source **TAJ APPS Android C2 Feed** in Threat intelligence) and removes revoked ones within one hour. Historical indicators are never uploaded as active indicators. Check it in Logs:\n\n`ThreatIntelIndicators | where SourceSystem == \"TAJ APPS Android C2 Feed\" | summarize Indicators = dcount(Id), LastIngestion = max(TimeGenerated)`"
+        },
+        {
+          "title": "3. Connect the feed tables",
+          "description": "Paste the key below and select **Connect**. Leave **Feed address** empty to use `https://feed.tajapps.com`; fill it in only if TAJ APPS support gave you another one (no trailing slash).",
+          "instructions": [
+            {
+              "type": "Textbox",
+              "parameters": {
+                "label": "Feed API key",
+                "placeholder": "tcf_...",
+                "type": "password",
+                "name": "apiKey",
+                "validations": {
+                  "required": true
+                }
+              }
+            },
+            {
+              "type": "Textbox",
+              "parameters": {
+                "label": "Feed address (optional)",
+                "placeholder": "https://feed.tajapps.com",
+                "type": "text",
+                "name": "apiBaseUrl",
+                "validations": {
+                  "required": false
+                }
+              }
+            },
+            {
+              "type": "ConnectionToggleButton",
+              "parameters": {
+                "connectLabel": "Connect",
+                "disconnectLabel": "Disconnect",
+                "name": "connect"
+              }
+            }
+          ]
+        },
+        {
+          "title": "What to expect",
+          "description": "**The key field is empty again after you connect.** That is normal: Azure never shows a saved secret.\n\n**First data.** Live changes arrive every 5 minutes and the full set of active live indicators once a day, starting within 24 hours of connecting. The historical collection is read from its start on the first poll, then every hour.\n\n**Check the data** in Logs:\n\n`TajAppsAndroidC2_CL | summarize arg_max(TimeGenerated, *) by IndicatorId | project FirstSeen, Defanged, Family, Confidence, Collection`\n\n**Nothing arrives.** Usually the key is wrong, revoked or the subscription has ended. Disconnect, create a new key and connect again. To see connector errors, turn on health monitoring for the workspace and run:\n\n`SentinelHealth | where SentinelResourceType == \"Data connector\" and SentinelResourceName has \"TajAppsAndroidC2\"`\n\n**Help.** [tajapps.com/feed](https://tajapps.com/feed/) or support@tajapps.com."
+        }
+      ]
+    }
+  }
+}

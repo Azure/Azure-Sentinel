@@ -1,0 +1,128 @@
+id: 082a0271-c18a-44da-96ee-73a74308007a
+name: TAJ APPS Android C2 Feed - Firewall or proxy traffic to an Android malware C2 (CommonSecurityLog)
+description: |
+  'Detects firewall and web proxy events in CommonSecurityLog (CEF: Palo Alto Networks, Fortinet, Check Point, Zscaler, Cisco and others) to an IP address, domain or URL that the TAJ APPS Android C2 Feed lists as a live command-and-control (C2) server of Android malware. IP indicators with a port match only that port; URL indicators match that URL only. Blocked attempts are included and shown in the Actions detail. Only live indicators of the TAJ APPS Android C2 Feed are used (threat intelligence source "TAJ APPS Android C2 Feed", active, not revoked, not expired). Historical (dead) C2s are never used in this rule: their addresses are often reassigned. Severity follows the feed confidence: 80 or more High, 50 to 79 Medium, below 50 Low.'
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: ThreatIntelligenceUploadIndicatorsAPI
+    dataTypes:
+      - ThreatIntelIndicators
+  - connectorId: ThreatIntelligence
+    dataTypes:
+      - ThreatIntelIndicators
+  - connectorId: CefAma
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: CEF
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: PaloAltoNetworks
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: Fortinet
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: CheckPoint
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: Zscaler
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: CiscoASA
+    dataTypes:
+      - CommonSecurityLog
+queryFrequency: 1h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - CommandAndControl
+relevantTechniques:
+  - T1071
+  - T1571
+query: |
+  let dt_lookBack = 1h;
+  let TajC2 = ThreatIntelIndicators
+      | where TimeGenerated > ago(14d)
+      | where SourceSystem == "TAJ APPS Android C2 Feed"
+      | summarize arg_max(TimeGenerated, *) by Id
+      | where IsActive == true and IsDeleted != true and tobool(Data.revoked) != true and (isnull(ValidUntil) or ValidUntil > now())
+      | extend Labels = Data.labels
+      | where tostring(Labels) !has "historical"
+      | extend C2Ip = extract(@"(?:ipv4-addr:value|dst_ref\.value)\s*=\s*'([0-9.]+)'", 1, Pattern),
+          C2Port = toint(extract(@"dst_port\s*=\s*([0-9]+)", 1, Pattern)),
+          C2Domain = tolower(extract(@"domain-name:value\s*=\s*'([^']+)'", 1, Pattern)),
+          C2Url = extract(@"url:value\s*=\s*'([^']+)'", 1, Pattern)
+      | extend C2Value = coalesce(C2Url, C2Domain, iff(isnotempty(C2Ip) and isnotnull(C2Port), strcat(C2Ip, ":", C2Port), C2Ip)),
+          Family = tostring(set_difference(Labels, dynamic(["android", "c2", "live", "historical", "publicly-known", "revived", "unattributed"]))[0]),
+          SampleSHA256 = tolower(extract(@"([0-9a-fA-F]{64})", 1, tostring(Data.external_references))),
+          StixId = tostring(Data.id)
+      | where isnotempty(C2Value)
+      | extend Family = iff(isempty(Family), "unattributed", Family),
+          Defanged = replace_string(replace_string(C2Value, ".", "[.]"), "http", "hxxp"),
+          Confidence = toint(Confidence), FirstSeen = Created, Source = "Threat intelligence"
+      | project StixId, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, Family, Confidence, SampleSHA256, FirstSeen, ValidUntil, Source;
+  let TajWeb = TajC2
+      | where isnotempty(C2Url) or isnotempty(C2Domain)
+      | extend C2Host = iff(isnotempty(C2Domain), C2Domain, tolower(extract(@"^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:[^@/]*@)?([^/:?#]+)", 1, C2Url))),
+          C2UrlBare = tolower(replace_regex(C2Url, @"^[a-zA-Z][a-zA-Z0-9+.-]*://", ""));
+  let IpList = toscalar(TajC2 | where isnotempty(C2Ip) | summarize make_set(C2Ip, 10000));
+  let HostList = toscalar(TajWeb | summarize make_set(C2Host, 10000));
+  let Events = CommonSecurityLog
+      | where TimeGenerated > ago(dt_lookBack)
+      | extend UrlHost = tolower(coalesce(extract(@"^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:[^@/]*@)?([^/:?#]+)", 1, RequestURL), DestinationHostName))
+      | where DestinationIP in (IpList) or UrlHost in (HostList);
+  let IpHits = Events
+      | where DestinationIP in (IpList)
+      | join kind=inner (TajC2 | where isnotempty(C2Ip)) on $left.DestinationIP == $right.C2Ip
+      | where isnull(C2Port) or DestinationPort == C2Port
+      | extend MatchedOn = "IP address", C2Host = C2Ip;
+  let HostHits = Events
+      | where UrlHost in (HostList)
+      | join kind=inner TajWeb on $left.UrlHost == $right.C2Host
+      | where isempty(C2Url) or tolower(replace_regex(RequestURL, @"^[a-zA-Z][a-zA-Z0-9+.-]*://", "")) startswith C2UrlBare
+      | extend MatchedOn = "Domain or URL";
+  union IpHits, HostHits
+  | summarize EventStartTime = min(TimeGenerated), EventEndTime = max(TimeGenerated), EventCount = count(), Actions = make_set(DeviceAction, 10), DestinationPort = take_any(DestinationPort), RequestURL = take_any(RequestURL) by SourceIP, SourceHostName, C2Value, Defanged, C2Host, MatchedOn, Family, Confidence, SampleSHA256, StixId, Source, FirstSeen, DeviceVendor, DeviceProduct
+  | extend AlertSeverity = case(Confidence >= 80, "High", Confidence >= 50, "Medium", "Low"), C2Ip = iff(MatchedOn == "IP address", C2Host, ""), C2Domain = iff(MatchedOn == "IP address", "", C2Host)
+  | project EventStartTime, EventEndTime, EventCount, SourceIP, SourceHostName, C2Value, Defanged, C2Ip, C2Domain, DestinationPort, RequestURL, MatchedOn, Actions, DeviceVendor, DeviceProduct, Family, Confidence, SampleSHA256, StixId, Source, FirstSeen, AlertSeverity
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: SourceIP
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: SourceHostName
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: C2Ip
+  - entityType: DNS
+    fieldMappings:
+      - identifier: DomainName
+        columnName: C2Domain
+customDetails:
+  C2Defanged: Defanged
+  MalwareFamily: Family
+  C2Confidence: Confidence
+  SampleSHA256: SampleSHA256
+  FeedStixId: StixId
+  IndicatorSource: Source
+  C2FirstSeen: FirstSeen
+  MatchedOn: MatchedOn
+  DestinationPort: DestinationPort
+  DeviceProduct: DeviceProduct
+  EventCount: EventCount
+  EventStartTime: EventStartTime
+alertDetailsOverride:
+  alertDisplayNameFormat: 'TajApps Android C2: {{SourceIP}} reached {{Defanged}} ({{Family}})'
+  alertDescriptionFormat: |
+    {{SourceIP}} sent traffic to {{Defanged}}, a live Android malware C2 server in the TAJ APPS Android C2 Feed ({{Family}}). Check the Actions detail to see whether your firewall or proxy blocked it.
+  alertSeverityColumnName: AlertSeverity
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+version: 1.0.0
+kind: Scheduled
