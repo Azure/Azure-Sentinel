@@ -1,0 +1,36 @@
+id: 5b8e2c71-9d34-4a6f-b1e0-3c7a9f4d2e86
+Function:
+  Title: Latest Malanta enrichment of an entity
+  Version: '1.1.0'
+  LastUpdated: '2026-11-29'
+Category: Microsoft Sentinel Parser
+FunctionName: MalantaEnrichment
+FunctionAlias: MalantaEnrichment
+FunctionParams:
+  - Name: indicator
+    Type: string
+    Default: ''
+  - Name: lookback
+    Type: timespan
+    Default: 90d
+FunctionQuery: |
+  // The latest enrichment the Malanta-EnrichIncident playbook wrote for each entity (MalantaPlaybookAudit_CL), as
+  // readable columns. indicator: a domain, host name or IP address (empty = every enriched entity); a host name also
+  // matches the registrable domain it was looked up as. Returns nothing until the playbook has enriched the entity.
+  union isfuzzy=true
+      (MalantaPlaybookAudit_CL | where TimeGenerated > ago(lookback) | where Action == "enrich"),
+      (datatable(TimeGenerated:datetime, Playbook:string, IncidentNumber:int, IncidentArmId:string, Action:string, Entity:string,
+                 EntityType:string, Result:string, Detail:dynamic)[])
+  | extend Wanted = tolower(trim_end(@"\.", trim(@"\s", indicator)))
+  | where isempty(Wanted) or Entity =~ Wanted or tostring(Detail.lookupName) =~ Wanted
+  | project-away Wanted
+  | summarize arg_max(TimeGenerated, *) by Entity
+  | project EnrichedAt = TimeGenerated, Entity, EntityType, LookedUpAs = tostring(Detail.lookupName), Verdict = Result,
+      // TLP level the playbook was configured with (AMBER, the default, when a record doesn't carry one)
+      Tlp = iff(isempty(tostring(Detail.tlp)), "AMBER", toupper(tostring(Detail.tlp))),
+      ScoreBand = tostring(Detail.scoreBand), Classes = Detail.labels, Clusters = Detail.clusters,
+      ClusterMembersSeenInYourLogs = Detail.seenMembers, ClusterMembersSearch = tostring(Detail.seenStatus), DnsRecords = Detail.dnsRecords,
+      RegisteredAt = todatetime(Detail.registeredAt), Certificate = Detail.certificate,
+      CohostedDomainsFlagged = Detail.cohostedFlagged, MaliciousCodeRepos = Detail.maliciousRepos,
+      DetailsIncluded = isnotnull(Detail.clusters), IncidentNumber, IncidentArmId, Details = Detail
+  | order by EnrichedAt desc

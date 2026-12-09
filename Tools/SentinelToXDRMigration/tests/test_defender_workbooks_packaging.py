@@ -48,7 +48,7 @@ class DefenderWorkbookPackagingTests(unittest.TestCase):
             "xdrMetadata": {
                 "schemaVersion": "1.0.0",
                 "contentId": str(uuid.uuid5(uuid.NAMESPACE_URL, "fixture/workbook/content")),
-                "instanceId": str(uuid.uuid5(uuid.NAMESPACE_URL, "fixture/workbook/instance")),
+                "instanceId": str(uuid.uuid5(uuid.NAMESPACE_URL, "fixture/workbook/content")),
                 "version": "3.1.0",
                 "displayName": "Synthetic workbook",
             },
@@ -725,8 +725,9 @@ class DefenderWorkbookPackagingTests(unittest.TestCase):
         ordinary = copy.deepcopy(self.notebook)
         ordinary["contentProvenance"].pop("requiredWorkspaceFunctions")
         ordinary["contentProvenance"]["conversion"]["queries"][0].pop("workspaceFunctions")
+        ordinary_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "ordinary/content"))
         for field in ("contentId", "instanceId"):
-            ordinary["xdrMetadata"][field] = str(uuid.uuid5(uuid.NAMESPACE_URL, f"ordinary/{field}"))
+            ordinary["xdrMetadata"][field] = ordinary_id
         other.write_text(json.dumps(ordinary), encoding="utf-8")
         self.data["XDR Workbooks"].insert(0, other.relative_to(self.solution).as_posix())
         template = copy.deepcopy(self.template)
@@ -977,8 +978,9 @@ class DefenderWorkbookPackagingTests(unittest.TestCase):
         authored = {self.source: self.source.read_bytes(), self.target: self.target.read_bytes()}
         for index in (1, 2):
             document = copy.deepcopy(self.notebook)
+            doc_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"fixture/{index}/content"))
             for field in ("contentId", "instanceId"):
-                document["xdrMetadata"][field] = str(uuid.uuid5(uuid.NAMESPACE_URL, f"fixture/{index}/{field}"))
+                document["xdrMetadata"][field] = doc_id
             path = self.target.with_name(f"workbook-{index}.json")
             path.write_text(json.dumps(document), encoding="utf-8")
             self.data["XDR Workbooks"].append(path.relative_to(self.solution).as_posix())
@@ -1009,7 +1011,7 @@ class DefenderWorkbookPackagingTests(unittest.TestCase):
             provenance = props["content"]["contentProvenance"]
             self.assertEqual({"packageId", "packageVersion", "contentId", "contentVersion"}, set(provenance))
             self.assertEqual("3.2.7", provenance["contentVersion"])
-            self.assertNotEqual(props["id"], provenance["contentId"])
+            self.assertEqual(props["id"], provenance["contentId"])
             for field in ("packageId", "packageVersion", "contentId"):
                 self.assertEqual(provenance[field], registration["properties"][field])
             self.assertEqual(provenance["contentVersion"], registration["properties"]["version"])
@@ -1182,10 +1184,10 @@ class DefenderWorkbookPackagingTests(unittest.TestCase):
         self.invoke(success=False)
 
     def test_colliding_authored_identities_are_not_rewritten(self) -> None:
-        self.notebook["xdrMetadata"]["instanceId"] = self.notebook["xdrMetadata"]["contentId"]
+        self.notebook["xdrMetadata"]["instanceId"] = str(uuid.uuid5(uuid.NAMESPACE_URL, "fixture/other"))
         self.write()
         self.invoke(success=False)
-        self.notebook["xdrMetadata"]["instanceId"] = str(uuid.uuid5(uuid.NAMESPACE_URL, "fixture/other"))
+        self.notebook["xdrMetadata"]["instanceId"] = self.notebook["xdrMetadata"]["contentId"]
         self.write()
         other = self.target.with_name("other.json")
         other.write_bytes(self.target.read_bytes())

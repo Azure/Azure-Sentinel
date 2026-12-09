@@ -1,5 +1,6 @@
 | **Version** | **Date Modified (DD-MM-YYYY)** | **Change History**                          |
 |-------------|--------------------------------|---------------------------------------------|
+| 3.2.2       | 04-12-2026                     | Added multi-account support in Zoom Reports CCF connector 3.2.2, with account and connection attribution in `ZoomV2_CL` for new connections. Existing connections continue to collect data without reconfiguration. |
 | 3.0.11      | 15-06-2026                     | Deprecate Zoom Reports (using Azure Function) |
 | 3.0.10      | 29-04-2026                     | Bump version to 3.0.10 for a new publishing, same connector content as the previous one |
 | 3.0.9       | 29-04-2026                     | Update Cloud recording api polling interval to one day with one day delay to reduce duplication |
