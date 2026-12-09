@@ -1595,20 +1595,26 @@ class SampleFixtureSelectionTests(unittest.TestCase):
             with self.subTest(query=query):
                 self.assertEqual(self.resolve(query), legacy)
 
-    def test_unresolved_union_does_not_fall_back_to_an_arbitrary_fixture(self):
-        self.fixture(types=["Other_CL"])
+    def test_unresolved_union_uses_legacy_when_pipeline_scan_has_no_match(self):
+        legacy = self.fixture(types=["Other_CL"])
         self.fixture("First_CL")
         self.fixture("Second_CL")
         for query in (
             "union First_CL, table('Second_CL') | where true",
             "union hint.spread=2 First_CL, Second_CL | where true",
-            "union (First_CL | where true), (Second_CL | where true)",
         ):
             with self.subTest(query=query):
-                with self.assertRaisesRegex(
-                    ValueError, "Cannot resolve union|Multiple source-specific"
-                ):
-                    self.resolve(query)
+                self.assertEqual(legacy, self.resolve(query))
+        legacy.unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.resolve("union First_CL, table('Second_CL') | where true")
+
+    def test_unresolved_union_still_rejects_multiple_pipeline_fixtures(self):
+        self.fixture(types=["Other_CL"])
+        self.fixture("First_CL")
+        self.fixture("Second_CL")
+        with self.assertRaisesRegex(ValueError, "Multiple source-specific"):
+            self.resolve("union (First_CL | where true), (Second_CL | where true)")
 
     def test_union_without_source_specific_fixtures_preserves_legacy_behavior(self):
         legacy = self.fixture(types=["First_CL"])
@@ -1630,6 +1636,45 @@ class SampleFixtureSelectionTests(unittest.TestCase):
     def test_missing_source_specific_and_legacy_fixtures_fail_explicitly(self):
         with self.assertRaises(FileNotFoundError):
             self.resolve("ProofPointTAPClicksBlockedV2_CL | where true")
+
+    def test_local_function_union_resolves_the_actual_aws_parser(self):
+        root = MODULE_PATH.parents[3]
+        document = TEMPLATE_VERIFIER.read_local_yaml(
+            root / "Parsers" / "ASimUserManagement" / "Parsers"
+            / "vimUserManagementAWSCloudTrail.yaml"
+        )
+        self.assertEqual(
+            root / "Sample Data" / "ASIM"
+            / "AWS_CloudTrail_UserManagement_AWSCloudTrail_IngestedLogs.csv",
+            PARSER_FILE_UTILS.resolve_sample_data_path(
+                root / "Sample Data" / "ASIM", "AWS", "CloudTrail",
+                "UserManagement", document["ParserQuery"],
+            ),
+        )
+
+    def test_unresolved_union_pipeline_fallback_reports_usage_and_checks_type(self):
+        query = (
+            "let Events = First_CL | where true;\n"
+            "union ParseFirst(Events), ParseSecond(Events) | project id"
+        )
+        self.fixture(types=["Other_CL"])
+        self.fixture("First_CL", types=["Wrong_CL"])
+        with patch("sys.stdout", new_callable=io.StringIO) as output:
+            with self.assertRaisesRegex(ValueError, "must contain only Type"):
+                self.resolve(query)
+            selected = self.fixture("First_CL")
+            self.assertEqual(selected, self.resolve(query))
+        self.assertIn("falling back to legacy pipeline-based", output.getvalue())
+
+    def test_incomplete_union_resolution_uses_only_the_old_pipeline_scan(self):
+        selected = self.fixture("First_CL")
+        self.fixture("Second_CL")
+        query = (
+            "let Events = First_CL | where true;\n"
+            "let OtherEvents = union Second_CL | where true;\n"
+            "union ParseFirst(Events), ParseSecond(Events) | project id"
+        )
+        self.assertEqual(selected, self.resolve(query))
 
     def test_rejects_unsafe_fixture_name_components(self):
         cases = (
