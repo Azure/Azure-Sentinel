@@ -2,7 +2,7 @@
 
 ## Version 0.1.2
 
-- (2026-12-09) Return an empty property bag for AdditionalFields when pack is disabled.
+- (2026-12-09) Return an empty property bag for AdditionalFields when pack is disabled. - [PR #15922](https://github.com/Azure/Azure-Sentinel/pull/15922)
 
 ## Version 0.1.1
 
