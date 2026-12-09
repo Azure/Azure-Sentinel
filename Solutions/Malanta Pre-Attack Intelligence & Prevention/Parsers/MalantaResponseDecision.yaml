@@ -1,0 +1,94 @@
+id: 12f57f58-3aee-46bb-a393-007c64d5e02a
+Function:
+  Title: Malanta preventive response decision
+  Version: '1.3.0'
+  LastUpdated: '2026-11-29'
+Category: Microsoft Sentinel Parser
+FunctionName: MalantaResponseDecision
+FunctionAlias: MalantaResponseDecision
+FunctionParams:
+  - Name: indicator
+    Type: string
+    Default: ''
+  - Name: maxAgeDays
+    Type: int
+    Default: 30
+  - Name: minScore
+    Type: real
+    Default: 0.75
+  - Name: allowedClasses
+    Type: string
+    Default: 'IOPA'
+  - Name: allowedTlp
+    Type: string
+    Default: 'CLEAR,WHITE,GREEN,AMBER'
+  - Name: requireInternalMatch
+    Type: bool
+    Default: true
+  - Name: dailyActionCap
+    Type: int
+    Default: 20
+  - Name: incidentMatch
+    Type: bool
+    Default: false
+FunctionQuery: |
+  // Decides whether the Malanta preventive response playbook may act on one indicator (domain or IP).
+  // Returns one row: Decision = "act" only when every check passes; Reasons lists every check that failed.
+  // Used by the Malanta-PreventiveResponse-MDE playbook through the Log Analytics query API.
+  // Normalized like MalantaIndicators: lowercase, no trailing dot, IPv4-mapped IPv6 as IPv4, other IPv6 expanded.
+  let normalize = (v:string) {
+      let s = replace_regex(tolower(trim_end(@"\.", trim(@"\s", v))), @"^::ffff:(\d+\.\d+\.\d+\.\d+)$", @"\1");
+      iff(s contains ":", tostring(parse_ipv6(s)), s)
+  };
+  let value = normalize(indicator);
+  let classes = split(replace_regex(toupper(allowedClasses), @"\s", ""), ",");
+  let tlps = split(replace_regex(toupper(allowedTlp), @"\s", ""), ",");
+  // If two Malanta objects carry the same value, an active and recently observed one decides.
+  let ti = MalantaIndicators(180d) | where NormalizedObservable == value | order by Active desc, LastObserved desc | take 1;
+  let allowlisted = toscalar(_GetWatchlist('MalantaAllowlist')
+      | where isempty(tostring(column_ifexists('ExpiresOn', ''))) or todatetime(tostring(column_ifexists('ExpiresOn', ''))) > now()
+      | where normalize(tostring(column_ifexists('Indicator', ''))) == value
+      | count) > 0;
+  // incidentMatch: the indicator is an entity of the caller's incident, and that incident has a Malanta alert. On
+  // incident creation the alert can reach SecurityAlert after this query runs, so the playbook passes it from its trigger.
+  // An alert matches when one of its entities is exactly this value ("has" alone would also match look-alikes such as
+  // evil-a.example for a.example).
+  let internalMatch = incidentMatch or toscalar(SecurityAlert
+      | where TimeGenerated > ago(14d)
+      | where AlertName has "Malanta" and Entities has value
+      | mv-expand Entity = todynamic(Entities)
+      | where normalize(tostring(Entity.DomainName)) == value or normalize(tostring(Entity.Address)) == value
+          or normalize(tostring(parse_url(tostring(Entity.Url)).Host)) == value
+      | count) > 0;
+  // Live creates and deletes only: failed calls are recorded as mde-create-failed / mde-delete-failed, and an older
+  // create row without Result "created" didn't create anything. The audit table exists once a Malanta playbook is
+  // deployed; union isfuzzy keeps the function valid before that.
+  let actions = union isfuzzy=true
+      (datatable(TimeGenerated:datetime, Action:string, Entity:string, Result:string, DryRun:bool, ExpiresOn:datetime)[]),
+      (MalantaPlaybookAudit_CL | project TimeGenerated, Action, Entity, Result, DryRun, ExpiresOn)
+      | where TimeGenerated > ago(400d)
+      | where DryRun == false and ((Action == "mde-create" and Result == "created") or Action == "mde-delete");
+  let existingAction = toscalar(actions
+      | where Entity == value
+      | summarize arg_max(TimeGenerated, *) by Entity
+      | where Action == "mde-create" and (isnull(ExpiresOn) or ExpiresOn > now())
+      | count) > 0;
+  let actionsToday = toscalar(actions | where TimeGenerated > startofday(now()) and Action == "mde-create" | count);
+  print Indicator = value
+  | join kind=leftouter (ti | extend Indicator = NormalizedObservable) on Indicator
+  | extend Known = isnotempty(Id)
+  | extend Reasons = pack_array(
+      iff(Known, "", "not a Malanta indicator in this workspace"),
+      iff(Known and not(Active), strcat("not active (", iff(SourceInactive, "withdrawn by Malanta", iff(Revoked, "revoked", "deleted")), ")"), ""),
+      iff(Known and AgeDays > maxAgeDays, strcat("last observed ", tostring(AgeDays), " days ago (limit ", tostring(maxAgeDays), ")"), ""),
+      iff(Known and not(Classification has_any (classes)), strcat("classification ", Classification, " not allowed"), ""),
+      iff(Known and (isnull(MaliciousScore) or MaliciousScore < minScore), strcat("score ", iff(isnull(MaliciousScore), "missing", tostring(MaliciousScore)), " below ", tostring(minScore)), ""),
+      iff(Known and (toupper(TLP) == "RED" or not(toupper(TLP) in (tlps))), strcat("TLP ", TLP, " not allowed"), ""),
+      iff(allowlisted, "in the MalantaAllowlist watchlist", ""),
+      iff(requireInternalMatch and not(internalMatch), "no Malanta alert matched it internally in 14 days", ""),
+      iff(existingAction, "an active response action already exists", ""),
+      iff(actionsToday >= dailyActionCap, strcat("daily action cap reached (", tostring(actionsToday), ")"), ""))
+  | mv-apply Reason = Reasons to typeof(string) on (where isnotempty(Reason) | summarize Reasons = make_list(Reason))
+  | extend Decision = iff(array_length(Reasons) == 0, "act", "skip")
+  | project Indicator, Decision, Reasons, Classification, MaliciousScore, Freshness, AgeDays, LastObserved, TLP, ObservableType,
+            StixId, Allowlisted = allowlisted, InternalMatch = internalMatch, ExistingAction = existingAction, ActionsToday = actionsToday

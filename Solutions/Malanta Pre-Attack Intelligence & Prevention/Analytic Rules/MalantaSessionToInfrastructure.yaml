@@ -1,0 +1,152 @@
+id: 32db11bc-032e-460d-87ea-d190eb5c9a29
+name: Malanta - Network or web session with Malanta infrastructure
+description: |
+  'Detects network sessions and web sessions (ASIM) with Malanta infrastructure in either direction: outbound, when the destination domain (or a parent of it) or destination IP address is an active Malanta indicator; inbound, when the source IP address is one. IOPA (indicator of pre-attack) infrastructure was observed by Malanta while an adversary was preparing it; IOC infrastructure is known malicious.
+  Severity follows freshness: High for an outbound session to an IOPA indicator Malanta observed in the last 30 days, and for an accepted inbound session from a fresh indicator; Low for indicators not observed for more than 180 days; Medium otherwise.
+  MITRE ATT&CK: outbound alerts carry the pre-attack origin, Acquire or Compromise Infrastructure (T1583/T1584), plus Stage Capabilities (T1608) and Application Layer Protocol (T1071, Command and Control) for IOC indicators; inbound alerts carry Active Scanning (T1595, Reconnaissance) and T1583/T1584. IP matches (inbound, and outbound to an IP address) need Malanta's IP indicator feed, planned as a separate TAXII collection.
+  Incidents: alerts for indicators of the same Malanta cluster are grouped into one incident (custom detail ClusterKey; an indicator without a cluster groups by itself).
+  Investigation: check whether the session succeeded, which process or user started it, and the indicator's clusters and source-provided actor labels in the custom details. Contact is not by itself proof of command and control.'
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: ThreatIntelligenceTaxii
+    dataTypes:
+      - ThreatIntelIndicators
+queryFrequency: 1h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Reconnaissance
+  - ResourceDevelopment
+  - CommandAndControl
+relevantTechniques:
+  - T1595
+  - T1583
+  - T1584
+  - T1608
+  - T1071
+query: |
+  let telemetryWindow = 1h;
+  // Events are matched by when they reached the workspace (ingestion_time()), so one logged late is still matched, once;
+  // TimeGenerated only bounds the scan to events up to <ingestionDelay> late.
+  let ingestionDelay = 1h;
+  let excludeStale = false;
+  // Subqueries used more than once are computed once (materialize).
+  // Indicator values are normalized like MalantaIndicators: lowercase, no trailing dot, IPv4-mapped IPv6 (how Defender
+  // for Endpoint logs IPv4 on dual-stack sockets) as IPv4, other IPv6 expanded.
+  let normalize = (v:string) {
+      let s = replace_regex(tolower(trim_end(@"\.", trim(@"\s", v))), @"^::ffff:(\d+\.\d+\.\d+\.\d+)$", @"\1");
+      iff(s contains ":", tostring(parse_ipv6(s)), s)
+  };
+  let allow = _GetWatchlist('MalantaAllowlist')
+      | where isempty(tostring(column_ifexists('ExpiresOn', ''))) or todatetime(tostring(column_ifexists('ExpiresOn', ''))) > now()
+      | project Allowed = normalize(tostring(column_ifexists('Indicator', '')));
+  let indicators = materialize(MalantaIndicators(14d)
+      | where Active and ObservableType in ("domain", "ipv4", "ipv6")
+      | where not(excludeStale and Freshness == "stale")
+      | where NormalizedObservable !in (allow)
+      | project Indicator = NormalizedObservable, ObservableType, StixId, Classification, MaliciousScore, Freshness, LastObserved, ActorLabels, TLP);
+  let clusters = MalantaClusterMembership(14d)
+      | where MembershipActive
+      | summarize ClusterIds = make_set(ClusterId, 20), ClusterNames = make_set(ClusterName, 20) by StixId = IndicatorStixId;
+  let sessions = materialize(union isfuzzy=true
+      (_Im_WebSession(starttime = ago(telemetryWindow + ingestionDelay), endtime = now()) | where ingestion_time() > ago(telemetryWindow)
+          | extend DstName = coalesce(tostring(column_ifexists("HttpHost", "")), tostring(parse_url(Url).Host), DstDomain), Telemetry = "WebSession", SessionUrl = tostring(Url)),
+      (_Im_NetworkSession(starttime = ago(telemetryWindow + ingestionDelay), endtime = now()) | where ingestion_time() > ago(telemetryWindow)
+          | extend DstName = coalesce(DstFQDN, DstDomain, DstHostname), Telemetry = "NetworkSession", SessionUrl = "")
+      | extend DstName = trim_end(@"\.", tolower(tostring(DstName))), DstIp = tostring(DstIpAddr), SrcIp = tostring(SrcIpAddr),
+               DstHost = tostring(column_ifexists("DstHostname", ""))
+      | project TimeGenerated, Telemetry, SrcIp, SrcHostname, SrcUsername, DstIp, DstHost, DstName, SessionUrl, DstPortNumber, EventResult);
+  let outbound = sessions
+      | extend Direction = "Outbound", InternalIp = SrcIp, InternalHost = tostring(SrcHostname), RemoteIp = DstIp;
+  let byDomain = outbound
+      | where isnotempty(DstName)
+      // Match the name and each parent (a.b.example.com -> b.example.com -> example.com); a bare TLD is skipped.
+      | extend NameLabels = split(DstName, ".")
+      | mv-expand with_itemindex = LabelIndex NameLabel = NameLabels to typeof(string)
+      | where LabelIndex < array_length(NameLabels) - 1
+      | extend Candidate = strcat_array(array_slice(NameLabels, LabelIndex, -1), ".")
+      | join kind=inner (indicators | where ObservableType == "domain") on $left.Candidate == $right.Indicator;
+  let byIp = outbound
+      | where isnotempty(DstIp)
+      | extend Candidate = normalize(DstIp)
+      | join kind=inner (indicators | where ObservableType in ("ipv4", "ipv6")) on $left.Candidate == $right.Indicator;
+  let byInboundIp = sessions
+      | where isnotempty(SrcIp)
+      | extend Direction = "Inbound", InternalIp = DstIp, InternalHost = DstHost, RemoteIp = SrcIp
+      | extend Candidate = normalize(SrcIp)
+      | join kind=inner (indicators | where ObservableType in ("ipv4", "ipv6")) on $left.Candidate == $right.Indicator;
+  union byDomain, byIp, byInboundIp
+  | join kind=leftouter clusters on StixId
+  | extend ClusterKey = iff(array_length(ClusterIds) > 0, tostring(array_sort_asc(ClusterIds)[0]), strcat("indicator:", Indicator))
+  | summarize FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), SessionCount = count(), AcceptedSessions = countif(EventResult == "Success"),
+      Urls = make_set_if(SessionUrl, isnotempty(SessionUrl), 10), RemoteIps = make_set(RemoteIp, 10), Results = make_set(EventResult, 5)
+      by Direction, InternalIp, InternalHost, SrcUsername, Telemetry, Indicator, ObservableType, StixId, Classification, MaliciousScore, Freshness, LastObserved,
+         Actors = tostring(ActorLabels), Clusters = tostring(ClusterNames), ClusterIds = tostring(ClusterIds), ClusterKey, TLP
+  | extend FirstUrl = tostring(Urls[0]), RemoteIp = tostring(RemoteIps[0])
+  | extend AlertContext = iff(Direction == "Inbound", strcat("inbound connection to ", coalesce(InternalHost, InternalIp)),
+                              strcat("contacted from ", coalesce(InternalHost, InternalIp)))
+  | extend AlertSeverity = case(Freshness == "stale", "Low",
+                                Direction == "Inbound" and AcceptedSessions > 0 and Freshness == "fresh", "High",
+                                Direction == "Inbound", "Medium",
+                                Freshness == "fresh" and Classification has "IOPA", "High", "Medium")
+  | extend AlertTactics = case(Direction == "Inbound", "Reconnaissance,ResourceDevelopment",
+                               Classification has "IOC", "ResourceDevelopment,CommandAndControl", "ResourceDevelopment"),
+           AlertTechniques = case(Direction == "Inbound", '["T1595","T1583","T1584"]',
+                                  Classification has "IOC", '["T1583","T1584","T1608","T1071"]', '["T1583","T1584"]')
+  // Alert start = the first matching event (without TimeGenerated, Sentinel uses the start of the query period).
+  | extend TimeGenerated = FirstSeen
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: InternalHost
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: InternalIp
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: RemoteIp
+  - entityType: URL
+    fieldMappings:
+      - identifier: Url
+        columnName: FirstUrl
+customDetails:
+  Direction: Direction
+  AcceptedSessions: AcceptedSessions
+  Indicator: Indicator
+  Classification: Classification
+  MaliciousScore: MaliciousScore
+  Freshness: Freshness
+  LastObserved: LastObserved
+  ActorLabels: Actors
+  Clusters: Clusters
+  ClusterKey: ClusterKey
+  TLP: TLP
+  Telemetry: Telemetry
+  IndicatorId: StixId
+alertDetailsOverride:
+  alertDisplayNameFormat: Malanta {{Classification}} infrastructure {{Indicator}} - {{AlertContext}}
+  alertDescriptionFormat: |-
+    {{AlertContext}}: {{Indicator}}, a Malanta {{Classification}} indicator. Direction, accepted sessions, freshness, telemetry source, clusters and actor labels are in the custom details.
+  alertSeverityColumnName: AlertSeverity
+  alertTacticsColumnName: AlertTactics
+  alertDynamicProperties:
+    - alertProperty: Techniques
+      value: AlertTechniques
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: P1D
+    matchingMethod: Selected
+    groupByCustomDetails:
+      - ClusterKey
+version: 1.0.5
+kind: Scheduled
