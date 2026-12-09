@@ -1,5 +1,9 @@
 # Changelog for ASimAuthenticationSalesforceSC.yaml
 
+## Version 0.2.3
+
+- (2026-12-09) Fix blank LoginStatus masking RequestStatus failures, add NA fallback for unrecognized EventResult pairs, map legacy user_name_s to UserName, and fix DvcOsLookup collision and parse_user_agent Other fallback
+
 ## Version 0.2.2
 
 - (2026-11-10) Align the emitted EventSchemaVersion with Authentication schema version 1.0.0 - [PR #15651](https://github.com/Azure/Azure-Sentinel/pull/15651)
