@@ -2,7 +2,7 @@
 
 ## Version 0.2.3
 
-- (2026-12-09) Fix blank LoginStatus masking RequestStatus failures, add NA fallback for unrecognized EventResult pairs, map legacy user_name_s to UserName, and fix DvcOsLookup collision and parse_user_agent Other fallback
+- (2026-12-09) Fix blank LoginStatus masking RequestStatus failures, add NA fallback for unrecognized EventResult pairs, map legacy user_name_s to UserName, and fix DvcOsLookup collision and parse_user_agent Other fallback - [PR #15925](https://github.com/Azure/Azure-Sentinel/pull/15925)
 
 ## Version 0.2.2
 
