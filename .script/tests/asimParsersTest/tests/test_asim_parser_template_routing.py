@@ -1595,20 +1595,26 @@ class SampleFixtureSelectionTests(unittest.TestCase):
             with self.subTest(query=query):
                 self.assertEqual(self.resolve(query), legacy)
 
-    def test_unresolved_union_does_not_fall_back_to_an_arbitrary_fixture(self):
-        self.fixture(types=["Other_CL"])
+    def test_unresolved_union_uses_legacy_when_pipeline_scan_has_no_match(self):
+        legacy = self.fixture(types=["Other_CL"])
         self.fixture("First_CL")
         self.fixture("Second_CL")
         for query in (
             "union First_CL, table('Second_CL') | where true",
             "union hint.spread=2 First_CL, Second_CL | where true",
-            "union (First_CL | where true), (Second_CL | where true)",
         ):
             with self.subTest(query=query):
-                with self.assertRaisesRegex(
-                    ValueError, "Cannot resolve union|Multiple source-specific"
-                ):
-                    self.resolve(query)
+                self.assertEqual(legacy, self.resolve(query))
+        legacy.unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.resolve("union First_CL, table('Second_CL') | where true")
+
+    def test_unresolved_union_still_rejects_multiple_pipeline_fixtures(self):
+        self.fixture(types=["Other_CL"])
+        self.fixture("First_CL")
+        self.fixture("Second_CL")
+        with self.assertRaisesRegex(ValueError, "Multiple source-specific"):
+            self.resolve("union (First_CL | where true), (Second_CL | where true)")
 
     def test_union_without_source_specific_fixtures_preserves_legacy_behavior(self):
         legacy = self.fixture(types=["First_CL"])
@@ -1631,15 +1637,6 @@ class SampleFixtureSelectionTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             self.resolve("ProofPointTAPClicksBlockedV2_CL | where true")
 
-    def local_function_union(self, first="Events", second="Events", body=""):
-        return (
-            "let ParseFirst = (T: (id: string)) { T | where true " + body + " };\n"
-            "let ParseSecond = (T: (id: string)) { T | where true };\n"
-            "let Events = First_CL | where true;\n"
-            f"union isfuzzy=false ParseFirst({first}), ParseSecond({second}) "
-            "| project id"
-        )
-
     def test_local_function_union_resolves_the_actual_aws_parser(self):
         root = MODULE_PATH.parents[3]
         document = TEMPLATE_VERIFIER.read_local_yaml(
@@ -1655,61 +1652,29 @@ class SampleFixtureSelectionTests(unittest.TestCase):
             ),
         )
 
-    def test_local_function_union_traces_aliases_and_ignores_parameter_fixtures(self):
+    def test_unresolved_union_pipeline_fallback_reports_usage_and_checks_type(self):
+        query = (
+            "let Events = First_CL | where true;\n"
+            "union ParseFirst(Events), ParseSecond(Events) | project id"
+        )
+        self.fixture(types=["Other_CL"])
+        self.fixture("First_CL", types=["Wrong_CL"])
+        with patch("sys.stdout", new_callable=io.StringIO) as output:
+            with self.assertRaisesRegex(ValueError, "must contain only Type"):
+                self.resolve(query)
+            selected = self.fixture("First_CL")
+            self.assertEqual(selected, self.resolve(query))
+        self.assertIn("falling back to legacy pipeline-based", output.getvalue())
+
+    def test_incomplete_union_resolution_uses_only_the_old_pipeline_scan(self):
         selected = self.fixture("First_CL")
-        self.fixture("T")
-        self.fixture("Events")
-        for body in ("", "| extend label = strcat(id, '-suffix')"):
-            query = self.local_function_union(body=body).replace(
-                "union isfuzzy", "let Alias = Events | where true;\nunion isfuzzy"
-            ).replace("ParseSecond(Events)", "ParseSecond(Alias)")
-            with self.subTest(body=body):
-                self.assertEqual(selected, self.resolve(query))
-
-    def test_local_function_union_keeps_legacy_priority_and_type_checks(self):
-        selected = self.fixture("First_CL", types=["Wrong_CL"])
-        query = self.local_function_union()
-        with self.assertRaisesRegex(ValueError, "must contain only Type"):
-            self.resolve(query)
-        legacy = self.fixture(types=["First_CL"])
-        self.assertEqual(legacy, self.resolve(query))
-        self.assertNotEqual(selected, legacy)
-
-    def test_local_function_union_rejects_multiple_sources_with_one_fixture(self):
-        self.fixture("First_CL")
-        for query in (
-            "let OtherEvents = Second_CL | where true;\n"
-            + self.local_function_union(second="OtherEvents"),
-            self.local_function_union().replace(
-                "First_CL | where true", "Second_CL | where true"
-            ) + ";\nFirst_CL | where true",
-            self.local_function_union(body="| where id in (Second_CL | project id)"),
-        ):
-            with self.subTest(query=query):
-                with self.assertRaisesRegex(ValueError, "Cannot resolve union"):
-                    self.resolve(query)
-
-    def test_local_function_union_rejects_unknown_functions_and_inputs(self):
-        self.fixture("First_CL")
-        for query in (
-            self.local_function_union().replace("ParseSecond(Events)", "External(Events)"),
-            self.local_function_union(second="Missing"),
-            self.local_function_union().replace(
-                "let Events = First_CL |", "let Events = MissingFunction() |"
-            ),
-            self.local_function_union().replace(
-                "let Events = First_CL |", "let Events = Alias |"
-            ).replace("union isfuzzy", "let Alias = Events | where true;\nunion isfuzzy"),
-            self.local_function_union().replace(
-                "let Events = First_CL |", "let Events = T |"
-            ),
-            self.local_function_union().replace(
-                "T | where true  }", "Other_CL | where true }"
-            ),
-        ):
-            with self.subTest(query=query):
-                with self.assertRaisesRegex(ValueError, "Cannot resolve union"):
-                    self.resolve(query)
+        self.fixture("Second_CL")
+        query = (
+            "let Events = First_CL | where true;\n"
+            "let OtherEvents = union Second_CL | where true;\n"
+            "union ParseFirst(Events), ParseSecond(Events) | project id"
+        )
+        self.assertEqual(selected, self.resolve(query))
 
     def test_rejects_unsafe_fixture_name_components(self):
         cases = (

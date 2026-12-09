@@ -234,7 +234,7 @@ def get_query_time_modified_files():
     ).splitlines()
 
 def resolve_sample_data_path(sample_data_dir, event_vendor, event_product, schema, parser_query):
-    """Keep legacy priority; resolve local-function unions sharing one input."""
+    """Keep legacy priority; use pipeline lookup when union resolution is incomplete."""
     event_vendor = _validate_fixture_component(
         event_vendor, "EventVendor", FIXTURE_NAME_COMPONENT_RE
     )
@@ -270,61 +270,15 @@ def resolve_sample_data_path(sample_data_dir, event_vendor, event_product, schem
         masked_query,
         flags=re.IGNORECASE,
     ))
-    for union in resolved_unions:
-        source_tables.update(table.strip() for table in union.group(1).split(","))
-
-    def resolve_common_function_input():
-        identifier = r"[A-Za-z_][A-Za-z0-9_]*"
-        functions = dict(re.findall(
-            rf"\blet\s+({identifier})\s*=\s*\(\s*({identifier})\s*:"
-            r"\s*\([^()]*\)\s*\)\s*\{",
-            masked_query,
-        ))
-        function_unions = list(re.finditer(
-            r"\bunion(?:\s+(?:kind|isfuzzy|withsource)\s*=\s*[A-Za-z0-9_]+)*\s+"
-            rf"({identifier}\s*\(\s*{identifier}\s*\)"
-            rf"(?:\s*,\s*{identifier}\s*\(\s*{identifier}\s*\))+)"
-            r"\s*(?=\||;|\}|\Z)",
-            masked_query,
-            flags=re.IGNORECASE,
-        ))
-        if resolved_unions or len(function_unions) != len(unions) or len(unions) != 1:
-            return None
-        arguments = set()
-        for union in function_unions:
-            for name, argument in re.findall(
-                rf"({identifier})\s*\(\s*({identifier})\s*\)", union.group(1)
-            ):
-                if name not in functions:
-                    return None
-                arguments.add(argument)
-
-        aliases = dict(re.findall(
-            rf"\blet\s+({identifier})\s*=\s*({identifier})\s*(?=\|)",
-            masked_query,
-        ))
-        bindings = re.findall(rf"\blet\s+({identifier})\s*=", masked_query)
-        parameters = set(functions.values())
-        if len(bindings) != len(set(bindings)) or parameters.intersection(bindings):
-            return None
-        if not arguments or not arguments.issubset(aliases):
-            return None
-        input_references = set(re.findall(
-            rf"(?:^|[({{;])\s*({identifier})\s*(?=\|)",
-            masked_query, flags=re.MULTILINE,
-        )) - parameters
-        inputs = set()
-        for source in input_references | arguments | set(aliases.values()):
-            seen = set()
-            while source in aliases:
-                if source in seen:
-                    return None
-                seen.add(source)
-                source = aliases[source]
-            if source in bindings or source in parameters:
-                return None
-            inputs.add(source)
-        return inputs if len(inputs) == 1 else None
+    if len(unions) == len(resolved_unions):
+        for union in resolved_unions:
+            source_tables.update(table.strip() for table in union.group(1).split(","))
+    else:
+        print(
+            "::warning::Cannot resolve all union sources; falling back to "
+            "legacy pipeline-based sample fixture lookup for "
+            f"{event_vendor}/{event_product}/{schema}."
+        )
 
     sample_data_dir = Path(sample_data_dir)
     prefix = f"{event_vendor}_{event_product}_{schema}"
@@ -345,31 +299,11 @@ def resolve_sample_data_path(sample_data_dir, event_vendor, event_product, schem
             legacy_types = {row.get("Type") for row in csv.DictReader(legacy_file)}
         if any(legacy_types == {table} for _, table in candidates):
             return legacy_path
-    if len(unions) != len(resolved_unions):
-        common_inputs = resolve_common_function_input()
-        if common_inputs is not None:
-            candidates = [
-                (path, table) for path, table in candidates
-                if table in common_inputs
-            ]
-            resolved_unions = unions
     if len(candidates) > 1:
         raise ValueError(
             f"Multiple source-specific sample fixtures match the parser: "
             f"{[path.name for path, _ in candidates]}"
         )
-    if len(unions) != len(resolved_unions):
-        source_fixture_pattern = re.compile(
-            rf"{re.escape(prefix)}_[A-Za-z_][A-Za-z0-9_]*_IngestedLogs\.csv"
-        )
-        if any(
-            path.is_file() and source_fixture_pattern.fullmatch(path.name)
-            for path in sample_data_dir.iterdir()
-        ):
-            raise ValueError(
-                "Cannot resolve union source tables safely for source-specific "
-                "sample selection"
-            )
     if candidates:
         sample_path, source_table = candidates[0]
         with sample_path.open(newline="", encoding="utf-8-sig") as sample_file:
