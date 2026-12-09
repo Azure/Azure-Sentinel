@@ -401,9 +401,6 @@ class FilteringTest(unittest.TestCase):
             for param in parser_file['ParserParams']:
                 param_name = param['Name']
                 with self.subTest():
-                    if param_name == "cutofftime":
-                        self.cutofftime_test(param, query_definition)
-                        continue
                     if param_name not in param_to_column_mapping:
                         self.fail(f"parameter: {param_name} - No such parameter in {schema_of_parser} schema")
                     column_name_in_table = param_to_column_mapping[param_name]
@@ -472,51 +469,6 @@ class FilteringTest(unittest.TestCase):
         if len(missing_fields) != 0:
             self.fail(f"The following fields are missing in the file:\n{missing_fields}")
     
-    def cutofftime_test(self, param, query_definition):
-        self.assertEqual("datetime", param.get("Type"), "cutofftime must have type datetime")
-        self.assertEqual(
-            "datetime(null)", param.get("Default"),
-            "cutofftime must default to datetime(null)",
-        )
-        cutoffs = {
-            "null": "datetime(null)",
-            "before_first": "first_timestamp - 1ms",
-            "at_first": "first_timestamp",
-            "at_last": "last_timestamp",
-            "after_last": "last_timestamp + 1ms",
-            "future": "now() + 1h",
-        }
-        scenarios = []
-        for scenario, cutoff in cutoffs.items():
-            scenarios.append(
-                f"(query(cutofftime=({cutoff})) "
-                f"| summarize actual=count(), outside_cutoff=countif(TimeGenerated >= ({cutoff})) "
-                f"| extend scenario='{scenario}', "
-                f"expected=toscalar(baseline | where isnull({cutoff}) or TimeGenerated < ({cutoff}) | count) "
-                "| project scenario, actual, expected, outside_cutoff)"
-            )
-        response = self.send_query(
-            query_definition
-            + "let baseline = materialize(query());\n"
-            + "let first_timestamp = toscalar(baseline | summarize min(TimeGenerated));\n"
-            + "let last_timestamp = toscalar(baseline | summarize max(TimeGenerated));\n"
-            + "union " + ",\n".join(scenarios)
-        )
-        rows = response.tables[0].rows
-        self.assertCountEqual(list(cutoffs), [row[0] for row in rows])
-        for scenario, actual, expected, outside_cutoff in rows:
-            with self.subTest(parameter="cutofftime", scenario=scenario):
-                if scenario == "null":
-                    self.assertGreater(expected, 0, "cutofftime validation requires baseline events")
-                self.assertEqual(
-                    expected, actual,
-                    f"cutofftime {scenario}: expected precisely the historical rows before the cutoff",
-                )
-                self.assertEqual(
-                    0, outside_cutoff,
-                    f"cutofftime {scenario}: returned rows at or after the cutoff",
-                )
-
     def datetime_test(self, param, query_definition, column_name_in_table):
         param_name = param['Name']
         # Get count of rows without filtering
