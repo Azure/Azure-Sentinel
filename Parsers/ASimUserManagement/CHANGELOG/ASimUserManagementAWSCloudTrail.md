@@ -2,6 +2,7 @@
 
 ## Version 0.1.2
 
+- (2026-12-09) Return an empty property bag for AdditionalFields when pack is disabled. - [PR #15874](https://github.com/Azure/Azure-Sentinel/pull/15874)
 - (2026-12-01) Add optional cutofftime filtering on raw TimeGenerated before parsing; preserve existing arguments and output. - [PR #15874](https://github.com/Azure/Azure-Sentinel/pull/15874)
 - Set the declared and emitted schema versions to `1.0.0`.
 - Honor disabled on the raw source so full exclusions take precedence over cutoffs.
