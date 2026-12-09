@@ -76,7 +76,9 @@ query: |
       | extend C2Ip = iff(HostType == "ipv4", Host, ""), C2Port = Port, C2Domain = iff(ValueType == "domain", Host, ""), C2Url = iff(ValueType == "url", Value, "")
       | extend C2Value = Value, Family = iff(isempty(Family), "unattributed", Family), Source = "Feed table"
       | project StixId, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, Family, Confidence, SampleSHA256, FirstSeen, ValidUntil, Source)
-      | summarize arg_max(Confidence, *) by C2Value;
+      // The push stores an IP:port C2 as its bare IP, the feed table keeps ip:port: merge the two copies by STIX id.
+      | extend MergeKey = iff(isnotempty(StixId), StixId, C2Value)
+      | summarize arg_max(Confidence, *) by MergeKey;
   let C2Ports = TajC2 | where isnotempty(C2Ip) and isnotnull(C2Port) and C2Port !in (80, 443);
   let IpList = toscalar(C2Ports | summarize make_set(C2Ip, 10000));
   _Im_NetworkSession(starttime = ago(14d), dstipaddr_has_any_prefix = IpList)
