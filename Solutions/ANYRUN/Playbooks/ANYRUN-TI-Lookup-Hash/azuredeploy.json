@@ -168,6 +168,40 @@
                 }
               }
             },
+            "Handle_KeyVault_Error": {
+              "runAfter": {
+                  "Get_secret_-_ANYRUN": [
+                      "Failed",
+                      "TimedOut",
+                      "Skipped"
+                  ]
+              },
+              "type": "ApiConnection",
+              "inputs": {
+                  "host": {
+                      "connection": {
+                          "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                      }
+                  },
+                  "method": "post",
+                  "body": {
+                      "incidentArmId": "@triggerBody()?['object']?['id']",
+                      "message": "<h3>ANY.RUN TI Lookup</h3><p><strong>Error:</strong> Failed to retrieve ANY.RUN API key from Key Vault.</p><p><strong>Status:</strong> @{body('Get_secret_-_ANYRUN')?['status']}</p><p><strong>Message:</strong> @{body('Get_secret_-_ANYRUN')?['message']}</p><p><strong>Details:</strong> @{body('Get_secret_-_ANYRUN')?['error']?['message']}</p><p>Please check Key Vault permissions, secret name and existence.</p>"
+                  },
+                  "path": "/Incidents/Comment"
+              }
+            },
+            "Terminate_on_KeyVault_Error": {
+                "runAfter": {
+                    "Handle_KeyVault_Error": [
+                        "Succeeded"
+                    ]
+                },
+                "type": "Terminate",
+                "inputs": {
+                    "runStatus": "Failed"
+                }
+            },
             "Entities_-_Get_FileHashes": {
               "runAfter": {
                 "All_Entities": [
@@ -235,6 +269,28 @@
                         }
                       }
                     },
+                    "Handle_API_Error": {
+                      "runAfter": {
+                          "HTTP-RunLookup": [
+                              "Failed",
+                              "TimedOut"
+                          ]
+                      },
+                      "type": "ApiConnection",
+                      "inputs": {
+                          "host": {
+                              "connection": {
+                                  "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                              }
+                          },
+                          "method": "post",
+                          "body": {
+                              "incidentArmId": "@triggerBody()?['object']?['id']",
+                              "message": "<h3>ANY.RUN TI Lookup</h3><p><strong>Query:</strong> @{item()?['HashValue']}</p><p><strong>Error:</strong> ANY.RUN API call failed.</p><p><strong>Status:</strong> @{body('HTTP-RunLookup')?['statusCode']}</p><p><strong>Message:</strong> @{body('HTTP-RunLookup')?['message']}</p><p><strong>Code:</strong> @{coalesce(body('HTTP-RunLookup')?['code'], body('HTTP-RunLookup')?['error'])}</p>@{if(empty(body('HTTP-RunLookup')?['validationErrors']), '', concat('<p><strong>Validation Errors:</strong> ', join(body('HTTP-RunLookup')?['validationErrors'], ', '), '</p>'))}"
+                          },
+                          "path": "/Incidents/Comment"
+                      }
+                   },
                     "Parse_JSON_-_Get_TI_Lookup_Results": {
                       "runAfter": {
                         "HTTP-RunLookup": [
