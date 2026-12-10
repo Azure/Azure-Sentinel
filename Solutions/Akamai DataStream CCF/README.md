@@ -39,12 +39,11 @@ no agent and no on-premises collector.
    **Primary workload** to **Big Data Analytics**. This enables hierarchical namespace.
 5. Keep **Performance** on Standard and choose a redundancy option.
 
-![Storage account Basics tab with the Big Data Analytics workload](images/01-storage-account-basics.png)
+![Storage account Basics tab with the Big Data Analytics workload
 
 6. On the **Advanced** tab, confirm **Enable hierarchical namespace** is ticked. This is
    the mandatory setting for the CCF blob connector.
 
-![Advanced tab with hierarchical namespace enabled](images/02-hierarchical-namespace.png)
 
 7. Click **Review and create**, then **Create**.
 
@@ -54,7 +53,7 @@ no agent and no on-premises collector.
 2. Click **Add container**, name it (for example `akamai-weblogs`), keep access level
    **Private**, and click **Create**.
 
-![Creating the private blob container](images/03-create-container.png)
+
 
 3. Open the container properties and note the container URL. It is used in both Akamai
    and the Sentinel Connect step:
@@ -63,7 +62,6 @@ no agent and no on-premises collector.
 https://akamaidatastream1.blob.core.windows.net/akamai-weblogs
 ```
 
-![The created container and its URL](images/04-container-url.png)
 
 ### 1.3 Register the Event Grid provider
 
@@ -71,7 +69,6 @@ https://akamaidatastream1.blob.core.windows.net/akamai-weblogs
 2. Search for `Microsoft.EventGrid`. If it is not Registered, select it and click
    **Register**.
 
-![The Microsoft.EventGrid provider registered](images/05-eventgrid-provider.png)
 
 ### 1.4 Retrieve the storage account access key
 
@@ -79,7 +76,6 @@ https://akamaidatastream1.blob.core.windows.net/akamai-weblogs
 2. Next to **key1**, click **Show** on the Key field and copy the value. Akamai uses this
    key with the account name and container name.
 
-![The storage account access keys blade](images/06-access-keys.png)
 
 > Do not rotate the key after Akamai starts using it, that breaks the stream until Akamai
 > is updated with the new key.
@@ -95,7 +91,6 @@ DCR, the `AkamaiDataStreamWebLog_CL` table and the Data Collection Endpoint.
 3. The connector then appears under **Configuration** then **Data connectors** with a
    Disconnected status.
 
-![The connector listed in Microsoft Sentinel](images/07-connector-listed.png)
 
 ## 3. Configure the Akamai DataStream 2 stream
 
@@ -131,7 +126,6 @@ After activation, wait a few minutes and confirm gzip JSON blobs appear in the
 1. In Sentinel, go to **Data connectors**, open **Akamai DataStream 2 Web Logs** and
    select **Open connector page**.
 
-![The connector page with prerequisites and the Connect form](images/08-connector-connect.png)
 
 2. Click **Grant tenant-wide admin consent** to create the connector service principal,
    then click refresh to retrieve the service principal ID. This requires a tenant
