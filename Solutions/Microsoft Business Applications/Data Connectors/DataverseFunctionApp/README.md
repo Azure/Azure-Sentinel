@@ -22,6 +22,15 @@ Updating repository source alone does not update an already deployed Function
 App. This pagination fix does not upgrade the Python runtime or establish a
 customer recovery.
 
+## Dependency update
+
+The source manifest and deployment ZIP pin `aiohttp==3.14.4`. The ZIP also
+updates its required `aiosignal` and `yarl` dependencies and adds
+`aiohappyeyeballs` and `propcache`; unrelated bundled dependencies are unchanged.
+Native extensions remain built for CPython 3.10 on Linux x86-64. This dependency
+update does not upgrade the Function App's Python runtime or update an already
+deployed app.
+
 ## Offline regression tests
 
 From this directory, with `requests` installed, run:
@@ -41,7 +50,8 @@ They cover nested encoded continuation URLs, multiple pages, empty pages,
 authorization and timeout propagation, and later-page HTTP and timeout failures.
 They also check that the source and dependency manifest in the deployment ZIP
 match the checked-in files and that ZIP permissions let the Linux Function host
-read every packaged file.
+read every packaged file. Pinned dependencies must have exactly one matching
+distribution in the ZIP, so stale package metadata cannot mask a version mismatch.
 
 No Azure credentials or customer environment are used. These tests do not
 replace a live Dataverse multi-page collection and ingestion check.
