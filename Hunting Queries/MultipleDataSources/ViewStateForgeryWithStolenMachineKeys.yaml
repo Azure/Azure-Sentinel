@@ -1,0 +1,119 @@
+id: 66f39391-9c17-4fa7-afc5-af1a522d756b
+name: ASP.NET ViewState forgery - verification failures and IIS worker command execution (stolen machine keys)
+description: |
+  Identifies ViewState forgery on IIS servers: bursts of ASP.NET event 1316 ViewState verification failures, alone or near w3wp.exe starting shells or LOLBins. Covers reuse of stolen or leaked machine keys after patching.
+description-detailed: |
+  ASP.NET signs and encrypts ViewState with the server machine keys (validationKey and decryptionKey). An attacker who
+  has those keys can send a forged, signed ViewState that the server deserializes, which runs code inside the IIS
+  worker process (w3wp.exe) without any other vulnerability. Keys are stolen after other compromises (for example
+  NemesIIS CVE-2026-142748 exploitation searched config files and the registry for machine keys) or copied from public
+  code samples (REF3927 / TOLLBOOTH, the February 2025 Godzilla campaign). Patching does not change the keys, so a
+  stolen key keeps working on a fully patched server until the keys are rotated.
+  When a forged or tampered ViewState fails the integrity check, ASP.NET writes event 1316 (event code 4009,
+  "Viewstate verification failed") to the Application log, with the request URL and the client address. Failures
+  appear when attackers try leaked keys, use the wrong key, or keep using a key that was already rotated.
+  A forged ViewState that succeeds may log nothing, so the query also looks for the IIS worker starting a shell or
+  LOLBin near the failures.
+  Signals, per server and hour:
+  - High: one or more ViewState verification failures, and w3wp.exe started cmd, PowerShell, certutil, curl or other
+    LOLBins or discovery tools within CorrelationWindow of them.
+  - Medium: MinFailures or more ViewState verification failures in one hour, with no process activity seen.
+  Results show the client addresses and URLs from the failures and the commands started by the worker.
+  Requirements: the Application log collected into the Event table (Azure Monitor Agent data collection rule) or the
+  WindowsEvent table, plus DeviceProcessEvents from Defender for Endpoint. Host names are matched on the short name.
+  False positives: expired or cached pages after a key change or a web farm with different keys on each node can cause
+  a few failures; raise MinFailures for noisy sites. Add command lines your applications legitimately start from
+  w3wp.exe to ExpectedCommands.
+  Response: rotate the machine keys (explicit and auto-generated), recycle the application pool, and review the
+  client addresses in IIS logs.
+  References:
+  https://www.sophos.com/en-us/blog/nemesiis-exploitation-targets-asp-net-machine-keys
+  https://www.microsoft.com/en-us/security/blog/2025/02/06/code-injection-attacks-using-publicly-disclosed-asp-net-machine-keys/
+  https://www.elastic.co/security-labs/threat-command/tollbooth
+requiredDataConnectors:
+  - connectorId: WindowsForwardedEvents
+    dataTypes:
+      - WindowsEvent
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceProcessEvents
+tactics:
+  - InitialAccess
+  - Execution
+  - Persistence
+relevantTechniques:
+  - T1190
+  - T1059
+  - T1505
+query: |
+  let lookback = 14d;
+  // Failures in one hour that are reported even without process activity
+  let MinFailures = 5;
+  // How far before the first or after the last failure a worker child process is linked to them
+  let CorrelationWindow = 1h;
+  // Command lines your own applications legitimately start from w3wp.exe
+  let ExpectedCommands = dynamic([]);
+  let WorkerChildNames = dynamic(["cmd.exe", "powershell.exe", "pwsh.exe", "certutil.exe", "curl.exe", "bitsadmin.exe",
+      "mshta.exe", "rundll32.exe", "regsvr32.exe", "csc.exe", "whoami.exe", "systeminfo.exe", "ipconfig.exe",
+      "net.exe", "net1.exe", "nltest.exe", "tasklist.exe", "reg.exe"]);
+  let ViewStateFailures = union isfuzzy=true
+      (Event
+      | where TimeGenerated >= ago(lookback)
+      | where EventLog == "Application" and EventID == 1316 and Source startswith "ASP.NET"
+      | project TimeGenerated, Computer, Text = RenderedDescription),
+      (WindowsEvent
+      | where TimeGenerated >= ago(lookback)
+      | where Channel == "Application" and EventID == 1316 and Provider startswith "ASP.NET"
+      | project TimeGenerated, Computer, Text = tostring(EventData))
+      | where Text has "viewstate" or Text has "4009"
+      | extend ClientIp = extract(@"User host address:\s*([0-9A-Fa-f\.:]+)", 1, Text),
+          RequestUrl = extract(@"Request URL:\s*(\S+)", 1, Text),
+          Reason = trim(@"\s+", extract(@"Reason:\s*([^\r\n\\]+)", 1, Text)),
+          HostName = tolower(tostring(split(Computer, ".")[0]));
+  let FailureWindows = ViewStateFailures
+      | summarize Failures = count(), FirstFailure = min(TimeGenerated), LastFailure = max(TimeGenerated),
+          ClientIps = make_set_if(ClientIp, isnotempty(ClientIp), 20),
+          RequestUrls = make_set_if(RequestUrl, isnotempty(RequestUrl), 10),
+          Reasons = make_set_if(Reason, isnotempty(Reason), 5),
+          Computer = take_any(Computer)
+          by HostName, Window = bin(TimeGenerated, 1h);
+  let WorkerChildren = DeviceProcessEvents
+      | where TimeGenerated >= ago(lookback)
+      | where InitiatingProcessFileName =~ "w3wp.exe" and FileName in~ (WorkerChildNames)
+      | where array_length(ExpectedCommands) == 0 or not(ProcessCommandLine has_any (ExpectedCommands))
+      | extend HostName = tolower(tostring(split(DeviceName, ".")[0]))
+      | project ChildTime = TimeGenerated, HostName, DeviceName, DeviceId, ChildName = tolower(FileName),
+          ProcessCommandLine, AccountName;
+  FailureWindows
+  | join kind=leftouter (WorkerChildren) on HostName
+  | extend Linked = ChildTime between ((FirstFailure - CorrelationWindow) .. (LastFailure + CorrelationWindow))
+  | summarize Children = make_set_if(ChildName, Linked), Commands = make_set_if(ProcessCommandLine, Linked, 15),
+      WorkerAccounts = make_set_if(AccountName, Linked, 5), FirstChild = minif(ChildTime, Linked),
+      DeviceName = take_anyif(DeviceName, Linked), DeviceId = take_anyif(DeviceId, Linked),
+      ClientIps = take_any(ClientIps), RequestUrls = take_any(RequestUrls), Reasons = take_any(Reasons)
+      by HostName, Computer, Window, Failures, FirstFailure, LastFailure
+  | where array_length(Children) > 0 or Failures >= MinFailures
+  | extend Verdict = iff(array_length(Children) > 0,
+      strcat("High: ", Failures, " ViewState verification failure(s) and the IIS worker started ",
+          strcat_array(Children, ", "), " near them (possible successful forged ViewState)"),
+      strcat("Medium: ", Failures, " ViewState verification failures in one hour (forged ViewState with a wrong, ",
+          "leaked or rotated machine key)"))
+  | project Window, FirstFailure, LastFailure, HostName = coalesce(DeviceName, Computer), Verdict, Failures,
+      ClientIps, RequestUrls, Reasons, FirstChild, Commands, WorkerAccounts, DeviceId
+  | order by Verdict asc, Window desc
+  | extend HostCustomEntity = HostName
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: HostCustomEntity
+version: 1.0.0
+metadata:
+    source:
+        kind: Community
+    author:
+        name: Syed Ishrar Ali
+    support:
+        tier: Community
+    categories:
+        domains: [ "Security - Threat Protection" ]
