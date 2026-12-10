@@ -659,6 +659,107 @@ run
                 self.assertEqual(json.loads(selected), expected)
 
 
+class SampleSchemaInferenceTests(unittest.TestCase):
+    def setUp(self):
+        script_path = MODULE_PATH.with_name("ingestASimSampleData.py")
+        tree = ast.parse(script_path.read_text(encoding="utf-8"))
+        nodes = [
+            node for node in tree.body
+            if (
+                isinstance(node, ast.FunctionDef)
+                and node.name in {"infer_schema_from_data", "convert_schema_csv_to_json"}
+            ) or (
+                isinstance(node, ast.Assign)
+                and any(
+                    isinstance(target, ast.Name) and target.id == "reserved_columns"
+                    for target in node.targets
+                )
+            )
+        ]
+        namespace = {"csv": csv}
+        exec(
+            compile(
+                ast.Module(body=nodes, type_ignores=[]),
+                str(script_path),
+                "exec",
+            ),
+            namespace,
+        )
+        self.infer_schema = namespace["infer_schema_from_data"]
+        self.convert_schema = namespace["convert_schema_csv_to_json"]
+
+    def test_inferred_schema_preserves_source_id_and_excludes_platform_columns(self):
+        self.assertEqual(
+            [
+                {"name": "id", "type": "string"},
+                {"name": "TimeGenerated", "type": "datetime"},
+            ],
+            self.infer_schema([{
+                "id": "synthetic-source-id",
+                "Type": "Synthetic_CL",
+                "TenantId": "synthetic-tenant",
+            }], []),
+        )
+
+    def test_declared_schema_preserves_source_id_and_excludes_platform_columns(self):
+        with tempfile.TemporaryDirectory() as directory:
+            schema_path = Path(directory) / "Synthetic_CL_Schema.csv"
+            schema_path.write_text(
+                "ColumnName,ColumnType\nid,string\nType,string\nTenantId,string\nTimeGenerated,datetime\n",
+                encoding="utf-8",
+            )
+            with patch("sys.stdout", io.StringIO()):
+                schema = self.convert_schema(schema_path)
+        self.assertEqual(
+            [
+                {"name": "id", "type": "string"},
+                {"name": "TimeGenerated", "type": "datetime"},
+            ],
+            schema,
+        )
+
+    def test_plain_time_generated_header_is_datetime(self):
+        rows = [{"TimeGenerated": "2026-01-01T00:00:00Z", "Message": "sample"}]
+        self.assertEqual(
+            [
+                {"name": "TimeGenerated", "type": "datetime"},
+                {"name": "Message", "type": "string"},
+            ],
+            self.infer_schema(rows, []),
+        )
+
+    def test_missing_time_generated_is_appended_as_datetime(self):
+        self.assertEqual(
+            [
+                {"name": "Message", "type": "string"},
+                {"name": "TimeGenerated", "type": "datetime"},
+            ],
+            self.infer_schema([{"Message": "sample"}], []),
+        )
+
+    def test_other_columns_keep_existing_inference(self):
+        rows = [{
+            "TimeGenerated": "2026-01-01T00:00:00Z",
+            "EventTime": "2026-01-01T00:00:00Z",
+            "UnmarkedTime": "2026-01-01T00:00:00Z",
+            "Enabled": True,
+            "Count": 2,
+            "Duration": 1.5,
+            "Type": "Synthetic_CL",
+        }]
+        self.assertEqual(
+            [
+                {"name": "TimeGenerated", "type": "datetime"},
+                {"name": "EventTime", "type": "datetime"},
+                {"name": "UnmarkedTime", "type": "string"},
+                {"name": "Enabled", "type": "boolean"},
+                {"name": "Count", "type": "int"},
+                {"name": "Duration", "type": "real"},
+            ],
+            self.infer_schema(rows, ["TimeGenerated", "EventTime"]),
+        )
+
+
 class SampleFixtureIngestionTests(unittest.TestCase):
     def run_ingestion(
         self,
@@ -1317,6 +1418,94 @@ class SourceControlParameterTests(unittest.TestCase):
                 self.assertIn("cutofftime must be declared once as datetime", result[0])
                 self.assertIn("Fail", result[-1])
 
+
+class CutoffFilteringTests(unittest.TestCase):
+    cutoff = {"Name": "cutofftime", "Type": "datetime", "Default": "datetime(null)"}
+
+    def test_cutoff_dispatch_preserves_schema_parameters_and_rejects_unknown_parameters(self):
+        for parameter, valid in ((self.cutoff, True), ({"Name": "unknown"}, False)):
+            with self.subTest(parameter=parameter):
+                parser = {
+                    "ParserParams": [{"Name": "disabled", "Type": "bool", "Default": False}, parameter],
+                    "ParserQuery": "Synthetic_CL",
+                    "Normalization": {"Schema": "Dns"},
+                }
+                case = FILTERING_VALIDATOR.FilteringTest(parser_file_path="synthetic.yaml")
+                with (
+                    patch.object(FILTERING_VALIDATOR.os.path, "exists", return_value=True),
+                    patch.object(FILTERING_VALIDATOR, "get_parser", return_value=parser),
+                    patch.object(FILTERING_VALIDATOR, "create_query_definition_string", return_value="definition"),
+                    patch.object(case, "check_data_in_workspace"),
+                    patch.object(case, "get_columns_of_parser_answer", return_value={"TimeGenerated"}),
+                    patch.object(case, "send_param_to_test") as schema_test,
+                    patch.object(case, "cutofftime_test") as cutoff_test,
+                    patch.object(case, "legacy_eventtype_compatibility_test"),
+                ):
+                    if valid:
+                        case.tests_main_func()
+                        cutoff_test.assert_called_once_with(self.cutoff, "definition")
+                    else:
+                        with self.assertRaisesRegex(AssertionError, "No such parameter"):
+                            case.tests_main_func()
+                        cutoff_test.assert_not_called()
+                    self.assertEqual("disabled", schema_test.call_args.args[0]["Name"])
+                    schema_test.assert_called_once()
+
+    def test_cutoff_boundaries_accept_only_exact_historical_results(self):
+        good_rows = [
+            ["null", 3, 3, 0],
+            ["before_first", 0, 0, 0],
+            ["at_first", 0, 0, 0],
+            ["at_last", 2, 2, 0],
+            ["after_last", 3, 3, 0],
+            ["future", 3, 3, 0],
+        ]
+        for scenario, actual, expected, outside in (
+            (None, None, None, None),
+            ("null", 0, 3, 0),
+            ("null", 0, 0, 0),
+            ("at_first", 1, 0, 1),
+            ("at_last", 0, 2, 0),
+            ("at_last", 2, 2, 1),
+            ("future", 0, 3, 0),
+        ):
+            with self.subTest(scenario=scenario, actual=actual, outside=outside):
+                rows = [
+                    row if row[0] != scenario else [scenario, actual, expected, outside]
+                    for row in good_rows
+                ]
+                case = FILTERING_VALIDATOR.FilteringTest()
+                with patch.object(case, "send_query", return_value=SimpleNamespace(
+                    tables=[SimpleNamespace(rows=rows)]
+                )) as send:
+                    if scenario is None:
+                        case.cutofftime_test(self.cutoff, "definition\n")
+                    else:
+                        with self.assertRaises(AssertionError):
+                            case.cutofftime_test(self.cutoff, "definition\n")
+                query = send.call_args.args[0]
+                self.assertIn("materialize(query())", query)
+                self.assertIn("query(cutofftime=(datetime(null)))", query)
+                self.assertIn("TimeGenerated < (first_timestamp)", query)
+                self.assertIn("TimeGenerated >= (last_timestamp)", query)
+                self.assertIn("first_timestamp - 1ms", query)
+                self.assertIn("last_timestamp + 1ms", query)
+                self.assertIn("query(cutofftime=(now() + 1h))", query)
+                send.assert_called_once()
+
+    def test_cutoff_contract_is_checked_before_querying(self):
+        for declaration in (
+            self.cutoff | {"Type": "string"},
+            self.cutoff | {"Default": "now()"},
+        ):
+            with self.subTest(declaration=declaration):
+                case = FILTERING_VALIDATOR.FilteringTest()
+                with patch.object(case, "send_query") as send:
+                    with self.assertRaises(AssertionError):
+                        case.cutofftime_test(declaration, "definition\n")
+                send.assert_not_called()
+
+
 class SampleFixtureSelectionTests(unittest.TestCase):
     def setUp(self):
         temporary_directory = tempfile.TemporaryDirectory()
@@ -1525,20 +1714,26 @@ class SampleFixtureSelectionTests(unittest.TestCase):
             with self.subTest(query=query):
                 self.assertEqual(self.resolve(query), legacy)
 
-    def test_unresolved_union_does_not_fall_back_to_an_arbitrary_fixture(self):
-        self.fixture(types=["Other_CL"])
+    def test_unresolved_union_uses_legacy_when_pipeline_scan_has_no_match(self):
+        legacy = self.fixture(types=["Other_CL"])
         self.fixture("First_CL")
         self.fixture("Second_CL")
         for query in (
             "union First_CL, table('Second_CL') | where true",
             "union hint.spread=2 First_CL, Second_CL | where true",
-            "union (First_CL | where true), (Second_CL | where true)",
         ):
             with self.subTest(query=query):
-                with self.assertRaisesRegex(
-                    ValueError, "Cannot resolve union|Multiple source-specific"
-                ):
-                    self.resolve(query)
+                self.assertEqual(legacy, self.resolve(query))
+        legacy.unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.resolve("union First_CL, table('Second_CL') | where true")
+
+    def test_unresolved_union_still_rejects_multiple_pipeline_fixtures(self):
+        self.fixture(types=["Other_CL"])
+        self.fixture("First_CL")
+        self.fixture("Second_CL")
+        with self.assertRaisesRegex(ValueError, "Multiple source-specific"):
+            self.resolve("union (First_CL | where true), (Second_CL | where true)")
 
     def test_union_without_source_specific_fixtures_preserves_legacy_behavior(self):
         legacy = self.fixture(types=["First_CL"])
@@ -1560,6 +1755,45 @@ class SampleFixtureSelectionTests(unittest.TestCase):
     def test_missing_source_specific_and_legacy_fixtures_fail_explicitly(self):
         with self.assertRaises(FileNotFoundError):
             self.resolve("ProofPointTAPClicksBlockedV2_CL | where true")
+
+    def test_local_function_union_resolves_the_actual_aws_parser(self):
+        root = MODULE_PATH.parents[3]
+        document = TEMPLATE_VERIFIER.read_local_yaml(
+            root / "Parsers" / "ASimUserManagement" / "Parsers"
+            / "vimUserManagementAWSCloudTrail.yaml"
+        )
+        self.assertEqual(
+            root / "Sample Data" / "ASIM"
+            / "AWS_CloudTrail_UserManagement_AWSCloudTrail_IngestedLogs.csv",
+            PARSER_FILE_UTILS.resolve_sample_data_path(
+                root / "Sample Data" / "ASIM", "AWS", "CloudTrail",
+                "UserManagement", document["ParserQuery"],
+            ),
+        )
+
+    def test_unresolved_union_pipeline_fallback_reports_usage_and_checks_type(self):
+        query = (
+            "let Events = First_CL | where true;\n"
+            "union ParseFirst(Events), ParseSecond(Events) | project id"
+        )
+        self.fixture(types=["Other_CL"])
+        self.fixture("First_CL", types=["Wrong_CL"])
+        with patch("sys.stdout", new_callable=io.StringIO) as output:
+            with self.assertRaisesRegex(ValueError, "must contain only Type"):
+                self.resolve(query)
+            selected = self.fixture("First_CL")
+            self.assertEqual(selected, self.resolve(query))
+        self.assertIn("falling back to legacy pipeline-based", output.getvalue())
+
+    def test_incomplete_union_resolution_uses_only_the_old_pipeline_scan(self):
+        selected = self.fixture("First_CL")
+        self.fixture("Second_CL")
+        query = (
+            "let Events = First_CL | where true;\n"
+            "let OtherEvents = union Second_CL | where true;\n"
+            "union ParseFirst(Events), ParseSecond(Events) | project id"
+        )
+        self.assertEqual(selected, self.resolve(query))
 
     def test_rejects_unsafe_fixture_name_components(self):
         cases = (

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import shutil
+from unittest import mock
 from uuid import uuid4
 
 import yaml
@@ -15,7 +16,9 @@ from solution_manager.qualification import (
     evaluate_qualification_promotion_gate,
     plan_qualification_pipeline,
     run_qualification_pipeline,
+    workbook_browser,
 )
+from test_workbook_browser import Page, attr, standalone_plan
 
 LAB_TARGET = {
     "tenantId": "11111111-1111-4111-8111-111111111111",
@@ -168,7 +171,34 @@ def _create_solution_fixture(
         ),
         encoding="utf-8",
     )
+    workflow.initialize_workflow(
+        sol_root,
+        tenant_id=LAB_TARGET["tenantId"],
+        subscription_id=LAB_TARGET["subscriptionId"],
+        workspace_resource_id=LAB_TARGET["workspaceResourceId"],
+        workspace_customer_id=LAB_TARGET["workspaceCustomerId"],
+        workflow_profile="qualification",
+    )
     return scratch, sol_root
+
+
+def _reviewed_pw_evidence(wb_path: str, target: dict) -> dict:
+    plan = standalone_plan()
+    plan["workbook"] = wb_path
+    plan["target"] = dict(target)
+    readiness = plan["browserConfig"]["readiness"]
+    readiness["tenantId"]["expected"] = plan["target"]["tenantId"]
+    page = Page(plan)
+    if plan["target"].get("workspaceResourceId") or plan["target"].get("workspaceCustomerId"):
+        plan["readinessSelectors"]["workspace"] = "#workspace"
+        workspace_attrs: dict[str, str] = {}
+        for key in ("workspaceResourceId", "workspaceCustomerId"):
+            if plan["target"].get(key):
+                readiness[key] = attr("#workspace", f"data-{key}", plan["target"][key])
+                workspace_attrs[f"data-{key}"] = plan["target"][key]
+        page.nodes["#workspace"] = workspace_attrs
+    capture = workbook_browser._DOMRun(plan, lambda: None).run(mock.Mock(), page)
+    return {"plan": plan, "capture": capture}
 
 
 def _valid_consents_for_plan(plan: dict) -> tuple[dict, dict, dict]:
@@ -367,15 +397,7 @@ def test_resumable_progression_across_all_5_stages_for_hybrid_solution():
 
         def pw_cb(wb_path, target):
             stage_calls.append(f"playwright:{wb_path}")
-            return {
-                "workbook": wb_path,
-                "status": "passed",
-                "tilesRendered": True,
-                "saveEditObserved": False,
-                "queryErrors": [],
-                "javascriptErrors": [],
-                "checkedKinds": ["open", "parameters", "tiles", "tabs", "conditional"],
-            }
+            return _reviewed_pw_evidence(wb_path, target)
 
         # Step 1: Run up to deployment
         partial_state = run_qualification_pipeline(
@@ -473,15 +495,7 @@ def test_workbook_only_solution_like_aks_marks_rule_parity_not_applicable():
                 "executedQueryCount": 4,
                 "failedQueryCount": 0,
             },
-            playwright_runner=lambda wb, target: {
-                "workbook": wb,
-                "status": "passed",
-                "tilesRendered": True,
-                "saveEditObserved": False,
-                "queryErrors": [],
-                "javascriptErrors": [],
-                "checkedKinds": ["open", "parameters", "tiles", "tabs", "conditional"],
-            },
+            playwright_runner=lambda wb, target: _reviewed_pw_evidence(wb, target),
         )
 
         assert final_state["qualificationStages"]["rule_parity"]["status"] == "not_applicable"
