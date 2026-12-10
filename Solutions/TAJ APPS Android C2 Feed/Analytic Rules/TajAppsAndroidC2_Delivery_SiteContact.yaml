@@ -1,0 +1,195 @@
+id: 3923ef28-a329-4d8c-bec0-17229cc21a3d
+name: TAJ APPS Android C2 Feed - User or device reached an Android malware delivery site
+description: |
+  'Detects a user or device that reached a live Android malware delivery site (a page or URL that hands out the APK) of the TAJ APPS Android C2 Feed, in DNS, web, Defender for Endpoint, firewall or proxy events and email link clicks.'
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: ThreatIntelligenceUploadIndicatorsAPI
+    dataTypes:
+      - ThreatIntelIndicators
+  - connectorId: ThreatIntelligence
+    dataTypes:
+      - ThreatIntelIndicators
+  - connectorId: TajAppsAndroidC2FeedCCFDefinition
+    dataTypes:
+      - TajAppsAndroidC2_CL
+  - connectorId: DNS
+    dataTypes:
+      - DnsEvents
+  - connectorId: ASimDnsActivityLogs
+    dataTypes:
+      - ASimDnsActivityLogs
+  - connectorId: AzureFirewall
+    dataTypes:
+      - AzureDiagnostics
+  - connectorId: Zscaler
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: PaloAltoNetworks
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: Fortinet
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: CheckPoint
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceNetworkEvents
+  - connectorId: CefAma
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: CEF
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: CiscoASA
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - UrlClickEvents
+queryFrequency: 1h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - InitialAccess
+  - Execution
+relevantTechniques:
+  - T1660
+  - T1566.002
+  - T1189
+  - T1204.001
+query: |
+  let dt_lookBack = 1h;
+  let SharedHosts = dynamic(["github.com", "github.io", "githubusercontent.com", "gitlab.com", "gitlab.io", "bitbucket.org", "google.com", "googleapis.com", "googleusercontent.com", "drive.google.com", "docs.google.com", "sites.google.com", "firebaseapp.com", "firebasestorage.app", "web.app", "appspot.com", "dropbox.com", "dropboxusercontent.com", "mediafire.com", "mega.nz", "t.me", "telegram.me", "telegram.org", "telegra.ph", "discord.com", "discordapp.com", "discordapp.net", "pages.dev", "workers.dev", "r2.dev", "netlify.app", "vercel.app", "herokuapp.com", "glitch.me", "onrender.com", "replit.app", "1drv.ms", "onedrive.live.com", "live.com", "sharepoint.com", "amazonaws.com", "cloudfront.net", "azurewebsites.net", "windows.net", "blogspot.com", "wixsite.com", "weebly.com", "000webhostapp.com", "apkpure.com", "uptodown.com", "bit.ly", "tinyurl.com", "cutt.ly", "is.gd", "t.co", "goo.gl", "rb.gy", "shorturl.at"]);
+  let TajDelivery = union isfuzzy=true
+      (ThreatIntelIndicators
+      | where TimeGenerated > ago(14d)
+      | where SourceSystem == "TAJ APPS Android C2 Feed"
+      | summarize arg_max(TimeGenerated, *) by Id
+      | where IsActive == true and IsDeleted != true and tobool(Data.revoked) != true and (isnull(ValidUntil) or ValidUntil > now())
+      | extend Labels = Data.labels
+      | where tostring(Labels) !has "historical"
+      | extend C2Ip = extract(@"(?:ipv4-addr:value|dst_ref\.value)\s*=\s*'([0-9.]+)'", 1, Pattern),
+          C2Port = toint(extract(@"dst_port\s*=\s*([0-9]+)", 1, Pattern)),
+          C2Domain = tolower(extract(@"domain-name:value\s*=\s*'([^']+)'", 1, Pattern)),
+          C2Url = extract(@"url:value\s*=\s*'([^']+)'", 1, Pattern),
+          FileSHA256 = tolower(extract(@"file:hashes\.'?SHA-?256'?\s*=\s*'([0-9a-fA-F]{64})'", 1, Pattern)),
+          LabelText = tostring(Labels)
+      | extend ContextLabels = extract_all(@'"((?:country|brand):[^"]+)"', LabelText),
+          TargetCountries = extract_all(@'"country:([A-Za-z][A-Za-z])"', LabelText),
+          Brands = extract_all(@'"brand:([^"]+)"', LabelText)
+      | extend ContextLabels = iff(isnull(ContextLabels), dynamic([]), ContextLabels),
+          TargetCountries = iff(isnull(TargetCountries), dynamic([]), TargetCountries),
+          Brands = iff(isnull(Brands), dynamic([]), Brands)
+      | extend IndicatorClass = case(set_has_element(Labels, "delivery"), "delivery", set_has_element(Labels, "payload") or isnotempty(FileSHA256), "payload", "c2"),
+          C2Value = coalesce(C2Url, C2Domain, iff(isnotempty(C2Ip) and isnotnull(C2Port), strcat(C2Ip, ":", C2Port), C2Ip), FileSHA256),
+          Family = tostring(set_difference(Labels, dynamic(["android", "c2", "delivery", "payload", "live", "historical", "publicly-known", "revived", "unattributed"]), ContextLabels)[0]),
+          SampleSHA256 = iff(isnotempty(FileSHA256), FileSHA256, tolower(extract(@"([0-9a-fA-F]{64})", 1, tostring(Data.external_references)))),
+          StixId = tostring(Data.id)
+      | where isnotempty(C2Value)
+      | extend Family = iff(isempty(Family), "unattributed", Family),
+          Defanged = replace_string(replace_string(C2Value, ".", "[.]"), "http", "hxxp"),
+          Confidence = toint(Confidence), FirstSeen = Created, PublishedAt = Created, Source = "Threat intelligence"
+      | project StixId, IndicatorClass, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, FileSHA256, Family, Confidence, SampleSHA256, TargetCountries, Brands, FirstSeen, PublishedAt, ValidUntil, Source),
+      (TajAppsAndroidC2_CL
+      | where TimeGenerated > ago(3d)
+      | summarize arg_max(TimeGenerated, *) by IndicatorId
+      | where TimeGenerated > ago(50h)
+      | where Collection == "live" and State == "live" and Revoked != true and ValidUntil > now()
+      | extend IndicatorClass = tolower(tostring(column_ifexists("IndicatorClass", ""))),
+          TargetCountries = column_ifexists("TargetCountries", dynamic([])), Brands = column_ifexists("Brands", dynamic([]))
+      | extend IndicatorClass = iff(isempty(IndicatorClass), "c2", IndicatorClass),
+          TargetCountries = iff(isnull(TargetCountries), dynamic([]), TargetCountries), Brands = iff(isnull(Brands), dynamic([]), Brands)
+      | extend C2Ip = iff(HostType == "ipv4", Host, ""), C2Port = Port, C2Domain = iff(ValueType == "domain", Host, ""), C2Url = iff(ValueType == "url", Value, ""),
+          FileSHA256 = iff(ValueType == "sha256", tolower(Value), "")
+      | extend C2Value = Value, Family = iff(isempty(Family), "unattributed", Family), Source = "Feed table"
+      | project StixId, IndicatorClass, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, FileSHA256, Family, Confidence, SampleSHA256, TargetCountries, Brands, FirstSeen, PublishedAt, ValidUntil, Source)
+      | where IndicatorClass == "delivery"
+      // The push stores an IP:port C2 as its bare IP, the feed table keeps ip:port: merge the two copies by STIX id.
+      | extend MergeKey = iff(isnotempty(StixId), StixId, C2Value)
+      | summarize arg_max(Confidence, *) by MergeKey
+      | extend DeliveryHost = iff(isnotempty(C2Domain), C2Domain, tolower(extract(@"^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:[^@/]*@)?([^/:?#]+)", 1, C2Url))),
+          DeliveryUrlBare = tolower(replace_regex(C2Url, @"^[a-zA-Z][a-zA-Z0-9+.-]*://", ""))
+      | where isnotempty(DeliveryHost)
+      | where isnotempty(C2Url) or not(DeliveryHost in (SharedHosts) or extract(@"([^.]+[.][^.]+)$", 1, DeliveryHost) in (SharedHosts) or extract(@"([^.]+[.][^.]+[.][^.]+)$", 1, DeliveryHost) in (SharedHosts));
+  let HostList = toscalar(TajDelivery | summarize make_set(DeliveryHost, 10000));
+  let Observed = union isfuzzy=true
+      (_Im_Dns(starttime = ago(dt_lookBack), domain_has_any = HostList)
+          | project TimeGenerated, SrcIpAddr, SrcHostname, AccountUpn = "", ObservedHost = tolower(trim_end(@"\.", DnsQuery)), ObservedUrl = "", Evidence = "DNS query", Action = ""),
+      (_Im_WebSession(starttime = ago(dt_lookBack), url_has_any = HostList)
+          | project TimeGenerated, SrcIpAddr, SrcHostname, AccountUpn = tostring(column_ifexists("SrcUsername", "")), ObservedHost = tolower(extract(@"^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:[^@/]*@)?([^/:?#]+)", 1, Url)), ObservedUrl = Url, Evidence = "Web request", Action = tostring(column_ifexists("DvcAction", ""))),
+      (DeviceNetworkEvents
+          | where TimeGenerated > ago(dt_lookBack) and isnotempty(RemoteUrl)
+          | project TimeGenerated, SrcIpAddr = LocalIP, SrcHostname = DeviceName, AccountUpn = InitiatingProcessAccountUpn, ObservedHost = tolower(extract(@"^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:[^@/]*@)?([^/:?#]+)", 1, RemoteUrl)), ObservedUrl = RemoteUrl, Evidence = "Defender for Endpoint", Action = ActionType),
+      (CommonSecurityLog
+          | where TimeGenerated > ago(dt_lookBack) and (isnotempty(RequestURL) or isnotempty(DestinationHostName))
+          | project TimeGenerated, SrcIpAddr = SourceIP, SrcHostname = SourceHostName, AccountUpn = SourceUserName, ObservedHost = tolower(coalesce(extract(@"^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:[^@/]*@)?([^/:?#]+)", 1, RequestURL), DestinationHostName)), ObservedUrl = RequestURL, Evidence = "Firewall or proxy", Action = DeviceAction),
+      (UrlClickEvents
+          | where TimeGenerated > ago(dt_lookBack)
+          | project TimeGenerated, SrcIpAddr = IPAddress, SrcHostname = "", AccountUpn, ObservedHost = tolower(extract(@"^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:[^@/]*@)?([^/:?#]+)", 1, Url)), ObservedUrl = Url, Evidence = "Email link click", Action = ActionType)
+      | where ObservedHost in (HostList);
+  Observed
+  | join kind=inner TajDelivery on $left.ObservedHost == $right.DeliveryHost
+  // A URL indicator matches only that URL (and longer URLs under it); a domain indicator matches any request to the domain.
+  | where isempty(C2Url) or tolower(replace_regex(ObservedUrl, @"^[a-zA-Z][a-zA-Z0-9+.-]*://", "")) startswith DeliveryUrlBare
+  | summarize EventStartTime = min(TimeGenerated), EventEndTime = max(TimeGenerated), EventCount = count(), Evidence = make_set(Evidence, 5), Actions = make_set_if(Action, isnotempty(Action), 5),
+      AccountUpn = take_anyif(AccountUpn, isnotempty(AccountUpn)), SampleUrl = take_anyif(ObservedUrl, isnotempty(ObservedUrl)), Brands = take_any(Brands), TargetCountries = take_any(TargetCountries)
+      by SrcIpAddr, SrcHostname, DeliveryHost, C2Url, Defanged, Family, Confidence, SampleSHA256, StixId, Source, FirstSeen
+  | extend AlertSeverity = case(Confidence >= 80, "High", Confidence >= 50, "Medium", "Low"), DeliveryUrl = iff(isnotempty(C2Url), C2Url, SampleUrl),
+      BrandList = strcat_array(iff(isnull(Brands), dynamic([]), Brands), ", "), CountryList = strcat_array(iff(isnull(TargetCountries), dynamic([]), TargetCountries), ", "), EvidenceList = strcat_array(Evidence, ", "), ActionList = strcat_array(Actions, ", "),
+      AccountName = tostring(split(AccountUpn, "@")[0]), AccountUPNSuffix = tostring(split(AccountUpn, "@")[1])
+  | project EventStartTime, EventEndTime, EventCount, EvidenceList, ActionList, SrcIpAddr, SrcHostname, AccountName, AccountUPNSuffix, DeliveryHost, DeliveryUrl, Defanged, Family, Confidence, BrandList, CountryList, SampleSHA256, StixId, Source, FirstSeen, AlertSeverity
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountName
+      - identifier: UPNSuffix
+        columnName: AccountUPNSuffix
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: SrcHostname
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: SrcIpAddr
+  - entityType: DNS
+    fieldMappings:
+      - identifier: DomainName
+        columnName: DeliveryHost
+  - entityType: URL
+    fieldMappings:
+      - identifier: Url
+        columnName: DeliveryUrl
+customDetails:
+  DeliverySite: Defanged
+  MalwareFamily: Family
+  FeedConfidence: Confidence
+  TargetBrands: BrandList
+  TargetCountries: CountryList
+  Evidence: EvidenceList
+  DeviceActions: ActionList
+  EventCount: EventCount
+  SampleSHA256: SampleSHA256
+  FeedStixId: StixId
+  IndicatorSource: Source
+  EventStartTime: EventStartTime
+alertDetailsOverride:
+  alertDisplayNameFormat: 'TajApps Android delivery site reached: {{Defanged}} ({{Family}})'
+  alertDescriptionFormat: |
+    {{SrcIpAddr}} {{SrcHostname}} reached a live Android malware delivery site of the TAJ APPS Android C2 Feed. The site hands out a malicious APK: check whether a phone installed it. The custom details show the brand and country the campaign targets.
+  alertSeverityColumnName: AlertSeverity
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+tags:
+  - Schema: ASIMDns
+    SchemaVersion: 0.1.7
+  - Schema: ASIMWebSession
+    SchemaVersion: 0.2.6
+version: 1.0.0
+kind: Scheduled

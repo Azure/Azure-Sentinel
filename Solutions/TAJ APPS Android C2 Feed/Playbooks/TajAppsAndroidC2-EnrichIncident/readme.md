@@ -2,23 +2,33 @@
 
 ## Summary
 
-When a Microsoft Sentinel incident is created, this playbook looks up every IP address, domain and
-URL entity of the incident (up to 15) in the TAJ APPS Android C2 Feed with
+When a Microsoft Sentinel incident is created, this playbook looks up every IP address, domain, URL
+and file hash entity of the incident (up to 15) in the TAJ APPS Android C2 Feed with
 `GET https://feed.tajapps.com/v1/indicator/{value}` and adds one comment to the incident:
 
-- for each match: the C2 (defanged), whether it is **live** or **historical** (historical C2s are for
-  hunting, not blocking), the malware family, confidence, first seen, valid until, the sample SHA-256
-  and how many samples share the C2, the TLP marking and, once released, the ThreatFox IOC id;
+- for each match: the indicator (defanged) and its type (**C2**, **delivery site** that hands out the
+  APK, or **payload**, the APK's SHA-256), whether it is **live** or **historical** (historical
+  indicators are for hunting, not blocking), the malware family, confidence, first seen, valid until,
+  the sample SHA-256 and how many samples share it, the TLP marking, once released the ThreatFox IOC
+  id, and the brands and countries the campaign targets;
+- the **campaign chain** when the feed returns links (since 3.3.0): for each matched record, the
+  delivery sites that served the payload, the payload hash, the C2s it contacts and sister sites of
+  the same campaign, all defanged;
 - when nothing matches: that none of the incident's entities is in the feed.
 
-It adds the tag **TajApps Android C2** when a live C2 is found (parameter `AddIncidentTag`).
+It adds the tag **TajApps Android C2** when a live indicator is found (parameter `AddIncidentTag`).
 
 **Optional Defender for Endpoint step (off by default).** With `EnableDefenderStep = true`, live
-feed C2s of the incident with at least `DefenderMinConfidence` (default 80) are added to Microsoft
-Defender for Endpoint as custom indicators with the action `DefenderAction` (default **Audit**, or
-**Block**), the feed's expiry date and the title `TajApps Android C2: <sample SHA-256>`. Domains and
-URLs qualify from the minimum confidence; IP addresses only at confidence 100, because an IP
-indicator has no port and covers the whole server. Historical and revoked C2s are never sent. If you
+feed C2s and delivery sites of the incident with at least `DefenderMinConfidence` (default 80) are
+added to Microsoft Defender for Endpoint as custom indicators with the action `DefenderAction`
+(default **Audit**, or **Block**), the feed's expiry date (delivery sites: 14 days when the feed
+gives none) and the title `TajApps Android C2: <sample SHA-256>` (`... delivery site ...` for
+delivery sites). Domains and URLs qualify from the minimum confidence; IP addresses only at
+confidence 100, because an IP indicator has no port and covers the whole server. Historical and
+revoked indicators are never sent, payload hashes are never sent (file indicators do not act on
+Android phones), and a shared platform (code hosting, file sharing, link shorteners; workflow
+parameter `SharedHosts`, comma-separated, editable in the designer) is never sent as a domain, only
+as a URL. If you
 use the TAJ APPS Defender integration on app.tajapps.com, leave this step off: the platform already
 keeps your Defender indicators in sync and removes revoked ones within one hour.
 
@@ -67,6 +77,6 @@ keeps your Defender indicators in sync and removes revoked ones within one hour.
 
 ## Notes
 
-- C2 values in comments are defanged. The raw value is used only in the lookup request.
+- Indicator values in comments are defanged. The raw value is used only in the lookup request.
 - The API key is read at run time; the Key Vault and HTTP actions hide their inputs and outputs in run history.
 - Support: support@tajapps.com, [tajapps.com/feed](https://tajapps.com/feed/).

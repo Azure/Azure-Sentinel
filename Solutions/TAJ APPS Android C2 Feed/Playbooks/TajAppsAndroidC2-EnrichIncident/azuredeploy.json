@@ -3,7 +3,7 @@
   "contentVersion": "1.0.0.0",
   "metadata": {
     "title": "Enrich incident with the TAJ APPS Android C2 Feed",
-    "description": "When an incident is created, looks up every IP address, domain and URL entity of the incident in the TAJ APPS Android C2 Feed (GET /v1/indicator/{value}) and adds a comment with each match: the C2 (defanged), live or historical, malware family, confidence, first seen, valid until, sample SHA-256, samples sharing it and TLP. Tags the incident when a live C2 is found. An optional step, off by default, adds live high-confidence C2s to Microsoft Defender for Endpoint as custom indicators (Audit or Block, with the feed's expiry; never historical or revoked C2s).",
+    "description": "When an incident is created, looks up every IP address, domain, URL and file hash entity of the incident in the TAJ APPS Android C2 Feed (GET /v1/indicator/{value}) and adds a comment with each match: the indicator (defanged) and its type (C2, delivery site or payload), live or historical, malware family, confidence, first seen, valid until, sample SHA-256, TLP, the brands and countries targeted, and the campaign chain (delivery site, payload, C2s, sister sites) when the feed returns links. Tags the incident when a live indicator is found. An optional step, off by default, adds live high-confidence C2s and delivery sites to Microsoft Defender for Endpoint as custom indicators (Audit by default, with an expiry; never historical or revoked indicators, never payload hashes, never a shared platform as a domain).",
     "prerequisites": [
       "1. A subscription to the Android Malware C2 Threat Intelligence Feed and a feed API key (starts with tcf_), created at https://app.tajapps.com/dashboard/c2feed.",
       "2. An Azure Key Vault (Azure RBAC permission model) holding that key as a secret, by default named TajAppsAndroidC2FeedApiKey. Store the key itself, without 'Bearer'.",
@@ -15,11 +15,12 @@
       "3. Create an automation rule that runs this playbook when an incident is created by the TAJ APPS Android C2 Feed analytics rules (Microsoft Sentinel > Automation > Create > Automation rule, condition Analytic rule name contains 'TAJ APPS Android C2 Feed'), or run it by hand from any incident. The Microsoft Sentinel service account needs the 'Microsoft Sentinel Automation Contributor' role on the playbook's resource group.",
       "4. Optional Defender step: grant the managed identity the WindowsDefenderATP application permission Ti.ReadWrite.All (PowerShell, see the readme), then redeploy or edit the playbook with EnableDefenderStep = true."
     ],
-    "lastUpdateTime": "2026-12-09T00:00:00.000Z",
+    "lastUpdateTime": "2026-12-10T00:00:00.000Z",
     "entities": [
       "Ip",
       "DnsResolution",
-      "Url"
+      "Url",
+      "FileHash"
     ],
     "tags": [
       "Enrichment",
@@ -168,7 +169,7 @@
       "tags": {
         "LogicAppsCategory": "security",
         "hidden-SentinelTemplateName": "TajAppsAndroidC2-EnrichIncident",
-        "hidden-SentinelTemplateVersion": "1.0"
+        "hidden-SentinelTemplateVersion": "1.1"
       },
       "identity": {
         "type": "SystemAssigned"
@@ -210,6 +211,10 @@
             "DefenderMinConfidence": {
               "defaultValue": "80",
               "type": "String"
+            },
+            "SharedHosts": {
+              "defaultValue": "github.com,github.io,githubusercontent.com,gitlab.com,gitlab.io,bitbucket.org,google.com,googleapis.com,googleusercontent.com,drive.google.com,docs.google.com,sites.google.com,firebaseapp.com,firebasestorage.app,web.app,appspot.com,dropbox.com,dropboxusercontent.com,mediafire.com,mega.nz,t.me,telegram.me,telegram.org,telegra.ph,discord.com,discordapp.com,discordapp.net,pages.dev,workers.dev,r2.dev,netlify.app,vercel.app,herokuapp.com,glitch.me,onrender.com,replit.app,1drv.ms,onedrive.live.com,live.com,sharepoint.com,amazonaws.com,cloudfront.net,azurewebsites.net,windows.net,blogspot.com,wixsite.com,weebly.com,000webhostapp.com,apkpure.com,uptodown.com,bit.ly,tinyurl.com,cutt.ly,is.gd,t.co,goo.gl,rb.gy,shorturl.at",
+              "type": "String"
             }
           },
           "triggers": {
@@ -232,10 +237,10 @@
             "C2_entities": {
               "type": "Query",
               "runAfter": {},
-              "description": "IP address, DNS and URL entities of the incident.",
+              "description": "IP address, DNS, URL and file hash entities of the incident (a file hash can be a payload of the feed).",
               "inputs": {
                 "from": "@coalesce(triggerBody()?['object']?['properties']?['relatedEntities'], json('[]'))",
-                "where": "@or(equals(item()?['kind'], 'Ip'), equals(item()?['kind'], 'DnsResolution'), equals(item()?['kind'], 'Url'))"
+                "where": "@or(equals(item()?['kind'], 'Ip'), equals(item()?['kind'], 'DnsResolution'), equals(item()?['kind'], 'Url'), equals(item()?['kind'], 'FileHash'))"
               }
             },
             "Entity_value_list": {
@@ -247,7 +252,7 @@
               },
               "inputs": {
                 "from": "@body('C2_entities')",
-                "select": "@toLower(trim(string(coalesce(item()?['properties']?['address'], item()?['properties']?['domainName'], item()?['properties']?['url'], ''))))"
+                "select": "@toLower(trim(string(coalesce(item()?['properties']?['address'], item()?['properties']?['domainName'], item()?['properties']?['url'], item()?['properties']?['hashValue'], ''))))"
               }
             },
             "Non_empty_values": {
@@ -306,14 +311,31 @@
                 ]
               }
             },
-            "Any_entity_to_look_up": {
-              "type": "If",
+            "Initialize_ChainLines": {
+              "type": "InitializeVariable",
               "runAfter": {
                 "Initialize_Errors": [
                   "Succeeded"
                 ]
               },
-              "description": "Incidents without IP, domain or URL entities are left unchanged.",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "ChainLines",
+                    "type": "Array",
+                    "value": []
+                  }
+                ]
+              }
+            },
+            "Any_entity_to_look_up": {
+              "type": "If",
+              "runAfter": {
+                "Initialize_ChainLines": [
+                  "Succeeded"
+                ]
+              },
+              "description": "Incidents without IP, domain, URL or file hash entities are left unchanged.",
               "expression": {
                 "and": [
                   {
@@ -392,7 +414,7 @@
                         "headers": {
                           "Authorization": "Bearer @{body('Get_feed_API_key')?['value']}",
                           "Accept": "application/json",
-                          "User-Agent": "TajAppsAndroidC2-MicrosoftSentinel/3.2.2 (EnrichIncident)"
+                          "User-Agent": "TajAppsAndroidC2-MicrosoftSentinel/3.3.0 (EnrichIncident)"
                         },
                         "retryPolicy": {
                           "type": "Exponential",
@@ -522,16 +544,66 @@
                     "where": "@equals(item()?['collection'], 'historical')"
                   }
                 },
-                "Format_rows": {
-                  "type": "Select",
+                "Records_with_links": {
+                  "type": "Query",
                   "runAfter": {
                     "Historical_records": [
                       "Succeeded"
                     ]
                   },
+                  "description": "Records whose feed answer carries links (campaign chain: delivery site, payload, C2s, sister sites).",
+                  "inputs": {
+                    "from": "@take(outputs('Unique_records'), 10)",
+                    "where": "@greater(length(coalesce(item()?['links'], json('[]'))), 0)"
+                  }
+                },
+                "For_each_chain_record": {
+                  "type": "Foreach",
+                  "foreach": "@body('Records_with_links')",
+                  "runAfter": {
+                    "Records_with_links": [
+                      "Succeeded"
+                    ]
+                  },
+                  "runtimeConfiguration": {
+                    "concurrency": {
+                      "repetitions": 1
+                    }
+                  },
+                  "actions": {
+                    "Format_links": {
+                      "type": "Select",
+                      "runAfter": {},
+                      "inputs": {
+                        "from": "@take(coalesce(items('For_each_chain_record')?['links'], json('[]')), 20)",
+                        "select": "@concat(if(equals(toLower(string(coalesce(item()?['kind'], ''))), 'delivers'), if(equals(toLower(string(coalesce(item()?['direction'], 'out'))), 'in'), 'delivered by', 'delivers'), if(equals(toLower(string(coalesce(item()?['kind'], ''))), 'communicates-with'), if(equals(toLower(string(coalesce(item()?['direction'], 'out'))), 'in'), 'contacted by', 'communicates with'), if(equals(toLower(string(coalesce(item()?['kind'], ''))), 'sister-of'), 'sister site', 'related to'))), ' <code>', replace(replace(replace(string(replace(replace(string(coalesce(item()?['value'], '')), '.', '[.]'), 'http', 'hxxp')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '</code> (', replace(replace(replace(string(coalesce(item()?['indicator_class'], 'indicator')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), ')')"
+                      }
+                    },
+                    "Collect_chain_line": {
+                      "type": "AppendToArrayVariable",
+                      "runAfter": {
+                        "Format_links": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": {
+                        "name": "ChainLines",
+                        "value": "@{concat('<li><code>', replace(replace(replace(string(coalesce(items('For_each_chain_record')?['defanged'], replace(replace(string(items('For_each_chain_record')?['value']), '.', '[.]'), 'http', 'hxxp'))), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '</code>: ', join(body('Format_links'), '; '), '</li>')}"
+                      }
+                    }
+                  }
+                },
+                "Format_rows": {
+                  "type": "Select",
+                  "runAfter": {
+                    "For_each_chain_record": [
+                      "Succeeded",
+                      "Failed"
+                    ]
+                  },
                   "inputs": {
                     "from": "@take(outputs('Unique_records'), 25)",
-                    "select": "@concat('<tr><td><code>', replace(replace(replace(string(coalesce(item()?['defanged'], replace(replace(string(item()?['value']), '.', '[.]'), 'http', 'hxxp'))), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '</code></td><td>', if(equals(item()?['revoked'], true), '<b>revoked</b> (do not use)', if(equals(item()?['collection'], 'historical'), 'historical (for hunting, not blocking)', concat('<b>live</b>', if(equals(item()?['live_at_discovery'], true), ', answered at discovery', '')))), '</td><td>', replace(replace(replace(string(coalesce(item()?['family'], 'unattributed')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '</td><td>', replace(replace(replace(string(coalesce(item()?['confidence'], '-')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '</td><td>', replace(replace(replace(string(coalesce(item()?['first_seen'], '-')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '</td><td>', replace(replace(replace(string(coalesce(item()?['valid_until'], '-')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '</td><td><code>', replace(replace(replace(string(coalesce(item()?['sample_sha256'], item()?['first_sample_sha256'], '-')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '</code>', if(greater(int(coalesce(item()?['samples_count'], 0)), 1), concat(' (', string(item()?['samples_count']), ' samples)'), ''), '</td><td>', replace(replace(replace(string(toUpper(coalesce(item()?['tlp'], '-'))), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), if(empty(item()?['threatfox_ioc_id']), '', concat('<br/>ThreatFox ', replace(replace(replace(string(item()?['threatfox_ioc_id']), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'))), '</td></tr>')"
+                    "select": "@concat('<tr><td><code>', replace(replace(replace(string(coalesce(item()?['defanged'], replace(replace(string(item()?['value']), '.', '[.]'), 'http', 'hxxp'))), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '</code></td><td>', if(equals(toLower(string(coalesce(item()?['indicator_class'], 'c2'))), 'delivery'), 'delivery site', if(equals(toLower(string(coalesce(item()?['indicator_class'], 'c2'))), 'payload'), 'payload (APK SHA-256)', 'C2')), '</td><td>', if(equals(item()?['revoked'], true), '<b>revoked</b> (do not use)', if(equals(item()?['collection'], 'historical'), 'historical (for hunting, not blocking)', concat('<b>live</b>', if(equals(item()?['live_at_discovery'], true), ', answered at discovery', '')))), '</td><td>', replace(replace(replace(string(coalesce(item()?['family'], 'unattributed')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '</td><td>', replace(replace(replace(string(coalesce(item()?['confidence'], '-')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '</td><td>', replace(replace(replace(string(coalesce(item()?['first_seen'], '-')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '</td><td>', replace(replace(replace(string(coalesce(item()?['valid_until'], '-')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '</td><td><code>', replace(replace(replace(string(coalesce(item()?['sample_sha256'], item()?['first_sample_sha256'], '-')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '</code>', if(greater(int(coalesce(item()?['samples_count'], 0)), 1), concat(' (', string(item()?['samples_count']), ' samples)'), ''), '</td><td>', replace(replace(replace(string(toUpper(coalesce(item()?['tlp'], '-'))), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), if(empty(item()?['threatfox_ioc_id']), '', concat('<br/>ThreatFox ', replace(replace(replace(string(item()?['threatfox_ioc_id']), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'))), '</td><td>', replace(replace(replace(string(join(coalesce(item()?['brands'], json('[]')), ', ')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '</td><td>', replace(replace(replace(string(join(coalesce(item()?['target_countries'], json('[]')), ', ')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '</td></tr>')"
                   }
                 },
                 "Anything_found": {
@@ -565,7 +637,7 @@
                         "path": "/Incidents/Comment",
                         "body": {
                           "incidentArmId": "@triggerBody()?['object']?['id']",
-                          "message": "@{concat('<p><b>TAJ APPS Android C2 Feed</b>: ', string(length(outputs('Unique_records'))), ' of the incident''s IP, domain or URL entities are in the feed.</p>', '<table><tr><th>C2 (defanged)</th><th>Collection</th><th>Family</th><th>Confidence</th><th>First seen (UTC)</th><th>Valid until (UTC)</th><th>Sample SHA-256</th><th>TLP</th></tr>', join(body('Format_rows'), ''), '</table>', if(greater(length(body('Historical_records')), 0), '<p>Historical C2s are no longer live: their addresses may belong to someone else now. Use them for hunting, not for blocking.</p>', ''), if(greater(length(variables('Errors')), 0), concat('<p>Some lookups failed: ', replace(replace(replace(string(join(variables('Errors'), '; ')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '.</p>'), ''), '<p>C2 values are defanged: do not visit them. Feed details: <a href=\"https://tajapps.com/feed/\">tajapps.com/feed</a>.</p>')}"
+                          "message": "@{concat('<p><b>TAJ APPS Android C2 Feed</b>: ', string(length(outputs('Unique_records'))), ' feed record(s) match the incident''s IP, domain, URL and file hash entities.</p>', '<table><tr><th>Indicator (defanged)</th><th>Type</th><th>Collection</th><th>Family</th><th>Confidence</th><th>First seen (UTC)</th><th>Valid until (UTC)</th><th>Sample SHA-256</th><th>TLP</th><th>Brands</th><th>Countries</th></tr>', join(body('Format_rows'), ''), '</table>', if(greater(length(variables('ChainLines')), 0), concat('<p><b>Campaign chain</b> (delivery site, payload, C2s, sister sites):</p><ul>', join(variables('ChainLines'), ''), '</ul>'), ''), if(greater(length(body('Historical_records')), 0), '<p>Historical C2s are no longer live: their addresses may belong to someone else now. Use them for hunting, not for blocking.</p>', ''), if(greater(length(variables('Errors')), 0), concat('<p>Some lookups failed: ', replace(replace(replace(string(join(variables('Errors'), '; ')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '.</p>'), ''), '<p>Indicator values are defanged: do not visit them. Feed details: <a href=\"https://tajapps.com/feed/\">tajapps.com/feed</a>.</p>')}"
                         }
                       }
                     },
@@ -630,7 +702,7 @@
                           "Failed"
                         ]
                       },
-                      "description": "Optional, OFF by default (parameter EnableDefenderStep). Adds live, high-confidence feed C2s of this incident as Microsoft Defender for Endpoint custom indicators. Never historical or revoked ones; IP addresses only at confidence 100 (an IP indicator has no port and covers the whole server); always with the feed's expiry.",
+                      "description": "Optional, OFF by default (parameter EnableDefenderStep). Adds live, high-confidence feed C2s and delivery sites of this incident as Microsoft Defender for Endpoint custom indicators. Never historical or revoked ones, never payload hashes, never a shared platform as a domain (parameter SharedHosts); IP addresses only at confidence 100 (an IP indicator has no port and covers the whole server); always with an expiry (delivery sites 14 days).",
                       "expression": {
                         "and": [
                           {
@@ -647,7 +719,7 @@
                           "runAfter": {},
                           "inputs": {
                             "from": "@outputs('Unique_records')",
-                            "where": "@and(equals(item()?['collection'], 'live'), not(equals(item()?['revoked'], true)), greaterOrEquals(int(coalesce(item()?['confidence'], 0)), int(parameters('DefenderMinConfidence'))), or(equals(item()?['value_type'], 'domain'), equals(item()?['value_type'], 'url'), equals(int(coalesce(item()?['confidence'], 0)), 100)))"
+                            "where": "@and(equals(item()?['collection'], 'live'), not(equals(item()?['revoked'], true)), not(equals(toLower(string(coalesce(item()?['indicator_class'], 'c2'))), 'payload')), not(equals(item()?['value_type'], 'sha256')), greaterOrEquals(int(coalesce(item()?['confidence'], 0)), int(parameters('DefenderMinConfidence'))), or(equals(item()?['value_type'], 'domain'), equals(item()?['value_type'], 'url'), equals(int(coalesce(item()?['confidence'], 0)), 100)), or(equals(item()?['value_type'], 'url'), not(or(contains(split(toLower(replace(string(parameters('SharedHosts')), ' ', '')), ','), toLower(string(coalesce(item()?['host'], item()?['value'], '')))), contains(split(toLower(replace(string(parameters('SharedHosts')), ' ', '')), ','), if(greater(length(split(toLower(string(coalesce(item()?['host'], item()?['value'], ''))), '.')), 1), join(skip(split(toLower(string(coalesce(item()?['host'], item()?['value'], ''))), '.'), sub(length(split(toLower(string(coalesce(item()?['host'], item()?['value'], ''))), '.')), 2)), '.'), toLower(string(coalesce(item()?['host'], item()?['value'], ''))))), contains(split(toLower(replace(string(parameters('SharedHosts')), ' ', '')), ','), if(greater(length(split(toLower(string(coalesce(item()?['host'], item()?['value'], ''))), '.')), 2), join(skip(split(toLower(string(coalesce(item()?['host'], item()?['value'], ''))), '.'), sub(length(split(toLower(string(coalesce(item()?['host'], item()?['value'], ''))), '.')), 3)), '.'), toLower(string(coalesce(item()?['host'], item()?['value'], '')))))))))"
                           }
                         },
                         "For_each_Defender_indicator": {
@@ -673,15 +745,15 @@
                                 "uri": "https://api.securitycenter.microsoft.com/api/indicators",
                                 "headers": {
                                   "Content-Type": "application/json",
-                                  "User-Agent": "TajAppsAndroidC2-MicrosoftSentinel/3.2.2 (EnrichIncident)"
+                                  "User-Agent": "TajAppsAndroidC2-MicrosoftSentinel/3.3.0 (EnrichIncident)"
                                 },
                                 "body": {
                                   "indicatorValue": "@{if(or(equals(item()?['value_type'], 'ipv4_port'), equals(item()?['value_type'], 'ipv4')), coalesce(item()?['host'], first(split(string(item()?['value']), ':'))), item()?['value'])}",
                                   "indicatorType": "@{if(equals(item()?['value_type'], 'domain'), 'DomainName', if(equals(item()?['value_type'], 'url'), 'Url', 'IpAddress'))}",
                                   "action": "@parameters('DefenderAction')",
-                                  "title": "@{concat('TajApps Android C2: ', coalesce(item()?['sample_sha256'], item()?['first_sample_sha256'], 'feed indicator'))}",
-                                  "description": "@{concat('Android malware C2 (', coalesce(item()?['family'], 'unattributed'), ', confidence ', string(coalesce(item()?['confidence'], '-')), ') from the TAJ APPS Android C2 Feed. Sample SHA-256: ', coalesce(item()?['sample_sha256'], item()?['first_sample_sha256'], '-'), '. Added by playbook ', workflow()?['name'], ' for incident ', string(triggerBody()?['object']?['properties']?['incidentNumber']), '.')}",
-                                  "expirationTime": "@{coalesce(item()?['valid_until'], addDays(utcNow(), 30))}",
+                                  "title": "@{concat('TajApps Android C2: ', if(equals(toLower(string(coalesce(item()?['indicator_class'], 'c2'))), 'delivery'), 'delivery site ', ''), coalesce(item()?['sample_sha256'], item()?['first_sample_sha256'], 'feed indicator'))}",
+                                  "description": "@{concat(if(equals(toLower(string(coalesce(item()?['indicator_class'], 'c2'))), 'delivery'), 'Android malware delivery site (', 'Android malware C2 ('), coalesce(item()?['family'], 'unattributed'), ', confidence ', string(coalesce(item()?['confidence'], '-')), ') from the TAJ APPS Android C2 Feed. Sample SHA-256: ', coalesce(item()?['sample_sha256'], item()?['first_sample_sha256'], '-'), '. Added by playbook ', workflow()?['name'], ' for incident ', string(triggerBody()?['object']?['properties']?['incidentNumber']), '.')}",
+                                  "expirationTime": "@{coalesce(item()?['valid_until'], addDays(utcNow(), if(equals(toLower(string(coalesce(item()?['indicator_class'], 'c2'))), 'delivery'), 14, 30)))}",
                                   "severity": "@{if(greaterOrEquals(int(coalesce(item()?['confidence'], 0)), 80), 'High', 'Medium')}",
                                   "generateAlert": true
                                 },
@@ -748,7 +820,7 @@
                           "path": "/Incidents/Comment",
                           "body": {
                             "incidentArmId": "@triggerBody()?['object']?['id']",
-                            "message": "@{concat('<p><b>TAJ APPS Android C2 Feed</b>: none of the ', string(length(outputs('Entity_values'))), ' IP, domain or URL entities of this incident is in the feed.</p>', if(greater(length(variables('Errors')), 0), concat('<p>Some lookups failed: ', replace(replace(replace(string(join(variables('Errors'), '; ')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '.</p>'), ''))}"
+                            "message": "@{concat('<p><b>TAJ APPS Android C2 Feed</b>: none of the ', string(length(outputs('Entity_values'))), ' IP, domain, URL or file hash entities of this incident is in the feed.</p>', if(greater(length(variables('Errors')), 0), concat('<p>Some lookups failed: ', replace(replace(replace(string(join(variables('Errors'), '; ')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '.</p>'), ''))}"
                           }
                         }
                       }

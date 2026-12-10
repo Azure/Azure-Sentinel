@@ -51,6 +51,7 @@ tactics:
 relevantTechniques:
   - T1071
   - T1571
+  - T1437
 query: |
   let dt_lookBack = 1h;
   let PushedIds = union isfuzzy=true
@@ -61,9 +62,15 @@ query: |
       | summarize arg_max(TimeGenerated, *) by IndicatorId
       | where TimeGenerated > ago(50h)
       | where Collection == "live" and State == "live" and Revoked != true and ValidUntil > now()
-      | extend C2Ip = iff(HostType == "ipv4", Host, ""), C2Port = Port, C2Domain = iff(ValueType == "domain", Host, ""), C2Url = iff(ValueType == "url", Value, "")
+      | extend IndicatorClass = tolower(tostring(column_ifexists("IndicatorClass", ""))),
+          TargetCountries = column_ifexists("TargetCountries", dynamic([])), Brands = column_ifexists("Brands", dynamic([]))
+      | extend IndicatorClass = iff(isempty(IndicatorClass), "c2", IndicatorClass),
+          TargetCountries = iff(isnull(TargetCountries), dynamic([]), TargetCountries), Brands = iff(isnull(Brands), dynamic([]), Brands)
+      | extend C2Ip = iff(HostType == "ipv4", Host, ""), C2Port = Port, C2Domain = iff(ValueType == "domain", Host, ""), C2Url = iff(ValueType == "url", Value, ""),
+          FileSHA256 = iff(ValueType == "sha256", tolower(Value), "")
       | extend C2Value = Value, Family = iff(isempty(Family), "unattributed", Family), Source = "Feed table"
-      | project StixId, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, Family, Confidence, SampleSHA256, FirstSeen, ValidUntil, Source
+      | project StixId, IndicatorClass, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, FileSHA256, Family, Confidence, SampleSHA256, TargetCountries, Brands, FirstSeen, PublishedAt, ValidUntil, Source
+      | where IndicatorClass == "c2"
       | join kind=leftanti PushedIds on StixId;
   let TajHosts = TajC2
       | extend C2Host = coalesce(C2Ip, C2Domain)
@@ -76,6 +83,7 @@ query: |
           | project TimeGenerated, SrcIpAddr, SrcHostname, C2Host = tolower(DstIpAddr), DstPortNumber, Evidence = "Network session"),
       (_Im_Dns(starttime = ago(dt_lookBack), domain_has_any = HostList)
           | project TimeGenerated, SrcIpAddr, SrcHostname, C2Host = tolower(trim_end(@"\.", DnsQuery)), DstPortNumber = int(null), Evidence = "DNS query")
+      | where isnotempty(C2Host)
       | where C2Host in (IpList) or C2Host in (HostList);
   Contacts
   | join kind=inner TajHosts on C2Host
@@ -123,5 +131,5 @@ tags:
     SchemaVersion: 0.2.7
   - Schema: ASIMDns
     SchemaVersion: 0.1.7
-version: 1.0.0
+version: 1.0.1
 kind: Scheduled

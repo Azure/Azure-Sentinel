@@ -17,7 +17,9 @@ query: |
       | where TimeGenerated > ago(400d)
       | summarize arg_max(TimeGenerated, *) by IndicatorId
       | where Collection == "historical" and Revoked != true
+      | where tolower(tostring(column_ifexists("IndicatorClass", ""))) in ("", "c2")
       | extend C2Host = case(ValueType == "url", tolower(extract(@"^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:[^@/]*@)?([^/:?#]+)", 1, Value)), Host), WentDeadAt = ValidUntil
+      | where isnotempty(C2Host)
       | extend Family = iff(isempty(Family), "unattributed", Family)
       | project IndicatorId, StixId, Defanged, ValueType, HostType, C2Host, C2Port = Port, Family, Confidence, FirstSeen, WentDeadAt, SampleSHA256;
   let IpList = toscalar(TajHist | where HostType == "ipv4" | summarize make_set(C2Host, 10000));
@@ -30,6 +32,7 @@ query: |
       (_Im_WebSession(starttime = ago(90d), url_has_any = HostList)
           | extend C2Host = tolower(extract(@"^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:[^@/]*@)?([^/:?#]+)", 1, Url))
           | project TimeGenerated, SrcIpAddr, SrcHostname, C2Host, DstPortNumber = int(null), Evidence = "Web request")
+      | where isnotempty(C2Host)
       | where C2Host in (IpList) or C2Host in (HostList);
   Contacts
   | join kind=inner TajHist on C2Host
@@ -37,4 +40,4 @@ query: |
   | extend WhileLive = TimeGenerated between (FirstSeen .. WentDeadAt)
   | summarize SourcesWhileLive = dcountif(SrcIpAddr, WhileLive), SourcesAfterDead = dcountif(SrcIpAddr, not(WhileLive)), C2Servers = dcount(C2Host), Events = count(), LastContact = max(TimeGenerated) by Family
   | sort by SourcesWhileLive desc, SourcesAfterDead desc
-version: 1.0.0
+version: 1.0.1

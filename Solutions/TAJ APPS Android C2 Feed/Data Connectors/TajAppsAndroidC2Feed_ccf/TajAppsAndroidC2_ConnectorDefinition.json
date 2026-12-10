@@ -9,7 +9,7 @@
       "id": "TajAppsAndroidC2FeedCCFDefinition",
       "title": "TAJ APPS Android C2 Feed",
       "publisher": "TAJ APPS",
-      "descriptionMarkdown": "The **Android Malware C2 Threat Intelligence Feed** by TAJ APPS delivers command-and-control (C2) servers of Android malware, recovered by detonating each sample in a sandbox on virtual devices that look like real phones. Every indicator comes with the malware family, a confidence score, first and last seen times, whether the C2 answered at discovery, the SHA-256 of the sample and how many samples share it. Shared infrastructure (Firebase, Google, GitHub, CDNs, public DNS, Telegram and similar services) is filtered out, and false positives are revoked within one hour.\n\n**Two ways to receive the feed. Use both.**\n\n1. **Threat intelligence push (recommended, primary).** Sign in at [app.tajapps.com/dashboard/c2feed](https://app.tajapps.com/dashboard/c2feed), select **Connect with Microsoft**, grant admin consent and give the TAJ APPS app the **Microsoft Sentinel Contributor** role on this workspace. TAJ APPS then uploads every live indicator to Microsoft Sentinel threat intelligence (table `ThreatIntelIndicators`, source **TAJ APPS Android C2 Feed**) every 15 minutes with the STIX upload API, and removes revoked ones. The dashboard shows the connection status and the last delivery. The analytics rules of this solution and Microsoft's own threat intelligence rules use these indicators.\n2. **This data connector.** It reads the feed's REST API with your feed API key and writes two tables:\n   - **TajAppsAndroidC2_CL**: the live collection (changes every 5 minutes, the full active set once a day), with all feed fields, for the workbook, the hunting queries and the fallback analytics rule.\n   - **TajAppsAndroidC2Historical_CL**: the historical collection (C2s that are no longer live), included free with every plan, **for hunting and incident response only, never for blocking**. Dead C2 addresses are often handed to someone else, so this table is used only by the historical hunting queries and the workbook's historical tab, never by an analytics rule, and it never reaches `ThreatIntelIndicators` as an active indicator.\n\nC2 values are live malware infrastructure. The tables keep the raw value for matching (`Value`) and a defanged form for display (`Defanged`): show `Defanged` to people.\n\nMicrosoft Sentinel bills the data it ingests. The feed adds well under 5 MB a day.",
+      "descriptionMarkdown": "The **Android Malware C2 Threat Intelligence Feed** by TAJ APPS delivers command-and-control (C2) servers of Android malware, recovered by detonating each sample in a sandbox on virtual devices that look like real phones, together with the sites that hand out the malware (delivery sites) and the SHA-256 of each APK (payloads), linked into campaigns (delivery site, payload, C2) with the countries and brands they target. Every C2 comes with the malware family, a confidence score, first and last seen times, whether the C2 answered at discovery, the SHA-256 of the sample and how many samples share it. Shared infrastructure (Firebase, Google, GitHub, CDNs, public DNS, Telegram and similar services) is filtered out, and false positives are revoked within one hour.\n\n**Two ways to receive the feed. Use both.**\n\n1. **Threat intelligence push (recommended, primary).** Sign in at [app.tajapps.com/dashboard/c2feed](https://app.tajapps.com/dashboard/c2feed), select **Connect with Microsoft**, grant admin consent and give the TAJ APPS app the **Microsoft Sentinel Contributor** role on this workspace. TAJ APPS then uploads every live indicator to Microsoft Sentinel threat intelligence (table `ThreatIntelIndicators`, source **TAJ APPS Android C2 Feed**) every 15 minutes with the STIX upload API, and removes revoked ones. The dashboard shows the connection status and the last delivery. The analytics rules of this solution and Microsoft's own threat intelligence rules use these indicators.\n2. **This data connector.** It reads the feed's REST API with your feed API key and writes two tables:\n   - **TajAppsAndroidC2_CL**: the live collection (changes every 5 minutes, the full active set once a day), with all feed fields including the indicator class, target countries, brands and links, for the workbook, the hunting queries and the analytics rules.\n   - **TajAppsAndroidC2Historical_CL**: the historical collection (C2s that are no longer live), included free with every plan, **for hunting and incident response only, never for blocking**. Dead C2 addresses are often handed to someone else, so this table is used only by the historical hunting queries and the workbook's historical tab, never by an analytics rule, and it never reaches `ThreatIntelIndicators` as an active indicator.\n\nIndicator values are live malware infrastructure. The tables keep the raw value for matching (`Value`) and a defanged form for display (`Defanged`): show `Defanged` to people.\n\nMicrosoft Sentinel bills the data it ingests. The feed adds well under 5 MB a day.",
       "graphQueriesTableName": "TajAppsAndroidC2_CL",
       "graphQueries": [
         {
@@ -26,11 +26,15 @@
       "sampleQueries": [
         {
           "description": "Active live C2s, newest first (defanged)",
-          "query": "TajAppsAndroidC2_CL\n| where TimeGenerated > ago(2d)\n| summarize arg_max(TimeGenerated, *) by IndicatorId\n| where Collection == \"live\" and State == \"live\" and Revoked != true and ValidUntil > now()\n| project FirstSeen, Defanged, ValueType, Family, Confidence, LiveAtDiscovery, SamplesCount, SampleSHA256\n| sort by FirstSeen desc"
+          "query": "TajAppsAndroidC2_CL\n| where TimeGenerated > ago(2d)\n| summarize arg_max(TimeGenerated, *) by IndicatorId\n| where Collection == \"live\" and State == \"live\" and Revoked != true and ValidUntil > now()\n| where IndicatorClass in (\"c2\", \"\")\n| project FirstSeen, Defanged, ValueType, Family, Confidence, LiveAtDiscovery, SamplesCount, SampleSHA256\n| sort by FirstSeen desc"
+        },
+        {
+          "description": "Live delivery sites with the brands and countries they target (defanged)",
+          "query": "TajAppsAndroidC2_CL\n| where TimeGenerated > ago(2d)\n| summarize arg_max(TimeGenerated, *) by IndicatorId\n| where IndicatorClass == \"delivery\" and State == \"live\" and Revoked != true and ValidUntil > now()\n| project FirstSeen, Defanged, Brands, TargetCountries, Family, Confidence\n| sort by FirstSeen desc"
         },
         {
           "description": "Live C2s per family",
-          "query": "TajAppsAndroidC2_CL\n| where TimeGenerated > ago(2d)\n| summarize arg_max(TimeGenerated, *) by IndicatorId\n| where Collection == \"live\" and State == \"live\" and Revoked != true\n| summarize C2s = count() by Family = iff(isempty(Family), \"unattributed\", Family)\n| sort by C2s desc"
+          "query": "TajAppsAndroidC2_CL\n| where TimeGenerated > ago(2d)\n| summarize arg_max(TimeGenerated, *) by IndicatorId\n| where Collection == \"live\" and State == \"live\" and Revoked != true and IndicatorClass in (\"c2\", \"\")\n| summarize C2s = count() by Family = iff(isempty(Family), \"unattributed\", Family)\n| sort by C2s desc"
         },
         {
           "description": "Historical C2s (hunting only, never for blocking)",
@@ -92,7 +96,7 @@
         },
         {
           "title": "3. Connect the feed tables",
-          "description": "Paste the key below and select **Connect**. Leave **Feed address** empty to use `https://feed.tajapps.com`; fill it in only if TAJ APPS support gave you another one (no trailing slash).",
+          "description": "Paste the key below and select **Connect**. Leave **Feed address** empty to use `https://feed.tajapps.com`; fill it in only if TAJ APPS support gave you another one (no trailing slash).\n\n**Target countries (optional)**: a comma-separated list of ISO 3166 two-letter codes, for example `IN,BR`. The tables then receive the indicators of campaigns that target those countries plus every indicator without a known target country (most C2s). Leave it empty to receive everything. To change it later, disconnect and connect again.",
           "instructions": [
             {
               "type": "Textbox",
@@ -113,6 +117,18 @@
                 "placeholder": "https://feed.tajapps.com",
                 "type": "text",
                 "name": "apiBaseUrl",
+                "validations": {
+                  "required": false
+                }
+              }
+            },
+            {
+              "type": "Textbox",
+              "parameters": {
+                "label": "Target countries (optional)",
+                "placeholder": "IN,BR (empty = all)",
+                "type": "text",
+                "name": "targetCountries",
                 "validations": {
                   "required": false
                 }

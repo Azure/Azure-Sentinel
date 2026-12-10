@@ -1,7 +1,7 @@
 id: 879be53c-3527-4d27-bb80-4d2cc73bc2a7
 name: TAJ APPS Android C2 Feed - Network connection to an Android malware C2 IP address (ASIM Network Session)
 description: |
-  'Detects network sessions to an IP address that the TAJ APPS Android C2 Feed lists as a live command-and-control (C2) server of Android malware. When the indicator has a port, the session must use that port. Only live indicators of the TAJ APPS Android C2 Feed are used (threat intelligence source "TAJ APPS Android C2 Feed", active, not revoked, not expired). Historical (dead) C2s are never used in this rule: their addresses are often reassigned. Severity follows the feed confidence: 80 or more High, 50 to 79 Medium, below 50 Low.
+  'Detects network sessions to an IP address that the TAJ APPS Android C2 Feed lists as a live command-and-control (C2) server of Android malware. When the indicator has a port, the session must use that port. Only live C2 indicators of the TAJ APPS Android C2 Feed are used (threat intelligence source "TAJ APPS Android C2 Feed", active, not revoked, not expired); delivery sites and payload hashes have their own rules. Historical (dead) C2s are never used in this rule: their addresses are often reassigned. Severity follows the feed confidence: 80 or more High, 50 to 79 Medium, below 50 Low.
   This rule uses [ASIM](https://aka.ms/AboutASIM) and supports any built-in or custom source that supports the ASIM Network Session schema, including Microsoft Defender for Endpoint, Azure Firewall, network security groups and most firewalls. Without ASIM, use the Defender for Endpoint or CommonSecurityLog rules of this solution.'
 severity: Medium
 status: Available
@@ -48,6 +48,7 @@ tactics:
 relevantTechniques:
   - T1071
   - T1571
+  - T1437
 query: |
   let dt_lookBack = 1h;
   let TajC2 = ThreatIntelIndicators
@@ -60,16 +61,26 @@ query: |
       | extend C2Ip = extract(@"(?:ipv4-addr:value|dst_ref\.value)\s*=\s*'([0-9.]+)'", 1, Pattern),
           C2Port = toint(extract(@"dst_port\s*=\s*([0-9]+)", 1, Pattern)),
           C2Domain = tolower(extract(@"domain-name:value\s*=\s*'([^']+)'", 1, Pattern)),
-          C2Url = extract(@"url:value\s*=\s*'([^']+)'", 1, Pattern)
-      | extend C2Value = coalesce(C2Url, C2Domain, iff(isnotempty(C2Ip) and isnotnull(C2Port), strcat(C2Ip, ":", C2Port), C2Ip)),
-          Family = tostring(set_difference(Labels, dynamic(["android", "c2", "live", "historical", "publicly-known", "revived", "unattributed"]))[0]),
-          SampleSHA256 = tolower(extract(@"([0-9a-fA-F]{64})", 1, tostring(Data.external_references))),
+          C2Url = extract(@"url:value\s*=\s*'([^']+)'", 1, Pattern),
+          FileSHA256 = tolower(extract(@"file:hashes\.'?SHA-?256'?\s*=\s*'([0-9a-fA-F]{64})'", 1, Pattern)),
+          LabelText = tostring(Labels)
+      | extend ContextLabels = extract_all(@'"((?:country|brand):[^"]+)"', LabelText),
+          TargetCountries = extract_all(@'"country:([A-Za-z][A-Za-z])"', LabelText),
+          Brands = extract_all(@'"brand:([^"]+)"', LabelText)
+      | extend ContextLabels = iff(isnull(ContextLabels), dynamic([]), ContextLabels),
+          TargetCountries = iff(isnull(TargetCountries), dynamic([]), TargetCountries),
+          Brands = iff(isnull(Brands), dynamic([]), Brands)
+      | extend IndicatorClass = case(set_has_element(Labels, "delivery"), "delivery", set_has_element(Labels, "payload") or isnotempty(FileSHA256), "payload", "c2"),
+          C2Value = coalesce(C2Url, C2Domain, iff(isnotempty(C2Ip) and isnotnull(C2Port), strcat(C2Ip, ":", C2Port), C2Ip), FileSHA256),
+          Family = tostring(set_difference(Labels, dynamic(["android", "c2", "delivery", "payload", "live", "historical", "publicly-known", "revived", "unattributed"]), ContextLabels)[0]),
+          SampleSHA256 = iff(isnotempty(FileSHA256), FileSHA256, tolower(extract(@"([0-9a-fA-F]{64})", 1, tostring(Data.external_references)))),
           StixId = tostring(Data.id)
       | where isnotempty(C2Value)
       | extend Family = iff(isempty(Family), "unattributed", Family),
           Defanged = replace_string(replace_string(C2Value, ".", "[.]"), "http", "hxxp"),
-          Confidence = toint(Confidence), FirstSeen = Created, Source = "Threat intelligence"
-      | project StixId, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, Family, Confidence, SampleSHA256, FirstSeen, ValidUntil, Source;
+          Confidence = toint(Confidence), FirstSeen = Created, PublishedAt = Created, Source = "Threat intelligence"
+      | project StixId, IndicatorClass, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, FileSHA256, Family, Confidence, SampleSHA256, TargetCountries, Brands, FirstSeen, PublishedAt, ValidUntil, Source
+      | where IndicatorClass == "c2";
   let C2Ips = TajC2 | where isnotempty(C2Ip);
   let IpList = toscalar(C2Ips | summarize make_set(C2Ip, 10000));
   _Im_NetworkSession(starttime = ago(dt_lookBack), dstipaddr_has_any_prefix = IpList)
@@ -115,5 +126,5 @@ eventGroupingSettings:
 tags:
   - Schema: ASIMNetworkSession
     SchemaVersion: 0.2.7
-version: 1.0.0
+version: 1.0.1
 kind: Scheduled
