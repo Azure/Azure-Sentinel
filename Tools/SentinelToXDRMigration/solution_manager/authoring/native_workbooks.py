@@ -63,8 +63,7 @@ def identities(root, relative):
     return content, content
 
 
-def _query(surface, *, allowed_tables=(), allowed_functions=(), allow_sentinel=False,
-           include_lineage=False):
+def _query(surface, *, allowed_tables=(), allowed_functions=(), include_lineage=False):
     raw = workbook.surface_query_value(surface)
     if workbook.is_preserved_provider_surface(surface):
         if include_lineage:

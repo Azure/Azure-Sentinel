@@ -64,7 +64,7 @@ def surface_query_value(surface: dict | None):
         if key in node and node[key] not in ("", None, []):
             return {
                 k: node[k]
-                for k in ("version", "queryType", "resourceType", "metrics", "merges", "mergeType", "query")
+                for k in ("version", "metrics", "merges", "mergeType", "query")
                 if k in node
             }
     return node.get("query")
@@ -125,6 +125,8 @@ def query_surfaces(doc: dict) -> list[dict]:
                         emitted = True
                         break
             for key, child in value.items():
+                if path == "" and key in ("xdrMetadata", "contentProvenance"):
+                    continue
                 if emitted and key in ("query", "metrics", "merges"):
                     continue
                 escaped = key.replace("~", "~0").replace("/", "~1")
