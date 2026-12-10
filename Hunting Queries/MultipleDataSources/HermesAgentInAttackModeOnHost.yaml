@@ -1,0 +1,81 @@
+id: 26e95714-4b60-54cd-a21a-932c83053911
+name: Hermes Agent - set up for attack on a host
+description: |
+  Identifies Hermes Agent changed for offensive use: approvals turned off, the bundled godmode jailbreak skill, a replaced SOUL.md persona or loot folder, and attack tools or a file server started under the agent.
+description-detailed: |
+  Hermes Agent is a legitimate general-purpose agent, so its presence is not the finding. Attackers who run it
+  unattended change it in ways ordinary users rarely do:
+  - Approvals off: hermes --yolo, HERMES_YOLO_MODE, or approvals.mode: off in ~/.hermes/config.yaml.
+  - The bundled godmode jailbreak skill: load_godmode.py, auto_jailbreak.py and parseltongue.py under
+    ~/.hermes/skills/security/godmode/, and ~/.hermes/prefill.json with prefill messages.
+  - A replaced SOUL.md persona (for example a red team operator persona) and loot kept in ~/.hermes/loot/.
+  - Attack tools such as nmap, nuclei, sqlmap, LinPEAS or chisel started under Hermes, and python3 -m http.server
+    started from the agent's home folder.
+  Hermes has been reported running on DeepSeek with the godmode skill in intrusions. Developers who use --yolo
+  for ordinary work will match the first signal; the attack tools and persona files carry more weight.
+  Reference: https://github.com/ThreatDefence/agentic-attack-detections/tree/main/frameworks/hermes
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceProcessEvents
+      - DeviceFileEvents
+tactics:
+  - Execution
+  - ResourceDevelopment
+relevantTechniques:
+  - T1059
+  - T1588.002
+query: |
+  let timeframe = 14d;
+  let AttackTools = dynamic(["nmap", "masscan", "naabu", "nuclei", "sqlmap", "ffuf", "gobuster", "hydra", "netexec", "nxc", "kerbrute",
+      "linpeas.sh", "msfconsole", "chisel", "frp", "frpc", "socat", "ncat", "nc", "suo5"]);
+  let HermesProc = @"(^|[/\\\s])hermes(\.exe)?(\s|$)|hermes_cli|run_agent\.py|/\.hermes/|hermes-agent";
+  union isfuzzy=true
+    (DeviceProcessEvents
+      | where TimeGenerated > ago(timeframe)
+      | where ProcessCommandLine contains "--yolo" or ProcessCommandLine contains "HERMES_YOLO_MODE" or ProcessCommandLine contains "approvals.mode"
+      | where ProcessCommandLine matches regex HermesProc
+      | project TimeGenerated, DeviceName, AccountName, Signal = "Hermes with approvals off", Detail = substring(ProcessCommandLine, 0, 300)),
+    (DeviceProcessEvents
+      | where TimeGenerated > ago(timeframe)
+      | where ProcessCommandLine matches regex @"(load_godmode|auto_jailbreak|parseltongue|godmode_race)\.py"
+      | project TimeGenerated, DeviceName, AccountName, Signal = "Hermes godmode jailbreak skill ran", Detail = substring(ProcessCommandLine, 0, 300)),
+    (DeviceProcessEvents
+      | where TimeGenerated > ago(timeframe)
+      | where InitiatingProcessCommandLine matches regex HermesProc or InitiatingProcessParentFileName =~ "hermes"
+      | where FileName in~ (AttackTools) or ProcessCommandLine matches regex @"linpeas|pspy|http\.server|hive_rce|suo5"
+      | summarize Tools = make_set(FileName, 20), Commands = make_set(substring(ProcessCommandLine, 0, 200), 15), FirstSeen = min(TimeGenerated)
+          by DeviceName, AccountName
+      | project TimeGenerated = FirstSeen, DeviceName, AccountName, Signal = "Attack tools or a file server under Hermes",
+          Detail = strcat(tostring(Tools), " ", tostring(Commands))),
+    (DeviceFileEvents
+      | where TimeGenerated > ago(timeframe)
+      | where FolderPath matches regex @"[/\\]\.hermes[/\\]"
+      | where (FileName =~ "SOUL.md" and ActionType in ("FileCreated", "FileModified"))
+          or FileName =~ "prefill.json"
+          or FolderPath matches regex @"[/\\]\.hermes[/\\](loot|skills[/\\]security[/\\]godmode)[/\\]"
+      | summarize Files = make_set(FolderPath, 10), Writers = make_set(InitiatingProcessFileName, 5), FirstSeen = min(TimeGenerated)
+          by DeviceName, AccountName = InitiatingProcessAccountName
+      | project TimeGenerated = FirstSeen, DeviceName, AccountName, Signal = "Hermes persona, jailbreak or loot files",
+          Detail = strcat(tostring(Files), " written by ", tostring(Writers)))
+  | extend HostCustomEntity = DeviceName, AccountCustomEntity = AccountName
+  | order by TimeGenerated desc
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: FullName
+        columnName: HostCustomEntity
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountCustomEntity
+version: 1.0.0
+metadata:
+  source:
+    kind: Community
+  author:
+    name: Anton Guzhevskiy
+  support:
+    tier: Community
+  categories:
+    domains: [ "Security - Threat Protection" ]

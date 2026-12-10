@@ -1,0 +1,46 @@
+id: 7eefe16d-bf77-43ac-87f6-961b3dbc9f55
+name: Privara Unmask - Any contact with recovered Android C2 servers (retro hunt)
+description: |
+  'Looks back over the hunting time range for any network session, DNS query or web request to a C2 server that Privara Unmask recovered in the last 90 days, including C2 servers found after the traffic happened. Uses ASIM, so it covers every source that supports the ASIM Network Session, DNS or Web Session schema.'
+description-detailed: |
+  Privara Unmask often recovers a C2 server days after a sample first reached a phone in your organization. This query takes every C2 server from your Privara Unmask results of the last 90 days and searches your network session, DNS and web logs for the hunting time range (the analytics rules only look at the last hour). Each row is one source address and C2 server, with first and last contact, the kind of evidence and the analysis link. C2 servers shown defanged; the raw value is only used for matching.
+requiredDataConnectors:
+  - connectorId: PrivaraUnmaskCCFDefinition
+    dataTypes:
+      - PrivaraUnmaskIndicators_CL
+tactics:
+  - CommandAndControl
+relevantTechniques:
+  - T1071
+query: |
+  let ioc_lookBack = 90d;
+  let UnmaskC2 = PrivaraUnmaskIndicators_CL
+      | where TimeGenerated > ago(ioc_lookBack)
+      | summarize arg_max(TimeGenerated, *) by IndicatorId
+      // A URL C2 on a domain (e.g. a Telegram or Pastebin dead-drop page) does not make the whole domain the
+      // attacker's: such indicators are matched only by their exact URL (see the web session rule), never by host.
+      | where not(HostType == "domain" and Kind == "url")
+      | extend C2Host = tolower(trim_end(@"\.", Host))
+      | summarize arg_max(TimeGenerated, Defanged, HostType, IsLive, LivenessState, Family, SampleSHA256, JobId, WebUrl) by C2Host
+      | project-rename RecoveredAt = TimeGenerated;
+  let IpList = toscalar(UnmaskC2 | where HostType in ("ipv4", "ipv6") | summarize make_set(C2Host, 10000));
+  let DomainList = toscalar(UnmaskC2 | where HostType == "domain" | summarize make_set(C2Host, 10000));
+  union isfuzzy=true
+      (_Im_NetworkSession(dstipaddr_has_any_prefix = IpList)
+          | extend C2Host = tolower(DstIpAddr), Evidence = "Network session"),
+      (_Im_Dns(domain_has_any = DomainList)
+          | extend C2Host = tolower(trim_end(@"\.", DnsQuery)), Evidence = "DNS query"),
+      (_Im_WebSession(url_has_any = DomainList)
+          | extend C2Host = tolower(trim_end(@"\.", extract(@"^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:[^@/]*@)?([^/:?#]+)", 1, Url))), Evidence = "Web request")
+  | where C2Host in (IpList) or C2Host in (DomainList)
+  | summarize FirstContact = min(TimeGenerated), LastContact = max(TimeGenerated), Events = count(), Evidence = make_set(Evidence) by SrcIpAddr, C2Host
+  | join kind=inner UnmaskC2 on C2Host
+  | extend ContactBeforeRecovery = FirstContact < RecoveredAt
+  | project FirstContact, LastContact, Events, Evidence, SrcIpAddr, C2Defanged = Defanged, LivenessState, Family, ContactBeforeRecovery, RecoveredAt, SampleSHA256, JobId, WebUrl
+  | sort by LastContact desc
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: SrcIpAddr
+version: 1.0.0
