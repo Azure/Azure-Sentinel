@@ -97,13 +97,20 @@ time only when it cannot parse that timestamp.
    descriptions against the Cloudflare datasets you support. Keep the literal
    connector definition ID `CloudflareDefinition`.
 3. Once the packager supports both outputs, run the shared storage-generator
-   regression tests, then rebuild and validate using the repository's documented
-   runner. To build 3.3.0 from the recorded 3.2.0 baseline:
+   regression tests, then build with the V3.1 entry point and validate the
+   generated artifacts. To build 3.3.0 from the recorded 3.2.0 baseline:
+
+   ```powershell
+   pwsh -NoProfile -File Tools/Create-Azure-Sentinel-Solution/V3/createSolutionV3_1.ps1 `
+     -SolutionDataFolderPath "Solutions/Cloudflare CCF/Data" `
+     -VersionMode local -VersionBump minor
+   ```
+
+   Only if V3.1 generated the candidate, run validation without rebuilding it:
 
    ```powershell
    pwsh -NoProfile -File .script/local-validation/build-and-validate.ps1 `
-     -SolutionName "Cloudflare CCF" -VersionBump minor `
-     -ReleaseNotes "Route audit and non-audit Logpush data from one input stream to separate tables."
+     -SolutionName "Cloudflare CCF" -SkipPackaging -VersionBump none
    ```
 
    Treat skipped checks and failures explicitly. Do not change validators or
