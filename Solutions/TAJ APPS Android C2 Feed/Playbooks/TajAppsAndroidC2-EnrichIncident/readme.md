@@ -22,6 +22,8 @@ indicator has no port and covers the whole server. Historical and revoked C2s ar
 use the TAJ APPS Defender integration on app.tajapps.com, leave this step off: the platform already
 keeps your Defender indicators in sync and removes revoked ones within one hour.
 
+![The playbook in the Logic Apps designer (deployed in a test workspace, 2026-12-09)](./images/designer-light.png)
+
 ## Prerequisites
 
 1. A subscription to the **Android Malware C2 Threat Intelligence Feed** (Microsoft Marketplace, free
