@@ -6,13 +6,19 @@
 
 This reference brings together per-account Blob collectors, Microsoft first-party
 collector authentication, Event Grid managed-identity delivery, column
-descriptions, and ASIM account attribution. Government-cloud enablement is outside
-this change.
+descriptions, ASIM account attribution, and exclusive audit routing. Government-
+cloud enablement is outside this change.
 
 ## Qualification status
 
-The current 3.2.0 candidate is **not yet end-to-end qualified**. Local generator,
-schema, and package checks passed, but the live first-party connection test is
+The 3.3.0 audit split is a **source-only reference**, not a deployable package.
+The current per-instance packager supports one output table per collector. It
+must be extended to generate both tables and their DCR dependencies while
+keeping `TableName` as a non-audit-only override. The checked-in 3.2.0 package
+predates the split and must not be used to demonstrate it.
+
+The 3.2.0 baseline is also **not yet end-to-end qualified**. Local generator,
+schema, and package checks passed, but the live first-party connection test was
 blocked by `BLB40011`.
 
 Storage diagnostics showed the connectivity check authenticating as the legacy
@@ -38,8 +44,26 @@ checks as a successful first-party ingestion test.
 | [Poller configuration](Data%20Connectors/CloudflareLog_CCF/CloudflareLog_PollerConfig.json) | Opts into `connectionDeployment.mode: PerInstance`, `ManagedServicePrincipal`, and Event Grid managed identity. Preserves nested account attributes and storage subscription/resource-group context. |
 | [DCR](Data%20Connectors/CloudflareLog_CCF/CloudflareLog_DCR.json) | Authoritative input schema and transformation. The per-instance generator supplies configured account attribution, rather than trusting those fields in the blob payload. |
 | [Table schema](Data%20Connectors/CloudflareLog_CCF/CloudflareLog_Table.json) | All 498 output columns, including two collector-attribution columns, have descriptions. |
+| [Audit table schema](Data%20Connectors/CloudflareLog_CCF/CloudflareAuditLogs_Table.json) | Audit Logs v2 fields, legacy-only audit fields, and the same configured account attribution. |
 | [Packaging tools](../../Tools/Create-Azure-Sentinel-Solution/) | Generate isolated per-instance resources and the first-party/managed-identity storage topology. These shared changes are part of the reference, not optional files to omit when rebuilding. |
 | [Parameterless ASIM parser](../../Parsers/ASimWebSession/Parsers/ASimWebSessionCloudflareOne.yaml) and [filtering ASIM parser](../../Parsers/ASimWebSession/Parsers/vimWebSessionCloudflareOne.yaml) | Preserve configured account identity in `DvcScopeId` and `DvcScope`, with a native `AccountID` fallback for older table schemas. |
+
+### Audit routing
+
+Each collector submits one `Custom-Cloudflare` input stream to its DCR. The
+DCR routes records with an `AuditLogID` ([Audit Logs v2](https://developers.cloudflare.com/logs/logpush/logpush-job/datasets/account/audit_logs_v2/))
+or an `ID` ([legacy Audit Logs](https://developers.cloudflare.com/logs/logpush/logpush-job/datasets/account/audit_logs/))
+only to `CloudflareAuditLogs_CL`. Records with neither ID go only to
+`CloudflareV2_CL` by default. This differs from [PR #14851](https://github.com/Azure/Azure-Sentinel/pull/14851),
+which also sends audit records to the broad table. Queries for newly collected
+audit data must use `CloudflareAuditLogs_CL`; this does not move historical rows.
+
+Configure one Logpush job per dataset. Jobs for the same account can share a
+container and collector, but audit jobs must include their dataset's ID field:
+without it the DCR cannot identify an audit record. Include `ActionTimestamp`
+for v2 or `When` for legacy if audit `TimeGenerated` should reflect event time.
+The audit table retains the source timestamp as text and falls back to ingestion
+time only when it cannot parse that timestamp.
 
 ### Identity and isolation
 
@@ -72,14 +96,14 @@ checks as a successful first-party ingestion test.
 2. Review the account identity, folder selection, permissions, and table
    descriptions against the Cloudflare datasets you support. Keep the literal
    connector definition ID `CloudflareDefinition`.
-3. Run the shared storage-generator regression tests, then rebuild and validate
-   using the repository's documented runner. To reproduce the version already
-   recorded in the source without bumping it again:
+3. Once the packager supports both outputs, run the shared storage-generator
+   regression tests, then rebuild and validate using the repository's documented
+   runner. To build 3.3.0 from the recorded 3.2.0 baseline:
 
    ```powershell
    pwsh -NoProfile -File .script/local-validation/build-and-validate.ps1 `
-     -SolutionName "Cloudflare CCF" -VersionBump none `
-     -ReleaseNotes "Combined Cloudflare multi-account, identity, and schema reference"
+     -SolutionName "Cloudflare CCF" -VersionBump minor `
+     -ReleaseNotes "Route audit and non-audit Logpush data from one input stream to separate tables."
    ```
 
    Treat skipped checks and failures explicitly. Do not change validators or
@@ -91,12 +115,15 @@ checks as a successful first-party ingestion test.
 5. Test both fresh creation and repeat connection with unchanged identity values.
    Exercise an existing Event Grid topic and both sender-assignment modes when
    applicable. A deployment that passes ARM validation alone is not sufficient.
-6. Generate the synthetic data described below, upload through Blob Storage, and
-   let CCF consume the events. Do not substitute direct Logs Ingestion API writes
-   for a connector test.
-7. Verify source and normalized row counts, per-account attribution, queue health,
-   DCR diagnostics, and absence of unexpected resource recreation. Keep the
-   evidence tied to the final package hash.
+6. Use approved Cloudflare Audit Logs v2 and non-audit Logpush jobs in the same
+   container. Reconcile native event IDs against both tables: each must occur
+   once, and only in the expected table. Test legacy audit records separately
+   if claiming legacy coverage. The synthetic data below covers non-audit
+   regression cases only. Do not substitute direct Logs Ingestion API writes
+   for a connector test or present synthetic events as live data.
+7. Verify source and normalized row counts, per-account attribution, audit
+   timestamps, queue health, DCR diagnostics, and absence of unexpected resource
+   recreation. Keep the evidence tied to the final package hash.
 8. Only after review and qualification should Cloudflare prepare its own
    submission/publication. This reference PR is not a request to merge or publish
    an unreviewed partner release.

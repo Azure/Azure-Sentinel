@@ -9,25 +9,33 @@
       "id": "CloudflareDefinition",
       "title": "Cloudflare (Using Blob Container) (via Codeless Connector Framework)",
       "publisher": "Microsoft",
-      "descriptionMarkdown": "The Cloudflare data connector ingests Cloudflare Logpush data from Azure Blob Storage into Microsoft Sentinel. Add separate collectors for Cloudflare accounts and storage containers in one workspace, with account attribution on each ingested record. The collector uses the Microsoft first-party application, and Event Grid delivers notifications using a managed identity. Refer to the [Cloudflare Logs documentation](https://developers.cloudflare.com/logs/about/) for more information.",
+      "descriptionMarkdown": "The Cloudflare data connector ingests Cloudflare Logpush data from Azure Blob Storage into Microsoft Sentinel. Each collector sends one input stream to a data collection rule that routes audit events to CloudflareAuditLogs_CL and other events to CloudflareV2_CL by default. Add separate collectors for Cloudflare accounts and storage containers in one workspace, with account attribution on each ingested record. The collector uses the Microsoft first-party application, and Event Grid delivers notifications using a managed identity. Refer to the [Cloudflare Logs documentation](https://developers.cloudflare.com/logs/about/) for more information.",
       "graphQueriesTableName": "CloudflareV2_CL",
       "graphQueries": [
         {
-          "metricName": "Total events received",
-          "legend": "Cloudflare logs",
+          "metricName": "Non-audit events received",
+          "legend": "Cloudflare non-audit logs",
           "baseQuery": "{{graphQueriesTableName}}"
         }
       ],
       "sampleQueries": [
         {
-          "description": "Cloudflare events by configured account",
+          "description": "Cloudflare non-audit events by configured account",
           "query": "{{graphQueriesTableName}}\n| summarize Events = count(), LastEvent = max(TimeGenerated) by CloudflareAccountId, CloudflareAccountName"
+        },
+        {
+          "description": "Cloudflare audit events by configured account",
+          "query": "CloudflareAuditLogs_CL\n| summarize Events = count(), LastEvent = max(TimeGenerated) by CloudflareAccountId, CloudflareAccountName"
         }
       ],
       "dataTypes": [
         {
           "name": "{{graphQueriesTableName}}",
           "lastDataReceivedQuery": "{{graphQueriesTableName}}\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+        },
+        {
+          "name": "CloudflareAuditLogs_CL",
+          "lastDataReceivedQuery": "CloudflareAuditLogs_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
         }
       ],
       "connectivityCriteria": [
@@ -84,7 +92,7 @@
       "instructionSteps": [
         {
           "title": "1. Prepare Azure Storage and Cloudflare Logpush",
-          "description": "Create a storage account and private blob container, then configure Cloudflare Logpush to write gzip-compressed JSON logs there. Follow [Create a storage account](https://learn.microsoft.com/azure/storage/common/storage-account-create), [Create a container](https://learn.microsoft.com/azure/storage/blobs/blob-containers-portal), and [Configure the Cloudflare Azure destination](https://developers.cloudflare.com/logs/logpush/logpush-job/enable-destinations/azure/)."
+          "description": "Create a storage account and private blob container, then configure Cloudflare Logpush to write gzip-compressed JSON logs there. Audit and non-audit jobs for the same account can share the container. Include AuditLogID in Audit Logs v2 jobs or ID in legacy Audit Logs jobs so the data collection rule can identify those records. Follow [Create a storage account](https://learn.microsoft.com/azure/storage/common/storage-account-create), [Create a container](https://learn.microsoft.com/azure/storage/blobs/blob-containers-portal), and [Configure the Cloudflare Azure destination](https://developers.cloudflare.com/logs/logpush/logpush-job/enable-destinations/azure/)."
         },
         {
           "title": "2. Add and review Cloudflare collectors",
@@ -274,8 +282,8 @@
                       {
                         "type": "Textbox",
                         "parameters": {
-                          "label": "Custom log table name (optional)",
-                          "description": "Leave blank for CloudflareV2_CL. Collectors with the same table name share that table. The default connector queries use CloudflareV2_CL; adjust queries when selecting another table.",
+                          "label": "Non-audit log table name (optional)",
+                          "description": "Leave blank for CloudflareV2_CL. This setting does not change the CloudflareAuditLogs_CL destination. Collectors with the same non-audit table name share that table. Adjust non-audit queries if you select another table.",
                           "type": "text",
                           "name": "TableName",
                           "validations": {
