@@ -1160,6 +1160,15 @@ def _validate_packaged_defender_workbooks(
                     f"Defender workbook deployment '{dep_name}' inner contentProvenance must "
                     "equal the 4-field deployment quartet (packageId, packageVersion, contentId, contentVersion)"
                 )
+            elif (
+                isinstance(wb_id, str)
+                and GUID_RE.fullmatch(wb_id)
+                and wb_id.casefold() != content_id.casefold()
+            ):
+                errors.append(
+                    f"Defender workbook deployment '{dep_name}' properties.id ('{wb_id}') must equal "
+                    f"inner contentProvenance.contentId ('{content_id}')"
+                )
 
         # Verify install dependsOn integrity
         install_deps = install.get("dependsOn")
