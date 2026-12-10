@@ -1,7 +1,7 @@
 Parser:
   Title: Alert Event ASIM parser for CrowdStrike Falcon
-  Version: '0.1.4'
-  LastUpdated: Dec 01, 2026
+  Version: '0.1.5'
+  LastUpdated: Dec 09, 2026
 Product:
   Name: CrowdStrike Falcon
 Normalization:
@@ -79,9 +79,10 @@ ParserQuery: |
       | where ((array_length(ipaddr_has_any_prefix) == 0) or has_any_ipv4_prefix(Device.local_ip, ipaddr_has_any_prefix))
       | where ((array_length(hostname_has_any) == 0) or Device.hostname has_any (hostname_has_any))
       | where ((array_length(username_has_any) == 0) or UserPrincipal has_any (username_has_any) or UserName has_any (username_has_any))
-      // The tactics & techniques also include CrowdStrike pseudo-values (CS-prefixed), these are filtered out later
+      // The tactics also include CrowdStrike pseudo-values (CS-prefixed), these are filtered out later
       | where ((array_length(attacktactics_has_any) == 0) or Tactic has_any (attacktactics_has_any) or TacticId has_any (attacktactics_has_any))
-      | where ((array_length(attacktechniques_has_any) == 0) or Technique has_any (attacktechniques_has_any) or TechniqueId has_any (attacktechniques_has_any))
+      | extend AttackTechniques = iif(TechniqueId startswith_cs "T", strcat(Technique, " (", TechniqueId, ")"), "")
+      | where ((array_length(attacktechniques_has_any) == 0) or AttackTechniques has_any (attacktechniques_has_any))
       | where (array_length(threatcategory_has_any) == 0) //Parser does not support ThreatCategory
       | where (array_length(alertverdict_has_any) == 0) //Parser does not support AlertVerdict
       | extend
@@ -156,7 +157,6 @@ ParserQuery: |
               ""
           ),
           AttackTactics = iif(TacticId startswith_cs "TA", Tactic, ""),
-          AttackTechniques = iif(TechniqueId startswith_cs "T", strcat(Technique, " (", TechniqueId, ")"), ""),
           ThreatOriginalRiskLevel = tostring(Severity),
           ThreatOriginalConfidence = tostring(Confidence),
           UserIdType = case(
@@ -170,7 +170,6 @@ ParserQuery: |
           FileSHA1 = Sha1,
           FileSHA256 = Sha256
       | where ((array_length(attacktactics_has_any) == 0) or AttackTactics has_any (attacktactics_has_any))
-      | where ((array_length(attacktechniques_has_any) == 0) or AttackTechniques has_any (attacktechniques_has_any))
       | where ((array_length(eventseverity_has_any) == 0) or EventSeverity has_any (eventseverity_has_any))
       | project-rename
           AlertName = Name,
