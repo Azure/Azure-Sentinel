@@ -5,7 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import jsonschema
 import pytest
@@ -563,6 +563,77 @@ def test_validation_rejects_identity_forgery_and_panel_omission(solution):
     result = workbooks.validate_workbooks(solution)
     assert result["invalid"] == 1
     assert any("proven scope" in e for e in result["results"][0]["errors"])
+
+
+def legacy_migration(solution):
+    convert(solution)
+    path = authored(solution)
+    document = json.loads(path.read_bytes())
+    identity = document["xdrMetadata"]["contentId"]
+    document["xdrMetadata"]["instanceId"] = str(uuid5(
+        NAMESPACE_URL, f"xdr-workbook-instance:{solution.name}:{identity}"))
+    path.write_text(json.dumps(document))
+    settings = config(solution)
+    settings["legacyWorkbookMigrations"] = {"Workbooks/nested/fixture.json": {
+        "decision": "accept",
+        "actor": "fixture reviewer",
+        "reference": "explicit legacy identity migration review",
+        "sourceSha256": hashlib.sha256(
+            (solution / "Workbooks/nested/fixture.json").read_bytes()).hexdigest(),
+        "outputSha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+    }}
+    return settings, path.read_bytes()
+
+
+def test_reviewed_legacy_identity_migration_preserves_original_and_validation(solution):
+    settings, original = legacy_migration(solution)
+    report_directory = solution / "Logs/legacy-migration"
+    result = workbooks.convert_workbooks(
+        solution, config=settings, report_directory=report_directory, overwrite=True)
+    row = result["results"][0]
+    document = json.loads(authored(solution).read_bytes())
+
+    assert row["status"] == "converted"
+    assert document["xdrMetadata"]["instanceId"] == document["xdrMetadata"]["contentId"]
+    assert (report_directory / row["legacyMigration"]["original"]).read_bytes() == original
+    assert row["legacyMigration"]["actor"] == "fixture reviewer"
+    assert workbooks.validate_workbooks(solution)["invalid"] == 0
+
+
+@pytest.mark.parametrize("field,value", [
+    ("sourceSha256", "0" * 64),
+    ("outputSha256", "0" * 64),
+    ("decision", "defer"),
+    ("actor", ""),
+    ("reference", ""),
+])
+def test_legacy_identity_migration_rejects_stale_or_unapproved_review(solution, field, value):
+    settings, original = legacy_migration(solution)
+    settings["legacyWorkbookMigrations"]["Workbooks/nested/fixture.json"][field] = value
+    with pytest.raises(ValueError, match="Legacy workbook migration"):
+        workbooks.convert_workbooks(
+            solution, config=settings, report_directory=solution / "Logs/legacy-migration",
+            overwrite=True)
+    assert authored(solution).read_bytes() == original
+
+
+def test_legacy_identity_migration_requires_overwrite_and_legacy_source_identity(solution):
+    settings, original = legacy_migration(solution)
+    with pytest.raises(ValueError, match="Legacy workbook migration"):
+        workbooks.convert_workbooks(
+            solution, config=settings, report_directory=solution / "Logs/legacy-migration")
+    assert authored(solution).read_bytes() == original
+    document = json.loads(original)
+    document["xdrMetadata"]["instanceId"] = str(uuid4())
+    authored(solution).write_text(json.dumps(document))
+    changed = authored(solution).read_bytes()
+    settings["legacyWorkbookMigrations"]["Workbooks/nested/fixture.json"]["outputSha256"] = (
+        hashlib.sha256(changed).hexdigest())
+    with pytest.raises(ValueError, match="Legacy workbook migration"):
+        workbooks.convert_workbooks(
+            solution, config=settings, report_directory=solution / "Logs/legacy-migration",
+            overwrite=True)
+    assert authored(solution).read_bytes() == changed
 
 
 def test_late_overwrite_edit_is_detected_and_staging_is_cleaned(solution, monkeypatch):

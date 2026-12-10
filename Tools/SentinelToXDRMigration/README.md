@@ -211,6 +211,23 @@ source workbook or parser edits. Use the emitted configuration with `convert`.
 workbook drafts; it never authorizes overwriting existing detections. The
 ordinary `--overwrite` option remains a separate, explicit content decision.
 
+For an explicitly reviewed legacy migrated workbook whose installation ID uses
+the former `xdr-workbook-instance` UUIDv5 assignment, configuration may include
+`legacyWorkbookMigrations`, keyed by source workbook POSIX path. Each entry
+requires `decision: "accept"`, nonempty `actor` and `reference`, and the exact
+current raw-file `sourceSha256` and existing target `outputSha256`. Use this only
+after reviewing the existing workbook against the approved deterministic
+regeneration. It also requires `--overwrite-workbooks` and a fully resolved
+conversion. The source provenance and legacy/canonical identities must match;
+arbitrary IDs, stale hashes, deferred reviews and blocked conversions fail.
+The converter preserves the original bytes under the run's
+`legacy-workbooks/<outputSha256>.json` before replacement and records the approval
+and identity transition in `workbooks-manifest.json`. Replacement uses the normal
+compare-before-replace writer. The resulting `instanceId` equals the canonical `contentId`.
+This is a local content migration, not approval to deploy or delete the former
+instance, and does not permit overwriting arbitrary edited/unbound workbooks.
+Omit the one-time migration entries on subsequent conversion retries.
+
 Present dependency gaps before asking for acceptance: show the workbook,
 query/picker JSON pointer, exact query hash, proposed data types, evidence,
 workload mappings, connector alternatives, and remaining technical failures.
