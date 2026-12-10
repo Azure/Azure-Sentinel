@@ -189,12 +189,26 @@ count can hide a silent client while other clients continue delivering. Simply a
 in the lookback would still be absent.
 
 Replace the sample inventory below with all clients that should deliver audit events,
-including clients currently silent. Obtain the inventory from your SAP Basis team or
-connection configuration, not only from recent `ABAPAuditLog` records. Match `SystemId`,
-`ClientId` and `SystemUniqueId` exactly as emitted by your deployment; keep client IDs as
-strings to preserve leading zeros. Use `""` for `SystemUniqueId` only when the source
-actually emits an empty value. This identifier distinguishes landscapes that reuse a
-system ID. Set `MonitoringStartUtc` to when each client was expected to start delivering.
+including clients currently silent. Each row needs the values exactly as they appear in
+`ABAPAuditLog`:
+
+| Column | Meaning | Example |
+|---|---|---|
+| `SystemId` | SAP system ID (SID) | `S4H` |
+| `ClientId` | SAP client, as a string to keep leading zeros | `100` |
+| `SystemUniqueId` | Name of the Microsoft Sentinel connection (the RFC destination in SAP Integration Suite), **not** the SID | `S4H_100` |
+| `MonitoringStartUtc` | When the client was expected to start delivering | `2026-12-01T00:00:00Z` |
+
+To see the values your connections currently send, run:
+
+```kusto
+ABAPAuditLog
+| where TimeGenerated > ago(7d)
+| summarize LastEvent = max(TimeGenerated) by SystemId, ClientId, SystemUniqueId
+```
+
+This lists only clients that delivered recently. Add any client that should deliver but
+is missing from the result (for example, a client a connection was never pointed at).
 
 The query creates expected windows independently of received events, then left-joins
 per-client counts. It excludes the current bucket and allows an additional ingestion
@@ -211,8 +225,9 @@ let ExpectedClients = datatable(
     SystemId:string, ClientId:string, SystemUniqueId:string, MonitoringStartUtc:datetime
 )
 [
-    "PRD", "000", "<system-unique-id>", datetime(2026-01-01T00:00:00Z),
-    "PRD", "100", "<system-unique-id>", datetime(2026-01-01T00:00:00Z)
+    // SID, client, Sentinel connection name, monitoring start
+    "S4H", "100", "S4H_100", datetime(2026-12-01T00:00:00Z),
+    "S4H", "200", "S4H_200", datetime(2026-12-01T00:00:00Z)
 ];
 let Received = ABAPAuditLog
 | where TimeGenerated >= start_utc and TimeGenerated < end_utc

@@ -269,6 +269,27 @@ After running the script:
 
 ### Changing an existing connection's tenant or endpoint
 
+**In short:** don't overwrite a working connection. Add the new connection next to it, check
+that the new one delivers data, and only then remove the old one.
+
+```mermaid
+flowchart TB
+    subgraph R["Recommended: new connection alongside the old one"]
+        direction LR
+        R1["Add connection B<br/>(new tenant, new name)"] --> R2["A and B both collect<br/>(expect duplicates)"]
+        R2 --> R3["B verified for every<br/>system and client"]
+        R3 --> R4["Remove A, then disable<br/>the old tenant's access"]
+        R4 --> R5["No gap"]
+    end
+    subgraph O["Risky: overwrite the same connection"]
+        direction LR
+        O1["Save new tenant under<br/>the same name"] --> O2["Collector keeps cached old<br/>endpoint or token, up to ~60 min"]
+        O2 --> O3["Old tenant access<br/>withdrawn"]
+        O3 --> O4["HTTP 401, windows<br/>dropped without retry"]
+        O4 --> O5["Gap: backfill needed"]
+    end
+```
+
 Plan an overlap when moving a connection to another SAP Integration Suite (CPI) tenant
 or endpoint. Saving a registration is not proof that the collector has started using the
 new settings.
