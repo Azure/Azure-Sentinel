@@ -195,3 +195,132 @@ def test_fixture_clock_and_json_literal_are_not_neutralized():
     assert "datetime(2026-01-02T12:00:00Z)" in result
     with pytest.raises(ValueError, match="relative time"):
         workbook_fixtures.substitute("print now(-1h)", {}, "2026-01-02T12:00:00Z")
+
+
+@pytest.mark.parametrize(("label", "item_content", "expected_qt", "expected_rt"), [
+    ("arg", {
+        "version": "KqlItem/1.0",
+        "query": "resources | where type =~ 'microsoft.compute/virtualmachines' | count",
+        "queryType": 1,
+        "resourceType": "microsoft.resourcegraph/resources",
+    }, 1, "microsoft.resourcegraph/resources"),
+    ("arg-tenant", {
+        "version": "KqlItem/1.0",
+        "query": "securityresources | where type =~ 'microsoft.security/pricings' | count",
+        "queryType": 1,
+        "resourceType": "microsoft.resources/tenants",
+    }, 1, "microsoft.resources/tenants"),
+    ("arm", {
+        "version": "KqlItem/1.0",
+        "query": '{"version":"ARMEndpoint/1.0","path":"/subscriptions/{Subscription}/providers/Microsoft.Security/pricings","httpMethod":"GET"}',
+        "queryType": 3,
+        "resourceType": "microsoft.resources/subscriptions",
+    }, 3, "microsoft.resources/subscriptions"),
+    ("merge-dict-query", {
+        "version": "KqlItem/1.0",
+        "query": {"version": "Merge/1.0", "merges": [{"id": "m1", "mergeType": "table", "leftTable": "T1"}]},
+        "queryType": 7,
+    }, 7, None),
+    ("merge-top-level-merges", {
+        "version": "KqlItem/1.0",
+        "query": None,
+        "merges": [{"id": "m1", "mergeType": "innerunique", "leftTable": "T1", "rightTable": "T2"}],
+        "queryType": 7,
+    }, 7, None),
+    ("json", {
+        "version": "KqlItem/1.0",
+        "query": '[{"name":"PlanA","cost":10}]',
+        "queryType": 8,
+    }, 8, None),
+    ("metrics", {
+        "version": "MetricsItem/2.0",
+        "query": None,
+        "queryType": 10,
+        "resourceType": "microsoft.compute/virtualmachines",
+        "metrics": [{"namespace": "microsoft.compute/virtualmachines", "metric": "Percentage CPU"}],
+    }, 10, "microsoft.compute/virtualmachines"),
+    ("custom-endpoint", {
+        "version": "KqlItem/1.0",
+        "query": '{"version":"CustomEndpoint/1.0","url":"https://prices.azure.com/api/retail/prices","httpMethod":"GET"}',
+        "queryType": 12,
+    }, 12, None),
+])
+def test_preserved_non_la_providers_converted(label, item_content, expected_qt, expected_rt):
+    doc = {
+        "version": "Notebook/1.0",
+        "items": [{"type": 3, "content": item_content, "name": f"tile-{label}"}],
+    }
+    result = workbook.convert_workbook(doc)
+    report = result["report"]
+    assert report["status"] == "converted", report["issues"]
+    assert not report["issues"]
+    assert len(report["queries"]) == 1
+    entry = report["queries"][0]
+    assert entry["status"] == "converted"
+    assert entry["preservedProvider"] == {"queryType": expected_qt, "resourceType": expected_rt}
+
+
+def test_preserved_provider_retains_referenced_scope_picker_and_removes_unreferenced_helper():
+    doc = {
+        "version": "Notebook/1.0",
+        "items": [
+            {
+                "type": 9,
+                "content": {
+                    "version": "KqlParameterItem/1.0",
+                    "parameters": [
+                        {"id": "sub-1", "name": "Subscription", "type": 6, "isRequired": True},
+                        {"id": "ws-1", "name": "Workspace", "type": 5, "typeSettings": {"resourceTypeFilter": {"microsoft.operationalinsights/workspaces": True}}},
+                        {
+                            "id": "ctx-1",
+                            "name": "ContextFree",
+                            "type": 1,
+                            "isHiddenWhenLocked": True,
+                            "query": '{"value": "{Workspace}"}',
+                            "queryType": 8,
+                        },
+                    ],
+                },
+                "name": "params",
+            },
+            {
+                "type": 3,
+                "content": {
+                    "version": "KqlItem/1.0",
+                    "query": '{"version":"ARMEndpoint/1.0","path":"/subscriptions/{Subscription}/resourceGroups","httpMethod":"GET"}',
+                    "queryType": 3,
+                    "resourceType": "microsoft.resources/subscriptions",
+                    "crossComponentResources": ["{Subscription}"],
+                },
+                "name": "arm-tile",
+            },
+        ],
+    }
+    result = workbook.convert_workbook(doc)
+    report = result["report"]
+    assert report["status"] == "converted", report["issues"]
+    remaining_names = [p["name"] for p in result["workbook"]["items"][0]["content"]["parameters"]]
+    removed_names = [p["name"] for p in report["removedParameters"]]
+    assert "Subscription" in remaining_names
+    assert "Workspace" in removed_names
+    assert "ContextFree" in removed_names
+
+
+@pytest.mark.parametrize(("query_type", "resource_type", "query"), [
+    (14, "microsoft.monitor/accounts", "up"),
+    ("prometheus", "microsoft.monitor/accounts", "up"),
+    (2, "microsoft.insights/components", "requests | count"),
+    (99, None, "anything"),
+    (True, "microsoft.resourcegraph/resources", "resources | count"),
+    (1, "microsoft.operationalinsights/workspaces", "resources | count"),
+    (1, "microsoft.resourcegraph/resources", "resources | where type =~ 'microsoft.operationalinsights/workspaces' | count"),
+])
+def test_unsupported_providers_and_la_in_arg_rejected(query_type, resource_type, query):
+    content = {"version": "KqlItem/1.0", "query": query, "queryType": query_type}
+    if resource_type is not None:
+        content["resourceType"] = resource_type
+    doc = {"version": "Notebook/1.0", "items": [{"type": 3, "content": content, "name": "bad-tile"}]}
+    result = workbook.convert_workbook(doc)
+    assert result["report"]["status"] == "blocked"
+    assert any(i["code"] == "unsupported-provider" for i in result["report"]["issues"])
+
