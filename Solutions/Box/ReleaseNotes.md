@@ -1,5 +1,6 @@
 | **Version** | **Date Modified (DD-MM-YYYY)** | **Change History**                                                 |
 |-------------|--------------------------------|--------------------------------------------------------------------|
+| 3.2.0       | 10-12-2026                     | Added multi-enterprise support to the Box CCF Data Connector with independent connections and Enterprise ID attribution for new connections; existing connections continue collecting unchanged. The connection pane submits client credentials directly and uses the Add connection button label. |
 | 3.1.9       | 07-12-2026                     | Fixed **CCF Data Connector** Enterprise ID parameterization during OAuth2 authentication and aligned the DCR session_id type with the BoxEventsV2_CL destination table schema. |
 | 3.1.8       | 02-12-2026                     | Updated **Analytic Rule** Box - Abnormal user activity so it compares each user's last hour with their own hourly baseline over the previous 14 days. |
 | 3.1.7       | 19-10-2026                     | Updated rule to compare the new user's email domain with the corporate domain from SrcUserUpn, normalizing both to lowercase. |
