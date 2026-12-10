@@ -371,7 +371,7 @@ def test_workspace_function_fingerprint_and_stale_parser_block_workflow(solution
 
 
 def test_stale_target_evidence_reports_path_hashes_and_eol_hint(solution):
-    state = initialize(solution)
+    initialize(solution)
     workflow.start_workflow_stage(solution, "discovery")
     integration.inspect_content(solution)
     workflow.complete_workflow_stage(solution, "discovery", status="passed")
