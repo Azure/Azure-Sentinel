@@ -1,0 +1,134 @@
+id: 3a6a1215-b682-469d-b72a-82c3c135070a
+name: IIS module installed via registration, config change, a DLL written by w3wp.exe, or an unusual DLL load (T1505.004)
+description: |
+  Identifies IIS module installation: module registered with appcmd or PowerShell, applicationHost.config changed by an unexpected process, w3wp.exe writing a DLL or web.config, or w3wp.exe loading an unusual or newly dropped DLL.
+description-detailed: |
+  Identifies the ways an attacker installs a malicious module into Microsoft IIS (MITRE ATT&CK T1505.004, IIS
+  Components). A module runs inside the IIS worker process (w3wp.exe) and sees every request, so it gives persistent,
+  hard-to-spot access and survives web shell clean-up. Elastic Security Labs described TOLLBOOTH, a malicious IIS
+  module with native and .NET versions used for SEO fraud and an unauthenticated command channel, installed after
+  attackers abused publicly known ASP.NET machine keys for ViewState code execution.
+  Signals:
+  - Module registration: appcmd.exe installing or adding a module, or setting the globalModules or
+    system.webServer/modules sections, or PowerShell IIS cmdlets that add modules (DeviceProcessEvents).
+  - applicationHost.config in inetsrv\config created or modified by a process other than the normal IIS and Windows
+    servicing tools (DeviceFileEvents).
+  - w3wp.exe itself writing a DLL or a web.config file (DeviceFileEvents). .NET modules are often added through a
+    site's web.config with the DLL in the site's bin folder, and a web shell running inside w3wp.exe writes both.
+  - w3wp.exe loading a DLL from a user-writable or temp folder, or a DLL that was created in an inetsrv folder during
+    the lookback by a process other than Windows servicing or an installer (DeviceImageLoadEvents and DeviceFileEvents).
+  Results are grouped per device and labelled:
+  - High: registration started under w3wp.exe (a web shell) or pointing at a DLL in a user-writable folder;
+    applicationHost.config changed by w3wp.exe, a script host or a program in a user-writable folder; w3wp.exe
+    writing a DLL; or w3wp.exe loading a DLL from a user-writable folder or a newly dropped DLL in inetsrv.
+  - Medium: other module registrations and applicationHost.config changes, which are usually administrator work and
+    should be confirmed against change records, and w3wp.exe writing web.config, which a few CMS and admin pages do.
+  False positives and exclusions:
+  - Compiled ASP.NET pages in "Temporary ASP.NET Files" are excluded. Application DLLs deployed to site bin folders are
+    not reported unless they sit in a user-writable or temp folder.
+  - Expected configuration writers (appcmd, IIS Manager, Web Deploy, svchost, Windows servicing, msiexec) and DLLs
+    created in inetsrv by Windows servicing or installers (for example URL Rewrite) are excluded. Add your own
+    deployment tools to the lists if needed.
+  Known limits:
+  - Defender for Endpoint may not record every image load or configuration write, so the four signals are kept
+    independent.
+  - A DLL placed in a site bin folder by a process other than w3wp.exe (for example over RDP or by a deployment tool)
+    and registered without appcmd, PowerShell or applicationHost.config is not reported.
+  Reference: https://www.elastic.co/security-labs/tollbooth
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceProcessEvents
+      - DeviceFileEvents
+      - DeviceImageLoadEvents
+tactics:
+  - Persistence
+relevantTechniques:
+  - T1505.004
+query: |
+  let lookback = 14d;
+  let UserWritablePattern = @"(?i)\\(appdata|temp|tmp|programdata|users\\public|perflogs)\\";
+  let ScriptHosts = dynamic(["wscript.exe", "cscript.exe", "mshta.exe", "rundll32.exe", "regsvr32.exe"]);
+  // Commands that add a module to IIS
+  let ModuleCommandPattern = @"(?i)(install\s+module|add\s+module|New-WebGlobalModule|Enable-WebGlobalModule|New-WebManagedModule|(Add-WebConfiguration|set\s+config)[^|]*(globalModules|system\.webServer/modules))";
+  // Processes that normally write applicationHost.config
+  let ExpectedConfigWriters = dynamic(["appcmd.exe", "InetMgr.exe", "msdeploy.exe", "svchost.exe", "TiWorker.exe", "TrustedInstaller.exe", "msiexec.exe"]);
+  // Processes that normally create DLLs in inetsrv (Windows servicing and installers)
+  let ExpectedDllCreators = dynamic(["TiWorker.exe", "TrustedInstaller.exe", "msiexec.exe", "setup.exe", "MoUsoCoreWorker.exe", "wuauclt.exe", "svchost.exe"]);
+  let Registrations = DeviceProcessEvents
+      | where TimeGenerated >= ago(lookback)
+      | where FileName in~ ("appcmd.exe", "powershell.exe", "pwsh.exe")
+      | where ProcessCommandLine matches regex ModuleCommandPattern
+      | extend ModuleImage = extract(@"(?i)image[:=\s]+""?([^""]+?\.dll)", 1, ProcessCommandLine)
+      | extend FromWebShell = InitiatingProcessFileName =~ "w3wp.exe" or InitiatingProcessParentFileName =~ "w3wp.exe"
+      | extend IsHigh = FromWebShell or ModuleImage matches regex UserWritablePattern
+      | project TimeGenerated, DeviceId, DeviceName,
+          Signal = iff(FromWebShell, "Module registered from a process under w3wp.exe", "IIS module registered"),
+          Actor = InitiatingProcessFileName, ActorCommandLine = InitiatingProcessCommandLine,
+          Evidence = ProcessCommandLine, IsHigh;
+  let ConfigWrites = DeviceFileEvents
+      | where TimeGenerated >= ago(lookback)
+      | where FileName =~ "applicationHost.config" and FolderPath contains @"\inetsrv\config\"
+      | where ActionType in ("FileCreated", "FileModified", "FileRenamed")
+      | where not(InitiatingProcessFileName in~ (ExpectedConfigWriters))
+      | extend IsHigh = InitiatingProcessFileName =~ "w3wp.exe" or InitiatingProcessFileName in~ (ScriptHosts)
+          or InitiatingProcessFolderPath matches regex UserWritablePattern
+      | project TimeGenerated, DeviceId, DeviceName,
+          Signal = strcat("applicationHost.config changed by ", InitiatingProcessFileName),
+          Actor = InitiatingProcessFileName, ActorCommandLine = InitiatingProcessCommandLine,
+          Evidence = FolderPath, IsHigh;
+  let WorkerWrites = DeviceFileEvents
+      | where TimeGenerated >= ago(lookback)
+      | where InitiatingProcessFileName =~ "w3wp.exe"
+      | where ActionType in ("FileCreated", "FileModified", "FileRenamed")
+      | where (FileName endswith ".dll" and not(FolderPath contains "Temporary ASP.NET Files")) or FileName =~ "web.config"
+      | extend IsDll = FileName endswith ".dll"
+      | project TimeGenerated, DeviceId, DeviceName,
+          Signal = iff(IsDll, "w3wp.exe wrote a DLL", "w3wp.exe modified web.config"),
+          Actor = InitiatingProcessFileName, ActorCommandLine = InitiatingProcessCommandLine,
+          Evidence = FolderPath, IsHigh = IsDll;
+  let NewInetsrvDlls = DeviceFileEvents
+      | where TimeGenerated >= ago(lookback)
+      | where ActionType in ("FileCreated", "FileRenamed")
+      | where FileName endswith ".dll" and FolderPath contains @"\inetsrv\"
+      | where not(InitiatingProcessFileName in~ (ExpectedDllCreators))
+      | summarize CreatedBy = any(InitiatingProcessFileName) by DeviceId, PathKey = tolower(FolderPath);
+  let WorkerLoads = DeviceImageLoadEvents
+      | where TimeGenerated >= ago(lookback)
+      | where InitiatingProcessFileName =~ "w3wp.exe"
+      | where FileName endswith ".dll"
+      | where not(FolderPath contains "Temporary ASP.NET Files")
+      | where FolderPath matches regex UserWritablePattern or FolderPath contains @"\inetsrv\"
+      | extend PathKey = tolower(FolderPath)
+      | join kind=leftouter NewInetsrvDlls on DeviceId, PathKey
+      | extend FromUserFolder = FolderPath matches regex UserWritablePattern
+      | where FromUserFolder or isnotempty(CreatedBy)
+      | project TimeGenerated, DeviceId, DeviceName,
+          Signal = iff(FromUserFolder, "w3wp.exe loaded a DLL from a user-writable folder",
+              strcat("w3wp.exe loaded a DLL newly dropped into inetsrv by ", CreatedBy)),
+          Actor = InitiatingProcessFileName, ActorCommandLine = InitiatingProcessCommandLine,
+          Evidence = FolderPath, IsHigh = true;
+  union Registrations, ConfigWrites, WorkerWrites, WorkerLoads
+  | summarize FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), Events = count(),
+      Signals = make_set(Signal), Actors = make_set(Actor), Evidence = make_set(Evidence, 10),
+      ActorCommandLines = make_set(ActorCommandLine, 5), High = max(toint(IsHigh))
+      by DeviceId, DeviceName
+  | extend Verdict = strcat(iff(High == 1, "High: ", "Medium: "), strcat_array(Signals, "; "))
+  | project FirstSeen, LastSeen, DeviceName, Verdict, Events, Evidence, Actors, ActorCommandLines, DeviceId
+  | order by Verdict asc, LastSeen desc
+  | extend HostCustomEntity = DeviceName
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: HostCustomEntity
+version: 1.0.0
+metadata:
+    source:
+        kind: Community
+    author:
+        name: Syed Ishrar Ali
+    support:
+        tier: Community
+    categories:
+        domains: [ "Security - Threat Protection" ]
