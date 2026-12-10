@@ -1,0 +1,108 @@
+id: 3fe90409-4b7d-4de0-bfe5-adc768436ede
+name: Unexpected process polling the GitHub API or Ably throughout the day (GitDoor-style cloud C2)
+description: |
+  Identifies a process that is not a browser, Git client, IDE or CI agent repeatedly connecting to api.github.com, or any process outside that list talking to Ably, as GitDoor (Operation ShadowCloud) does for command and control.
+description-detailed: |
+  Operation ShadowCloud (Kaspersky, November 2026; Apiiro, December 2026) is an espionage campaign that ran the GitDoor
+  backdoor from public GitHub repositories for about two years. GitDoor uses a hardcoded GitHub token: it opens an issue
+  to register, keeps adding and removing a "bug" label while checking a command repository for task files, and uploads
+  stolen data to a private repository. Ably (rest.ably.io, main.pusher.ably.net) is used for exfiltration and as a
+  SOCKS5 tunnel. The implant is loaded by DLL side-loading into signed hosts such as javaw.exe (jli.dll), start.exe
+  (SbieDll.dll), pythonw.exe (python39.dll) and zoomit.exe (WINMM.dll). Because the traffic goes to GitHub, firewalls and
+  proxies usually allow it; researchers advise watching servers and non-developer machines that poll GitHub all day.
+  The query looks at successful connections to api.github.com and to Ably hosts (DeviceNetworkEvents), drops expected
+  processes (browsers, Git clients, GitHub CLI and Desktop, IDEs, CI agents, chat and mail clients), and groups the rest
+  per device and process:
+  - High: the process talks to Ably; or it is a known GitDoor side-load host; or it runs from a staging or
+    user-writable folder (ProgramData, Temp, Users\Public, PerfLogs, or the excint, Intel_Log and PDF24 folders named in
+    the reports); or the device is a Windows server (DeviceInfo).
+  - Medium: any other process that reaches api.github.com in at least MinActiveHours separate hours (default 6) during
+    the lookback, which is beacon-like polling rather than a one-off update check.
+  The verdict lists every reason, the number of connections and separate hours, and the process path and command line.
+  False positives and tuning:
+  - Developer tools and automation that call the GitHub API on a schedule (backup scripts, release checkers, dashboards,
+    self-hosted bots) will appear as Medium. Add them to ExpectedProcesses after review.
+  - Software updaters that check GitHub releases once or twice a day stay below MinActiveHours.
+  - A side-load host or a program in a staging folder needs at least two separate hours of GitHub traffic to be shown.
+  Known limits:
+  - RemoteUrl depends on Defender for Endpoint network inspection; connections it does not resolve to a host name are not
+    seen. GraphDoor's Microsoft Graph and SharePoint channel is not covered, because that traffic is normal everywhere.
+  References:
+  https://securityonline.info/operation-shadowcloud-gitdoor-graphdoor-backdoors/
+  https://thehackernews.com/2026/12/github-commit-history-exposes-80409.html
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceNetworkEvents
+      - DeviceInfo
+tactics:
+  - CommandAndControl
+  - Exfiltration
+relevantTechniques:
+  - T1102.002
+  - T1567.001
+  - T1071.001
+  - T1574.002
+query: |
+  let lookback = 7d;
+  let MinActiveHours = 6;
+  // Processes that normally talk to the GitHub API or Ably; add your own after review
+  let ExpectedProcesses = dynamic(["chrome.exe", "msedge.exe", "msedgewebview2.exe", "firefox.exe", "brave.exe", "opera.exe", "iexplore.exe",
+      "git.exe", "git-remote-https.exe", "gh.exe", "githubdesktop.exe", "code.exe", "code - insiders.exe", "cursor.exe", "windsurf.exe",
+      "devenv.exe", "rider64.exe", "idea64.exe", "pycharm64.exe", "webstorm64.exe", "runner.listener.exe", "runner.worker.exe",
+      "agent.listener.exe", "agent.worker.exe", "ms-teams.exe", "teams.exe", "slack.exe", "outlook.exe", "olk.exe"]);
+  let SideLoadHosts = dynamic(["javaw.exe", "start.exe", "pythonw.exe", "zoomit.exe", "zoomit64.exe"]);
+  let StagingFolderPattern = @"(?i)\\(programdata|windows\\temp|temp|tmp|users\\public|perflogs)\\|\\(excint|intel_log|pdf24)\\";
+  let ServerDevices = DeviceInfo
+      | where TimeGenerated >= ago(lookback)
+      | summarize arg_max(TimeGenerated, OSPlatform) by DeviceId
+      | where OSPlatform contains "Server"
+      | project DeviceId, IsServer = true;
+  DeviceNetworkEvents
+  | where TimeGenerated >= ago(lookback)
+  | where ActionType == "ConnectionSuccess"
+  | where RemoteUrl has_any ("api.github.com", "ably.io", "ably.net", "ably-realtime.com")
+  | extend RemoteHost = tolower(extract(@"^(?:[a-zA-Z]+://)?([^/:?#]+)", 1, RemoteUrl))
+  | where RemoteHost == "api.github.com" or RemoteHost == "ably.io" or RemoteHost endswith ".ably.io"
+      or RemoteHost endswith ".ably.net" or RemoteHost endswith ".ably-realtime.com"
+  | where not(InitiatingProcessFileName in~ (ExpectedProcesses))
+  | summarize FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), Connections = count(),
+      ActiveHours = dcount(bin(TimeGenerated, 1h)), UsesAbly = max(toint(RemoteHost != "api.github.com")),
+      RemoteHosts = make_set(RemoteHost, 10), RemoteIPs = make_set(RemoteIP, 10),
+      CommandLines = make_set(InitiatingProcessCommandLine, 5), Accounts = make_set(InitiatingProcessAccountName, 5)
+      by DeviceId, DeviceName, InitiatingProcessFileName, InitiatingProcessFolderPath
+  | join kind=leftouter ServerDevices on DeviceId
+  | extend IsServer = coalesce(IsServer, false),
+      SideLoadHost = InitiatingProcessFileName in~ (SideLoadHosts),
+      StagingFolder = InitiatingProcessFolderPath matches regex StagingFolderPattern
+  | where UsesAbly == 1 or ActiveHours >= MinActiveHours or ((SideLoadHost or StagingFolder) and ActiveHours >= 2)
+  | extend Reasons = set_difference(pack_array(
+      iff(UsesAbly == 1, "talks to Ably (GitDoor exfiltration and tunnel channel)", ""),
+      iff(SideLoadHost, "known GitDoor side-load host", ""),
+      iff(StagingFolder, "runs from a staging or user-writable folder", ""),
+      iff(IsServer, "Windows server", ""),
+      iff(ActiveHours >= MinActiveHours, strcat("reached the GitHub API in ", ActiveHours, " separate hours"), "")), dynamic([""]))
+  | extend Verdict = strcat(iff(UsesAbly == 1 or SideLoadHost or StagingFolder or IsServer, "High: ", "Medium: "), strcat_array(Reasons, "; "))
+  | project FirstSeen, LastSeen, DeviceName, Verdict, InitiatingProcessFileName, InitiatingProcessFolderPath, Connections, ActiveHours,
+      RemoteHosts, RemoteIPs, CommandLines, Accounts, DeviceId
+  | order by Verdict asc, ActiveHours desc
+  | extend HostCustomEntity = DeviceName, AccountCustomEntity = tostring(Accounts[0])
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: HostCustomEntity
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountCustomEntity
+version: 1.0.0
+metadata:
+    source:
+        kind: Community
+    author:
+        name: Syed Ishrar Ali
+    support:
+        tier: Community
+    categories:
+        domains: [ "Security - Threat Protection" ]
