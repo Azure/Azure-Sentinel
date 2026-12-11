@@ -461,6 +461,7 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
             for parameter, column, values in (
                 ("targetfilepath_has_any", "TargetFilePath", ["/"]),
                 ("emaildirection_in", "EmailDirection", ["Inbound"]),
+                ("srcipaddr_has_any_prefix", "SrcIpAddr", ["192.0.2."]),
                 ("ipaddr_has_any_prefix", "IpAddr", ["192.0.2."]),
             ):
                 with self.subTest(validator=test_class, parameter=parameter):
