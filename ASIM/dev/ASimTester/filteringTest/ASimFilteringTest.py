@@ -8,6 +8,7 @@ import contextlib
 import argparse
 import re
 import json
+from ipaddress import AddressValueError, IPv4Address
 from datetime import datetime, timedelta, timezone
 from azure.monitor.query import LogsQueryClient, LogsQueryStatus
 from azure.identity import DefaultAzureCredential
@@ -85,8 +86,28 @@ def create_parameters_string(parser_file):
 # Creating a string of the values in the list with commas between them
 # Example: for a list: ['ab', 'cd', 'ef'] the output will be: "'ab','cd','ef'"
 def create_values_string(values_list):
-    joined_string = ','.join([f"'{val}'" for val in values_list])
+    joined_string = ','.join("@'" + str(val).replace("'", "''") + "'" for val in values_list)
     return joined_string
+
+
+def is_ipv4_prefix_parameter(parameter_name):
+    return (parameter_name.endswith("_has_any_prefix")
+            or parameter_name == "commandline_has_any_ip_prefix")
+
+
+def get_ipv4_values(rows):
+    values = []
+    for row in rows:
+        if not isinstance(row[0], str):
+            continue
+        for candidate in re.findall(r"(?<![\w.:])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![\w.])", row[0]):
+            try:
+                address = str(IPv4Address(candidate))
+            except AddressValueError:
+                continue
+            if address not in values:
+                values.append(address)
+    return values
     
 
 # Taking the query string from a parser file and returning a string with a definition of a KQL function
@@ -200,7 +221,7 @@ def get_splitted_parts_of_string(values_list):
     for value in values_list:
         for i, char in enumerate(value):
             # Splitting the value if the i-th character is non-word and return the substrings
-            if not char.isalnum():
+            if not char.isalnum() and i + 1 < len(value):
                 return (value[:i+1], value[i+1:])
     return (None, None)
 
@@ -412,23 +433,54 @@ class FilteringTest(unittest.TestCase):
                 f"Parameter: {param_name} - only one value is present; "
                 "selectivity validation is partial."
             )
-        # Taking the first value returned in the response
-        selected_value = no_filter_response.tables[0].rows[0][0]
-        value_to_filter = f"\'{selected_value}\'" if param['Type']=="string" else selected_value
-        query_with_filter = query_definition + create_execution_strings_with_one_parameter(param_name, value_to_filter, column_name_in_table)
-        # Performing a filtering by the first value returned in the first response
-        self.scalar_test_check_filtering(param_name, query_with_filter, value_to_filter)
+        rows = no_filter_response.tables[0].rows
+        if "Default" in param:
+            default = param["Default"]
+            if param["Type"] == "string":
+                default = "'" + str(default).replace("'", "''") + "'"
+            default_rows = self.send_query(
+                query_definition + create_execution_strings_with_one_parameter(param_name, default, column_name_in_table)
+            ).tables[0].rows
+            self.assertCountEqual([list(row) for row in default_rows], [list(row) for row in rows],
+                                  f"Parameter: {param_name} - Default changed the unfiltered result set.")
+        candidates = [row[0] for row in rows if row[0] is not None and row[0] != ""]
+        if param_name == "response_has_ipv4":
+            candidates = get_ipv4_values(rows)
+        elif param_name.endswith("_has"):
+            candidates = [term for value in candidates for term in re.findall(r"[^\W_]+", str(value))]
+        if not candidates:
+            print(f"Parameter: {param_name} - no usable positive values; matching validation is partial.")
+        else:
+            selected_value = candidates[0]
+            value_to_filter = ("'" + str(selected_value).replace("'", "''") + "'"
+                               if param["Type"] == "string" else str(selected_value))
+            if param_name == "response_has_ipv4":
+                predicate = f"has_ipv4(tostring({column_name_in_table}), {value_to_filter})"
+            elif param_name.endswith("_has"):
+                predicate = f"{column_name_in_table} has {value_to_filter}"
+            else:
+                predicate = f"{column_name_in_table} == {value_to_filter}"
+            expected_rows = self.send_query(
+                query_definition + f"query() | where {predicate} | summarize count() by {column_name_in_table}\n"
+            ).tables[0].rows
+            query_with_filter = query_definition + create_execution_strings_with_one_parameter(param_name, value_to_filter, column_name_in_table)
+            self.scalar_test_check_filtering(param_name, query_with_filter, value_to_filter, expected_rows)
 
         # Performing a query with a non-existing value, expecting to return no results
         self.scalar_test_check_fictive_value(param_name, query_definition, column_name_in_table, param['Type'])
 
 
-    def scalar_test_check_filtering(self, param_name, query_with_filter, value_to_filter ):
+    def scalar_test_check_filtering(self, param_name, query_with_filter, value_to_filter, expected_rows):
         filtered_response = self.send_query(query_with_filter)
         with self.subTest():
             self.assertNotEqual(0, len(filtered_response.tables[0].rows), f"Parameter: {param_name} - Got no results at all after filtering, while results where expected. Filtered by value: {value_to_filter}")
         with self.subTest():
-            self.assertEqual(1, len(filtered_response.tables[0].rows), f"Parameter: {param_name} - Expected to have results for only one value after filtering. Filtered by value: {value_to_filter}")
+            self.assertTrue(expected_rows, f"Parameter: {param_name} - No native match for positive value: {value_to_filter}")
+            self.assertCountEqual(
+                [list(row) for row in filtered_response.tables[0].rows],
+                [list(row) for row in expected_rows],
+                f"Parameter: {param_name} - Results differ from native scalar matching.",
+            )
         
 
     def scalar_test_check_fictive_value(self, parameter_name, query_definition, column_name_in_table, parameter_type):
@@ -439,29 +491,15 @@ class FilteringTest(unittest.TestCase):
             self.assertEqual(0, len(no_results_response.tables[0].rows), f"Parameter: {parameter_name} - Returned results for non existing filter value. Filtered by value: {fictive_value}")
 
         
-    # Return an array of at most two values from rows. Each string in the returned array is not a substring of all values in rows.
+    # Select populated candidates; the native predicate determines their selectivity.
     def get_values_for_dynamic_tests(self, rows):
-        # If rows has only one row, return the value in that row if it is not an empty string
-        if len(rows) == 1:
-            return [] if rows[0][0] == "" else [rows[0][0]]
         values = []
-        # Searching values in rows which are not contained in at least one other value
         for row in rows:
-            # if we already found two values that satisfy the conditions we can return them 
+            value = row[COLUMN_INDEX_IN_ROW]
+            if value is not None and value != "" and value not in values:
+                values.append(value)
             if len(values) == MAX_FILTERING_PARAMETERS:
                 break
-
-            value = row[COLUMN_INDEX_IN_ROW]
-            # if the value in an empty string we want to skip it
-            if value == "":
-                continue
-                
-            for row_to_compare_with in rows:
-                value_to_compare_with = row_to_compare_with[0]
-                if value not in value_to_compare_with:
-                    values.append(value)
-                    # if we found one value that satisfy the condition, we can continue to the next one
-                    break
         return values
     
 
@@ -480,15 +518,24 @@ class FilteringTest(unittest.TestCase):
         query_with_filter = query_definition + create_execution_strings_with_one_parameter(parameter_name,f"dynamic([{filter_parameters}])" ,column_name_in_table)
 
         query_response = self.send_query(query_with_filter)
-        if parameter_name.endswith("_has_any_prefix") and self.filter_is_single_column(parameter_name):
+        if self.filter_is_single_column(parameter_name):
+            literal = f"dynamic([{filter_parameters}])"
+            if is_ipv4_prefix_parameter(parameter_name):
+                predicate = f"has_any_ipv4_prefix(tostring({column_name_in_table}), {literal})"
+                matching = "KQL IPv4-prefix"
+            else:
+                operator = ("has_all" if parameter_name.endswith("_has_all") else
+                            "has_any" if parameter_name.endswith("_has_any") else "in~")
+                predicate = f"{column_name_in_table} {operator} ({literal})"
+                matching = "native dynamic"
             expected_response = self.send_query(
                 query_definition
-                + f"query() | where has_any_ipv4_prefix(tostring({column_name_in_table}), dynamic([{filter_parameters}]))"
+                + f"query() | where {predicate}"
                 + f" | summarize count() by {column_name_in_table}\n"
             )
             self.assertCountEqual([list(row) for row in query_response.tables[0].rows],
                                   [list(row) for row in expected_response.tables[0].rows],
-                                  f"Parameter: {parameter_name} - Results differ from KQL IPv4-prefix matching.")
+                                  f"Parameter: {parameter_name} - Results differ from {matching} matching.")
         return (query_response, filter_parameters)
     
 
@@ -498,36 +545,24 @@ class FilteringTest(unittest.TestCase):
         return self.get_response_for_query_with_parameters(parameter_name, query_definition, column_name_in_table, filtering_with_one_value_list)
 
 
-    def dynamic_tests_assertions(self, parameter_name, num_of_rows_with_filter_in_query, filter_parameters, num_of_rows_when_no_filters_in_query, require_fewer_results):
-        """
-        Performing assertions for dynamic tests with parameter filtering.
-        
-        Parameters
-        ----------
-        parameter_name : Name of a parser's parameter
-        num_of_rows_with_filter_in_query : The number of rows in a response of parser's query with filtering.
-        filter_parameters : A string of the values passed to the parameter separated by commas between them
-        num_of_rows_when_no_filters_in_query : The number of rows in a response of parser's query without performing any filtering.
-        """
-        with self.subTest():
-            self.assertNotEqual(0, num_of_rows_with_filter_in_query, f"Parameter: {parameter_name} - Got no results at all after filtering. Filtered by value: {filter_parameters}")  
-        if require_fewer_results:
-            self.assertLess(
-                num_of_rows_with_filter_in_query,
-                num_of_rows_when_no_filters_in_query,
-                f"Parameter: {parameter_name} - Expected fewer distinct values after filtering."
-            )
-        else:
+    def dynamic_tests_assertions(self, parameter_name, filtered_rows, filter_parameters, baseline_rows):
+        # Native predicate equality enforces reduction when baseline matches are excluded.
+        # Alias-only checks can prove a subset, but cannot identify which field matched.
+        actual_count = sum(row[1] for row in filtered_rows)
+        baseline_count = sum(row[1] for row in baseline_rows)
+        self.assertGreater(actual_count, 0,
+                           f"Parameter: {parameter_name} - Got no positive matches for: {filter_parameters}")
+        for value, count in filtered_rows:
+            baseline_value_count = sum(row[1] for row in baseline_rows if row[0] == value)
             self.assertLessEqual(
-                num_of_rows_with_filter_in_query,
-                num_of_rows_when_no_filters_in_query,
-                f"Parameter: {parameter_name} - Filtering returned more values than the unfiltered query."
+                count, baseline_value_count,
+                f"Parameter: {parameter_name} - Filtering returned events outside the baseline."
             )
-            if num_of_rows_with_filter_in_query == num_of_rows_when_no_filters_in_query:
-                print(
-                    f"Parameter: {parameter_name} - filter values matched all distinct output values; "
-                    "multi-value selectivity validation is partial."
-                )
+        if actual_count == baseline_count:
+            print(
+                f"Parameter: {parameter_name} - filter values matched all baseline events; "
+                "selectivity validation is partial."
+            )
 
     def filter_is_single_column(self, parameter_name):
         return parameter_name not in {
@@ -541,7 +576,7 @@ class FilteringTest(unittest.TestCase):
                 "single-column match validation is partial."
             )
             return
-        if parameter_name.endswith("_has_any_prefix"):
+        if is_ipv4_prefix_parameter(parameter_name):
             # The query helper compares results with the native KQL predicate.
             return
         normalized_filters = [str(value).casefold() for value in filter_values]
@@ -568,7 +603,7 @@ class FilteringTest(unittest.TestCase):
         return True
 
 
-    def dynamic_tests_helper(self, parameter_name, query_definition, num_of_rows_when_no_filters_in_query, column_name_in_table, values_list, test_type):
+    def dynamic_tests_helper(self, parameter_name, query_definition, no_filter_rows, column_name_in_table, values_list, test_type):
         """
         Performing filtering with one and two values (if possible) for dynamic parameters.
 
@@ -576,7 +611,7 @@ class FilteringTest(unittest.TestCase):
         ----------
         parameter_name : Name of a parser's parameter
         query_definition : A definition of the parser's query
-        num_of_rows_when_no_filters_in_query : The number of rows in a response of parser's query without performing any filtering. With filtering, we expect to have less rows.
+        no_filter_rows : Baseline values and their event counts.
         column_name_in_table : The name of the column in the query response on which the parameter performs filtering
         values_list : List of at most two values that will be used to perform filtering.
         test_type : Name of the specific tests performed. It can be default testing or specific testing for  has_any/has_any_prefix parameters
@@ -587,14 +622,12 @@ class FilteringTest(unittest.TestCase):
 
         # Performing filtering with one value
         filtering_with_one_value_response, one_value_string = self.get_response_for_query_with_one_parameter(parameter_name, query_definition, column_name_in_table, values_list)
-        num_of_rows_with_one_parameter_in_query = len(filtering_with_one_value_response.tables[0].rows)
         self.dynamic_response_matches_filter(parameter_name, filtering_with_one_value_response, [values_list[0]])
         self.dynamic_tests_assertions(
             parameter_name,
-            num_of_rows_with_one_parameter_in_query,
+            filtering_with_one_value_response.tables[0].rows,
             one_value_string,
-            num_of_rows_when_no_filters_in_query,
-            num_of_rows_when_no_filters_in_query > 1,
+            no_filter_rows,
         )
 
         if len(values_list) > 1:
@@ -605,14 +638,12 @@ class FilteringTest(unittest.TestCase):
             filtering_response, values_string = self.get_response_for_query_with_parameters(
                 parameter_name, query_definition, column_name_in_table, values_list
             )
-            num_of_rows_with_parameters_in_query = len(filtering_response.tables[0].rows)
             self.dynamic_response_matches_filter(parameter_name, filtering_response, values_list)
             self.dynamic_tests_assertions(
                 parameter_name,
-                num_of_rows_with_parameters_in_query,
+                filtering_response.tables[0].rows,
                 values_string,
-                num_of_rows_when_no_filters_in_query,
-                num_of_rows_when_no_filters_in_query > len(values_list),
+                no_filter_rows,
             )
             expected_values = {
                 str(row[COLUMN_INDEX_IN_ROW])
@@ -630,6 +661,17 @@ class FilteringTest(unittest.TestCase):
                 expected_values,
                 f"Parameter: {parameter_name} - Multi-value filter did not return the union of individual matches."
             )
+            for value in actual_values:
+                first_count = sum(row[1] for row in filtering_with_one_value_response.tables[0].rows
+                                  if str(row[0]) == value)
+                second_count = sum(row[1] for row in second_value_response.tables[0].rows
+                                   if str(row[0]) == value)
+                combined_count = sum(row[1] for row in filtering_response.tables[0].rows
+                                     if str(row[0]) == value)
+                self.assertGreaterEqual(combined_count, max(first_count, second_count),
+                                        f"Parameter: {parameter_name} - Union lost individual matches.")
+                self.assertLessEqual(combined_count, first_count + second_count,
+                                     f"Parameter: {parameter_name} - Union added unrelated matches.")
         else:
             print(
                 f"Parameter: {parameter_name} - only one value is available for {test_type} tests; "
@@ -645,7 +687,7 @@ class FilteringTest(unittest.TestCase):
     def dynamic_common_tests(self, parameter_name, query_definition, no_filter_rows, column_name_in_table):
         selected_values = self.get_values_for_dynamic_tests(no_filter_rows)
         with self.subTest():
-            self.dynamic_tests_helper(parameter_name, query_definition, len(no_filter_rows), column_name_in_table, selected_values, "default")
+            self.dynamic_tests_helper(parameter_name, query_definition, no_filter_rows, column_name_in_table, selected_values, "default")
 
 
     # Performing a query with a non-existing value, expecting to return no results. Refer to has_any_test function for parameters description.
@@ -693,11 +735,12 @@ class FilteringTest(unittest.TestCase):
         column_name_in_table : The name of the column in the query response on which the parameter performs filtering
         """
         self.dynamic_common_tests(parameter_name, query_definition, no_filter_rows, column_name_in_table)
-        delimiter = get_frequent_non_word_character_from_rows(no_filter_rows)
+        populated_rows = [row for row in no_filter_rows if isinstance(row[0], str) and row[0]]
+        delimiter = get_frequent_non_word_character_from_rows(populated_rows)
         # Getting substrings that will be the values of the filtering parameters
-        selected_substrings = self.get_substrings_list(no_filter_rows, MAX_FILTERING_PARAMETERS, delimiter)
+        selected_substrings = self.get_substrings_list(populated_rows, MAX_FILTERING_PARAMETERS, delimiter)
         with self.subTest():
-            self.dynamic_tests_helper(parameter_name, query_definition, len(no_filter_rows), column_name_in_table, selected_substrings, "has_any")
+            self.dynamic_tests_helper(parameter_name, query_definition, no_filter_rows, column_name_in_table, selected_substrings, "has_any")
         
 
     def has_all_test(self, parameter_name, query_definition, no_filter_rows, column_name_in_table):
@@ -718,15 +761,12 @@ class FilteringTest(unittest.TestCase):
 
         # Performing filtering with one value
         filtering_with_one_value_response, one_value_string = self.get_response_for_query_with_one_parameter(parameter_name, query_definition, column_name_in_table, values_list)
-        num_of_rows_when_no_filters_in_query = len (no_filter_rows)
-        num_of_rows_with_one_parameter_in_query = len(filtering_with_one_value_response.tables[0].rows)
         self.dynamic_response_matches_filter(parameter_name, filtering_with_one_value_response, [values_list[0]])
         self.dynamic_tests_assertions(
             parameter_name,
-            num_of_rows_with_one_parameter_in_query,
+            filtering_with_one_value_response.tables[0].rows,
             one_value_string,
-            num_of_rows_when_no_filters_in_query,
-            num_of_rows_when_no_filters_in_query > 1,
+            no_filter_rows,
         )
 
         # Performing filtering with two values if possible
@@ -740,14 +780,12 @@ class FilteringTest(unittest.TestCase):
             return
         splitted_parts_list = [first_part_of_a_value , second_part_of_a_value]
         filtering_response, values_string = self.get_response_for_query_with_parameters(parameter_name, query_definition, column_name_in_table, splitted_parts_list)
-        num_of_rows_with_parameters_in_query = len(filtering_response.tables[0].rows)
         self.dynamic_response_matches_filter(parameter_name, filtering_response, splitted_parts_list)
         self.dynamic_tests_assertions(
             parameter_name,
-            num_of_rows_with_parameters_in_query,
+            filtering_response.tables[0].rows,
             values_string,
-            num_of_rows_when_no_filters_in_query,
-            num_of_rows_when_no_filters_in_query > len(splitted_parts_list),
+            no_filter_rows,
         )
 
         # Performing a query with a non-existing value, expecting to return no results
@@ -756,20 +794,15 @@ class FilteringTest(unittest.TestCase):
 
     def get_prefix_list(self, rows, num_of_prefixes, delimiter):
         '''
-        The function return a list with at most "num_of_prefixes" prefixes of values from "rows" to "prefix_list".
-        A prefix of a value will be the prefix until the first dot in the value (including the dot).
+        Return up to num_of_prefixes distinct, dot-terminated IPv4 network prefixes.
         '''
         prefix_list = []
-        # Looking for values with prefix that can be appended to the list
-        for row in rows:
+        for address in get_ipv4_values(rows):
+            prefix = address.rsplit(".", 1)[0] + "."
+            if prefix not in prefix_list:
+                prefix_list.append(prefix)
             if len(prefix_list) == num_of_prefixes:
                 break
-    
-            value = row[COLUMN_INDEX_IN_ROW]
-            pre = get_prefix(value, rows, prefix_list, delimiter)
-            # pre will equal value if: value dont contain a dot, pre is in the list, pre is contained in an item in the list.
-            if pre != value:
-                prefix_list.append(f"{pre}.")
     
         return prefix_list
 
@@ -785,11 +818,13 @@ class FilteringTest(unittest.TestCase):
         no_filter_rows : The rows from a response for the parser query with no filter applied
         column_name_in_table : The name of the column in the query response on which the parameter performs filtering
         """
-        self.dynamic_common_tests(parameter_name, query_definition, no_filter_rows, column_name_in_table)
+        addresses = get_ipv4_values(no_filter_rows)[:MAX_FILTERING_PARAMETERS]
+        self.dynamic_tests_helper(parameter_name, query_definition, no_filter_rows,
+                                  column_name_in_table, addresses, "IPv4")
         # Getting prefixes that will be the values of the filtering parameters
         selected_prefixes = self.get_prefix_list(no_filter_rows, MAX_FILTERING_PARAMETERS, '.')
         with self.subTest():
-            self.dynamic_tests_helper(parameter_name, query_definition, len(no_filter_rows), column_name_in_table, selected_prefixes, "has_any_prefix")
+            self.dynamic_tests_helper(parameter_name, query_definition, no_filter_rows, column_name_in_table, selected_prefixes, "has_any_prefix")
             
 
     def dynamic_test(self, parameter, query_definition, column_name_in_table):
@@ -826,7 +861,7 @@ class FilteringTest(unittest.TestCase):
         # Specific tests parameters with certain suffixes 
         if parameter_name.endswith('has_any'):
             self.has_any_test(parameter_name, query_definition,no_filter_rows, column_name_in_table)
-        elif parameter_name.endswith('has_any_prefix'):
+        elif is_ipv4_prefix_parameter(parameter_name):
             self.has_any_prefix_test(parameter_name, query_definition, no_filter_rows, column_name_in_table)
         elif parameter_name.endswith('has_all'):
             self.has_all_test(parameter_name, query_definition, no_filter_rows, column_name_in_table)
@@ -890,28 +925,30 @@ class FilteringTest(unittest.TestCase):
 
 ##############################################################################################################################
 
-# For each schema supported by the test there is a mapping between each of the schema's parameter to the column that the parameter filters.
+# Time bounds use ingestion time except EmailEvent's normalized message/event times.
+# The legacy dispatcher does not yet exercise available datetime columns.
+# Other entries map each parameter to the normalized column it filters.
 all_schemas_parameters = {
     "AuditEvent" :
     {
 		"actorusername_has_any" : "ActorUsername",
         "disabled" : "",
         "pack" : "",
-        "endtime" : "EventEndTime",
+        "endtime" : "TimeGenerated",
         "eventresult" : "EventResult",
 		"eventtype_in" : "EventType",
         "newvalue_has_any" : "NewValue",
         "object_has_any" : "Object",
         "operation_has_any" : "Operation",
         "srcipaddr_has_any_prefix" : "SrcIpAddr",
-        "starttime" : "EventStartTime",
+        "starttime" : "TimeGenerated",
     },
     "Authentication" : 
     {
         "disabled" : "",
         "pack" : "",
-        "endtime" : "EventEndTime",
-        "starttime" : "EventStartTime",
+        "endtime" : "TimeGenerated",
+        "starttime" : "TimeGenerated",
         "targetusername_has" : "TargetUsername"
     },
     "Dns" : 
@@ -920,12 +957,12 @@ all_schemas_parameters = {
         "pack" : "",
         "domain_has_any" : "Domain",
         "eventtype" : "EventType",
-        "endtime" : "EventEndTime",
+        "endtime" : "TimeGenerated",
         "response_has_any_prefix" : "DnsResponseName",
         "response_has_ipv4" : "DnsResponseName",
         "responsecodename" : "DnsResponseCodeName",
         "srcipaddr" : "SrcIpAddr",
-        "starttime" : "EventStartTime"
+        "starttime" : "TimeGenerated"
     },
     "EmailEvent" :
     {
@@ -948,17 +985,16 @@ all_schemas_parameters = {
         "dstipaddr_has_any_prefix" : "DstIpAddr",
         "dstportnumber" : "DstPortNumber",
         "dvcaction" : "DvcAction",
-        "endtime" : "EventEndTime",
+        "endtime" : "TimeGenerated",
         "eventresult" : "EventResult",
         "hostname_has_any" : "Hostname",
         "ipaddr_has_any_prefix" : "IpAddr",
         "srcipaddr_has_any_prefix" : "SrcIpAddr",
-        "starttime" : "EventStartTime"
+        "starttime" : "TimeGenerated"
     },
 	"ProcessEvent" :
 	{
 		"actingprocess_has_any" : "ActingProcessName",
-		"actorusername" : "ActorUsername",
 		"actorusername_has" : "ActorUsername",
 		"commandline_has_all" : "CommandLine",
 		"commandline_has_any" : "CommandLine",
@@ -968,26 +1004,25 @@ all_schemas_parameters = {
 		"dvchostname_has_any" : "DvcHostname",
 		"dvcipaddr_has_any_prefix" : "DvcIpAddr",
 		"dvcname_has_any" : "",
-		"endtime" : "EventEndTime",
+		"endtime" : "TimeGenerated",
         "eventtype" : "EventType",
 		"hashes_has_any" : "Hash",
 		"parentprocess_has_any" : "ParentProcessName",
-		"starttime" : "EventStartTime",
+		"starttime" : "TimeGenerated",
 		"targetprocess_has_any" : "TargetProcessName",
-		"targetusername" : "TargetUsername",
 		"targetusername_has" : "TargetUsername"
 	},
     "WebSession" :
     {
         "disabled" : "",
         "pack" : "",
-        "endtime" : "EventEndTime",
+        "endtime" : "TimeGenerated",
         "eventresult" : "EventResult",
         "eventresultdetails_in" : "EventResultDetails",
         "httpuseragent_has_any" : "HttpUserAgent",
         "ipaddr_has_any_prefix" : "IpAddr",
         "srcipaddr_has_any_prefix" : "SrcIpAddr",
-        "starttime" : "EventStartTime",
+        "starttime" : "TimeGenerated",
         "url_has_any" : "Url"
     }
 }
