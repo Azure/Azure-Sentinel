@@ -1,0 +1,70 @@
+id: c3d9f1a8-6b2e-4a7c-9d14-8e5f0b2c7a93
+name: Vision - retrospective match of newly imported indicators against 30 days of sessions
+description: |
+  'Identifies past network sessions that match Vision indicators imported in the last day, so newly flagged infrastructure is checked against session history the detection rules could not see at the time.'
+description-detailed: |
+  'Scheduled analytic rules can look back at most 14 days, so the "infrastructure that just turned hostile" question is answered by this investigation query over the retained 30 days. It takes every indicator of the Vision feeds marked for detection (Pulse Signal by default) first imported into this workspace in the last day and finds network sessions that touched it BEFORE the import. Timing distinguishes contact that predates the source validity window (investigate historical context) from contact inside it. "New to this workspace" is derived from the retained TI rows; it is not a claim that the infrastructure was benign before.'
+requiredDataConnectors:
+  - connectorId: ThreatIntelligenceTaxii
+    dataTypes:
+      - ThreatIntelIndicators
+  - connectorId: VisionFeedsCCFDefinition
+    dataTypes:
+      - ThreatIntelIndicators
+tactics:
+  - CommandAndControl
+relevantTechniques:
+  - T1071
+query: |
+  let indicator_lookback = 1d;
+  let session_lookback = 30d;
+  // --- Vision TAXII indicators of the feeds marked Detect in the VisionFeeds watchlist (shipped defaults if it is empty) ---
+  // A feed is recognised by Data.created_by_ref, the identity the Vision TAXII server derives from the feed name.
+  let VisionFeedIdentity = (feed:string) {
+      let h = hash_md5(feed);
+      strcat('identity--', substring(h, 0, 8), '-', substring(h, 8, 4), '-3', substring(h, 13, 3), '-',
+             substring('89ab', indexof('0123456789abcdef', substring(h, 16, 1)) % 4, 1), substring(h, 17, 3), '-', substring(h, 20, 12))
+  };
+  let DefaultOn = dynamic(['Pulse Signal', 'C2', 'High Risk Domains']);
+  let Shipped = dynamic(['Pulse Signal', 'C2', 'High Risk Domains', 'Commercial VPNs', 'Crawlers', 'Cyber Ops', 'Halo: Github', 'Honeypots', 'Java4Shell Exploiters', 'Scanners', 'Noisy Scanners', 'Crypto Hosting', 'TOR Exit Nodes']);
+  let FeedRows = _GetWatchlist('VisionFeeds')
+      | project Feed = trim(@'\s+', tostring(column_ifexists('Feed', ''))), Detect = tolower(trim(@'\s+', tostring(column_ifexists('Detect', 'true')))) in ('true', '')
+      | where isnotempty(Feed);
+  // a row that differs from the shipped default is the customer's choice; a Content Hub update re-adds default rows, which change nothing
+  let FeedDetect = union FeedRows, (print x = 1 | mv-expand Feed = Shipped to typeof(string) | where toscalar(FeedRows | count) == 0 | project Feed, Detect = Feed in (DefaultOn))
+      | extend Default = Feed in (DefaultOn), Known = Feed in (Shipped)
+      | summarize Overrides = countif(Known and Detect != Default), AnyTrue = max(Detect), Default = take_any(Default), Known = take_any(Known) by Feed
+      | extend Detect = iff(Known, iff(Overrides > 0, not(Default), Default), AnyTrue);
+  let DetectFeeds = FeedDetect | where Detect | project Feed | extend Identity = VisionFeedIdentity(Feed);
+  let VisionNew = materialize(
+      ThreatIntelIndicators
+      | where TimeGenerated >= ago(session_lookback)
+      | summarize FirstImported = min(TimeGenerated), arg_max(TimeGenerated, *) by Id
+      | where FirstImported >= ago(indicator_lookback)
+      | extend Identity = tostring(Data.created_by_ref)
+      | join kind=inner DetectFeeds on Identity
+      | where IsActive and coalesce(IsDeleted, false) == false and coalesce(Revoked, false) == false and (isnull(ValidUntil) or ValidUntil > now())
+      | where ObservableKey in ('ipv4-addr:value', 'ipv6-addr:value')
+      | extend MatchIP = parse_ipv6(ObservableValue), VisionLabels = todynamic(Data.labels)
+      | project MatchIP, Id, Feed, FirstImported, ValidFrom, ValidUntil, Labels = tostring(VisionLabels)
+  );
+  _Im_NetworkSession(starttime=ago(session_lookback), endtime=now())
+  | where TimeGenerated >= ago(session_lookback)
+  | extend EventTime = coalesce(EventStartTime, TimeGenerated), Candidate = pack_array(SrcIpAddr, DstIpAddr)
+  | mv-expand Candidate to typeof(string)
+  | extend MatchIP = parse_ipv6(Candidate)
+  | join kind=inner VisionNew on MatchIP
+  | where EventTime < FirstImported
+  | summarize FirstContact = min(EventTime), LastContact = max(EventTime), Events = count()
+      by Id, Feed, Candidate, SrcIpAddr, DstIpAddr, FirstImported, ValidFrom, ValidUntil, Labels
+  | extend Timing = iff(FirstContact < ValidFrom, 'Contact before source validity; investigate historical context', 'Source validity predates contact'),
+           CorrelationKey = hash_sha256(strcat(Id, '|', SrcIpAddr, '|', DstIpAddr, '|', format_datetime(FirstContact, 'yyyy-MM-dd')))
+  | order by FirstImported desc, FirstContact asc
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: Candidate
+tags:
+  - Vision
+version: 2.0.2
