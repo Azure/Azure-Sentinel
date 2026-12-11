@@ -519,6 +519,162 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
                 self.assertIn("dynamic([])", test.send_query.call_args_list[1].args[0])
                 self.assertIn("!not_REAL_vAlUe", test.send_query.call_args_list[2].args[0])
 
+    def test_recipient_contract_receives_parser_metadata(self):
+        for test_class in self.validator_classes():
+            with self.subTest(validator=test_class):
+                test = test_class()
+                parser_path = os.path.join(
+                    os.path.dirname(__file__), "..", "..", "..", "Parsers",
+                    "ASimEmailEvent", "Parsers", "vimEmailEventProofpointTAPBlocked.yaml"
+                )
+                test.parser_file_path = parser_path
+                test.check_required_fields = Mock()
+                test.check_data_in_workspace = Mock()
+                test.get_columns_of_parser_answer = Mock(return_value={"Dst"})
+                test.email_event_default_test = Mock()
+                test.legacy_eventtype_compatibility_test = Mock()
+                test.email_recipient_test = Mock()
+                parser = {
+                    "ParserName": "vimEmailEventProofpointTAPBlocked",
+                    "Normalization": {"Schema": "EmailEvent"},
+                    "ParserParams": [{"Name": "emailrecipient_has_any", "Type": "dynamic",
+                                      "Default": "dynamic([])"}],
+                }
+                with patch.dict(test.tests_main_func.__globals__, {
+                    "parser_file_path": parser_path,
+                    "get_parser": Mock(return_value=parser),
+                    "create_query_definition_string": Mock(return_value="let query=() { Logs };\n"),
+                }):
+                    test.tests_main_func()
+                self.assertEqual(
+                    test.email_recipient_test.call_args.args[-1], parser["ParserName"]
+                )
+
+    def test_proofpoint_recipient_contract_checks_native_envelope_union_multisets(self):
+        columns = EXPECTED_EMAIL_EVENT_PARAMETERS["emailrecipient_has_any"]
+        header, cc, envelope, other = (
+            "header@example.com", "cc@example.com",
+            "envelope@example.com", "other@example.com",
+        )
+        # Faithful normalized output: singleton envelope is scalar; multiple are JSON.
+        rows = [
+            {"id": 1, "EmailToRecipients": [header], "EmailCCRecipients": [], "Dst": ""},
+            {"id": 2, "EmailToRecipients": [], "EmailCCRecipients": [cc], "Dst": ""},
+            {"id": 3, "EmailToRecipients": [], "EmailCCRecipients": [], "Dst": envelope},
+            {"id": 3, "EmailToRecipients": [], "EmailCCRecipients": [], "Dst": envelope},
+            {"id": 4, "EmailToRecipients": [header], "EmailCCRecipients": [],
+             "Dst": json.dumps([envelope, other])},
+            {"id": 5, "EmailToRecipients": [], "EmailCCRecipients": [], "Dst": ""},
+            {"id": 6, "EmailToRecipients": None, "EmailCCRecipients": None, "Dst": ""},
+            {"id": 7, "EmailToRecipients": [], "EmailCCRecipients": [], "Dst": header},
+        ]
+        # Canned native-query matches, not a Python substring approximation of has_any.
+        header_matches = {header: {0, 4}, cc: {1}, envelope: set(), other: set()}
+        envelope_matches = {header: {7}, cc: set(), envelope: {2, 3, 4}, other: {4}}
+        envelope_expression = (
+            'case(isempty(Dst), dynamic([]), gettype(parse_json(Dst)) == "array", '
+            'parse_json(Dst), pack_array(Dst))'
+        )
+        for test_class in self.validator_classes():
+            for parser_name in (
+                "vimEmailEventProofpointTAPBlocked", "vimEmailEventProofpointTAPDelivered",
+                "vimEmailEventProofpointTAPClicksBlocked", "vimEmailEventProofpointPODMessage",
+                "vimEmailEventOther", None,
+            ):
+                uses_envelope = parser_name in (
+                    "vimEmailEventProofpointTAPBlocked", "vimEmailEventProofpointTAPDelivered"
+                )
+                defects = (
+                    (None, "ignore-envelope", "ignore-header", "union", "drop-duplicate",
+                     "duplicate-overlap", "extra-row", "empty-filter", "absent-filter")
+                    if uses_envelope else (None, "trust-unrelated-dst")
+                )
+                for defect in defects:
+                    with self.subTest(validator=test_class, parser=parser_name, defect=defect):
+                        test = test_class()
+
+                        def send_query(query):
+                            if "| mv-expand recipient=" in query:
+                                if "recipient=EmailToRecipients " in query:
+                                    return response([[header]])
+                                if "recipient=EmailCCRecipients " in query:
+                                    return response([[cc]])
+                                self.assertIn(f"recipient={envelope_expression} ", query)
+                                return response([[envelope], [other]])
+                            if "pack_all()" in query:
+                                actual = "query(emailrecipient_has_any=" in query
+                                if not actual:
+                                    self.assertIn(" has_any (dynamic([", query)
+                                    self.assertNotIn(" contains ", query)
+                                    self.assertEqual(envelope_expression in query, uses_envelope)
+                                values = re.findall(r"@'([^']*)'", query)
+                                if actual and defect == "union" and len(values) > 1:
+                                    values = values[:1]
+                                matched = set()
+                                for value in values:
+                                    if not (actual and defect == "ignore-header"):
+                                        matched |= header_matches[value]
+                                    if ((uses_envelope and not (actual and defect == "ignore-envelope"))
+                                            or (actual and defect == "trust-unrelated-dst")):
+                                        matched |= envelope_matches[value]
+                                matches = [rows[index] for index in sorted(matched)]
+                                if actual and defect == "drop-duplicate" and 3 in matched:
+                                    matches.remove(rows[3])
+                                if actual and defect == "duplicate-overlap" and 4 in matched:
+                                    matches.append(rows[4])
+                                if actual and defect == "extra-row":
+                                    matches.append(rows[5])
+                                return response([[json.dumps(row, sort_keys=not actual)]
+                                                 for row in reversed(matches)])
+                            if "!not_REAL_vAlUe" in query:
+                                return response([[1 if defect == "absent-filter" else 0]])
+                            if "query(emailrecipient_has_any=dynamic([]))" in query:
+                                return response([[len(rows) - (defect == "empty-filter")]])
+                            return response([[len(rows)]])
+
+                        test.send_query = Mock(side_effect=send_query)
+                        args = ("emailrecipient_has_any", "let query=() { Logs };\n",
+                                columns, {"EmailToRecipients", "EmailCCRecipients", "Dst"},
+                                parser_name)
+                        with patch.dict(test.email_recipient_test.__globals__,
+                                        {"print_and_flush": Mock(), "print": Mock()}):
+                            if defect is None:
+                                test.email_recipient_test(*args)
+                            else:
+                                with self.assertRaises(AssertionError):
+                                    test.email_recipient_test(*args)
+                        if defect is None:
+                            queries = "\n".join(call.args[0] for call in test.send_query.call_args_list)
+                            self.assertEqual(f"recipient={envelope_expression}" in queries, uses_envelope)
+                            self.assertIn("dynamic([])", queries)
+                            self.assertIn("!not_REAL_vAlUe", queries)
+
+    def test_proofpoint_missing_or_empty_recipients_report_partial_coverage(self):
+        for test_class in self.validator_classes():
+            for available in (set(), {"EmailToRecipients"}, {"Dst"}, {"EmailToRecipients", "Dst"}):
+                with self.subTest(validator=test_class, columns=available):
+                    test = test_class()
+                    # Empty/null header arrays and empty Dst yield no positive candidates.
+                    def send_query(query):
+                        if "| mv-expand" in query:
+                            return response([])
+                        return response([[0 if "!not_REAL_vAlUe" in query else 3]])
+
+                    test.send_query = Mock(side_effect=send_query)
+                    report = Mock()
+                    with patch.dict(test.email_recipient_test.__globals__,
+                                    {"print_and_flush": report, "print": report}):
+                        test.email_recipient_test(
+                            "emailrecipient_has_any", "let query=() { Logs };\n",
+                            EXPECTED_EMAIL_EVENT_PARAMETERS["emailrecipient_has_any"],
+                            available, "vimEmailEventProofpointTAPBlocked",
+                        )
+                    self.assertTrue(any("Dst" in str(call) and "partial" in str(call)
+                                        for call in report.call_args_list))
+                    queries = "\n".join(call.args[0] for call in test.send_query.call_args_list)
+                    self.assertIn("query(emailrecipient_has_any=dynamic([]))", queries)
+                    self.assertIn("!not_REAL_vAlUe", queries)
+
     def test_prefix_results_use_native_kql_for_embedded_ipv4_tokens(self):
         for test_class in self.validator_classes():
             with self.subTest(validator=test_class):
