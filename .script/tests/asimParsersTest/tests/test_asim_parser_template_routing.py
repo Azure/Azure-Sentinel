@@ -40,6 +40,13 @@ FILTERING_SPEC = importlib.util.spec_from_file_location(
 FILTERING_VALIDATOR = importlib.util.module_from_spec(FILTERING_SPEC)
 FILTERING_SPEC.loader.exec_module(FILTERING_VALIDATOR)
 
+FIXTURE_SPEC = importlib.util.spec_from_file_location(
+    "asim_fixture_preparation",
+    MODULE_PATH.parent / "ingestTimeParser" / "asim_fixture_preparation.py",
+)
+FIXTURE_PREPARATION = importlib.util.module_from_spec(FIXTURE_SPEC)
+FIXTURE_SPEC.loader.exec_module(FIXTURE_PREPARATION)
+
 
 class QueryTimeParserFileSelectionTests(unittest.TestCase):
     def test_pinned_pr_data_diff_is_independent_of_validator_checkout(self):
@@ -770,6 +777,7 @@ class SampleFixtureIngestionTests(unittest.TestCase):
         delete_dcr=None,
         api_responses=None,
         parser_files=None,
+        overrides=None,
     ):
         script_path = MODULE_PATH.with_name("ingestASimSampleData.py")
         tree = ast.parse(script_path.read_text(encoding="utf-8"))
@@ -826,6 +834,8 @@ class SampleFixtureIngestionTests(unittest.TestCase):
             "get_schema_for_builtin": Mock(return_value=[]),
             "infer_schema_from_data": Mock(return_value=[]),
             "convert_data_type": Mock(side_effect=lambda schema, rows: rows),
+            "prepare_custom_table_data": Mock(return_value=([], [{"id": 0}])),
+            "ensure_custom_table": Mock(),
             "create_table": Mock(return_value=({}, "table-url", "PUT")),
             "get_table_status": Mock(),
             "create_dcr": Mock(return_value=({}, "dcr-url", "PUT", "synthetic-stream")),
@@ -840,6 +850,7 @@ class SampleFixtureIngestionTests(unittest.TestCase):
             "dcr_directory": [],
             "prnumber": "15531",
         }
+        namespace.update(overrides or {})
         with (
             patch("builtins.open", side_effect=open_file),
             patch("sys.stdout", io.StringIO()),
@@ -1008,6 +1019,214 @@ class SampleFixtureIngestionTests(unittest.TestCase):
                     )
                 api_responses.assert_called_once()
                 delete_dcr.assert_not_called()
+
+
+class SampleSourceSchemaPreflightTests(unittest.TestCase):
+    def setUp(self):
+        script_path = MODULE_PATH.with_name("ingestASimSampleData.py")
+        tree = ast.parse(script_path.read_text(encoding="utf-8"))
+        names = {
+            "prepare_custom_table_data", "validate_source_schema", "ensure_custom_table",
+            "convert_schema_csv_to_json", "convert_data_csv_to_json",
+            "infer_schema_from_data", "convert_data_type", "_response_payload",
+        }
+        nodes = [
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name in names
+            or isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Name) and target.id == "reserved_columns"
+                for target in node.targets
+            )
+        ]
+        self.api = Mock()
+        self.namespace = {
+            "Path": Path, "csv": csv, "json": json,
+            "fixture_preparation": FIXTURE_PREPARATION,
+            "validate_table_name": lambda table: table,
+            "create_table": Mock(return_value=({}, "table-url", "PUT")),
+            "hit_api": self.api,
+            "log_arm_response": Mock(),
+            "get_table_status": Mock(),
+        }
+        exec(compile(
+            ast.Module(body=nodes, type_ignores=[]), str(script_path), "exec",
+        ), self.namespace)
+        self.repo_root = MODULE_PATH.parents[3]
+        self.sample_dir = self.repo_root / "Sample Data" / "ASIM"
+        fixture_path = self.sample_dir / "Okta_Okta_Authentication_OktaV2_CL_IngestedLogs.csv"
+        self.rows, self.table, self.datetime_keys = (
+            self.namespace["convert_data_csv_to_json"](fixture_path)
+        )
+        self.schema, self.rows = self.namespace["prepare_custom_table_data"](
+            self.sample_dir, self.repo_root, self.table, self.rows, self.datetime_keys,
+        )
+        self.ensure_table = self.namespace["ensure_custom_table"]
+
+    def table_response(self, columns=None, *, status=200, standard_columns=None):
+        return SimpleNamespace(
+            status_code=status,
+            text=json.dumps({"properties": {"schema": {
+                "columns": self.schema if columns is None else columns,
+                "standardColumns": standard_columns or [],
+            }}}),
+        )
+
+    def test_okta_rawdata_only_table_names_missing_structured_source_fields(self):
+        self.api.return_value = self.table_response([
+            {"name": name, "type": column_type}
+            for name, column_type in (
+                ("RawData", "string"), ("TenantId", "string"),
+                ("TimeGenerated", "datetime"), ("Type", "string"),
+                ("_ResourceId", "string"),
+            )
+        ])
+        with self.assertRaises(RuntimeError) as failure:
+            self.ensure_table(self.schema, self.table)
+        message = str(failure.exception)
+        for field in ("OktaV2_CL", "EventOriginalType", "ActorUsername", "OriginalOutcomeResult"):
+            self.assertIn(field, message)
+        self.assertIn("missing columns:", message)
+        self.api.assert_called_once_with("table-url", {}, "GET")
+
+    def test_compatible_okta_reuse_accepts_type_aliases_and_extra_platform_columns(self):
+        columns = [
+            {
+                **column,
+                "type": "bool" if column["type"] == "boolean" else column["type"].upper(),
+            }
+            for column in self.schema if column["name"] != "TimeGenerated"
+        ]
+        self.api.return_value = self.table_response(columns, standard_columns=[
+            {"name": "TimeGenerated", "type": "datetime"},
+            {"name": "TenantId", "type": "string"},
+            {"name": "Type", "type": "string"},
+            {"name": "_ResourceId", "type": "string"},
+        ])
+        with patch("sys.stdout", io.StringIO()):
+            self.ensure_table(self.schema, self.table)
+        self.api.assert_called_once_with("table-url", {}, "GET")
+        self.namespace["get_table_status"].assert_not_called()
+
+    def test_incompatible_source_type_is_named_without_coercion(self):
+        columns = [
+            {**column, "type": "dynamic"} if column["name"] == "EventOriginalType"
+            else column for column in self.schema
+        ]
+        self.api.return_value = self.table_response(columns)
+        with self.assertRaisesRegex(
+            RuntimeError, r"EventOriginalType \(expected string, actual dynamic\)",
+        ):
+            self.ensure_table(self.schema, self.table)
+        self.api.assert_called_once_with("table-url", {}, "GET")
+
+    def test_failed_preflight_stops_dcr_creation_upload_and_cleanup(self):
+        self.api.return_value = self.table_response([
+            {"name": "RawData", "type": "string"},
+            {"name": "TimeGenerated", "type": "datetime"},
+        ])
+        create_dcr, upload, cleanup = Mock(), Mock(), Mock()
+        with self.assertRaisesRegex(RuntimeError, "missing columns:"):
+            SampleFixtureIngestionTests().run_ingestion(
+                [Path("fixtures/okta.csv")], [self.table], "custom_log",
+                overrides={
+                    "prepare_custom_table_data": Mock(return_value=(self.schema, self.rows)),
+                    "ensure_custom_table": self.ensure_table,
+                    "create_dcr": create_dcr,
+                    "senddtosentinel": upload,
+                    "delete_dcr": cleanup,
+                },
+            )
+        self.api.assert_called_once_with("table-url", {}, "GET")
+        create_dcr.assert_not_called()
+        upload.assert_not_called()
+        cleanup.assert_not_called()
+
+    def test_missing_table_keeps_creation_path_and_checks_created_schema(self):
+        self.api.side_effect = [
+            self.table_response(status=404),
+            self.table_response(status=202),
+            self.table_response(),
+        ]
+        with patch("sys.stdout", io.StringIO()):
+            self.ensure_table(self.schema, self.table)
+        self.assertEqual(["GET", "PUT", "GET"], [
+            call.args[2] for call in self.api.call_args_list
+        ])
+        self.namespace["get_table_status"].assert_called_once_with(self.table)
+
+    def test_created_table_must_match_schema_before_ingestion(self):
+        self.api.side_effect = [
+            self.table_response(status=404),
+            self.table_response(status=202),
+            self.table_response([{"name": "TimeGenerated", "type": "datetime"}]),
+        ]
+        with self.assertRaisesRegex(RuntimeError, "missing columns:"):
+            self.ensure_table(self.schema, self.table)
+        self.assertEqual(["GET", "PUT", "GET"], [
+            call.args[2] for call in self.api.call_args_list
+        ])
+
+    def test_uninspectable_or_malformed_existing_schema_never_writes(self):
+        for response in (
+            self.table_response(status=403), self.table_response(status=500),
+            SimpleNamespace(status_code=200, text="{}"),
+            SimpleNamespace(status_code=200, text='{"properties": null}'),
+            self.table_response([]),
+            self.table_response([{"name": "EventOriginalType"}]),
+            self.table_response(self.schema + [self.schema[0]]),
+        ):
+            with self.subTest(response=response):
+                self.api.reset_mock()
+                self.api.return_value = response
+                with self.assertRaisesRegex(RuntimeError, "Source schema preflight"):
+                    self.ensure_table(self.schema, self.table)
+                self.api.assert_called_once_with("table-url", {}, "GET")
+
+    def test_okta_schema_comes_from_repository_not_sparse_fixture_inference(self):
+        types = {column["name"]: column["type"] for column in self.schema}
+        self.assertEqual("string", types["EventOriginalType"])
+        self.assertEqual("dynamic", types["DebugData"])
+        self.assertEqual("boolean", types["SecurityContextIsProxy"])
+        self.assertNotIn("DebugData", self.rows[0])
+        self.assertEqual("user.session.start", self.rows[0]["EventOriginalType"])
+
+    def test_repository_schema_converts_structured_fixture_values(self):
+        rows = [{
+            **self.rows[0],
+            "DebugData": '{"requestId": "synthetic"}',
+            "SecurityContextIsProxy": "false",
+            "AuthenticationContextAuthenticationStep": "2",
+        }]
+        _, converted = self.namespace["prepare_custom_table_data"](
+            self.sample_dir, self.repo_root, self.table, rows, self.datetime_keys,
+        )
+        self.assertEqual({"requestId": "synthetic"}, converted[0]["DebugData"])
+        self.assertIs(False, converted[0]["SecurityContextIsProxy"])
+        self.assertEqual(2, converted[0]["AuthenticationContextAuthenticationStep"])
+
+    def test_declared_csv_keeps_priority_and_legacy_inference_remains_supported(self):
+        prepare = self.namespace["prepare_custom_table_data"]
+        rows = [{"Message": 123, "TimeGenerated": "2026-01-01T00:00:00Z"}]
+        with tempfile.TemporaryDirectory() as temporary, patch("sys.stdout", io.StringIO()):
+            root = Path(temporary)
+            schema, _ = prepare(root, root, "Synthetic_CL", rows, [])
+            self.assertEqual("int", schema[0]["type"])
+            (root / "Synthetic_CL_Schema.csv").write_text(
+                "ColumnName,ColumnType\nMessage,string\nTimeGenerated,datetime\n",
+                encoding="utf-8",
+            )
+            schema, converted = prepare(root, root, "Synthetic_CL", rows, [])
+            self.assertEqual("string", schema[0]["type"])
+            self.assertEqual("123", converted[0]["Message"])
+            schema, _ = prepare(
+                root, self.repo_root, "OktaV2_CL", self.rows, self.datetime_keys,
+            )
+            (root / "OktaV2_CL_Schema.csv").write_text(
+                "ColumnName,ColumnType\nTimeGenerated,datetime\n",
+                encoding="utf-8",
+            )
+            csv_schema, _ = prepare(root, self.repo_root, "OktaV2_CL", self.rows, [])
+            self.assertGreater(len(schema), len(csv_schema))
 
 
 class SampleDcrCleanupTests(unittest.TestCase):
