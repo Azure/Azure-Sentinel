@@ -15,8 +15,8 @@ data "google_project" "project" {
 
 variable "topic-name" {
   type    = string
-  default = "sentinel-topic"
-  description = "Name of existing topic"
+  default = "sentineliam-topic"
+  description = "Pub/Sub topic name. This script creates sentineliam-topic; any other name must already exist."
 }
 
 variable "organization-id" {
@@ -61,6 +61,7 @@ resource "google_logging_organization_sink" "sentinel-organization-sink" {
   destination = "pubsub.googleapis.com/projects/${data.google_project.project.project_id}/topics/${var.topic-name}"
 
   filter = "protoPayload.serviceName=iam.googleapis.com"
+  depends_on = [google_pubsub_topic.sentineliam-topic]
   include_children = true
 }
 

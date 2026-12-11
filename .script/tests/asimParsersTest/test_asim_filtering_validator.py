@@ -4,6 +4,7 @@ import os
 import re
 import json
 import unittest
+from itertools import permutations
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -161,25 +162,87 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
         self.assertIn("query(disabled=true)", test.send_query.call_args_list[0].args[0])
         self.assertIn("query(disabled=false)", test.send_query.call_args_list[1].args[0])
 
-    def test_datetime_filter_preserves_original_timegenerated_behavior(self):
-        test = self.make_test(
-            [
-                response([["2026-10-21T00:00:00Z"], ["2026-10-22T00:00:00Z"]]),
-                response([["2026-10-21T12:00:00Z", 2, 86400000000]]),
-                response([["2026-10-22T00:00:00Z"]]),
-            ]
+    def test_datetime_filter_uses_the_mapped_timestamp_column(self):
+        for parameter, column in (
+            ("starttime", "EventStartTime"),
+            ("endtime", "EventEndTime"),
+            ("starttime", "TimeGenerated"),
+        ):
+            with self.subTest(parameter=parameter, column=column):
+                test = self.make_test(
+                    [
+                        response([["2026-10-21T00:00:00Z"], ["2026-10-22T00:00:00Z"]]),
+                        response([["2026-10-21T12:00:00Z", 2, 86400000000]]),
+                        response([["2026-10-22T00:00:00Z"]]),
+                    ]
+                )
+                test.datetime_test(
+                    {"Name": parameter, "Type": "datetime"},
+                    f"let query({parameter}:datetime=datetime(null)) {{ Logs }};\n",
+                    column,
+                )
+                query_text = "\n".join(call.args[0] for call in test.send_query.call_args_list)
+                self.assertIn(f"max({column})", query_text)
+                self.assertIn(f"min({column})", query_text)
+                self.assertIn(f"count_distinct({column})", query_text)
+                self.assertIn(f"project {column}", query_text)
+                if column != "TimeGenerated":
+                    self.assertNotIn("TimeGenerated", query_text)
+                self.assertIn(f"query({parameter}=datetime(2026-10-21T12:00:00Z))", query_text)
+                self.assertEqual(test.send_query.call_count, 3)
+
+    def test_datetime_filter_reports_an_untestable_mapped_timestamp_range(self):
+        for distinct_timestamps, microseconds in ((0, None), (1, 0), (2, 1)):
+            with self.subTest(distinct=distinct_timestamps, microseconds=microseconds):
+                test = self.make_test(
+                    [
+                        response([["2026-10-21T00:00:00Z"], ["2026-10-21T00:00:00Z"]]),
+                        response([["2026-10-21T00:00:00Z", distinct_timestamps, microseconds]]),
+                    ]
+                )
+                with patch.object(validator, "print_and_flush") as report:
+                    test.datetime_test(
+                        {"Name": "starttime", "Type": "datetime"},
+                        "let query(starttime:datetime=datetime(null)) { Logs };\n",
+                        "EventStartTime",
+                    )
+                self.assertEqual(test.send_query.call_count, 2)
+                self.assertIn("EventStartTime", report.call_args.args[0])
+
+    def test_username_substrings_are_selective_regardless_of_case_and_row_order(self):
+        usernames = (
+            "contoso.user@CONTOSO.local",
+            "host-403115$@CONTOSO.local",
+            "contoadmin@CONTOSO.local",
+            "contoadmin@CONTO-DMZ.Local",
         )
-        test.datetime_test(
-            {"Name": "starttime", "Type": "datetime"},
-            "let query(starttime:datetime=datetime(null)) { Logs };\n",
-            "EventStartTime",
+        test = self.make_test([])
+        for ordering in permutations(usernames):
+            with self.subTest(ordering=ordering):
+                rows = [[username, 1] for username in ordering]
+                selected = test.get_substrings_list(rows, 2, ".")
+                self.assertGreater(len(selected), 0)
+                for substring in selected:
+                    matches = [
+                        value for value in ordering
+                        if substring.casefold() in value.casefold()
+                    ]
+                    self.assertGreater(len(matches), 0)
+                    self.assertLess(len(matches), len(ordering))
+
+    def test_substring_selection_does_not_reuse_a_case_variant(self):
+        value = "first@corp.test"
+        self.assertEqual(
+            validator.get_substring_or_default(
+                value, "TEST", [[value], ["second@other.example"]], ["test"]
+            ),
+            value,
         )
-        query_text = "\n".join(call.args[0] for call in test.send_query.call_args_list)
-        self.assertIn("max(TimeGenerated)", query_text)
-        self.assertIn("project TimeGenerated", query_text)
-        self.assertNotIn("EventStartTime", query_text)
-        self.assertIn("query(starttime=datetime(2026-10-21T12:00:00Z))", query_text)
-        self.assertEqual(test.send_query.call_count, 3)
+
+    def test_substring_list_does_not_duplicate_case_variants_without_delimiters(self):
+        test = self.make_test([])
+        selected = test.get_substrings_list([["ADMIN"], ["admin"], ["operator"]], 2, ".")
+        self.assertEqual(selected, ["ADMIN", "operator"])
 
     def test_sparse_maillog_filter_checks_match_and_absent_values(self):
         test = self.make_test(

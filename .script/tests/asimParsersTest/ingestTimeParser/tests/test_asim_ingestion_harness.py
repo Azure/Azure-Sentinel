@@ -197,6 +197,20 @@ class IngestionHarnessUnitTests(unittest.TestCase):
             location="eastus2euap",
         )
 
+    def test_canary_config_rejects_missing_values(self):
+        with self.assertRaisesRegex(ValueError, "subscription_id"):
+            HARNESS.CanaryConfig(
+                subscription_id="",
+                resource_group="resource-group",
+                workspace_name="workspace",
+                workspace_id="workspace-id",
+                dce_name="dce",
+                ingestion_endpoint=(
+                    "https://example.ingest.monitor.azure.com"
+                ),
+                location="eastus2euap",
+            )
+
     def harness(self, responses, deadline=900):
         session = FakeSession(responses)
         clock = FakeClock()
@@ -655,7 +669,7 @@ class IngestionHarnessUnitTests(unittest.TestCase):
 
     def test_unknown_upload_reconciles_exact_batch(self):
         timestamp = "2026-10-16T19:55:00.1234567Z"
-        harness, _, _ = self.harness(
+        harness, session, _ = self.harness(
             [
                 requests.Timeout("unknown"),
                 FakeResponse(
@@ -688,6 +702,7 @@ class IngestionHarnessUnitTests(unittest.TestCase):
             expected_counts_by_timestamp={timestamp: 1},
         )
         self.assertEqual("reconciled", results[0]["status"])
+        self.assertEqual(1, len([call for call in session.calls if "data" in call]))
 
     def test_unknown_upload_with_zero_expected_output_fails(self):
         timestamp = "2026-10-16T19:55:00.1234567Z"
@@ -710,6 +725,119 @@ class IngestionHarnessUnitTests(unittest.TestCase):
                 reconcile_table="ASimAuthenticationEventLogs",
                 expected_counts_by_timestamp={timestamp: 0},
             )
+
+    def test_upload_retries_only_explicit_metadata_readiness_rejection(self):
+        for first in (
+            FakeResponse(503, {"error": {"code": "CouldNotFetchResourceMetadata"}}),
+            FakeResponse(429, headers={"Retry-After": "2"}),
+        ):
+            with self.subTest(status=first.status_code):
+                harness, session, clock = self.harness([first, FakeResponse(204)])
+                rows = [{"TimeGenerated": "2026-10-16T19:55:00.1234567Z"}]
+                result = harness.upload_rows(
+                    HARNESS.DcrHandle("dcr", "/dcr", "id", "Custom-s", "Custom-t"),
+                    rows,
+                )
+                self.assertEqual("accepted-after-retry", result[0]["status"])
+                self.assertEqual(2, result[0]["attemptCount"])
+                self.assertEqual(2, len(session.calls))
+                self.assertEqual(session.calls[0]["data"], session.calls[1]["data"])
+                self.assertTrue(clock.sleeps)
+                self.assertEqual(
+                    [first.status_code, 204],
+                    [entry["statusCode"] for entry in harness.request_attempts],
+                )
+
+    def test_upload_does_not_retry_other_rejections_or_authentication(self):
+        for status, code in (
+            (400, "InvalidPayload"),
+            (401, "CouldNotFetchResourceMetadata"),
+            (403, "CouldNotFetchResourceMetadata"),
+            (403, "OperationFailed"),
+            (500, "InternalServerError"),
+            (503, "ServiceUnavailable"),
+            (503, "OperationFailed"),
+        ):
+            with self.subTest(status=status, code=code):
+                payload = {"error": {"code": code}}
+                harness, session, _ = self.harness([FakeResponse(status, payload)])
+                with self.assertRaises(HARNESS.HarnessError) as caught:
+                    harness.upload_rows(
+                        HARNESS.DcrHandle("dcr", "/dcr", "id", "Custom-s", "Custom-t"),
+                        [{"TimeGenerated": "2026-10-16T19:55:00.1234567Z"}],
+                    )
+                self.assertEqual(status, caught.exception.status_code)
+                self.assertEqual(payload, caught.exception.details)
+                self.assertEqual(1, len(session.calls))
+
+    def test_upload_throttling_still_retries_only_once(self):
+        harness, session, _ = self.harness([FakeResponse(429)] * 3)
+        with self.assertRaises(HARNESS.HarnessError) as caught:
+            harness.upload_rows(
+                HARNESS.DcrHandle("dcr", "/dcr", "id", "Custom-s", "Custom-t"),
+                [{"TimeGenerated": "2026-10-16T19:55:00.1234567Z"}],
+            )
+        self.assertEqual(429, caught.exception.status_code)
+        self.assertEqual(2, len(session.calls))
+
+    def test_upload_metadata_retry_is_bounded_by_attempts_and_shared_deadline(self):
+        rejection = FakeResponse(503, {
+            "error": {"code": "CouldNotFetchResourceMetadata"},
+        })
+        for deadline, expected_attempts in ((900, 3), (1, 1)):
+            with self.subTest(deadline=deadline):
+                harness, session, clock = self.harness(
+                    [rejection] * 4, deadline=deadline,
+                )
+                with self.assertRaises(HARNESS.HarnessError):
+                    harness.upload_rows(
+                        HARNESS.DcrHandle("dcr", "/dcr", "id", "Custom-s", "Custom-t"),
+                        [{"TimeGenerated": "2026-10-16T19:55:00.1234567Z"}],
+                    )
+                self.assertEqual(expected_attempts, len(session.calls))
+                self.assertLessEqual(clock.monotonic(), deadline)
+
+    def test_unknown_upload_failure_preserves_transport_type_and_exact_counts(self):
+        timestamp = "2026-10-16T19:55:00.1234567Z"
+        empty_result = FakeResponse(200, query_payload(
+            [{"name": "TimeGenerated", "type": "datetime"}], [],
+        ))
+        for prefix in (
+            [],
+            [FakeResponse(429)],
+            [FakeResponse(503, {"error": {"code": "CouldNotFetchResourceMetadata"}})],
+        ):
+            with self.subTest(after_retry=bool(prefix)):
+                harness, session, _ = self.harness(
+                    [*prefix, requests.ReadTimeout("secret transport text"),
+                     *([empty_result] * 10)],
+                    deadline=8,
+                )
+                with self.assertRaises(HARNESS.HarnessError) as caught:
+                    harness.upload_rows(
+                        HARNESS.DcrHandle("dcr", "/dcr", "id", "Custom-s", "Custom-t"),
+                        [{"TimeGenerated": timestamp}] * 2,
+                        reconcile_table="Contoso_CL",
+                        expected_counts_by_timestamp={timestamp: 2},
+                    )
+                details = caught.exception.details
+                self.assertEqual({timestamp: 2}, details["expectedCounts"])
+                self.assertEqual({timestamp: 0}, details["observedCounts"])
+                self.assertEqual({
+                    "outcome": "unknown",
+                    "exceptionType": "ReadTimeout",
+                    "batch": 0,
+                    "rowCount": 2,
+                    "attemptCount": len(prefix) + 1,
+                }, details["uploadFailure"])
+                uploads = [call for call in session.calls if "data" in call]
+                self.assertEqual(len(prefix) + 1, len(uploads))
+                self.assertNotIn("secret transport text", json.dumps(
+                    {"details": details, "attempts": harness.request_attempts},
+                ))
+                self.assertEqual(
+                    "ReadTimeout", harness.request_attempts[len(prefix)]["error"],
+                )
 
     def test_cleanup_404_is_success(self):
         harness, _, _ = self.harness([FakeResponse(404)])
@@ -1762,6 +1890,76 @@ class IngestionHarnessUnitTests(unittest.TestCase):
         )
         self.assertEqual(1, validation_runner.output_calls)
         self.assertEqual(0, validation_runner.parity_calls)
+
+    def test_qtp_unknown_raw_upload_stays_unconfirmed_and_blocks_parity(self):
+        timestamp = "2026-10-16T19:55:00.1234567Z"
+        target_result = FakeResponse(200, query_payload(
+            [{"name": "TimeGenerated", "type": "datetime"}], [[timestamp]],
+        ))
+        harness, session, clock = self.harness([])
+        session.responses = [
+            FakeResponse(204), target_result, target_result,
+            requests.ReadTimeout("transport failure"),
+            DeadlineResponse(clock, harness.deadline, FakeResponse(200, query_payload(
+                [{"name": "TimeGenerated", "type": "datetime"}], [],
+            ))),
+        ]
+        prepared = {
+            "targetId": "parser-a", "sourceRawTable": "Contoso_CL", "rowCount": 1,
+            "schema": [{"name": "TimeGenerated", "type": "datetime"}],
+            "namespace": {
+                "pullRequest": "123", "runId": "456", "runAttempt": 1,
+                "timestampValues": [timestamp],
+            },
+            "rows": [{"TimeGenerated": timestamp}],
+        }
+        parser = {
+            "ParserName": "ASimAuthenticationContoso",
+            "InputStream": "Custom-Contoso_CL",
+            "SourceRawTable": "Contoso_CL",
+            "TargetASIMTable": "ASimAuthenticationEventLogs", "ParserQuery": "source",
+        }
+        validation_runner = FakeValidationRunner(timestamp)
+        handles = [
+            HARNESS.DcrHandle(name, f"/dcr/{name}", name, "Custom-s", output)
+            for name, output in (
+                ("parser", "Microsoft-ASimAuthenticationEventLogs"),
+                ("raw", "Custom-Contoso_CL"),
+            )
+        ]
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            unittest.mock.patch.object(harness, "create_dcr", side_effect=handles),
+            unittest.mock.patch.object(harness, "ensure_raw_table"),
+            unittest.mock.patch.object(
+                harness, "build_raw_replay_transform", return_value="source",
+            ),
+            unittest.mock.patch.object(
+                harness, "delete_dcr", return_value={"status": "deleted"},
+            ) as cleanup,
+        ):
+            with self.assertRaises(HARNESS.HarnessError):
+                harness.run(
+                    prepared, parser,
+                    snapshot_output=Path(directory) / "snapshot.json",
+                    validation_runner=validation_runner,
+                    query_time_document={"ParserQuery": "Contoso_CL"},
+                )
+        result = harness.last_result
+        replay = result["qtpSourceReplay"]
+        self.assertEqual("failed", replay["status"])
+        self.assertEqual([], result["rawUpload"])
+        self.assertEqual("accepted", result["parserUpload"][0]["status"])
+        self.assertEqual("unknown", replay["error"]["details"]["uploadFailure"]["outcome"])
+        self.assertEqual("ReadTimeout", replay["error"]["details"]["uploadFailure"]["exceptionType"])
+        self.assertEqual({timestamp: 0}, replay["error"]["details"]["observedCounts"])
+        self.assertIn("raw-upload", result["telemetry"]["stageTimingsSeconds"])
+        self.assertNotIn("raw-visibility", result["telemetry"]["stageTimingsSeconds"])
+        self.assertEqual("blocked", result["outputValidation"]["parity"]["status"])
+        self.assertEqual("blocked", result["outputValidation"]["queryTimeExecution"]["status"])
+        self.assertEqual(0, validation_runner.parity_calls)
+        self.assertEqual(2, len([call for call in session.calls if "data" in call]))
+        self.assertEqual(2, cleanup.call_count)
 
     def test_failed_output_validation_is_preserved_before_raise(self):
         timestamp = "2026-10-16T19:55:00.1234567Z"

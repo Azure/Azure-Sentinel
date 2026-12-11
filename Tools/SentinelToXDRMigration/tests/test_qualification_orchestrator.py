@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import shutil
+from unittest import mock
 from uuid import uuid4
 
 import yaml
@@ -15,7 +16,9 @@ from solution_manager.qualification import (
     evaluate_qualification_promotion_gate,
     plan_qualification_pipeline,
     run_qualification_pipeline,
+    workbook_browser,
 )
+from test_workbook_browser import Page, attr, standalone_plan
 
 LAB_TARGET = {
     "tenantId": "11111111-1111-4111-8111-111111111111",
@@ -168,7 +171,34 @@ def _create_solution_fixture(
         ),
         encoding="utf-8",
     )
+    workflow.initialize_workflow(
+        sol_root,
+        tenant_id=LAB_TARGET["tenantId"],
+        subscription_id=LAB_TARGET["subscriptionId"],
+        workspace_resource_id=LAB_TARGET["workspaceResourceId"],
+        workspace_customer_id=LAB_TARGET["workspaceCustomerId"],
+        workflow_profile="qualification",
+    )
     return scratch, sol_root
+
+
+def _reviewed_pw_evidence(wb_path: str, target: dict) -> dict:
+    plan = standalone_plan()
+    plan["workbook"] = wb_path
+    plan["target"] = dict(target)
+    readiness = plan["browserConfig"]["readiness"]
+    readiness["tenantId"]["expected"] = plan["target"]["tenantId"]
+    page = Page(plan)
+    if plan["target"].get("workspaceResourceId") or plan["target"].get("workspaceCustomerId"):
+        plan["readinessSelectors"]["workspace"] = "#workspace"
+        workspace_attrs: dict[str, str] = {}
+        for key in ("workspaceResourceId", "workspaceCustomerId"):
+            if plan["target"].get(key):
+                readiness[key] = attr("#workspace", f"data-{key}", plan["target"][key])
+                workspace_attrs[f"data-{key}"] = plan["target"][key]
+        page.nodes["#workspace"] = workspace_attrs
+    capture = workbook_browser._DOMRun(plan, lambda: None).run(mock.Mock(), page)
+    return {"plan": plan, "capture": capture}
 
 
 def _valid_consents_for_plan(plan: dict) -> tuple[dict, dict, dict]:
@@ -367,14 +397,7 @@ def test_resumable_progression_across_all_5_stages_for_hybrid_solution():
 
         def pw_cb(wb_path, target):
             stage_calls.append(f"playwright:{wb_path}")
-            return {
-                "workbook": wb_path,
-                "status": "passed",
-                "tilesRendered": True,
-                "saveEditObserved": False,
-                "queryErrors": [],
-                "javascriptErrors": [],
-            }
+            return _reviewed_pw_evidence(wb_path, target)
 
         # Step 1: Run up to deployment
         partial_state = run_qualification_pipeline(
@@ -466,6 +489,13 @@ def test_workbook_only_solution_like_aks_marks_rule_parity_not_applicable():
             runtime_query_consent=rq_consent,
             deployment_consent=dep_consent,
             mock_ingestion_consent=ing_consent,
+            workbook_query_runner=lambda wb, target: {
+                "workbook": wb,
+                "status": "passed",
+                "executedQueryCount": 4,
+                "failedQueryCount": 0,
+            },
+            playwright_runner=lambda wb, target: _reviewed_pw_evidence(wb, target),
         )
 
         assert final_state["qualificationStages"]["rule_parity"]["status"] == "not_applicable"
@@ -481,11 +511,126 @@ def test_workbook_only_solution_like_aks_marks_rule_parity_not_applicable():
 
         wf_state = workflow._load(sol_root)[1]
         assert wf_state["stages"]["alertParity"]["status"] == "notRequired"
+
+        # Without live workbook runners, qualification must fail closed rather than synthesize a pass
+        unverified_state = run_qualification_pipeline(
+            sol_root,
+            target=LAB_TARGET,
+            runtime_query_consent=rq_consent,
+            deployment_consent=dep_consent,
+            mock_ingestion_consent=ing_consent,
+            resume=False,
+        )
+        assert unverified_state["workbookQualificationVerified"] is False
+        assert unverified_state["workbookContractResult"]["accepted"] is False
+        assert evaluate_qualification_promotion_gate(unverified_state)["passed"] is False
+    finally:
+        shutil.rmtree(scratch)
+
+
+def test_workbook_validation_modes_kql_only_vs_playwright():
+    scratch, sol_root = _create_solution_fixture(
+        num_rules=0,
+        num_sentinel_workbooks=1,
+        num_defender_workbooks=1,
+        num_detections=0,
+        table_name="KubeEvents",
+    )
+    try:
+        plan = plan_qualification_pipeline(sol_root, target=LAB_TARGET)
+        rq_consent, dep_consent, ing_consent = _valid_consents_for_plan(plan)
+
+        kql_calls: list[str] = []
+        pw_calls: list[str] = []
+
+        def kql_ok(wb, target):
+            kql_calls.append(wb)
+            return {"workbook": wb, "status": "passed", "executedQueryCount": 3, "failedQueryCount": 0}
+
+        def kql_fail(wb, target):
+            kql_calls.append(wb)
+            return {"workbook": wb, "status": "failed", "executedQueryCount": 3, "failedQueryCount": 1}
+
+        def pw_ok(wb, target):
+            pw_calls.append(wb)
+            return {
+                "workbook": wb,
+                "status": "passed",
+                "tilesRendered": True,
+                "saveEditObserved": False,
+                "queryErrors": [],
+                "javascriptErrors": [],
+            }
+
+        # 1. kql-only mode executes KQL, skips browser, and leaves promotion gate blocked pending browser verification
+        state_kql_only = run_qualification_pipeline(
+            sol_root,
+            target=LAB_TARGET,
+            runtime_query_consent=rq_consent,
+            deployment_consent=dep_consent,
+            mock_ingestion_consent=ing_consent,
+            workbook_query_runner=kql_ok,
+            playwright_runner=pw_ok,
+            workbook_validation_mode="kql-only",
+            resume=False,
+        )
+        assert len(kql_calls) == 1
+        assert pw_calls == []
+        wb_contract = state_kql_only["workbookContractResult"]
+        assert wb_contract["workbookValidationMode"] == "kql-only"
+        assert wb_contract["kqlStatus"] == "passed"
+        assert wb_contract["browserStatus"] == "incomplete"
+        assert wb_contract["playwrightVerification"]["status"] == "skipped"
+        assert wb_contract["playwrightVerification"]["reason"] == "kql-only-mode-selected"
+        assert wb_contract["status"] == "incomplete"
+        assert wb_contract["accepted"] is False
+        assert state_kql_only["workbookQualificationVerified"] is False
+        assert evaluate_qualification_promotion_gate(state_kql_only)["passed"] is False
+
+        # 2. playwright mode with KQL failure does NOT call browser (failed KQL = zero browser calls)
+        kql_calls.clear()
+        pw_calls.clear()
+        state_kql_failed = run_qualification_pipeline(
+            sol_root,
+            target=LAB_TARGET,
+            runtime_query_consent=rq_consent,
+            deployment_consent=dep_consent,
+            mock_ingestion_consent=ing_consent,
+            workbook_query_runner=kql_fail,
+            playwright_runner=pw_ok,
+            workbook_validation_mode="playwright",
+            resume=False,
+        )
+        assert len(kql_calls) == 1
+        assert pw_calls == []
+        wb_contract_fail = state_kql_failed["workbookContractResult"]
+        assert wb_contract_fail["workbookValidationMode"] == "playwright"
+        assert wb_contract_fail["kqlStatus"] == "failed"
+        assert wb_contract_fail["browserStatus"] == "skipped"
+        assert wb_contract_fail["playwrightVerification"]["reason"] == "kql-precondition-not-met"
+        assert wb_contract_fail["status"] == "failed"
+        assert wb_contract_fail["accepted"] is False
+        assert state_kql_failed["workbookQualificationVerified"] is False
     finally:
         shutil.rmtree(scratch)
 
 
 def test_evaluate_qualification_promotion_gate_pass_and_block_conditions():
+    valid_wb_contract = {
+        "accepted": True,
+        "status": "passed",
+        "kqlStatus": "passed",
+        "browserStatus": "passed",
+        "playwrightVerification": {
+            "status": "passed",
+            "playwrightVerified": True,
+            "workbooks": [{
+                "workbook": "XDR Workbooks/wb_1.json",
+                "status": "passed",
+                "checkedKinds": ["open", "parameters", "tiles", "tabs", "conditional"],
+            }],
+        },
+    }
     # 1. Hybrid solution with all gates satisfied -> passes
     passing_hybrid = evaluate_qualification_promotion_gate(
         {
@@ -499,6 +644,7 @@ def test_evaluate_qualification_promotion_gate_pass_and_block_conditions():
             "mockIngestionVerified": True,
             "ruleParityVerified": True,
             "workbookQualificationVerified": True,
+            "workbookContractResult": valid_wb_contract,
             "sanitizedEvidenceReady": True,
         }
     )
@@ -518,11 +664,30 @@ def test_evaluate_qualification_promotion_gate_pass_and_block_conditions():
             "deploymentVerified": True,
             "mockIngestionVerified": True,
             "workbookQualificationVerified": True,
+            "workbookContractResult": valid_wb_contract,
             "sanitizedEvidenceReady": True,
         }
     )
     assert passing_wb_only["passed"] is True
     assert passing_wb_only["ruleParityVerified"] == "not_applicable"
+
+    # 2b. Workbook solution claiming workbookQualificationVerified=True without valid workbookContractResult -> blocked
+    missing_wb_contract = evaluate_qualification_promotion_gate(
+        {
+            "expectedContentCounts": {
+                "sentinelRulesCount": 0,
+                "workbooksCount": 2,
+                "customDetectionsCount": 0,
+            },
+            "preflightPassed": True,
+            "deploymentVerified": True,
+            "mockIngestionVerified": True,
+            "workbookQualificationVerified": True,
+            "sanitizedEvidenceReady": True,
+        }
+    )
+    assert missing_wb_contract["passed"] is False
+    assert missing_wb_contract["workbookQualificationVerified"] is False
 
     # 3. Rules-only solution (0 workbooks) automatically marks workbookQualificationVerified="not_applicable" -> passes
     passing_rules_only = evaluate_qualification_promotion_gate(
@@ -1085,4 +1250,115 @@ class QualificationOrchestratorTestCase(unittest.TestCase):
 
     def test_streaming_compiler_error_e2e_q02_captures_diagnostics_and_runs_finally_disable(self):
         test_streaming_compiler_error_e2e_q02_captures_diagnostics_and_runs_finally_disable()
+
+    def test_cd_only_mock_data_fixtures_and_in_memory_query_sha256(self):
+        from solution_manager.qualification.mock_data import (
+            build_cd_only_mock_fixture,
+            compute_query_sha256,
+            generate_mock_data,
+            resolve_detection_query_sha256,
+        )
+
+        scratch, sol_root = _create_solution_fixture(
+            num_rules=0,
+            num_sentinel_workbooks=0,
+            num_defender_workbooks=0,
+            num_detections=0,
+            table_name="DeviceProcessEvents",
+        )
+        try:
+            det_dir = sol_root / "XDR Detections"
+            det_dir.mkdir(parents=True, exist_ok=True)
+            query_text = "DeviceProcessEvents | where FileName =~ 'powershell.exe'"
+            expected_sha = compute_query_sha256(query_text)
+            native_doc = {
+                "schemaVersion": "1.0.0",
+                "version": "1.0.0",
+                "kind": "CustomDetection",
+                "resourceType": "Microsoft.Security/detectionRules",
+                "contentProvenance": {
+                    "requiredWorkloads": [{"workload": "mde", "dataTypes": ["DeviceProcessEvents"]}],
+                    "requiredDataConnectors": [],
+                },
+                "properties": {
+                    "id": "xdr-11111111-2222-3333-4444-555555555555",
+                    "displayName": "Native PowerShell Detection",
+                    "status": "disabled",
+                    "queryCondition": {"queryText": query_text},
+                    "schedule": {"frequency": "PT1H"},
+                    "detectionAction": {
+                        "alertTemplate": {
+                            "title": "Native PowerShell Detection",
+                            "description": "Test",
+                            "severity": "medium",
+                            "entityMappings": {
+                                "hosts": [{"id": "host1", "deviceIdColumn": "DeviceId"}]
+                            },
+                        }
+                    },
+                },
+            }
+            (det_dir / "native_ps.yaml").write_text(yaml.safe_dump(native_doc), encoding="utf-8")
+
+            assert resolve_detection_query_sha256(native_doc) == expected_sha
+            fixture = build_cd_only_mock_fixture(native_doc, table="DeviceProcessEvents")
+            assert fixture["cdOnly"] is True
+            assert fixture["querySha256"] == expected_sha
+            assert len(fixture["positiveControls"]) == 1
+            assert len(fixture["negativeControls"]) == 1
+            assert fixture["expectedBehavior"]["positiveControlMatchRequired"] is True
+            assert fixture["expectedBehavior"]["negativeControlNoMatchRequired"] is True
+            assert fixture["expectedBehavior"]["disabledStateRestorationRequired"] is True
+
+            mock_payload = generate_mock_data(sol_root, reuse_reviewed=False)
+            assert "DeviceProcessEvents" in mock_payload["targetTables"]
+            assert len(mock_payload["detections"]) == 1
+            assert mock_payload["detections"][0]["cdOnly"] is True
+            assert mock_payload["detections"][0]["querySha256"] == expected_sha
+            assert len(mock_payload["cdOnlyFixtures"]) == 1
+            assert mock_payload["cdOnlyFixtures"][0]["querySha256"] == expected_sha
+
+            # Verify reuse_reviewed=True keeps expectedMatchKeys/negativeControlKeys aligned with reviewed table rows
+            reviewed_rows = {
+                "tables": {
+                    "DeviceProcessEvents": [
+                        {
+                            "ControlType": "positive",
+                            "MatchKey": "reviewed-pos-key-1",
+                            "ProcessCommandLine": "powershell -enc AAA",
+                            "DeviceId": "dev-reviewed-1",
+                        },
+                        {
+                            "ControlType": "negative",
+                            "MatchKey": "reviewed-neg-key-1",
+                            "ProcessCommandLine": "cmd.exe /c dir",
+                            "DeviceId": "dev-reviewed-2",
+                        },
+                    ]
+                }
+            }
+            reviewed_path = sol_root / "mock.json"
+            reviewed_path.write_text(json.dumps(reviewed_rows), encoding="utf-8")
+            reused_payload = generate_mock_data(
+                sol_root, reuse_reviewed=True, reviewed_mock_path=reviewed_path
+            )
+            assert reused_payload["cdOnlyFixtures"][0]["expectedMatchKeys"] == ["reviewed-pos-key-1"]
+            assert reused_payload["cdOnlyFixtures"][0]["negativeControlKeys"] == ["reviewed-neg-key-1"]
+            table_match_keys = [
+                row.get("MatchKey")
+                for row in reused_payload["tables"]["DeviceProcessEvents"]
+            ]
+            assert "reviewed-pos-key-1" in table_match_keys
+            assert "reviewed-neg-key-1" in table_match_keys
+            from copy import deepcopy
+            from solution_manager.qualification.graph_readiness import _detection_id
+
+            _detection_id(native_doc)
+            assert native_doc["properties"]["id"] == "xdr-11111111-2222-3333-4444-555555555555"
+            bare_native_doc = deepcopy(native_doc)
+            bare_native_doc["properties"]["id"] = "11111111-2222-3333-4444-555555555555"
+            _detection_id(bare_native_doc)
+            assert bare_native_doc["properties"]["id"] == "xdr-11111111-2222-3333-4444-555555555555"
+        finally:
+            shutil.rmtree(scratch)
 
