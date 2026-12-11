@@ -132,6 +132,19 @@ def create_values_string(values_list):
     return joined_string
 
 
+def get_email_recipient_expressions(recipient_columns, parser_name=None):
+    expressions = {column: column for column in recipient_columns}
+    if parser_name in (
+        "vimEmailEventProofpointTAPBlocked", "vimEmailEventProofpointTAPDelivered"
+    ):
+        # These parsers expose the envelope array only through scalar/JSON-string Dst.
+        expressions["Dst"] = (
+            'case(isempty(Dst), dynamic([]), gettype(parse_json(Dst)) == "array", '
+            'parse_json(Dst), pack_array(Dst))'
+        )
+    return expressions
+
+
 def is_ipv4_prefix_parameter(parameter_name):
     return (parameter_name.endswith("_has_any_prefix")
             or parameter_name == "commandline_has_any_ip_prefix")
@@ -432,14 +445,17 @@ class FilteringTest(unittest.TestCase):
                     column_name_in_table = param_to_column_mapping[param_name]
                     if schema_of_parser == "EmailEvent" and param_name == "pack":
                         self.pack_test(query_definition)
-                    self.send_param_to_test(param, query_definition, columns_in_answer, column_name_in_table)
+                    self.send_param_to_test(
+                        param, query_definition, columns_in_answer, column_name_in_table,
+                        parser_file.get('ParserName'),
+                    )
             self.legacy_eventtype_compatibility_test(parser_file, query_definition)
 
     def run_tests_on_files(self, file_path):
         with self.subTest(file=file_path):
             self.tests_main_func(file_path)
 
-    def send_param_to_test(self, param, query_definition, columns_in_answer, column_name_in_table):
+    def send_param_to_test(self, param, query_definition, columns_in_answer, column_name_in_table, parser_name=None):
         """
         Sending parameters to the suitable test according to the parameter type  
 
@@ -457,7 +473,9 @@ class FilteringTest(unittest.TestCase):
         if (param_name == "disabled"):
             self.disabled_test(query_definition)
         elif isinstance(column_name_in_table, tuple):
-            self.email_recipient_test(param_name, query_definition, column_name_in_table, columns_in_answer)
+            self.email_recipient_test(
+                param_name, query_definition, column_name_in_table, columns_in_answer, parser_name
+            )
         elif column_name_in_table not in columns_in_answer:
             print_and_flush(
                 f"Parameter: {param_name} - mapped column {column_name_in_table} is unavailable; "
@@ -663,8 +681,15 @@ class FilteringTest(unittest.TestCase):
         packed_count = self.get_count_for_query(query_definition + "query(pack=true)\n")
         self.assertEqual(packed_count, baseline_count, "Parameter: pack - Changed the number of results.")
 
-    def email_recipient_test(self, parameter_name, query_definition, recipient_columns, columns_in_answer):
-        available_columns = [column for column in recipient_columns if column in columns_in_answer]
+    def email_recipient_test(self, parameter_name, query_definition, recipient_columns, columns_in_answer, parser_name=None):
+        expressions = get_email_recipient_expressions(recipient_columns, parser_name)
+        available_columns = {
+            column: expression for column, expression in expressions.items()
+            if column in columns_in_answer
+        }
+        for column in expressions:
+            if column not in columns_in_answer:
+                print_and_flush(f"Parameter: {parameter_name} - {column} is unavailable; matching coverage is partial.")
         baseline_count = self.get_count_for_query(query_definition + "query()\n")
         empty_count = self.get_count_for_query(
             query_definition + f"query({parameter_name}=dynamic([]))\n"
@@ -683,13 +708,13 @@ class FilteringTest(unittest.TestCase):
             return
 
         array_values = ", ".join(
-            f"coalesce({column}, dynamic([]))" for column in available_columns
+            f"coalesce({expression}, dynamic([]))" for expression in available_columns.values()
         )
         values = []
-        for column in available_columns:
+        for column, expression in available_columns.items():
             value_query = (
                 query_definition
-                + f"query() | mv-expand recipient={column} "
+                + f"query() | mv-expand recipient={expression} "
                 "| where isnotempty(tostring(recipient)) "
                 "| distinct recipient=tostring(recipient) | take 2\n"
             )
