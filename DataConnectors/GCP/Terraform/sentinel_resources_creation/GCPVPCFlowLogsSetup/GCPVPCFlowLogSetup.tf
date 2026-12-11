@@ -30,6 +30,14 @@ resource "google_project_service" "enable-logging-api" {
   project = data.google_project.project.project_id
 }
 
+locals {
+  vpc_flow_log_filter = <<-EOT
+    (resource.type="gce_subnetwork" AND log_id("compute.googleapis.com/vpc_flows"))
+    OR
+    (resource.type="vpc_flow_logs_config" AND log_id("networkmanagement.googleapis.com/vpc_flows"))
+  EOT
+}
+
 resource "google_pubsub_topic" "sentinel-vpcflow-topic" {
   count = "${var.topic-name != "sentinel-vpcflow-topic" ? 0 : 1}"
   name = var.topic-name
@@ -50,7 +58,7 @@ resource "google_logging_project_sink" "sentinel-sink" {
   destination = "pubsub.googleapis.com/projects/${data.google_project.project.project_id}/topics/${var.topic-name}"
   depends_on = [google_pubsub_topic.sentinel-vpcflow-topic]
 
-  filter = "resource.type=\"gce_subnetwork\" AND log_id(\"compute.googleapis.com/vpc_flows\")"
+  filter = local.vpc_flow_log_filter
   unique_writer_identity = true
 }
 
@@ -60,7 +68,7 @@ resource "google_logging_organization_sink" "sentinel-organization-sink" {
   org_id = var.organization-id
   destination = "pubsub.googleapis.com/projects/${data.google_project.project.project_id}/topics/${var.topic-name}"
 
-  filter = "resource.type=\"gce_subnetwork\" AND log_id(\"compute.googleapis.com/vpc_flows\")"
+  filter = local.vpc_flow_log_filter
   include_children = true
 }
 
