@@ -1,0 +1,2614 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "title": "Malanta - Enrich incident",
+    "description": "Adds Malanta context to a Microsoft Sentinel incident, from the live Malanta API: for each IP, domain, URL host and host FQDN (up to 20, de-duplicated), the verdict, score band, IOPA/IOC classes, first and last observed times and source-provided attribution; the infrastructure clusters it belongs to (type, confidence, status, actor names, members) and which other members your DNS, network, web and Defender for Endpoint data shows contact with; and, for domains, the latest DNS records, WHOIS registration, latest certificate, co-hosted domains Malanta flags, and malicious code repositories that contain the domain. One comment per run. Entities already enriched for the incident are skipped. UNKNOWN is shown as not flagged, never as benign. The playbook never closes or downgrades an incident.",
+    "lastUpdateTime": "2026-11-29T00:00:00.000Z",
+    "tags": [
+      "Malanta",
+      "Threat Intelligence",
+      "Pre-attack intelligence"
+    ],
+    "support": {
+      "tier": "Partner"
+    },
+    "author": {
+      "name": "Malanta"
+    },
+    "releaseNotes": [
+      {
+        "version": "1.0.0",
+        "title": "Malanta - Enrich incident",
+        "notes": [
+          "Initial version"
+        ]
+      }
+    ],
+    "entities": [
+      "Ip",
+      "DnsResolution",
+      "Url",
+      "Host"
+    ],
+    "prerequisites": [
+      "An Azure Key Vault (Azure RBAC permission model) in the same resource group as the playbook, holding the Malanta API key as a secret.",
+      "The Microsoft Sentinel workspace in the same resource group."
+    ],
+    "postDeployment": [
+      "Attach the playbook to an automation rule (for example on incidents created by the Malanta analytics rules).",
+      "Grant Microsoft Sentinel permission to run playbooks in this resource group (Settings > Playbook permissions).",
+      "Role assignments for the managed identity can take 10-15 minutes to take effect."
+    ]
+  },
+  "parameters": {
+    "PlaybookName": {
+      "type": "string",
+      "defaultValue": "Malanta-EnrichIncident",
+      "metadata": {
+        "description": "Name of the logic app."
+      }
+    },
+    "KeyVaultName": {
+      "type": "string",
+      "metadata": {
+        "description": "Existing Key Vault in this resource group, using Azure RBAC, that holds the Malanta API key."
+      }
+    },
+    "SecretName": {
+      "type": "string",
+      "defaultValue": "malanta-api-key",
+      "metadata": {
+        "description": "Name of the Key Vault secret with the Malanta API key."
+      }
+    },
+    "WorkspaceName": {
+      "type": "string",
+      "metadata": {
+        "description": "Microsoft Sentinel workspace in this resource group."
+      }
+    },
+    "MalantaBaseUrl": {
+      "type": "string",
+      "defaultValue": "https://app.malanta.ai/data/v1",
+      "metadata": {
+        "description": "Malanta data API base URL, including the API version."
+      }
+    },
+    "TlpLevel": {
+      "type": "string",
+      "defaultValue": "AMBER",
+      "allowedValues": [
+        "CLEAR",
+        "WHITE",
+        "GREEN",
+        "AMBER",
+        "AMBER+STRICT"
+      ],
+      "metadata": {
+        "description": "TLP level shown on comments and stored with each lookup result. Malanta intelligence is TLP:AMBER unless agreed otherwise."
+      }
+    },
+    "LogsIngestionAudience": {
+      "type": "string",
+      "defaultValue": "https://monitor.azure.com",
+      "metadata": {
+        "description": "Token audience of the Azure Monitor Logs Ingestion API (the audit rows); change it only in sovereign clouds."
+      }
+    },
+    "MaxEntities": {
+      "type": "int",
+      "defaultValue": 20,
+      "minValue": 1,
+      "maxValue": 50,
+      "metadata": {
+        "description": "Maximum entities enriched per run."
+      }
+    },
+    "IncludeHostNames": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Also use the incident's host entities (machine FQDNs). Off by default: they are your own machines' names."
+      }
+    },
+    "IncludeInfrastructure": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Add Malanta's DNS records, WHOIS registration, latest certificate and co-hosted domains (with the ones Malanta flags) for each domain."
+      }
+    },
+    "IncludeCodeRepos": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Add public code repositories that contain the domain and that Malanta's repository verdict flags as malicious."
+      }
+    },
+    "MaxClusterMembers": {
+      "type": "int",
+      "defaultValue": 5,
+      "minValue": 0,
+      "maxValue": 20,
+      "metadata": {
+        "description": "Members listed per cluster (up to 3 clusters per entity)."
+      }
+    },
+    "SightingDays": {
+      "type": "int",
+      "defaultValue": 14,
+      "minValue": 0,
+      "maxValue": 90,
+      "metadata": {
+        "description": "Days of DNS, network, web and Defender for Endpoint data searched for other members of the entity's clusters; 0 turns the search off."
+      }
+    }
+  },
+  "variables": {
+    "connectionName": "[concat('azuresentinel-', parameters('PlaybookName'))]",
+    "auditDcrName": "dcr-malanta-playbook-audit"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/tables",
+      "apiVersion": "2025-07-01",
+      "name": "[concat(parameters('WorkspaceName'), '/MalantaPlaybookAudit_CL')]",
+      "properties": {
+        "plan": "Analytics",
+        "schema": {
+          "name": "MalantaPlaybookAudit_CL",
+          "description": "Actions and lookups by the Malanta playbooks: one row per entity enriched, decision taken or external action, for idempotency, caps and metrics.",
+          "columns": [
+            {
+              "name": "TimeGenerated",
+              "type": "datetime",
+              "description": "Time the playbook wrote the record."
+            },
+            {
+              "name": "Playbook",
+              "type": "string",
+              "description": "Playbook name (logic app)."
+            },
+            {
+              "name": "RunId",
+              "type": "string",
+              "description": "Logic app run id."
+            },
+            {
+              "name": "IncidentArmId",
+              "type": "string",
+              "description": "ARM id of the Microsoft Sentinel incident."
+            },
+            {
+              "name": "IncidentNumber",
+              "type": "int",
+              "description": "Incident number."
+            },
+            {
+              "name": "Action",
+              "type": "string",
+              "description": "enrich, decision, recommend, mde-create, mde-delete."
+            },
+            {
+              "name": "Entity",
+              "type": "string",
+              "description": "Indicator or entity value the record is about."
+            },
+            {
+              "name": "EntityType",
+              "type": "string",
+              "description": "domain, ip, url or file-hash."
+            },
+            {
+              "name": "Result",
+              "type": "string",
+              "description": "Outcome: Malanta verdict, decision, or action status."
+            },
+            {
+              "name": "Mode",
+              "type": "string",
+              "description": "Response mode (Recommend, Approval, Auto) where relevant."
+            },
+            {
+              "name": "DryRun",
+              "type": "boolean",
+              "description": "True when no change was made outside Microsoft Sentinel."
+            },
+            {
+              "name": "Approver",
+              "type": "string",
+              "description": "User who approved the action (from the incident update), where relevant."
+            },
+            {
+              "name": "ExternalId",
+              "type": "string",
+              "description": "Id of the external object created or deleted (for example the MDE indicator id)."
+            },
+            {
+              "name": "ExpiresOn",
+              "type": "datetime",
+              "description": "Expiry of the external object, where relevant."
+            },
+            {
+              "name": "Detail",
+              "type": "dynamic",
+              "description": "Structured detail: HTTP status, lookup name, score band, decision reasons."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Insights/dataCollectionRules",
+      "apiVersion": "2024-03-11",
+      "name": "[variables('auditDcrName')]",
+      "location": "[resourceGroup().location]",
+      "kind": "Direct",
+      "dependsOn": [
+        "[resourceId('Microsoft.OperationalInsights/workspaces/tables', parameters('WorkspaceName'), 'MalantaPlaybookAudit_CL')]"
+      ],
+      "properties": {
+        "description": "Malanta playbooks write audit rows to MalantaPlaybookAudit_CL.",
+        "streamDeclarations": {
+          "Custom-MalantaPlaybookAudit_CL": {
+            "columns": [
+              {
+                "name": "TimeGenerated",
+                "type": "datetime"
+              },
+              {
+                "name": "Playbook",
+                "type": "string"
+              },
+              {
+                "name": "RunId",
+                "type": "string"
+              },
+              {
+                "name": "IncidentArmId",
+                "type": "string"
+              },
+              {
+                "name": "IncidentNumber",
+                "type": "int"
+              },
+              {
+                "name": "Action",
+                "type": "string"
+              },
+              {
+                "name": "Entity",
+                "type": "string"
+              },
+              {
+                "name": "EntityType",
+                "type": "string"
+              },
+              {
+                "name": "Result",
+                "type": "string"
+              },
+              {
+                "name": "Mode",
+                "type": "string"
+              },
+              {
+                "name": "DryRun",
+                "type": "boolean"
+              },
+              {
+                "name": "Approver",
+                "type": "string"
+              },
+              {
+                "name": "ExternalId",
+                "type": "string"
+              },
+              {
+                "name": "ExpiresOn",
+                "type": "datetime"
+              },
+              {
+                "name": "Detail",
+                "type": "dynamic"
+              }
+            ]
+          }
+        },
+        "destinations": {
+          "logAnalytics": [
+            {
+              "name": "workspace",
+              "workspaceResourceId": "[resourceId('Microsoft.OperationalInsights/workspaces', parameters('WorkspaceName'))]"
+            }
+          ]
+        },
+        "dataFlows": [
+          {
+            "streams": [
+              "Custom-MalantaPlaybookAudit_CL"
+            ],
+            "destinations": [
+              "workspace"
+            ],
+            "transformKql": "source",
+            "outputStream": "Custom-MalantaPlaybookAudit_CL"
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Web/connections",
+      "apiVersion": "2016-06-01",
+      "name": "[variables('connectionName')]",
+      "location": "[resourceGroup().location]",
+      "kind": "V1",
+      "properties": {
+        "displayName": "[variables('connectionName')]",
+        "parameterValueType": "Alternative",
+        "api": {
+          "id": "[subscriptionResourceId('Microsoft.Web/locations/managedApis', resourceGroup().location, 'azuresentinel')]"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Logic/workflows",
+      "apiVersion": "2019-05-01",
+      "name": "[parameters('PlaybookName')]",
+      "location": "[resourceGroup().location]",
+      "identity": {
+        "type": "SystemAssigned"
+      },
+      "tags": {
+        "hidden-SentinelTemplateName": "Malanta-EnrichIncident",
+        "hidden-SentinelTemplateVersion": "1.0"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/connections', variables('connectionName'))]",
+        "[resourceId('Microsoft.Insights/dataCollectionRules', variables('auditDcrName'))]"
+      ],
+      "properties": {
+        "state": "Enabled",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "type": "Object",
+              "defaultValue": {}
+            },
+            "MalantaBaseUrl": {
+              "type": "String"
+            },
+            "TlpLevel": {
+              "type": "String"
+            },
+            "LogsIngestionAudience": {
+              "type": "String"
+            },
+            "MaxEntities": {
+              "type": "Int"
+            },
+            "IncludeHostNames": {
+              "type": "Bool"
+            },
+            "IncludeInfrastructure": {
+              "type": "Bool"
+            },
+            "IncludeCodeRepos": {
+              "type": "Bool"
+            },
+            "MaxClusterMembers": {
+              "type": "Int"
+            },
+            "SightingDays": {
+              "type": "Int"
+            },
+            "KeyVaultSecretAddress": {
+              "type": "String"
+            },
+            "KeyVaultAudience": {
+              "type": "String"
+            },
+            "LogQueryEndpoint": {
+              "type": "String"
+            },
+            "ResourceManagerAudience": {
+              "type": "String"
+            },
+            "AuditEndpoint": {
+              "type": "String"
+            }
+          },
+          "triggers": {
+            "Microsoft_Sentinel_incident": {
+              "type": "ApiConnectionWebhook",
+              "inputs": {
+                "body": {
+                  "callback_url": "@{listCallbackUrl()}"
+                },
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                  }
+                },
+                "path": "/incident-creation"
+              }
+            }
+          },
+          "actions": {
+            "Get_Malanta_API_key": {
+              "type": "Http",
+              "inputs": {
+                "method": "GET",
+                "uri": "@{parameters('KeyVaultSecretAddress')}",
+                "authentication": {
+                  "type": "ManagedServiceIdentity",
+                  "audience": "@{parameters('KeyVaultAudience')}"
+                }
+              },
+              "runAfter": {},
+              "runtimeConfiguration": {
+                "secureData": {
+                  "properties": [
+                    "inputs",
+                    "outputs"
+                  ]
+                }
+              }
+            },
+            "Entities_-_Get_IPs": {
+              "type": "ApiConnection",
+              "runAfter": {},
+              "inputs": {
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                  }
+                },
+                "method": "post",
+                "path": "/entities/ip",
+                "body": "@triggerBody()?['object']?['properties']?['relatedEntities']"
+              }
+            },
+            "Entities_-_Get_DNS": {
+              "type": "ApiConnection",
+              "runAfter": {},
+              "inputs": {
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                  }
+                },
+                "method": "post",
+                "path": "/entities/dnsresolution",
+                "body": "@triggerBody()?['object']?['properties']?['relatedEntities']"
+              }
+            },
+            "Entities_-_Get_URLs": {
+              "type": "ApiConnection",
+              "runAfter": {},
+              "inputs": {
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                  }
+                },
+                "method": "post",
+                "path": "/entities/url",
+                "body": "@triggerBody()?['object']?['properties']?['relatedEntities']"
+              }
+            },
+            "Entities_-_Get_Hosts": {
+              "type": "ApiConnection",
+              "runAfter": {},
+              "inputs": {
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                  }
+                },
+                "method": "post",
+                "path": "/entities/host",
+                "body": "@triggerBody()?['object']?['properties']?['relatedEntities']"
+              }
+            },
+            "IPs": {
+              "type": "Select",
+              "runAfter": {
+                "Entities_-_Get_IPs": [
+                  "Succeeded"
+                ]
+              },
+              "inputs": {
+                "from": "@coalesce(body('Entities_-_Get_IPs')?['IPs'], json('[]'))",
+                "select": {
+                  "type": "ip",
+                  "value": "@toLower(trim(string(item()?['Address'])))"
+                }
+              }
+            },
+            "DNS_names": {
+              "type": "Select",
+              "runAfter": {
+                "Entities_-_Get_DNS": [
+                  "Succeeded"
+                ]
+              },
+              "inputs": {
+                "from": "@coalesce(body('Entities_-_Get_DNS')?['Dnsresolutions'], json('[]'))",
+                "select": {
+                  "type": "domain",
+                  "value": "@toLower(if(endsWith(string(item()?['DomainName']), '.'), substring(string(item()?['DomainName']), 0, sub(length(string(item()?['DomainName'])), 1)), string(item()?['DomainName'])))"
+                }
+              }
+            },
+            "URL_hosts": {
+              "type": "Select",
+              "runAfter": {
+                "Entities_-_Get_URLs": [
+                  "Succeeded"
+                ]
+              },
+              "inputs": {
+                "from": "@coalesce(body('Entities_-_Get_URLs')?['URLs'], json('[]'))",
+                "select": {
+                  "type": "@if(and(equals(length(split(toLower(first(split(first(split(last(split(string(item()?['Url']), '://')), '/')), ':'))), '.')), 4), isFloat(replace(toLower(first(split(first(split(last(split(string(item()?['Url']), '://')), '/')), ':'))), '.', ''))), 'ip', 'domain')",
+                  "value": "@toLower(first(split(first(split(last(split(string(item()?['Url']), '://')), '/')), ':')))"
+                }
+              }
+            },
+            "Hosts_with_domain": {
+              "type": "Query",
+              "runAfter": {
+                "Entities_-_Get_Hosts": [
+                  "Succeeded"
+                ]
+              },
+              "inputs": {
+                "from": "@if(parameters('IncludeHostNames'), coalesce(body('Entities_-_Get_Hosts')?['Hosts'], json('[]')), json('[]'))",
+                "where": "@not(empty(item()?['DnsDomain']))"
+              }
+            },
+            "Host_fqdns": {
+              "type": "Select",
+              "runAfter": {
+                "Hosts_with_domain": [
+                  "Succeeded"
+                ]
+              },
+              "inputs": {
+                "from": "@body('Hosts_with_domain')",
+                "select": {
+                  "type": "domain",
+                  "value": "@toLower(concat(item()?['HostName'], '.', item()?['DnsDomain']))"
+                }
+              }
+            },
+            "All_entities": {
+              "type": "Query",
+              "runAfter": {
+                "IPs": [
+                  "Succeeded"
+                ],
+                "DNS_names": [
+                  "Succeeded"
+                ],
+                "URL_hosts": [
+                  "Succeeded"
+                ],
+                "Host_fqdns": [
+                  "Succeeded"
+                ]
+              },
+              "inputs": {
+                "from": "@union(body('DNS_names'), body('URL_hosts'), body('Host_fqdns'), body('IPs'))",
+                "where": "@and(not(empty(item()?['value'])), less(length(item()?['value']), 254), if(equals(item()?['type'], 'ip'), not(or(startsWith(item()?['value'], '10.'), startsWith(item()?['value'], '127.'), startsWith(item()?['value'], '0.'), startsWith(item()?['value'], '169.254.'), startsWith(item()?['value'], '192.168.'), and(startsWith(item()?['value'], '172.'), contains(createArray('16', '17', '18', '19', '20', '21', '22', '23', '24', '25', '26', '27', '28', '29', '30', '31'), coalesce(split(item()?['value'], '.')?[1], ''))), and(startsWith(item()?['value'], '100.'), contains(createArray('64', '65', '66', '67', '68', '69', '70', '71', '72', '73', '74', '75', '76', '77', '78', '79', '80', '81', '82', '83', '84', '85', '86', '87', '88', '89', '90', '91', '92', '93', '94', '95', '96', '97', '98', '99', '100', '101', '102', '103', '104', '105', '106', '107', '108', '109', '110', '111', '112', '113', '114', '115', '116', '117', '118', '119', '120', '121', '122', '123', '124', '125', '126', '127'), coalesce(split(item()?['value'], '.')?[1], ''))), equals(item()?['value'], '::1'), equals(item()?['value'], '::'), startsWith(item()?['value'], 'fe80:'), startsWith(item()?['value'], 'fc'), startsWith(item()?['value'], 'fd'))), greaterOrEquals(length(split(item()?['value'], '.')), 2)))"
+              }
+            },
+            "Usable_entities": {
+              "type": "Query",
+              "runAfter": {
+                "All_entities": [
+                  "Succeeded"
+                ]
+              },
+              "inputs": {
+                "from": "@take(body('All_entities'), parameters('MaxEntities'))",
+                "where": "@not(empty(item()?['value']))"
+              }
+            },
+            "Init_LookupName": {
+              "type": "InitializeVariable",
+              "runAfter": {},
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "LookupName",
+                    "type": "string",
+                    "value": ""
+                  }
+                ]
+              }
+            },
+            "Init_LookupDone": {
+              "type": "InitializeVariable",
+              "runAfter": {},
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "LookupDone",
+                    "type": "boolean",
+                    "value": false
+                  }
+                ]
+              }
+            },
+            "Init_LookupStatus": {
+              "type": "InitializeVariable",
+              "runAfter": {},
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "LookupStatus",
+                    "type": "integer",
+                    "value": 0
+                  }
+                ]
+              }
+            },
+            "Init_Reputation": {
+              "type": "InitializeVariable",
+              "runAfter": {},
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "Reputation",
+                    "type": "object",
+                    "value": {}
+                  }
+                ]
+              }
+            },
+            "Init_ClusterLines": {
+              "type": "InitializeVariable",
+              "runAfter": {},
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "ClusterLines",
+                    "type": "array",
+                    "value": []
+                  }
+                ]
+              }
+            },
+            "Init_HtmlBlocks": {
+              "type": "InitializeVariable",
+              "runAfter": {},
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "HtmlBlocks",
+                    "type": "array",
+                    "value": []
+                  }
+                ]
+              }
+            },
+            "Init_AuditRows": {
+              "type": "InitializeVariable",
+              "runAfter": {},
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "AuditRows",
+                    "type": "array",
+                    "value": []
+                  }
+                ]
+              }
+            },
+            "Init_ClustersBody": {
+              "type": "InitializeVariable",
+              "runAfter": {},
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "ClustersBody",
+                    "type": "object",
+                    "value": {}
+                  }
+                ]
+              }
+            },
+            "Init_DnsBody": {
+              "type": "InitializeVariable",
+              "runAfter": {},
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "DnsBody",
+                    "type": "object",
+                    "value": {}
+                  }
+                ]
+              }
+            },
+            "Init_WhoisBody": {
+              "type": "InitializeVariable",
+              "runAfter": {},
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "WhoisBody",
+                    "type": "object",
+                    "value": {}
+                  }
+                ]
+              }
+            },
+            "Init_CertBody": {
+              "type": "InitializeVariable",
+              "runAfter": {},
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "CertBody",
+                    "type": "object",
+                    "value": {}
+                  }
+                ]
+              }
+            },
+            "Init_CohostBody": {
+              "type": "InitializeVariable",
+              "runAfter": {},
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "CohostBody",
+                    "type": "object",
+                    "value": {}
+                  }
+                ]
+              }
+            },
+            "Init_CohostRep": {
+              "type": "InitializeVariable",
+              "runAfter": {},
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "CohostRep",
+                    "type": "object",
+                    "value": {}
+                  }
+                ]
+              }
+            },
+            "Init_RepoBody": {
+              "type": "InitializeVariable",
+              "runAfter": {},
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "RepoBody",
+                    "type": "object",
+                    "value": {}
+                  }
+                ]
+              }
+            },
+            "Init_RepoRep": {
+              "type": "InitializeVariable",
+              "runAfter": {},
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "RepoRep",
+                    "type": "object",
+                    "value": {}
+                  }
+                ]
+              }
+            },
+            "Init_SeenRows": {
+              "type": "InitializeVariable",
+              "runAfter": {},
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "SeenRows",
+                    "type": "array",
+                    "value": []
+                  }
+                ]
+              }
+            },
+            "Init_ClusterParts": {
+              "type": "InitializeVariable",
+              "runAfter": {},
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "ClusterParts",
+                    "type": "array",
+                    "value": []
+                  }
+                ]
+              }
+            },
+            "Init_ClusterFacts": {
+              "type": "InitializeVariable",
+              "runAfter": {},
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "ClusterFacts",
+                    "type": "array",
+                    "value": []
+                  }
+                ]
+              }
+            },
+            "Init_SeenStatus": {
+              "type": "InitializeVariable",
+              "runAfter": {},
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "SeenStatus",
+                    "type": "string",
+                    "value": ""
+                  }
+                ]
+              }
+            },
+            "Already_enriched": {
+              "type": "Http",
+              "inputs": {
+                "method": "POST",
+                "uri": "@{parameters('LogQueryEndpoint')}",
+                "headers": {
+                  "Content-Type": "application/json"
+                },
+                "body": {
+                  "query": "@{concat('MalantaPlaybookAudit_CL | where TimeGenerated > ago(30d) | where IncidentArmId == \"', triggerBody()?['object']?['id'], '\" and Action == \"enrich\" and Playbook == \"', workflow()?['name'], '\" | where Result !startswith \"HTTP\" | distinct Entity')}"
+                },
+                "authentication": {
+                  "type": "ManagedServiceIdentity",
+                  "audience": "@{parameters('ResourceManagerAudience')}"
+                }
+              },
+              "runAfter": {
+                "Usable_entities": [
+                  "Succeeded"
+                ]
+              }
+            },
+            "Enriched_list": {
+              "type": "Select",
+              "runAfter": {
+                "Already_enriched": [
+                  "Succeeded",
+                  "Failed",
+                  "TimedOut"
+                ]
+              },
+              "inputs": {
+                "from": "@coalesce(body('Already_enriched')?['Tables']?[0]?['Rows'], json('[]'))",
+                "select": "@string(item()?[0])"
+              }
+            },
+            "New_entities": {
+              "type": "Query",
+              "runAfter": {
+                "Enriched_list": [
+                  "Succeeded"
+                ]
+              },
+              "inputs": {
+                "from": "@body('Usable_entities')",
+                "where": "@not(contains(body('Enriched_list'), item()?['value']))"
+              }
+            },
+            "Anything_new": {
+              "type": "If",
+              "runAfter": {
+                "New_entities": [
+                  "Succeeded"
+                ],
+                "Get_Malanta_API_key": [
+                  "Succeeded"
+                ],
+                "Init_LookupName": [
+                  "Succeeded"
+                ],
+                "Init_LookupDone": [
+                  "Succeeded"
+                ],
+                "Init_LookupStatus": [
+                  "Succeeded"
+                ],
+                "Init_Reputation": [
+                  "Succeeded"
+                ],
+                "Init_ClusterLines": [
+                  "Succeeded"
+                ],
+                "Init_HtmlBlocks": [
+                  "Succeeded"
+                ],
+                "Init_AuditRows": [
+                  "Succeeded"
+                ],
+                "Init_ClustersBody": [
+                  "Succeeded"
+                ],
+                "Init_DnsBody": [
+                  "Succeeded"
+                ],
+                "Init_WhoisBody": [
+                  "Succeeded"
+                ],
+                "Init_CertBody": [
+                  "Succeeded"
+                ],
+                "Init_CohostBody": [
+                  "Succeeded"
+                ],
+                "Init_CohostRep": [
+                  "Succeeded"
+                ],
+                "Init_RepoBody": [
+                  "Succeeded"
+                ],
+                "Init_RepoRep": [
+                  "Succeeded"
+                ],
+                "Init_SeenRows": [
+                  "Succeeded"
+                ],
+                "Init_ClusterParts": [
+                  "Succeeded"
+                ],
+                "Init_ClusterFacts": [
+                  "Succeeded"
+                ],
+                "Init_SeenStatus": [
+                  "Succeeded"
+                ]
+              },
+              "expression": {
+                "and": [
+                  {
+                    "greater": [
+                      "@length(body('New_entities'))",
+                      0
+                    ]
+                  }
+                ]
+              },
+              "actions": {
+                "For_each_entity": {
+                  "type": "Foreach",
+                  "foreach": "@body('New_entities')",
+                  "runAfter": {},
+                  "runtimeConfiguration": {
+                    "concurrency": {
+                      "repetitions": 1
+                    }
+                  },
+                  "actions": {
+                    "Reset_lookup_name": {
+                      "type": "SetVariable",
+                      "runAfter": {},
+                      "inputs": {
+                        "name": "LookupName",
+                        "value": "@{items('For_each_entity')?['value']}"
+                      }
+                    },
+                    "Reset_lookup_done": {
+                      "type": "SetVariable",
+                      "runAfter": {
+                        "Reset_lookup_name": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": {
+                        "name": "LookupDone",
+                        "value": false
+                      }
+                    },
+                    "Reset_reputation": {
+                      "type": "SetVariable",
+                      "runAfter": {
+                        "Reset_lookup_done": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": {
+                        "name": "Reputation",
+                        "value": "@json('{}')"
+                      }
+                    },
+                    "Reset_ClustersBody": {
+                      "type": "SetVariable",
+                      "runAfter": {
+                        "Reset_reputation": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": {
+                        "name": "ClustersBody",
+                        "value": {}
+                      }
+                    },
+                    "Reset_DnsBody": {
+                      "type": "SetVariable",
+                      "runAfter": {
+                        "Reset_reputation": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": {
+                        "name": "DnsBody",
+                        "value": {}
+                      }
+                    },
+                    "Reset_WhoisBody": {
+                      "type": "SetVariable",
+                      "runAfter": {
+                        "Reset_reputation": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": {
+                        "name": "WhoisBody",
+                        "value": {}
+                      }
+                    },
+                    "Reset_CertBody": {
+                      "type": "SetVariable",
+                      "runAfter": {
+                        "Reset_reputation": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": {
+                        "name": "CertBody",
+                        "value": {}
+                      }
+                    },
+                    "Reset_CohostBody": {
+                      "type": "SetVariable",
+                      "runAfter": {
+                        "Reset_reputation": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": {
+                        "name": "CohostBody",
+                        "value": {}
+                      }
+                    },
+                    "Reset_CohostRep": {
+                      "type": "SetVariable",
+                      "runAfter": {
+                        "Reset_reputation": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": {
+                        "name": "CohostRep",
+                        "value": {}
+                      }
+                    },
+                    "Reset_RepoBody": {
+                      "type": "SetVariable",
+                      "runAfter": {
+                        "Reset_reputation": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": {
+                        "name": "RepoBody",
+                        "value": {}
+                      }
+                    },
+                    "Reset_RepoRep": {
+                      "type": "SetVariable",
+                      "runAfter": {
+                        "Reset_reputation": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": {
+                        "name": "RepoRep",
+                        "value": {}
+                      }
+                    },
+                    "Reset_SeenRows": {
+                      "type": "SetVariable",
+                      "runAfter": {
+                        "Reset_reputation": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": {
+                        "name": "SeenRows",
+                        "value": []
+                      }
+                    },
+                    "Reset_ClusterParts": {
+                      "type": "SetVariable",
+                      "runAfter": {
+                        "Reset_reputation": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": {
+                        "name": "ClusterParts",
+                        "value": []
+                      }
+                    },
+                    "Reset_ClusterFacts": {
+                      "type": "SetVariable",
+                      "runAfter": {
+                        "Reset_reputation": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": {
+                        "name": "ClusterFacts",
+                        "value": []
+                      }
+                    },
+                    "Reset_SeenStatus": {
+                      "type": "SetVariable",
+                      "runAfter": {
+                        "Reset_reputation": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": {
+                        "name": "SeenStatus",
+                        "value": ""
+                      }
+                    },
+                    "By_entity_type": {
+                      "type": "If",
+                      "runAfter": {
+                        "Reset_ClustersBody": [
+                          "Succeeded"
+                        ],
+                        "Reset_DnsBody": [
+                          "Succeeded"
+                        ],
+                        "Reset_WhoisBody": [
+                          "Succeeded"
+                        ],
+                        "Reset_CertBody": [
+                          "Succeeded"
+                        ],
+                        "Reset_CohostBody": [
+                          "Succeeded"
+                        ],
+                        "Reset_CohostRep": [
+                          "Succeeded"
+                        ],
+                        "Reset_RepoBody": [
+                          "Succeeded"
+                        ],
+                        "Reset_RepoRep": [
+                          "Succeeded"
+                        ],
+                        "Reset_SeenRows": [
+                          "Succeeded"
+                        ],
+                        "Reset_ClusterParts": [
+                          "Succeeded"
+                        ],
+                        "Reset_ClusterFacts": [
+                          "Succeeded"
+                        ],
+                        "Reset_SeenStatus": [
+                          "Succeeded"
+                        ]
+                      },
+                      "expression": {
+                        "and": [
+                          {
+                            "equals": [
+                              "@items('For_each_entity')?['type']",
+                              "ip"
+                            ]
+                          }
+                        ]
+                      },
+                      "actions": {
+                        "IP_reputation": {
+                          "type": "Http",
+                          "inputs": {
+                            "method": "GET",
+                            "uri": "@{parameters('MalantaBaseUrl')}/ips/@{encodeUriComponent(items('For_each_entity')?['value'])}/reputation",
+                            "retryPolicy": {
+                              "type": "exponential",
+                              "count": 2,
+                              "interval": "PT10S",
+                              "minimumInterval": "PT10S",
+                              "maximumInterval": "PT1M"
+                            },
+                            "headers": {
+                              "x-api-key": "@{body('Get_Malanta_API_key')?['value']}",
+                              "Accept": "application/json",
+                              "User-Agent": "Microsoft-Sentinel-Malanta-Playbook/1.0"
+                            }
+                          },
+                          "runAfter": {},
+                          "limit": {
+                            "timeout": "PT1M"
+                          },
+                          "runtimeConfiguration": {
+                            "secureData": {
+                              "properties": [
+                                "inputs",
+                                "outputs"
+                              ]
+                            }
+                          }
+                        },
+                        "Set_ip_status": {
+                          "type": "SetVariable",
+                          "runAfter": {
+                            "IP_reputation": [
+                              "Succeeded",
+                              "Failed",
+                              "TimedOut"
+                            ]
+                          },
+                          "inputs": {
+                            "name": "LookupStatus",
+                            "value": "@coalesce(outputs('IP_reputation')?['statusCode'], 0)"
+                          }
+                        },
+                        "Keep_ip_body": {
+                          "type": "SetVariable",
+                          "runAfter": {
+                            "Set_ip_status": [
+                              "Succeeded"
+                            ]
+                          },
+                          "inputs": {
+                            "name": "Reputation",
+                            "value": "@if(equals(variables('LookupStatus'), 200), body('IP_reputation'), json('{}'))"
+                          }
+                        }
+                      },
+                      "else": {
+                        "actions": {
+                          "Domain_lookup_with_subdomain_fallback": {
+                            "type": "Until",
+                            "expression": "@equals(variables('LookupDone'), true)",
+                            "limit": {
+                              "count": 5,
+                              "timeout": "PT3M"
+                            },
+                            "runAfter": {},
+                            "actions": {
+                              "Domain_reputation": {
+                                "type": "Http",
+                                "inputs": {
+                                  "method": "GET",
+                                  "uri": "@{parameters('MalantaBaseUrl')}/domains/@{encodeUriComponent(variables('LookupName'))}/reputation",
+                                  "retryPolicy": {
+                                    "type": "exponential",
+                                    "count": 2,
+                                    "interval": "PT10S",
+                                    "minimumInterval": "PT10S",
+                                    "maximumInterval": "PT1M"
+                                  },
+                                  "headers": {
+                                    "x-api-key": "@{body('Get_Malanta_API_key')?['value']}",
+                                    "Accept": "application/json",
+                                    "User-Agent": "Microsoft-Sentinel-Malanta-Playbook/1.0"
+                                  }
+                                },
+                                "runAfter": {},
+                                "limit": {
+                                  "timeout": "PT1M"
+                                },
+                                "runtimeConfiguration": {
+                                  "secureData": {
+                                    "properties": [
+                                      "inputs",
+                                      "outputs"
+                                    ]
+                                  }
+                                }
+                              },
+                              "Set_domain_status": {
+                                "type": "SetVariable",
+                                "runAfter": {
+                                  "Domain_reputation": [
+                                    "Succeeded",
+                                    "Failed",
+                                    "TimedOut"
+                                  ]
+                                },
+                                "inputs": {
+                                  "name": "LookupStatus",
+                                  "value": "@coalesce(outputs('Domain_reputation')?['statusCode'], 0)"
+                                }
+                              },
+                              "Subdomain_retry": {
+                                "type": "If",
+                                "runAfter": {
+                                  "Set_domain_status": [
+                                    "Succeeded"
+                                  ]
+                                },
+                                "expression": {
+                                  "and": [
+                                    {
+                                      "equals": [
+                                        "@variables('LookupStatus')",
+                                        422
+                                      ]
+                                    },
+                                    {
+                                      "greater": [
+                                        "@length(split(variables('LookupName'), '.'))",
+                                        2
+                                      ]
+                                    }
+                                  ]
+                                },
+                                "actions": {
+                                  "Parent_name": {
+                                    "type": "Compose",
+                                    "runAfter": {},
+                                    "inputs": "@{join(skip(split(variables('LookupName'), '.'), 1), '.')}"
+                                  },
+                                  "Strip_one_label": {
+                                    "type": "SetVariable",
+                                    "runAfter": {
+                                      "Parent_name": [
+                                        "Succeeded"
+                                      ]
+                                    },
+                                    "inputs": {
+                                      "name": "LookupName",
+                                      "value": "@{outputs('Parent_name')}"
+                                    }
+                                  }
+                                },
+                                "else": {
+                                  "actions": {
+                                    "Domain_lookup_done": {
+                                      "type": "SetVariable",
+                                      "runAfter": {},
+                                      "inputs": {
+                                        "name": "LookupDone",
+                                        "value": true
+                                      }
+                                    },
+                                    "Keep_domain_body": {
+                                      "type": "SetVariable",
+                                      "runAfter": {
+                                        "Domain_lookup_done": [
+                                          "Succeeded"
+                                        ]
+                                      },
+                                      "inputs": {
+                                        "name": "Reputation",
+                                        "value": "@if(equals(variables('LookupStatus'), 200), body('Domain_reputation'), json('{}'))"
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "Details": {
+                      "type": "If",
+                      "runAfter": {
+                        "By_entity_type": [
+                          "Succeeded",
+                          "Failed"
+                        ]
+                      },
+                      "expression": {
+                        "and": [
+                          {
+                            "equals": [
+                              "@variables('LookupStatus')",
+                              200
+                            ]
+                          }
+                        ]
+                      },
+                      "actions": {
+                        "Clusters_call": {
+                          "type": "Http",
+                          "inputs": {
+                            "method": "GET",
+                            "uri": "@{parameters('MalantaBaseUrl')}/clusters?indicator=@{encodeUriComponent(variables('LookupName'))}",
+                            "retryPolicy": {
+                              "type": "exponential",
+                              "count": 2,
+                              "interval": "PT10S",
+                              "minimumInterval": "PT10S",
+                              "maximumInterval": "PT1M"
+                            },
+                            "headers": {
+                              "x-api-key": "@{body('Get_Malanta_API_key')?['value']}",
+                              "Accept": "application/json",
+                              "User-Agent": "Microsoft-Sentinel-Malanta-Playbook/1.0"
+                            }
+                          },
+                          "runAfter": {},
+                          "limit": {
+                            "timeout": "PT1M"
+                          },
+                          "runtimeConfiguration": {
+                            "secureData": {
+                              "properties": [
+                                "inputs",
+                                "outputs"
+                              ]
+                            }
+                          }
+                        },
+                        "Keep_clusters": {
+                          "type": "SetVariable",
+                          "runAfter": {
+                            "Clusters_call": [
+                              "Succeeded",
+                              "Failed",
+                              "TimedOut"
+                            ]
+                          },
+                          "inputs": {
+                            "name": "ClustersBody",
+                            "value": "@if(equals(outputs('Clusters_call')?['statusCode'], 200), body('Clusters_call'), json(concat('{\"_status\":', string(coalesce(outputs('Clusters_call')?['statusCode'], 0)), '}')))"
+                          }
+                        },
+                        "Member_values": {
+                          "type": "Select",
+                          "runAfter": {
+                            "Keep_clusters": [
+                              "Succeeded"
+                            ]
+                          },
+                          "inputs": {
+                            "from": "@union(coalesce(variables('ClustersBody')?['data']?[0]?['members'], json('[]')), coalesce(variables('ClustersBody')?['data']?[1]?['members'], json('[]')), coalesce(variables('ClustersBody')?['data']?[2]?['members'], json('[]')))",
+                            "select": "@toLower(string(item()?['indicator']?['value']))"
+                          }
+                        },
+                        "Other_members": {
+                          "type": "Query",
+                          "runAfter": {
+                            "Member_values": [
+                              "Succeeded"
+                            ]
+                          },
+                          "inputs": {
+                            "from": "@union(body('Member_values'), body('Member_values'))",
+                            "where": "@and(not(empty(item())), not(equals(item(), toLower(variables('LookupName')))), not(equals(item(), toLower(items('For_each_entity')?['value']))))"
+                          }
+                        },
+                        "Sightings_wanted": {
+                          "type": "If",
+                          "runAfter": {
+                            "Other_members": [
+                              "Succeeded"
+                            ]
+                          },
+                          "expression": {
+                            "and": [
+                              {
+                                "greater": [
+                                  "@parameters('SightingDays')",
+                                  0
+                                ]
+                              },
+                              {
+                                "greater": [
+                                  "@length(body('Other_members'))",
+                                  0
+                                ]
+                              }
+                            ]
+                          },
+                          "actions": {
+                            "Sightings_query": {
+                              "type": "Http",
+                              "inputs": {
+                                "method": "POST",
+                                "uri": "@{parameters('LogQueryEndpoint')}",
+                                "headers": {
+                                  "Content-Type": "application/json"
+                                },
+                                "body": {
+                                  "query": "@{concat('let lookback = ', string(parameters('SightingDays')), 'd; let members = dynamic(', string(take(body('Other_members'), 50)), '); union isfuzzy=true (_Im_Dns(starttime = ago(lookback), endtime = now(), domain_has_any = members) | project TimeGenerated, Name = tostring(DnsQuery), Host = tostring(coalesce(SrcHostname, SrcIpAddr)), Source = \"DNS\"), (_Im_WebSession(starttime = ago(lookback), endtime = now(), url_has_any = members) | project TimeGenerated, Name = tostring(coalesce(tostring(parse_url(Url).Host), DstIpAddr)), Host = tostring(coalesce(SrcHostname, SrcIpAddr)), Source = \"Web\"), (_Im_NetworkSession(starttime = ago(lookback), endtime = now(), dstipaddr_has_any_prefix = members) | project TimeGenerated, Name = tostring(DstIpAddr), Host = tostring(coalesce(SrcHostname, SrcIpAddr)), Source = \"Network\"), (DeviceNetworkEvents | where TimeGenerated > ago(lookback) | where RemoteUrl has_any (members) or RemoteIP in (members) | project TimeGenerated, Name = tostring(iff(isempty(RemoteUrl), RemoteIP, RemoteUrl)), Host = tostring(DeviceName), Source = \"Defender\") | extend Name = trim_end(@\"\\.\", tolower(iff(Name contains \"://\", tostring(parse_url(Name).Host), tostring(split(Name, \"/\")[0])))) | mv-apply Member = members to typeof(string) on (where Name == tolower(Member) or Name endswith strcat(\".\", tolower(Member))) | summarize Hosts = dcount(Host), Sources = strcat_array(make_set(Source), \"/\"), Last = max(TimeGenerated) by Member | top 20 by Last desc | project Member, Hosts, Sources, LastSeen = format_datetime(Last, \"yyyy-MM-dd\")')}"
+                                },
+                                "authentication": {
+                                  "type": "ManagedServiceIdentity",
+                                  "audience": "@{parameters('ResourceManagerAudience')}"
+                                }
+                              },
+                              "runAfter": {}
+                            },
+                            "Keep_sightings": {
+                              "type": "SetVariable",
+                              "runAfter": {
+                                "Sightings_query": [
+                                  "Succeeded",
+                                  "Failed",
+                                  "TimedOut"
+                                ]
+                              },
+                              "inputs": {
+                                "name": "SeenRows",
+                                "value": "@if(equals(outputs('Sightings_query')?['statusCode'], 200), coalesce(body('Sightings_query')?['Tables']?[0]?['Rows'], json('[]')), json('[]'))"
+                              }
+                            },
+                            "Sightings_status": {
+                              "type": "SetVariable",
+                              "runAfter": {
+                                "Keep_sightings": [
+                                  "Succeeded"
+                                ]
+                              },
+                              "inputs": {
+                                "name": "SeenStatus",
+                                "value": "@{if(equals(outputs('Sightings_query')?['statusCode'], 200), 'ok', 'failed')}"
+                              }
+                            }
+                          },
+                          "else": {
+                            "actions": {}
+                          }
+                        },
+                        "Infrastructure": {
+                          "type": "If",
+                          "runAfter": {},
+                          "expression": {
+                            "and": [
+                              {
+                                "not": {
+                                  "equals": [
+                                    "@items('For_each_entity')?['type']",
+                                    "ip"
+                                  ]
+                                }
+                              },
+                              {
+                                "equals": [
+                                  "@parameters('IncludeInfrastructure')",
+                                  true
+                                ]
+                              }
+                            ]
+                          },
+                          "actions": {
+                            "DNS_call": {
+                              "type": "Http",
+                              "inputs": {
+                                "method": "GET",
+                                "uri": "@{parameters('MalantaBaseUrl')}/domains/@{encodeUriComponent(variables('LookupName'))}/dns-records",
+                                "retryPolicy": {
+                                  "type": "exponential",
+                                  "count": 2,
+                                  "interval": "PT10S",
+                                  "minimumInterval": "PT10S",
+                                  "maximumInterval": "PT1M"
+                                },
+                                "headers": {
+                                  "x-api-key": "@{body('Get_Malanta_API_key')?['value']}",
+                                  "Accept": "application/json",
+                                  "User-Agent": "Microsoft-Sentinel-Malanta-Playbook/1.0"
+                                }
+                              },
+                              "runAfter": {},
+                              "limit": {
+                                "timeout": "PT1M"
+                              },
+                              "runtimeConfiguration": {
+                                "secureData": {
+                                  "properties": [
+                                    "inputs",
+                                    "outputs"
+                                  ]
+                                }
+                              }
+                            },
+                            "Keep_dns": {
+                              "type": "SetVariable",
+                              "runAfter": {
+                                "DNS_call": [
+                                  "Succeeded",
+                                  "Failed",
+                                  "TimedOut"
+                                ]
+                              },
+                              "inputs": {
+                                "name": "DnsBody",
+                                "value": "@if(equals(outputs('DNS_call')?['statusCode'], 200), body('DNS_call'), json(concat('{\"_status\":', string(coalesce(outputs('DNS_call')?['statusCode'], 0)), '}')))"
+                              }
+                            },
+                            "Whois_call": {
+                              "type": "Http",
+                              "inputs": {
+                                "method": "GET",
+                                "uri": "@{parameters('MalantaBaseUrl')}/domains/@{encodeUriComponent(variables('LookupName'))}/whois",
+                                "retryPolicy": {
+                                  "type": "exponential",
+                                  "count": 2,
+                                  "interval": "PT10S",
+                                  "minimumInterval": "PT10S",
+                                  "maximumInterval": "PT1M"
+                                },
+                                "headers": {
+                                  "x-api-key": "@{body('Get_Malanta_API_key')?['value']}",
+                                  "Accept": "application/json",
+                                  "User-Agent": "Microsoft-Sentinel-Malanta-Playbook/1.0"
+                                }
+                              },
+                              "runAfter": {},
+                              "limit": {
+                                "timeout": "PT1M"
+                              },
+                              "runtimeConfiguration": {
+                                "secureData": {
+                                  "properties": [
+                                    "inputs",
+                                    "outputs"
+                                  ]
+                                }
+                              }
+                            },
+                            "Keep_whois": {
+                              "type": "SetVariable",
+                              "runAfter": {
+                                "Whois_call": [
+                                  "Succeeded",
+                                  "Failed",
+                                  "TimedOut"
+                                ]
+                              },
+                              "inputs": {
+                                "name": "WhoisBody",
+                                "value": "@if(equals(outputs('Whois_call')?['statusCode'], 200), body('Whois_call'), json(concat('{\"_status\":', string(coalesce(outputs('Whois_call')?['statusCode'], 0)), '}')))"
+                              }
+                            },
+                            "Certificates_call": {
+                              "type": "Http",
+                              "inputs": {
+                                "method": "GET",
+                                "uri": "@{parameters('MalantaBaseUrl')}/domains/@{encodeUriComponent(variables('LookupName'))}/certificates?history=true&limit=1",
+                                "retryPolicy": {
+                                  "type": "exponential",
+                                  "count": 2,
+                                  "interval": "PT10S",
+                                  "minimumInterval": "PT10S",
+                                  "maximumInterval": "PT1M"
+                                },
+                                "headers": {
+                                  "x-api-key": "@{body('Get_Malanta_API_key')?['value']}",
+                                  "Accept": "application/json",
+                                  "User-Agent": "Microsoft-Sentinel-Malanta-Playbook/1.0"
+                                }
+                              },
+                              "runAfter": {},
+                              "limit": {
+                                "timeout": "PT1M"
+                              },
+                              "runtimeConfiguration": {
+                                "secureData": {
+                                  "properties": [
+                                    "inputs",
+                                    "outputs"
+                                  ]
+                                }
+                              }
+                            },
+                            "Keep_certificates": {
+                              "type": "SetVariable",
+                              "runAfter": {
+                                "Certificates_call": [
+                                  "Succeeded",
+                                  "Failed",
+                                  "TimedOut"
+                                ]
+                              },
+                              "inputs": {
+                                "name": "CertBody",
+                                "value": "@if(equals(outputs('Certificates_call')?['statusCode'], 200), body('Certificates_call'), json(concat('{\"_status\":', string(coalesce(outputs('Certificates_call')?['statusCode'], 0)), '}')))"
+                              }
+                            },
+                            "Cohosted_call": {
+                              "type": "Http",
+                              "inputs": {
+                                "method": "GET",
+                                "uri": "@{parameters('MalantaBaseUrl')}/domains/@{encodeUriComponent(variables('LookupName'))}/co-hosted-domains?limit=100",
+                                "retryPolicy": {
+                                  "type": "exponential",
+                                  "count": 2,
+                                  "interval": "PT10S",
+                                  "minimumInterval": "PT10S",
+                                  "maximumInterval": "PT1M"
+                                },
+                                "headers": {
+                                  "x-api-key": "@{body('Get_Malanta_API_key')?['value']}",
+                                  "Accept": "application/json",
+                                  "User-Agent": "Microsoft-Sentinel-Malanta-Playbook/1.0"
+                                }
+                              },
+                              "runAfter": {},
+                              "limit": {
+                                "timeout": "PT1M"
+                              },
+                              "runtimeConfiguration": {
+                                "secureData": {
+                                  "properties": [
+                                    "inputs",
+                                    "outputs"
+                                  ]
+                                }
+                              }
+                            },
+                            "Keep_cohosted": {
+                              "type": "SetVariable",
+                              "runAfter": {
+                                "Cohosted_call": [
+                                  "Succeeded",
+                                  "Failed",
+                                  "TimedOut"
+                                ]
+                              },
+                              "inputs": {
+                                "name": "CohostBody",
+                                "value": "@if(equals(outputs('Cohosted_call')?['statusCode'], 200), body('Cohosted_call'), json(concat('{\"_status\":', string(coalesce(outputs('Cohosted_call')?['statusCode'], 0)), '}')))"
+                              }
+                            },
+                            "Cohosted_domains": {
+                              "type": "Query",
+                              "runAfter": {
+                                "Keep_cohosted": [
+                                  "Succeeded"
+                                ]
+                              },
+                              "inputs": {
+                                "from": "@coalesce(variables('CohostBody')?['data'], json('[]'))",
+                                "where": "@equals(item()?['co_hosted_domain']?['type'], 'domain-name')"
+                              }
+                            },
+                            "Cohosted_names": {
+                              "type": "Select",
+                              "runAfter": {
+                                "Cohosted_domains": [
+                                  "Succeeded"
+                                ]
+                              },
+                              "inputs": {
+                                "from": "@body('Cohosted_domains')",
+                                "select": "@string(item()?['co_hosted_domain']?['value'])"
+                              }
+                            },
+                            "Any_cohosted": {
+                              "type": "If",
+                              "runAfter": {
+                                "Cohosted_names": [
+                                  "Succeeded"
+                                ]
+                              },
+                              "expression": {
+                                "and": [
+                                  {
+                                    "greater": [
+                                      "@length(body('Cohosted_names'))",
+                                      0
+                                    ]
+                                  }
+                                ]
+                              },
+                              "actions": {
+                                "Cohosted_reputation": {
+                                  "type": "Http",
+                                  "inputs": {
+                                    "method": "POST",
+                                    "uri": "@{parameters('MalantaBaseUrl')}/domains/reputation",
+                                    "retryPolicy": {
+                                      "type": "exponential",
+                                      "count": 2,
+                                      "interval": "PT10S",
+                                      "minimumInterval": "PT10S",
+                                      "maximumInterval": "PT1M"
+                                    },
+                                    "headers": {
+                                      "x-api-key": "@{body('Get_Malanta_API_key')?['value']}",
+                                      "Accept": "application/json",
+                                      "Content-Type": "application/json",
+                                      "User-Agent": "Microsoft-Sentinel-Malanta-Playbook/1.0"
+                                    },
+                                    "body": {
+                                      "domains": "@take(body('Cohosted_names'), 100)"
+                                    }
+                                  },
+                                  "runAfter": {},
+                                  "limit": {
+                                    "timeout": "PT1M"
+                                  },
+                                  "runtimeConfiguration": {
+                                    "secureData": {
+                                      "properties": [
+                                        "inputs",
+                                        "outputs"
+                                      ]
+                                    }
+                                  }
+                                },
+                                "Keep_cohosted_reputation": {
+                                  "type": "SetVariable",
+                                  "runAfter": {
+                                    "Cohosted_reputation": [
+                                      "Succeeded",
+                                      "Failed",
+                                      "TimedOut"
+                                    ]
+                                  },
+                                  "inputs": {
+                                    "name": "CohostRep",
+                                    "value": "@if(equals(outputs('Cohosted_reputation')?['statusCode'], 200), body('Cohosted_reputation'), json(concat('{\"_status\":', string(coalesce(outputs('Cohosted_reputation')?['statusCode'], 0)), '}')))"
+                                  }
+                                }
+                              },
+                              "else": {
+                                "actions": {}
+                              }
+                            }
+                          },
+                          "else": {
+                            "actions": {}
+                          }
+                        },
+                        "Code_repositories": {
+                          "type": "If",
+                          "runAfter": {},
+                          "expression": {
+                            "and": [
+                              {
+                                "not": {
+                                  "equals": [
+                                    "@items('For_each_entity')?['type']",
+                                    "ip"
+                                  ]
+                                }
+                              },
+                              {
+                                "equals": [
+                                  "@parameters('IncludeCodeRepos')",
+                                  true
+                                ]
+                              }
+                            ]
+                          },
+                          "actions": {
+                            "Repos_call": {
+                              "type": "Http",
+                              "inputs": {
+                                "method": "GET",
+                                "uri": "@{parameters('MalantaBaseUrl')}/domains/@{encodeUriComponent(variables('LookupName'))}/code-repos?include_evidence=false&limit=20",
+                                "retryPolicy": {
+                                  "type": "exponential",
+                                  "count": 2,
+                                  "interval": "PT10S",
+                                  "minimumInterval": "PT10S",
+                                  "maximumInterval": "PT1M"
+                                },
+                                "headers": {
+                                  "x-api-key": "@{body('Get_Malanta_API_key')?['value']}",
+                                  "Accept": "application/json",
+                                  "User-Agent": "Microsoft-Sentinel-Malanta-Playbook/1.0"
+                                }
+                              },
+                              "runAfter": {},
+                              "limit": {
+                                "timeout": "PT1M"
+                              },
+                              "runtimeConfiguration": {
+                                "secureData": {
+                                  "properties": [
+                                    "inputs",
+                                    "outputs"
+                                  ]
+                                }
+                              }
+                            },
+                            "Keep_repos": {
+                              "type": "SetVariable",
+                              "runAfter": {
+                                "Repos_call": [
+                                  "Succeeded",
+                                  "Failed",
+                                  "TimedOut"
+                                ]
+                              },
+                              "inputs": {
+                                "name": "RepoBody",
+                                "value": "@if(equals(outputs('Repos_call')?['statusCode'], 200), body('Repos_call'), json(concat('{\"_status\":', string(coalesce(outputs('Repos_call')?['statusCode'], 0)), '}')))"
+                              }
+                            },
+                            "Repo_slugs": {
+                              "type": "Select",
+                              "runAfter": {
+                                "Keep_repos": [
+                                  "Succeeded"
+                                ]
+                              },
+                              "inputs": {
+                                "from": "@coalesce(variables('RepoBody')?['data'], json('[]'))",
+                                "select": "@first(split(string(item()?['repo']?['repo_id']), '@'))"
+                              }
+                            },
+                            "Any_repos": {
+                              "type": "If",
+                              "runAfter": {
+                                "Repo_slugs": [
+                                  "Succeeded"
+                                ]
+                              },
+                              "expression": {
+                                "and": [
+                                  {
+                                    "greater": [
+                                      "@length(body('Repo_slugs'))",
+                                      0
+                                    ]
+                                  }
+                                ]
+                              },
+                              "actions": {
+                                "Repos_reputation": {
+                                  "type": "Http",
+                                  "inputs": {
+                                    "method": "POST",
+                                    "uri": "@{parameters('MalantaBaseUrl')}/code-repos/reputation",
+                                    "retryPolicy": {
+                                      "type": "exponential",
+                                      "count": 2,
+                                      "interval": "PT10S",
+                                      "minimumInterval": "PT10S",
+                                      "maximumInterval": "PT1M"
+                                    },
+                                    "headers": {
+                                      "x-api-key": "@{body('Get_Malanta_API_key')?['value']}",
+                                      "Accept": "application/json",
+                                      "Content-Type": "application/json",
+                                      "User-Agent": "Microsoft-Sentinel-Malanta-Playbook/1.0"
+                                    },
+                                    "body": {
+                                      "repos": "@take(body('Repo_slugs'), 20)"
+                                    }
+                                  },
+                                  "runAfter": {},
+                                  "limit": {
+                                    "timeout": "PT1M"
+                                  },
+                                  "runtimeConfiguration": {
+                                    "secureData": {
+                                      "properties": [
+                                        "inputs",
+                                        "outputs"
+                                      ]
+                                    }
+                                  }
+                                },
+                                "Keep_repos_reputation": {
+                                  "type": "SetVariable",
+                                  "runAfter": {
+                                    "Repos_reputation": [
+                                      "Succeeded",
+                                      "Failed",
+                                      "TimedOut"
+                                    ]
+                                  },
+                                  "inputs": {
+                                    "name": "RepoRep",
+                                    "value": "@if(equals(outputs('Repos_reputation')?['statusCode'], 200), body('Repos_reputation'), json(concat('{\"_status\":', string(coalesce(outputs('Repos_reputation')?['statusCode'], 0)), '}')))"
+                                  }
+                                }
+                              },
+                              "else": {
+                                "actions": {}
+                              }
+                            }
+                          },
+                          "else": {
+                            "actions": {}
+                          }
+                        }
+                      },
+                      "else": {
+                        "actions": {}
+                      }
+                    },
+                    "For_each_cluster": {
+                      "type": "Foreach",
+                      "foreach": "@take(coalesce(variables('ClustersBody')?['data'], json('[]')), 3)",
+                      "runAfter": {
+                        "Details": [
+                          "Succeeded",
+                          "Failed",
+                          "Skipped"
+                        ]
+                      },
+                      "runtimeConfiguration": {
+                        "concurrency": {
+                          "repetitions": 1
+                        }
+                      },
+                      "actions": {
+                        "Member_labels": {
+                          "type": "Select",
+                          "runAfter": {},
+                          "inputs": {
+                            "from": "@take(coalesce(items('For_each_cluster')?['members'], json('[]')), parameters('MaxClusterMembers'))",
+                            "select": "@{concat(replace(replace(replace(string(item()?['indicator']?['value']), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), if(empty(item()?['reputation']?['labels']), '', concat(' [', replace(replace(replace(string(join(item()?['reputation']?['labels'], '/')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), ']')))}"
+                          }
+                        },
+                        "Member_facts": {
+                          "type": "Select",
+                          "runAfter": {},
+                          "inputs": {
+                            "from": "@take(coalesce(items('For_each_cluster')?['members'], json('[]')), parameters('MaxClusterMembers'))",
+                            "select": {
+                              "value": "@item()?['indicator']?['value']",
+                              "labels": "@item()?['reputation']?['labels']"
+                            }
+                          }
+                        },
+                        "Append_cluster_facts": {
+                          "type": "AppendToArrayVariable",
+                          "runAfter": {
+                            "Member_facts": [
+                              "Succeeded"
+                            ]
+                          },
+                          "inputs": {
+                            "name": "ClusterFacts",
+                            "value": {
+                              "id": "@items('For_each_cluster')?['cluster_id']",
+                              "type": "@items('For_each_cluster')?['cluster_type']",
+                              "class": "@items('For_each_cluster')?['cluster_class']?['value']",
+                              "confidenceBand": "@items('For_each_cluster')?['confidence_band']",
+                              "members": "@items('For_each_cluster')?['member_count']",
+                              "actors": "@items('For_each_cluster')?['apt_names']",
+                              "membersShown": "@body('Member_facts')"
+                            }
+                          }
+                        },
+                        "Append_cluster_part": {
+                          "type": "AppendToArrayVariable",
+                          "runAfter": {
+                            "Member_labels": [
+                              "Succeeded"
+                            ]
+                          },
+                          "inputs": {
+                            "name": "ClusterParts",
+                            "value": "@{concat(replace(replace(replace(string(coalesce(items('For_each_cluster')?['cluster_type'], 'cluster')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), ' (', replace(replace(replace(string(coalesce(items('For_each_cluster')?['cluster_class']?['value'], 'n/a')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), ', confidence ', replace(replace(replace(string(coalesce(items('For_each_cluster')?['confidence_band'], 'n/a')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), ', ', replace(replace(replace(string(coalesce(items('For_each_cluster')?['lifecycle_status'], 'n/a')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), ', ', string(coalesce(items('For_each_cluster')?['member_count'], 0)), ' members', if(empty(items('For_each_cluster')?['apt_names']), '', concat(', actor names (source-provided): ', replace(replace(replace(string(join(items('For_each_cluster')?['apt_names'], ', ')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'))), ': ', join(body('Member_labels'), ', '), if(greater(length(coalesce(items('For_each_cluster')?['members'], json('[]'))), parameters('MaxClusterMembers')), ', ...', ''), ' (id ', replace(replace(replace(string(items('For_each_cluster')?['cluster_id']), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), ')')}"
+                          }
+                        }
+                      }
+                    },
+                    "Dns_records": {
+                      "type": "Query",
+                      "runAfter": {
+                        "Details": [
+                          "Succeeded",
+                          "Failed",
+                          "Skipped"
+                        ]
+                      },
+                      "inputs": {
+                        "from": "@coalesce(variables('DnsBody')?['data'], json('[]'))",
+                        "where": "@contains(createArray('A', 'AAAA', 'CNAME', 'NS', 'MX'), item()?['record_type'])"
+                      }
+                    },
+                    "Dns_items": {
+                      "type": "Select",
+                      "runAfter": {
+                        "Dns_records": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": {
+                        "from": "@body('Dns_records')",
+                        "select": "@{concat(replace(replace(replace(string(item()?['record_type']), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), ' ', replace(replace(replace(string(item()?['value']), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), ' (last seen ', replace(replace(replace(string(if(empty(item()?['period']?['last_observed_at']), 'n/a', substring(string(item()?['period']?['last_observed_at']), 0, min(10, length(string(item()?['period']?['last_observed_at'])))))), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), ')')}"
+                      }
+                    },
+                    "Cohost_ips": {
+                      "type": "Select",
+                      "runAfter": {
+                        "Details": [
+                          "Succeeded",
+                          "Failed",
+                          "Skipped"
+                        ]
+                      },
+                      "inputs": {
+                        "from": "@coalesce(variables('CohostBody')?['data'], json('[]'))",
+                        "select": "@string(item()?['via_ip']?['value'])"
+                      }
+                    },
+                    "Cohost_domains_seen": {
+                      "type": "Query",
+                      "runAfter": {
+                        "Details": [
+                          "Succeeded",
+                          "Failed",
+                          "Skipped"
+                        ]
+                      },
+                      "inputs": {
+                        "from": "@coalesce(variables('CohostBody')?['data'], json('[]'))",
+                        "where": "@equals(item()?['co_hosted_domain']?['type'], 'domain-name')"
+                      }
+                    },
+                    "Cohost_malicious": {
+                      "type": "Query",
+                      "runAfter": {
+                        "Details": [
+                          "Succeeded",
+                          "Failed",
+                          "Skipped"
+                        ]
+                      },
+                      "inputs": {
+                        "from": "@coalesce(variables('CohostRep')?['data'], json('[]'))",
+                        "where": "@equals(item()?['reputation']?['verdict'], 'MALICIOUS')"
+                      }
+                    },
+                    "Cohost_flagged": {
+                      "type": "Select",
+                      "runAfter": {
+                        "Cohost_malicious": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": {
+                        "from": "@body('Cohost_malicious')",
+                        "select": "@{concat(replace(replace(replace(string(item()?['indicator']?['value']), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), if(empty(item()?['reputation']?['labels']), '', concat(' [', replace(replace(replace(string(join(item()?['reputation']?['labels'], '/')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), ']')))}"
+                      }
+                    },
+                    "Repo_malicious": {
+                      "type": "Query",
+                      "runAfter": {
+                        "Details": [
+                          "Succeeded",
+                          "Failed",
+                          "Skipped"
+                        ]
+                      },
+                      "inputs": {
+                        "from": "@coalesce(variables('RepoRep')?['data'], json('[]'))",
+                        "where": "@equals(item()?['reputation']?['verdict'], 'MALICIOUS')"
+                      }
+                    },
+                    "Repo_malicious_slugs": {
+                      "type": "Select",
+                      "runAfter": {
+                        "Repo_malicious": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": {
+                        "from": "@body('Repo_malicious')",
+                        "select": "@toLower(string(item()?['indicator']?['value']))"
+                      }
+                    },
+                    "Repo_malicious_rows": {
+                      "type": "Query",
+                      "runAfter": {
+                        "Repo_malicious_slugs": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": {
+                        "from": "@coalesce(variables('RepoBody')?['data'], json('[]'))",
+                        "where": "@contains(body('Repo_malicious_slugs'), toLower(first(split(string(item()?['repo']?['repo_id']), '@'))))"
+                      }
+                    },
+                    "Repo_items": {
+                      "type": "Select",
+                      "runAfter": {
+                        "Repo_malicious_rows": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": {
+                        "from": "@body('Repo_malicious_rows')",
+                        "select": "@{concat(replace(replace(replace(string(item()?['repo']?['url']), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), ' (', string(coalesce(item()?['repo']?['indicator_count'], 0)), ' indicators, found via ', replace(replace(replace(string(coalesce(item()?['occurrence']?['feed_name'], item()?['occurrence']?['source_type'], 'n/a')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), ')')}"
+                      }
+                    },
+                    "Seen_items": {
+                      "type": "Select",
+                      "runAfter": {
+                        "Details": [
+                          "Succeeded",
+                          "Failed",
+                          "Skipped"
+                        ]
+                      },
+                      "inputs": {
+                        "from": "@variables('SeenRows')",
+                        "select": "@{concat(replace(replace(replace(string(item()?[0]), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), ' (', string(item()?[1]), ' hosts, ', replace(replace(replace(string(item()?[2]), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), ', last ', replace(replace(replace(string(item()?[3]), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), ')')}"
+                      }
+                    },
+                    "A_records": {
+                      "type": "Select",
+                      "runAfter": {
+                        "Dns_records": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": {
+                        "from": "@body('Dns_records')",
+                        "select": "@concat(item()?['record_type'], ' ', item()?['value'])"
+                      }
+                    },
+                    "Cluster_lines": {
+                      "type": "Select",
+                      "runAfter": {
+                        "For_each_cluster": [
+                          "Succeeded"
+                        ],
+                        "Dns_items": [
+                          "Succeeded"
+                        ],
+                        "Cohost_ips": [
+                          "Succeeded"
+                        ],
+                        "Cohost_domains_seen": [
+                          "Succeeded"
+                        ],
+                        "Cohost_flagged": [
+                          "Succeeded"
+                        ],
+                        "Repo_items": [
+                          "Succeeded"
+                        ],
+                        "Seen_items": [
+                          "Succeeded"
+                        ],
+                        "A_records": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": {
+                        "from": "@take(coalesce(variables('Reputation')?['data']?['clusters'], json('[]')), 3)",
+                        "select": "@concat(item()?['cluster_id'], ' (members ', string(coalesce(item()?['member_count'], 0)), ', score band ', coalesce(item()?['reputation']?['malicious_score_band'], 'n/a'), ')')"
+                      }
+                    },
+                    "Set_cluster_lines": {
+                      "type": "SetVariable",
+                      "runAfter": {
+                        "Cluster_lines": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": {
+                        "name": "ClusterLines",
+                        "value": "@body('Cluster_lines')"
+                      }
+                    },
+                    "Entity_html": {
+                      "type": "Compose",
+                      "runAfter": {
+                        "Set_cluster_lines": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": "<p><b>@{replace(replace(replace(string(items('For_each_entity')?['type']), '&', '&amp;'), '<', '&lt;'), '>', '&gt;')} @{replace(replace(replace(string(items('For_each_entity')?['value']), '&', '&amp;'), '<', '&lt;'), '>', '&gt;')}</b>@{if(equals(variables('LookupName'), items('For_each_entity')?['value']), '', concat(' (apex-level verdict for ', replace(replace(replace(string(variables('LookupName')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), ')'))}<br/>@{if(equals(variables('LookupStatus'), 200), if(equals(coalesce(variables('Reputation')?['data']?['reputation']?['verdict'], 'UNKNOWN'), 'UNKNOWN'), 'Not flagged by Malanta (UNKNOWN is not a benign verdict)', concat('Verdict: ', replace(replace(replace(string(coalesce(variables('Reputation')?['data']?['reputation']?['verdict'], 'UNKNOWN')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), ' &middot; Score band: ', replace(replace(replace(string(coalesce(variables('Reputation')?['data']?['reputation']?['malicious_score_band'], 'n/a')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), ' &middot; Classes: ', replace(replace(replace(string(join(coalesce(variables('Reputation')?['data']?['reputation']?['labels'], json('[]')), ', ')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), if(empty(variables('Reputation')?['data']?['domain_status']), '', concat(' &middot; Domain status: ', replace(replace(replace(string(variables('Reputation')?['data']?['domain_status']), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'))), '<br/>First observed: ', replace(replace(replace(string(coalesce(variables('Reputation')?['data']?['timestamps']?['first_observed_at'], 'n/a')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), ' &middot; Last observed: ', replace(replace(replace(string(coalesce(variables('Reputation')?['data']?['timestamps']?['last_observed_at'], 'n/a')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), ' &middot; Last classified: ', replace(replace(replace(string(coalesce(variables('Reputation')?['data']?['timestamps']?['last_classified_at'], 'n/a')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '<br/>Attribution (Malanta apt_names, source-provided): ', if(empty(variables('Reputation')?['data']?['apt_names']), 'none', replace(replace(replace(string(join(variables('Reputation')?['data']?['apt_names'], ', ')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;')))),  concat('Malanta lookup did not return a verdict (HTTP ', string(variables('LookupStatus')), ').'))}@{if(equals(variables('LookupStatus'), 200), concat(if(empty(variables('ClusterParts')), if(empty(variables('Reputation')?['data']?['clusters']), '<br/>Clusters (infrastructure, not actors): none', concat('<br/>Clusters (infrastructure, not actors): ', replace(replace(replace(string(join(take(variables('ClusterLines'), 3), '; ')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'))), concat('<br/>Clusters (infrastructure, not actors): ', join(variables('ClusterParts'), '; '))), if(or(empty(variables('ClusterParts')), equals(variables('SeenStatus'), '')), '', concat('<br/>Other members of these clusters seen in your environment (last ', string(parameters('SightingDays')), ' days): ', if(equals(variables('SeenStatus'), 'failed'), 'query failed', if(empty(body('Seen_items')), 'none', join(take(body('Seen_items'), 10), '; '))))), if(empty(variables('DnsBody')), '', concat('<br/>DNS (Malanta, latest): ', if(not(empty(variables('DnsBody')?['_status'])), concat('n/a (HTTP ', string(variables('DnsBody')?['_status']), ')'), if(empty(body('Dns_items')), 'no records', join(take(body('Dns_items'), 8), ' &middot; '))))), if(empty(variables('WhoisBody')), '', concat('<br/>WHOIS: ', if(not(empty(variables('WhoisBody')?['_status'])), concat('n/a (HTTP ', string(variables('WhoisBody')?['_status']), ')'), if(empty(variables('WhoisBody')?['data']), 'no registration record', concat('registered ', replace(replace(replace(string(if(empty(variables('WhoisBody')?['data']?['created_at']), 'n/a', substring(string(variables('WhoisBody')?['data']?['created_at']), 0, min(10, length(string(variables('WhoisBody')?['data']?['created_at'])))))), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), ' &middot; expires ', replace(replace(replace(string(if(empty(variables('WhoisBody')?['data']?['expires_at']), 'n/a', substring(string(variables('WhoisBody')?['data']?['expires_at']), 0, min(10, length(string(variables('WhoisBody')?['data']?['expires_at'])))))), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), ' &middot; registrar ', replace(replace(replace(string(coalesce(variables('WhoisBody')?['data']?['registrar']?['name'], 'n/a')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), ' &middot; name servers ', replace(replace(replace(string(join(take(coalesce(variables('WhoisBody')?['data']?['name_servers'], json('[]')), 4), ', ')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;')))))), if(empty(variables('CertBody')), '', concat('<br/>Certificate: ', if(not(empty(variables('CertBody')?['_status'])), concat('n/a (HTTP ', string(variables('CertBody')?['_status']), ')'), if(empty(variables('CertBody')?['data']), 'none observed', concat(replace(replace(replace(string(coalesce(first(coalesce(variables('CertBody')?['data'], json('[]')))?['subject']?['common_name'], 'n/a')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), ' issued by ', replace(replace(replace(string(coalesce(first(coalesce(variables('CertBody')?['data'], json('[]')))?['issuer']?['organization'], first(coalesce(variables('CertBody')?['data'], json('[]')))?['issuer']?['common_name'], 'n/a')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), ', valid ', replace(replace(replace(string(if(empty(first(coalesce(variables('CertBody')?['data'], json('[]')))?['validity']?['not_before_at']), 'n/a', substring(string(first(coalesce(variables('CertBody')?['data'], json('[]')))?['validity']?['not_before_at']), 0, min(10, length(string(first(coalesce(variables('CertBody')?['data'], json('[]')))?['validity']?['not_before_at'])))))), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), ' to ', replace(replace(replace(string(if(empty(first(coalesce(variables('CertBody')?['data'], json('[]')))?['validity']?['not_after_at']), 'n/a', substring(string(first(coalesce(variables('CertBody')?['data'], json('[]')))?['validity']?['not_after_at']), 0, min(10, length(string(first(coalesce(variables('CertBody')?['data'], json('[]')))?['validity']?['not_after_at'])))))), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), if(less(string(coalesce(first(coalesce(variables('CertBody')?['data'], json('[]')))?['validity']?['not_after_at'], '9999')), utcNow()), ' (expired)', ''), ', ', string(length(coalesce(first(coalesce(variables('CertBody')?['data'], json('[]')))?['subject']?['alternative_names'], json('[]')))), ' SAN names', if(equals(first(coalesce(variables('CertBody')?['data'], json('[]')))?['is_self_signed'], true), ', self-signed', ''), ', SHA-256 ', replace(replace(replace(string(coalesce(first(coalesce(variables('CertBody')?['data'], json('[]')))?['fingerprints']?['sha256'], 'n/a')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;')))))), if(empty(variables('CohostBody')), '', concat('<br/>Co-hosted domains: ', if(not(empty(variables('CohostBody')?['_status'])), concat('n/a (HTTP ', string(variables('CohostBody')?['_status']), ')'), if(empty(variables('CohostBody')?['data']), 'none', concat(string(length(variables('CohostBody')?['data'])), if(equals(variables('CohostBody')?['pagination']?['has_more'], true), '+', ''), ' sharing ', replace(replace(replace(string(join(take(union(body('Cohost_ips'), body('Cohost_ips')), 3), ', ')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '; flagged by Malanta: ', if(not(empty(variables('CohostRep')?['_status'])), concat('n/a (HTTP ', string(variables('CohostRep')?['_status']), ')'), concat(string(length(body('Cohost_flagged'))), ' of the first ', string(min(100, length(body('Cohost_domains_seen')))), if(empty(body('Cohost_flagged')), '', concat(' (e.g. ', join(take(body('Cohost_flagged'), 5), ', '), ')'))))))))), if(empty(variables('RepoBody')), '', concat('<br/>Malicious code repositories (Malanta repository verdict): ', if(not(empty(variables('RepoBody')?['_status'])), concat('n/a (HTTP ', string(variables('RepoBody')?['_status']), ')'), if(empty(variables('RepoBody')?['data']), 'none', if(not(empty(variables('RepoRep')?['_status'])), concat('n/a (HTTP ', string(variables('RepoRep')?['_status']), ')'), if(empty(body('Repo_items')), concat('none (the domain appears in ', string(length(variables('RepoBody')?['data'])), if(equals(variables('RepoBody')?['pagination']?['has_more'], true), '+', ''), ' repositories Malanta does not flag)'), join(take(body('Repo_items'), 5), '; '))))))), '<br/><i>Details as of ', utcNow(), ' (live Malanta API).</i>'), '')}</p>"
+                    },
+                    "Append_html": {
+                      "type": "AppendToArrayVariable",
+                      "runAfter": {
+                        "Entity_html": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": {
+                        "name": "HtmlBlocks",
+                        "value": "@{outputs('Entity_html')}"
+                      }
+                    },
+                    "Append_audit_row": {
+                      "type": "AppendToArrayVariable",
+                      "runAfter": {
+                        "Append_html": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": {
+                        "name": "AuditRows",
+                        "value": {
+                          "TimeGenerated": "@{utcNow()}",
+                          "Playbook": "@{workflow()?['name']}",
+                          "RunId": "@{workflow()?['run']?['name']}",
+                          "IncidentArmId": "@triggerBody()?['object']?['id']",
+                          "IncidentNumber": "@triggerBody()?['object']?['properties']?['incidentNumber']",
+                          "Action": "enrich",
+                          "Entity": "@{items('For_each_entity')?['value']}",
+                          "EntityType": "@{items('For_each_entity')?['type']}",
+                          "Result": "@{if(equals(variables('LookupStatus'), 200), coalesce(variables('Reputation')?['data']?['reputation']?['verdict'], 'UNKNOWN'), concat('HTTP ', string(variables('LookupStatus'))))}",
+                          "Detail": {
+                            "lookupName": "@{variables('LookupName')}",
+                            "status": "@variables('LookupStatus')",
+                            "tlp": "@{toUpper(parameters('TlpLevel'))}",
+                            "scoreBand": "@variables('Reputation')?['data']?['reputation']?['malicious_score_band']",
+                            "labels": "@variables('Reputation')?['data']?['reputation']?['labels']",
+                            "clusters": "@variables('ClusterFacts')",
+                            "dnsRecords": "@take(body('A_records'), 10)",
+                            "registeredAt": "@variables('WhoisBody')?['data']?['created_at']",
+                            "certificate": {
+                              "subject": "@first(coalesce(variables('CertBody')?['data'], json('[]')))?['subject']?['common_name']",
+                              "issuer": "@first(coalesce(variables('CertBody')?['data'], json('[]')))?['issuer']?['organization']",
+                              "notAfter": "@first(coalesce(variables('CertBody')?['data'], json('[]')))?['validity']?['not_after_at']",
+                              "sha256": "@first(coalesce(variables('CertBody')?['data'], json('[]')))?['fingerprints']?['sha256']",
+                              "sha1": "@first(coalesce(variables('CertBody')?['data'], json('[]')))?['fingerprints']?['sha1']",
+                              "id": "@first(coalesce(variables('CertBody')?['data'], json('[]')))?['certificate_id']"
+                            },
+                            "cohostedFlagged": "@take(body('Cohost_flagged'), 10)",
+                            "maliciousRepos": "@take(body('Repo_items'), 5)",
+                            "seenMembers": "@variables('SeenRows')",
+                            "seenStatus": "@{if(equals(variables('SeenStatus'), ''), 'not run', variables('SeenStatus'))}"
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "Comment_full": {
+                  "type": "Compose",
+                  "runAfter": {
+                    "For_each_entity": [
+                      "Succeeded",
+                      "Failed"
+                    ]
+                  },
+                  "inputs": "<p><b>TLP:@{toUpper(parameters('TlpLevel'))}</b> - Malanta threat intelligence. Share only within the limits of this TLP level.</p><p><b>Malanta enrichment</b> (@{length(body('New_entities'))} entities)</p>@{join(variables('HtmlBlocks'), '')}"
+                },
+                "Comment_html": {
+                  "type": "Compose",
+                  "runAfter": {
+                    "Comment_full": [
+                      "Succeeded"
+                    ]
+                  },
+                  "inputs": "@{substring(outputs('Comment_full'), 0, min(30000, length(outputs('Comment_full'))))}"
+                },
+                "Add_comment": {
+                  "type": "If",
+                  "runAfter": {
+                    "Comment_html": [
+                      "Succeeded"
+                    ]
+                  },
+                  "expression": {
+                    "and": [
+                      {
+                        "less": [
+                          "@coalesce(triggerBody()?['object']?['properties']?['additionalData']?['commentsCount'], 0)",
+                          98
+                        ]
+                      }
+                    ]
+                  },
+                  "actions": {
+                    "Post_comment": {
+                      "type": "ApiConnection",
+                      "runAfter": {},
+                      "inputs": {
+                        "host": {
+                          "connection": {
+                            "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                          }
+                        },
+                        "method": "post",
+                        "path": "/Incidents/Comment",
+                        "body": {
+                          "incidentArmId": "@triggerBody()?['object']?['id']",
+                          "message": "@{outputs('Comment_html')}"
+                        }
+                      }
+                    }
+                  },
+                  "else": {
+                    "actions": {}
+                  }
+                },
+                "Add_tag": {
+                  "type": "ApiConnection",
+                  "runAfter": {
+                    "Add_comment": [
+                      "Succeeded"
+                    ]
+                  },
+                  "inputs": {
+                    "host": {
+                      "connection": {
+                        "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                      }
+                    },
+                    "method": "put",
+                    "path": "/Incidents",
+                    "body": {
+                      "incidentArmId": "@triggerBody()?['object']?['id']",
+                      "tagsToAdd": {
+                        "TagsToAdd": [
+                          {
+                            "Tag": "Malanta-Enriched"
+                          }
+                        ]
+                      }
+                    }
+                  }
+                },
+                "Write_audit": {
+                  "type": "Http",
+                  "inputs": {
+                    "method": "POST",
+                    "uri": "@{parameters('AuditEndpoint')}",
+                    "headers": {
+                      "Content-Type": "application/json"
+                    },
+                    "body": "@variables('AuditRows')",
+                    "authentication": {
+                      "type": "ManagedServiceIdentity",
+                      "audience": "@{parameters('LogsIngestionAudience')}"
+                    }
+                  },
+                  "runAfter": {
+                    "Add_comment": [
+                      "Succeeded",
+                      "Failed",
+                      "Skipped",
+                      "TimedOut"
+                    ]
+                  }
+                }
+              },
+              "else": {
+                "actions": {}
+              }
+            }
+          },
+          "outputs": {}
+        },
+        "parameters": {
+          "MalantaBaseUrl": {
+            "value": "[parameters('MalantaBaseUrl')]"
+          },
+          "TlpLevel": {
+            "value": "[parameters('TlpLevel')]"
+          },
+          "LogsIngestionAudience": {
+            "value": "[parameters('LogsIngestionAudience')]"
+          },
+          "MaxEntities": {
+            "value": "[parameters('MaxEntities')]"
+          },
+          "IncludeHostNames": {
+            "value": "[parameters('IncludeHostNames')]"
+          },
+          "IncludeInfrastructure": {
+            "value": "[parameters('IncludeInfrastructure')]"
+          },
+          "IncludeCodeRepos": {
+            "value": "[parameters('IncludeCodeRepos')]"
+          },
+          "MaxClusterMembers": {
+            "value": "[parameters('MaxClusterMembers')]"
+          },
+          "SightingDays": {
+            "value": "[parameters('SightingDays')]"
+          },
+          "KeyVaultSecretAddress": {
+            "value": "[concat('https://', parameters('KeyVaultName'), environment().suffixes.keyvaultDns, '/secrets/', parameters('SecretName'), '?api-version=7.4')]"
+          },
+          "KeyVaultAudience": {
+            "value": "[concat('https://', skip(environment().suffixes.keyvaultDns, 1))]"
+          },
+          "LogQueryEndpoint": {
+            "value": "[concat(environment().resourceManager, 'subscriptions/', subscription().subscriptionId, '/resourceGroups/', resourceGroup().name, '/providers/Microsoft.OperationalInsights/workspaces/', parameters('WorkspaceName'), '/api/query?api-version=2020-08-01')]"
+          },
+          "ResourceManagerAudience": {
+            "value": "[environment().resourceManager]"
+          },
+          "AuditEndpoint": {
+            "value": "[concat(reference(resourceId('Microsoft.Insights/dataCollectionRules', variables('auditDcrName')), '2024-03-11').endpoints.logsIngestion, '/dataCollectionRules/', reference(resourceId('Microsoft.Insights/dataCollectionRules', variables('auditDcrName')), '2024-03-11').immutableId, '/streams/Custom-MalantaPlaybookAudit_CL?api-version=2023-01-01')]"
+          },
+          "$connections": {
+            "value": {
+              "azuresentinel": {
+                "connectionId": "[resourceId('Microsoft.Web/connections', variables('connectionName'))]",
+                "connectionName": "[variables('connectionName')]",
+                "id": "[subscriptionResourceId('Microsoft.Web/locations/managedApis', resourceGroup().location, 'azuresentinel')]",
+                "connectionProperties": {
+                  "authentication": {
+                    "type": "ManagedServiceIdentity"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "name": "[guid(resourceGroup().id, parameters('PlaybookName'), '3e150937-b8fe-4cfb-8069-0eaf05ecd056')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Logic/workflows', parameters('PlaybookName'))]"
+      ],
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '3e150937-b8fe-4cfb-8069-0eaf05ecd056')]",
+        "principalId": "[reference(resourceId('Microsoft.Logic/workflows', parameters('PlaybookName')), '2019-05-01', 'full').identity.principalId]",
+        "principalType": "ServicePrincipal"
+      }
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "name": "[guid(resourceGroup().id, parameters('PlaybookName'), '73c42c96-874c-492b-b04d-ab87d138a893')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Logic/workflows', parameters('PlaybookName'))]"
+      ],
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '73c42c96-874c-492b-b04d-ab87d138a893')]",
+        "principalId": "[reference(resourceId('Microsoft.Logic/workflows', parameters('PlaybookName')), '2019-05-01', 'full').identity.principalId]",
+        "principalType": "ServicePrincipal"
+      },
+      "scope": "[format('Microsoft.OperationalInsights/workspaces/{0}', parameters('WorkspaceName'))]"
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "name": "[guid(resourceGroup().id, parameters('PlaybookName'), '4633458b-17de-408a-b874-0445c86b69e6')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Logic/workflows', parameters('PlaybookName'))]"
+      ],
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4633458b-17de-408a-b874-0445c86b69e6')]",
+        "principalId": "[reference(resourceId('Microsoft.Logic/workflows', parameters('PlaybookName')), '2019-05-01', 'full').identity.principalId]",
+        "principalType": "ServicePrincipal"
+      },
+      "scope": "[format('Microsoft.KeyVault/vaults/{0}', parameters('KeyVaultName'))]"
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "name": "[guid(resourceGroup().id, parameters('PlaybookName'), '3913510d-42f4-4e42-8a64-420c390055eb')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Logic/workflows', parameters('PlaybookName'))]",
+        "[resourceId('Microsoft.Insights/dataCollectionRules', variables('auditDcrName'))]"
+      ],
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '3913510d-42f4-4e42-8a64-420c390055eb')]",
+        "principalId": "[reference(resourceId('Microsoft.Logic/workflows', parameters('PlaybookName')), '2019-05-01', 'full').identity.principalId]",
+        "principalType": "ServicePrincipal"
+      },
+      "scope": "[format('Microsoft.Insights/dataCollectionRules/{0}', variables('auditDcrName'))]"
+    }
+  ]
+}

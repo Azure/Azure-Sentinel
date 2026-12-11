@@ -157,7 +157,7 @@ def infer_schema_from_data(data_result, datetime_keys):
     for key, value in first_row.items():
         if key in reserved_columns:
             continue
-        if key in datetime_keys:
+        if key == 'TimeGenerated' or key in datetime_keys:
             col_type = "datetime"
         elif isinstance(value, bool):
             col_type = "boolean"
@@ -479,7 +479,7 @@ def senddtosentinel(immutable_id,data_result,stream_name,flag_status):
         print(f"Data uploaded successfully to stream '{stream_name}' via DCR '{immutable_id}'")
         return True
     except HttpResponseError as e:
-        print(f"::error::Upload failed: {e}")
+        print(f"::error::Upload failed (HTTP {e.status_code}): {e}")
         return False
 
 
@@ -550,7 +550,7 @@ dataCollectionEndpointname = require_environment_variable("ASIM_CANARY_DCE_NAME"
 endpoint_uri = require_environment_variable("ASIM_CANARY_INGESTION_ENDPOINT")
 
 lia_supported_builtin_table = ['ADAssessmentRecommendation','ADSecurityAssessmentRecommendation','AlertEvidence','Anomalies','ASimAuditEventLogs','ASimAuthenticationEventLogs','ASimDhcpEventLogs','ASimDnsActivityLogs','ASimDnsAuditLogs','ASimFileEventLogs','ASimNetworkSessionLogs','ASimProcessEventLogs','ASimRegistryEventLogs','ASimUserManagementActivityLogs','ASimWebSessionLogs','AWSCloudTrail','AWSCloudWatch','AWSGuardDuty','AWSVPCFlow','AWSWAF','AzureAssessmentRecommendation','CommonSecurityLog','CrowdStrikeDetections','DeviceLogonEvents','DeviceProcessEvents','DeviceTvmSecureConfigurationAssessmentKB','DeviceTvmSoftwareVulnerabilitiesKB','EmailEvents','Event','ExchangeAssessmentRecommendation','ExchangeOnlineAssessmentRecommendation','GCPAuditLogs','GoogleCloudSCC','GoogleWorkspaceReports','SalesforceAuditTrail','SalesforceLoginHistory','SCCMAssessmentRecommendation','SCOMAssessmentRecommendation','SecurityEvent','SfBAssessmentRecommendation','SharePointOnlineAssessmentRecommendation','SQLAssessmentRecommendation','StorageInsightsAccountPropertiesDaily','StorageInsightsDailyMetrics','StorageInsightsHourlyMetrics','StorageInsightsMonthlyMetrics','StorageInsightsWeeklyMetrics','Syslog','UCClient','UCClientReadinessStatus','UCClientUpdateStatus','UCDeviceAlert','UCDOAggregatedStatus','UCServiceUpdateStatus','UCUpdateAlert','WindowsEvent','WindowsServerAssessmentRecommendation','NTANetAnalytics', 'AZFWNetworkRule', 'AZFWNatRule', 'AZFWApplicationRule', 'AZFWDnsQuery', 'AZFWIdpsSignature', 'AZFWThreatIntel']
-reserved_columns = ["_ResourceId", "id", "_SubscriptionId", "TenantId", "Type", "UniqueId", "Title","_ItemId","verbose_b","verbose","MG","_ResourceId_s"]
+reserved_columns = ["_ResourceId", "_SubscriptionId", "TenantId", "Type", "UniqueId", "Title","_ItemId","verbose_b","verbose","MG","_ResourceId_s"]
 
 SentinelRepoUrl = "https://github.com/Azure/Azure-Sentinel"
 current_directory = os.path.dirname(os.path.abspath(__file__))
@@ -688,17 +688,33 @@ for file in parser_yaml_files:
             response_payload = _response_payload(response_body)
             error_payload = response_payload.get('error', {})
             error_details = error_payload.get('details', [])
+            matching_detail = None
+            if isinstance(error_details, list):
+                for detail in error_details:
+                    if (
+                        isinstance(detail, dict)
+                        and detail.get('code') == "InvalidTransformOutput"
+                    ):
+                        matching_detail = detail
+                        break
             if (
                 response_body.status_code == 400
-                and error_payload.get('code') == "InvalidTransformOutput"
+                and (
+                    error_payload.get('code') == "InvalidTransformOutput"
+                    or (
+                        error_payload.get('code') == "InvalidPayload"
+                        and matching_detail is not None
+                    )
+                )
             ):
                 guid_flag=0
                 print("*********Checking if failure reason is GUID Type columns and present in schema***********")
-                str_match = (
-                    error_details[0].get('message', '')
-                    if error_details and isinstance(error_details[0], dict)
-                    else ''
-                )
+                if matching_detail is not None:
+                    str_match = matching_detail.get('message', '')
+                elif error_details and isinstance(error_details[0], dict):
+                    str_match = error_details[0].get('message', '')
+                else:
+                    str_match = ''
                 match = re.findall(r'(\w+\s*\[produced:\s*\'String\',\s*output:\s*\'Guid\'\])', str_match)
                 print(f"Mismatched Column and there types : {match}")
                 for item in match:

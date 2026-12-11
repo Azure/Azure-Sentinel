@@ -1,0 +1,98 @@
+id: c1dc258c-8888-5f8e-bf6b-e770c81b4b60
+name: Agent Zero - on a host, with attack tools or a tunnel
+description: |
+  Identifies Agent Zero containers or UI on a host, offensive tools started from shells on that host, tunnels that publish the UI (Cloudflare quick tunnels, serveo, dev tunnels), and the agent-zero user agent in proxy logs.
+description-detailed: |
+  Agent Zero is a general-purpose agent framework that threat actors have been reported experimenting with. No
+  indicators were published, so this hunt looks for the setup an attacker would use, from its source code:
+  - The agent0ai/agent-zero image on a Kali base, the framework in /a0, and the UI started from
+    /exe/self_update_manager.py docker-run-ui or /a0/run_ui.py.
+  - The hacker profile tells the agent to use Kali tools. The agent runs commands from /bin/bash in /a0/usr/workdir,
+    so a tool's parent is a shell with no /a0/ in its command line. The hunt therefore looks for attack tools on
+    devices where Agent Zero itself was seen.
+  - Its tunnel feature publishes the UI through serveo (ssh), a Cloudflare quick tunnel or Microsoft dev tunnels,
+    and the login is off unless AUTH_LOGIN is set.
+  - The agent-zero/ user agent through an outbound proxy when it signs in with a ChatGPT subscription.
+  Reference: https://github.com/ThreatDefence/agentic-attack-detections/tree/main/frameworks/agent-zero
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceProcessEvents
+      - DeviceNetworkEvents
+  - connectorId: CEF
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: CefAma
+    dataTypes:
+      - CommonSecurityLog
+tactics:
+  - ResourceDevelopment
+  - CommandAndControl
+  - Execution
+relevantTechniques:
+  - T1588.002
+  - T1572
+  - T1059.004
+query: |
+  let timeframe = 14d;
+  let KaliTools = dynamic(["nmap", "masscan", "nuclei", "sqlmap", "hydra", "nikto", "gobuster", "ffuf", "wpscan", "msfconsole", "searchsploit",
+      "netexec", "nxc", "crackmapexec", "john", "hashcat", "responder", "evil-winrm", "enum4linux"]);
+  let AgentShells = dynamic(["bash", "sh", "dash", "zsh", "python", "python3", "ipython", "ipython3", "node"]);
+  let AgentZeroStarted = materialize(DeviceProcessEvents
+      | where TimeGenerated > ago(timeframe)
+      | where ProcessCommandLine contains "agent0ai/agent-zero" or ProcessCommandLine contains "self_update_manager.py docker-run-ui"
+          or ProcessCommandLine matches regex @"/a0/(run_ui|run_tunnel)\.py");
+  let AgentZeroDevices = AgentZeroStarted | distinct DeviceName;
+  union isfuzzy=true
+    (AgentZeroStarted
+      | project TimeGenerated, DeviceName, AccountName, SourceIP = "", Signal = "Agent Zero container or UI",
+          Detail = substring(ProcessCommandLine, 0, 300)),
+    (DeviceProcessEvents
+      | where TimeGenerated > ago(timeframe)
+      | where DeviceName in (AgentZeroDevices)
+      | where FileName in~ (KaliTools) and InitiatingProcessFileName in~ (AgentShells)
+      | summarize Tools = make_set(FileName, 20), Commands = make_set(substring(ProcessCommandLine, 0, 200), 10), FirstSeen = min(TimeGenerated),
+          AccountName = take_any(AccountName) by DeviceName
+      | project TimeGenerated = FirstSeen, DeviceName, AccountName, SourceIP = "", Signal = "Attack tools on a device that runs Agent Zero",
+          Detail = strcat(tostring(Tools), " ", tostring(Commands))),
+    (DeviceNetworkEvents
+      | where TimeGenerated > ago(timeframe)
+      | where DeviceName in (AgentZeroDevices)
+      | where RemoteUrl has_any ("trycloudflare.com", "serveo.net", "devtunnels.ms")
+          or (InitiatingProcessFileName =~ "ssh" and InitiatingProcessCommandLine has "serveo.net")
+      | summarize FirstSeen = min(TimeGenerated), Connections = count(), AccountName = take_any(InitiatingProcessAccountName)
+          by DeviceName, RemoteUrl, InitiatingProcessFileName
+      | project TimeGenerated = FirstSeen, DeviceName, AccountName, SourceIP = "", Signal = "Tunnel opened on a device that runs Agent Zero",
+          Detail = strcat(InitiatingProcessFileName, " ", RemoteUrl, " x", Connections)),
+    (CommonSecurityLog
+      | where TimeGenerated > ago(timeframe)
+      | where RequestClientApplication startswith "agent-zero/"
+      | summarize Requests = count(), FirstSeen = min(TimeGenerated), AccountName = take_any(SourceUserName)
+          by SourceIP, UserAgent = RequestClientApplication
+      | project TimeGenerated = FirstSeen, DeviceName = "", AccountName, SourceIP, Signal = "Agent Zero user agent through the proxy",
+          Detail = strcat(UserAgent, " x", Requests))
+  | extend HostCustomEntity = DeviceName, AccountCustomEntity = AccountName, IPCustomEntity = SourceIP
+  | order by TimeGenerated desc
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: FullName
+        columnName: HostCustomEntity
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountCustomEntity
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPCustomEntity
+version: 1.0.0
+metadata:
+  source:
+    kind: Community
+  author:
+    name: Anton Guzhevskiy
+  support:
+    tier: Community
+  categories:
+    domains: [ "Security - Threat Protection" ]
