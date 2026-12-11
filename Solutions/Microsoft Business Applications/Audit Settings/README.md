@@ -4,6 +4,14 @@ These packages include predefined audit settings, provided as a [managed solutio
 
 For detailed instructions on importing solutions, refer to the [Microsoft documentation](https://learn.microsoft.com/power-apps/maker/data-platform/import-update-export-solutions).
 
+## Optional Log access disable alerts
+
+Version 3.2.3 of the **Dataverse - Audit logging disabled** analytic rule adds optional coverage for the explicit `User Access Audit is Disabled on the Organization` event.
+
+To opt in, edit the installed rule's query and set `include_explicit_log_access_disable` to `true`. Its default is `false`, preserving existing detection behavior. The switch controls only this additional event; organization-level disable detection and existing `Update`/`UpdateAuditSettings` detection remain unchanged. The corresponding enable event is excluded.
+
+This option neither changes Dataverse audit settings nor adds explicit **Read logs** disable coverage. Retain the chosen query setting when reviewing future rule-template updates.
+
 ---
 
 ## Audit Configuration - Dataverse
