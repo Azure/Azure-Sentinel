@@ -1,0 +1,186 @@
+{
+  "name": "StealthMailAnomalousAuthCCFDefinition",
+  "apiVersion": "2022-09-01-preview",
+  "type": "Microsoft.SecurityInsights/dataConnectorDefinitions",
+  "location": "{{location}}",
+  "kind": "Customizable",
+  "properties": {
+    "connectorUiConfig": {
+      "id": "StealthMailAnomalousAuthCCFDefinition",
+      "title": "StealthMail Anomalous Authentication",
+      "publisher": "StealthMail",
+      "descriptionMarkdown": "The **StealthMail Anomalous Authentication** connector ingests four classes of anomalous user-authentication events from StealthMail into a custom Log Analytics table via the **Azure Monitor Logs Ingestion API**.\n\n**Events:**\n- **OffHoursLogin** -- login outside the user's configured working hours.\n- **NewDeviceLogin** -- login from a previously-unseen device.\n- **GeoAnomalyLogin** -- login from a country/city that does not match the user's assigned geo zone.\n- **MultiFailLogin** -- multiple consecutive failed authentication attempts.\n\n**Architecture**: StealthMail (running in the customer's Azure subscription) authenticates to the Logs Ingestion endpoint with a Microsoft Entra application using OAuth 2.0 client credentials, sends events to the Data Collection Endpoint, which forwards them through the Data Collection Rule into the `StealthMailAnomalousAuth_CL` custom table. ASIM Authentication 0.1.3 parsers (shipped with this Solution) normalise the events, and four scheduled analytic rules raise incidents.",
+      "graphQueriesTableName": "StealthMailAnomalousAuth_CL",
+      "graphQueries": [
+        {
+          "metricName": "Total events received",
+          "legend": "StealthMail anomalous-auth events",
+          "baseQuery": "{{graphQueriesTableName}}"
+        }
+      ],
+      "sampleQueries": [
+        {
+          "description": "All anomalous-auth events in the last 24 hours",
+          "query": "{{graphQueriesTableName}}\n| where TimeGenerated > ago(24h)\n| order by TimeGenerated desc"
+        },
+        {
+          "description": "Top users by event count (last 7 days)",
+          "query": "{{graphQueriesTableName}}\n| where TimeGenerated > ago(7d)\n| summarize EventCount = count() by UserId\n| top 20 by EventCount desc"
+        },
+        {
+          "description": "ASIM-normalised view through the vim parser",
+          "query": "vimAuthenticationStealthMail\n| where TimeGenerated > ago(24h)"
+        },
+        {
+          "description": "StealthMail events visible through the standard ASIM Authentication union",
+          "query": "imAuthentication\n| where TimeGenerated > ago(24h)\n| where EventVendor == \"StealthMail\""
+        }
+      ],
+      "dataTypes": [
+        {
+          "name": "{{graphQueriesTableName}}",
+          "lastDataReceivedQuery": "{{graphQueriesTableName}}\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+        }
+      ],
+      "connectivityCriteria": [
+        {
+          "type": "IsConnectedQuery",
+          "value": [
+            "StealthMailAnomalousAuth_CL\n| summarize LastLogReceived = max(TimeGenerated)\n| project IsConnected = LastLogReceived > ago(7d)"
+          ]
+        }
+      ],
+      "availability": {
+        "status": 1,
+        "isPreview": false
+      },
+      "permissions": {
+        "resourceProvider": [
+          {
+            "provider": "Microsoft.OperationalInsights/workspaces",
+            "permissionsDisplayText": "Read and Write permissions on the workspace are required to install the Solution and create the Data Collection Rule, Data Collection Endpoint and the custom log table when you deploy the push connector resources.",
+            "providerDisplayName": "Workspace",
+            "scope": "Workspace",
+            "requiredPermissions": {
+              "read": true,
+              "write": true,
+              "delete": true,
+              "action": false
+            }
+          }
+        ],
+        "customs": [
+          {
+            "name": "Microsoft Entra",
+            "description": "Permission to create an app registration in Microsoft Entra ID. Typically requires Entra ID Application Developer role or higher."
+          },
+          {
+            "name": "Microsoft Azure",
+            "description": "Permission to assign Monitoring Metrics Publisher role on the data collection rule (DCR). Typically requires Azure RBAC Owner or User Access Administrator role."
+          },
+          {
+            "name": "StealthMail instance",
+            "description": "A deployed StealthMail tenant in the customer's Microsoft Azure subscription, with admin access to configure the outgoing Microsoft Sentinel integration."
+          }
+        ]
+      },
+      "instructionSteps": [
+        {
+          "title": "1. Create ARM resources and provide the required permissions",
+          "description": "Deploy the push connector resources to create the `StealthMailAnomalousAuth_CL` custom table, a Data Collection Rule (DCR), a Data Collection Endpoint (DCE) and a Microsoft Entra application. Then configure StealthMail with the connection details.",
+          "instructions": [
+            {
+              "type": "Markdown",
+              "parameters": {
+                "content": "#### Automated configuration\nClicking **Deploy push connector resources** will create the custom log table, a Data Collection Rule (DCR) and a Data Collection Endpoint (DCE). It will then create a Microsoft Entra app registration with a client secret and grant it the Monitoring Metrics Publisher role on the DCR. This enables StealthMail to send data securely to the Logs Ingestion endpoint using OAuth 2.0 client credentials.\n\n**Note:** Click the **Deploy push connector resources** button from Microsoft Sentinel in the Azure portal. Deploying a push connector from the Microsoft Defender portal may fail while creating the identity."
+              }
+            },
+            {
+              "type": "DeployPushConnectorButton",
+              "parameters": {
+                "label": "Deploy push connector resources",
+                "applicationDisplayName": "StealthMail Anomalous Authentication Push Connector"
+              }
+            }
+          ]
+        },
+        {
+          "title": "2. Configure StealthMail to send events",
+          "description": "In the StealthMail admin console, open the Microsoft Sentinel / Log Analytics integration form and fill in the values below. Save the form; from this point, anomalous-auth events flow into the workspace.",
+          "instructions": [
+            {
+              "type": "CopyableLabel",
+              "parameters": {
+                "label": "Tenant ID (Directory ID)",
+                "fillWith": ["TenantId"]
+              }
+            },
+            {
+              "type": "CopyableLabel",
+              "parameters": {
+                "label": "Entra Application ID",
+                "fillWith": ["ApplicationId"],
+                "placeholder": "Deploy push connector resources to get the Application ID"
+              }
+            },
+            {
+              "type": "CopyableLabel",
+              "parameters": {
+                "label": "Entra Application Secret",
+                "fillWith": ["ApplicationSecret"],
+                "placeholder": "Deploy push connector resources to get the Application Secret"
+              }
+            },
+            {
+              "type": "CopyableLabel",
+              "parameters": {
+                "label": "Data Collection Endpoint URI",
+                "fillWith": ["DataCollectionEndpoint"],
+                "placeholder": "Deploy push connector resources to get the DCE URI"
+              }
+            },
+            {
+              "type": "CopyableLabel",
+              "parameters": {
+                "label": "Data Collection Rule Immutable ID",
+                "fillWith": ["DataCollectionRuleId"],
+                "placeholder": "Deploy push connector resources to get the DCR ID"
+              }
+            },
+            {
+              "type": "CopyableLabel",
+              "parameters": {
+                "label": "Stream name",
+                "value": "Custom-StealthMailAnomalousAuth_CL"
+              }
+            }
+          ]
+        },
+        {
+          "title": "3. Validate ingestion and ASIM normalisation",
+          "description": "Run the following queries in Logs. All three must return matching counts within about 5 minutes of the first event.",
+          "instructions": [
+            {
+              "type": "Markdown",
+              "parameters": {
+                "content": "**1. Raw events**\n```kql\nStealthMailAnomalousAuth_CL\n| where TimeGenerated > ago(1h)\n| count\n```\n\n**2. ASIM-normalised view via vim parser**\n```kql\nvimAuthenticationStealthMail\n| where TimeGenerated > ago(1h)\n| count\n```\n\n**3. Visible through the standard ASIM Authentication union**\n```kql\nimAuthentication\n| where TimeGenerated > ago(1h)\n| where EventVendor == \"StealthMail\"\n| count\n```\n\nIf the third query returns zero, redeploy `Parsers/imAuthentication_extension.json` from the Solution package."
+              }
+            }
+          ]
+        },
+        {
+          "title": "4. Enable analytic rules, hunting queries, workbook and playbook",
+          "description": "Enable the Microsoft Sentinel content shipped with this Solution.",
+          "instructions": [
+            {
+              "type": "Markdown",
+              "parameters": {
+                "content": "Under **Content management -> Content hub -> StealthMail -> Manage**, enable:\n\n- The four **Analytic Rule** templates (After Hours Work, Multi New Devices Registration, Login Outside Work Zone, Password Brute Force).\n- The three **Hunting Query** templates.\n- The **Workbook** (StealthMail Anomalous Auth Monitor).\n- The **Playbook** (StealthMail-LogicApp-AlertToTeams) -- supply your Microsoft Teams Workflows incoming-webhook URL as a deployment parameter.\n\nThen create an **Automation Rule** that runs the playbook on incidents from any of the four StealthMail analytic rules. See the included Deployment and Validation Guide (`Documentation/Deployment-Validation-Guide.md`) for full step-by-step instructions."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
