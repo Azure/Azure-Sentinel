@@ -1,30 +1,57 @@
 id: 8be45447-4a81-4731-8a87-0f2cbb5aa5b8
 Function:
   Title: Parser for OCILogs
-  Version: '1.0.0'
-  LastUpdated: '2023-08-23'
+  Version: '1.1.0'
+  LastUpdated: '2026-12-11'
 Category: Microsoft Sentinel Parser
 FunctionName: OCILogs
 FunctionAlias: OCILogs
 FunctionQuery: |
-    OCI_Logs_CL
-    | extend EventVendor = 'Oracle'
-    | extend EventProduct = 'Oracle Cloud Infrastructure'
-    | extend EventStartTime = coalesce(unixtime_seconds_todatetime(column_ifexists("data_startTime_d", long(null))), time_t)
-    | extend EventEndTime = coalesce(unixtime_seconds_todatetime(column_ifexists("data_endTime_d", long(null))), time_t)
-    | extend SrcIpAddr=coalesce(column_ifexists("data_sourceAddress_s",''),data_identity_ipAddress_s)
-    , SrcPortNumber=column_ifexists("data_sourcePort_d", '')
-    , DstIpAddr=column_ifexists("data_destinationAddress_s",'')
-    , DstPortNumber=column_ifexists("data_destinationPort_d",'')
-    , DstBytes=column_ifexists("data_bytesOut_d",'')
-    , NetworkProtocol=column_ifexists("data_protocolName_s",'')
-    , data_stateChange_current_Instance_displayName_s = column_ifexists("data_stateChange_current_Instance_displayName_s",'')
-    , data_stateChange_current_userName_s = column_ifexists("data_stateChange_current_userName_s",'')
-    , data_request_headers_oci_original_url_s = column_ifexists("data_request_headers_oci_original_url_s", '')
-    , data_action_s = column_ifexists("data_action_s",'')
-    | project-rename EventType=type_s
-    | project-rename EventMessage=data_message_s
-    | project-rename HttpUserAgentOriginal=data_identity_userAgent_s
-    | project-rename HttpStatusCode=data_response_status_s
-    | project-rename HttpRequestMethod=data_request_action_s
-    | union isfuzzy=true OCI_LogsV2_CL
+    // Empty typed leg: keeps the function (and every rule using it) valid when neither table exists,
+    // and pins the types of the normalized columns so the union never splits them (e.g. DstPortNumber_real / DstPortNumber_int).
+    let OCIEmpty = datatable(
+        TimeGenerated:datetime, EventType:string, EventVendor:string, EventProduct:string,
+        EventStartTime:datetime, EventEndTime:datetime, EventMessage:string,
+        SrcIpAddr:string, SrcPortNumber:int, DstIpAddr:string, DstPortNumber:int, DstBytes:int, NetworkProtocol:string,
+        HttpUserAgentOriginal:string, HttpStatusCode:string, HttpRequestMethod:string,
+        data_action_s:string, data_eventName_s:string, data_definedTags_Oracle_Tags_CreatedBy_s:string,
+        data_request_headers_oci_original_url_s:string,
+        data_stateChange_current_Instance_displayName_s:string, data_stateChange_current_userName_s:string)[];
+    union isfuzzy=true
+        OCIEmpty,
+        // Legacy Azure Function connector (OracleCloudInfrastructureLogsConnector, HTTP Data Collector API).
+        // Every column goes through column_ifexists so a missing column never drops the whole leg.
+        (OCI_Logs_CL
+        | extend
+            EventVendor = 'Oracle',
+            EventProduct = 'Oracle Cloud Infrastructure',
+            EventType = column_ifexists('type_s', ''),
+            EventStartTime = coalesce(unixtime_seconds_todatetime(column_ifexists('data_startTime_d', real(null))), column_ifexists('time_t', datetime(null))),
+            EventEndTime = coalesce(unixtime_seconds_todatetime(column_ifexists('data_endTime_d', real(null))), column_ifexists('time_t', datetime(null))),
+            EventMessage = column_ifexists('data_message_s', ''),
+            SrcIpAddr = coalesce(column_ifexists('data_sourceAddress_s', ''), column_ifexists('data_identity_ipAddress_s', '')),
+            SrcPortNumber = toint(column_ifexists('data_sourcePort_d', real(null))),
+            DstIpAddr = column_ifexists('data_destinationAddress_s', ''),
+            DstPortNumber = toint(column_ifexists('data_destinationPort_d', real(null))),
+            DstBytes = toint(column_ifexists('data_bytesOut_d', real(null))),
+            NetworkProtocol = column_ifexists('data_protocolName_s', ''),
+            HttpUserAgentOriginal = column_ifexists('data_identity_userAgent_s', ''),
+            HttpStatusCode = coalesce(column_ifexists('data_response_status_s', ''), tostring(toint(column_ifexists('data_response_status_d', real(null))))),
+            HttpRequestMethod = column_ifexists('data_request_action_s', ''),
+            data_action_s = column_ifexists('data_action_s', ''),
+            data_eventName_s = column_ifexists('data_eventName_s', ''),
+            data_definedTags_Oracle_Tags_CreatedBy_s = column_ifexists('data_definedTags_Oracle_Tags_CreatedBy_s', ''),
+            data_request_headers_oci_original_url_s = column_ifexists('data_request_headers_oci_original_url_s', ''),
+            data_stateChange_current_Instance_displayName_s = column_ifexists('data_stateChange_current_Instance_displayName_s', ''),
+            data_stateChange_current_userName_s = column_ifexists('data_stateChange_current_userName_s', '')),
+        // CCF connector (OracleCloudInfraConnector). Normalized columns come from the DCR; the raw `data`
+        // fallbacks cover DCRs deployed by solution 3.0.6-3.0.11, whose transform left these columns empty.
+        (OCI_LogsV2_CL
+        | extend
+            SrcIpAddr = coalesce(SrcIpAddr, tostring(data.sourceAddress), tostring(data.identity.ipAddress)),
+            data_request_headers_oci_original_url_s = coalesce(
+                data_request_headers_oci_original_url_s,
+                tostring(data.request.headers['oci-original-url'][0]),
+                tostring(data.request.headers['oci-original-url'])),
+            HttpUserAgentOriginal = coalesce(HttpUserAgentOriginal, tostring(data.identity.userAgent)),
+            EventMessage = coalesce(EventMessage, tostring(data.message), tostring(data.response.message)))
