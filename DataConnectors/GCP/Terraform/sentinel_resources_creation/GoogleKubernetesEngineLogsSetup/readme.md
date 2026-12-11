@@ -1,36 +1,22 @@
-# Google Kubernetes Engine logs Data Connector Configuration Guide
+# Google Kubernetes Engine connector setup
 
-For ingesting data into Microsoft Sentinel , We need few of the resources created/ready on google console , Which will be done with the help of terraform script.
+## Required resources
 
-### List of Resources required 
+A GKE cluster with the [required log categories enabled](https://cloud.google.com/kubernetes-engine/docs/concepts/about-logs), a Pub/Sub topic and pull subscription, and the [commercial workload identity setup](../GCPInitialAuthenticationSetup/readme.md).
 
-* Topic
-* Subscription for the topic,
-* Workload identity pool
-* Workload identity provider
-* Service account with permissions to get and consume from subscription.
+## Configuration steps
 
-### Configurations steps
-1. Select the project from where the Google Kubernetes Engine logs has to be collected
-2. Open the cloud shell , by clicking activate cloud shell button on the top right
+1. Copy [GoogleKubernetesEngineLogSetup.tf](GoogleKubernetesEngineLogSetup.tf) to its own directory in Google Cloud Shell.
+2. Run `export GOOGLE_PROJECT=PROJECT_ID` with the target GCP project ID. Leave `organization-id` empty for project logs or supply the organization ID to include child projects.
+3. Follow the [Terraform setup steps](../../../README.md#run-a-setup). Enter the outputs when [adding the GKE collector](https://learn.microsoft.com/en-us/azure/sentinel/connect-google-cloud-platform#set-up-the-gcp-pubsub-connector-in-microsoft-sentinel).
 
-   ![image](https://github.com/user-attachments/assets/1666158e-8295-4c2f-a8c7-16ede37b8fb1)
-   
-4. Open the Terraform script [GoogleKubernetesEngineLogSetup](https://github.com/Alekhya0824/GithubValidationREPO/blob/main/googlekubernetesLogSetup.tf) and copy its contents
-5. Create a directory in your Cloud Shell environment, enter it, and create a new blank file.
-   mkdir {directory-name} && cd {directory-name} && touch initauth.tf
-6. Open initauth.tf in the Cloud Shell editor and paste the contents of the script file into it.
-7. Once you pasted the content of terraform script , do remember to change the project id inside terrform script at line number 13 and then save it
-   
-   ![image](https://github.com/user-attachments/assets/e77ec777-ebad-4d6e-ba20-600a264c8967)
-   
-8. Initialize Terraform in the directory you created by typing the following command in the terminal
+## Troubleshooting
 
-   _terraform init_
-   
-10. When you receive the confirmation message that Terraform was initialized, run the script by typing the following command in the terminal
+- **400 `invalid_rapt`:** [Refresh authentication or supply a temporary token](../../../README.md#http-400-invalid_grant-with-invalid_rapt).
+- **409 resource already exists:** Follow the [state and import checks](../../../README.md#http-409-resource-already-exists). If import is appropriate, use the matching address and ID:
 
-    _terraform apply_
-   
-12. When asked if you want to create the resources listed, type yes
-13. When the output from the script is displayed, save the resources parameters for later use.  
+| Resource | Terraform address | Import ID |
+| --- | --- | --- |
+| Subscription | `google_pubsub_subscription.sentinel-subscription` | `projects/PROJECT_ID/subscriptions/sentinel-subscription-GCPGKElogs` |
+| Project sink | `google_logging_project_sink.sentinel-sink[0]` | `projects/PROJECT_ID/sinks/GCPGKE-logs-sentinel-sink` |
+| Organization sink | `google_logging_organization_sink.sentinel-organization-sink[0]` | `organizations/ORG_ID/sinks/GCPGKE-logs-organization-sentinel-sink` |

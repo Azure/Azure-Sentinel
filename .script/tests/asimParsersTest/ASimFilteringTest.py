@@ -18,6 +18,9 @@ extract_schema_name = parser_file_utils.extract_schema_name
 is_empty_parser = parser_file_utils.is_empty_parser
 is_union_parser = parser_file_utils.is_union_parser
 filter_query_time_parser_files = parser_file_utils.filter_query_time_parser_files
+validate_query_time_parser_document = (
+    parser_file_utils.validate_query_time_parser_document
+)
 
 __unittest = True #prevents stacktrace during most assertions
 
@@ -32,7 +35,7 @@ import json
 DUMMY_VALUE = "\'!not_REAL_vAlUe\'"
 MAX_FILTERING_PARAMETERS = 2
 # Workspace ID for the Log Analytics workspace where the ASim filtering tests will be performed.
-WORKSPACE_ID = "cb6a2b4f-7073-4e59-9ab0-803cde6b2221"
+WORKSPACE_ID = os.getenv("ASIM_CANARY_WORKSPACE_ID")
 # Timespan for the parser query
 TIME_SPAN_IN_DAYS = 2
 
@@ -96,9 +99,14 @@ client = None
 def get_parser(parser_path):
     try:
         with open(parser_path, 'r') as file_stream:
-            return yaml.safe_load(file_stream)
-    except:
-        raise Exception()
+            parser = yaml.safe_load(file_stream)
+        validate_query_time_parser_document(parser, parser_path)
+        return parser
+    except (OSError, ValueError, yaml.YAMLError) as error:
+        raise ValueError(
+            f"Unable to load a safe query-time parser from "
+            f"{parser_path}: {error}"
+        ) from error
 
 
 # Creating a string of the parameters of a parser. 
@@ -107,7 +115,11 @@ def get_parser(parser_path):
 def create_parameters_string(parser_file):
     paramsList = []
     for param in parser_file['ParserParams']:
-        paramDefault = f"\'{param['Default']}\'" if param['Type']=="string" else param['Default']
+        paramDefault = (
+            "'" + str(param['Default']).replace("'", "''") + "'"
+            if param['Type'] == "string"
+            else param['Default']
+        )
         paramsList.append(f"{param['Name']}:{param['Type']}={paramDefault}")
     return ','.join(paramsList)
 
@@ -141,8 +153,10 @@ def get_substring_or_default(default, substring, rows, current_list):
     Returning the substring of a string if this substring is not in the list ("current_list") and if this substring is not contained in all of the values in rows.
     If the substring is not in the list and not contained in all of the values in rows, the substring is returned.
     If the substring is in the list or contained in all of the values in rows, the default value is returned.
+    Comparisons are case-insensitive to match KQL filtering.
     '''
-    if substring in current_list:
+    normalized_substring = substring.casefold()
+    if normalized_substring in {value.casefold() for value in current_list}:
         return default
     # This prefix is the only possible prefix and thus, it is returned
     if len(rows) == 1:
@@ -150,7 +164,7 @@ def get_substring_or_default(default, substring, rows, current_list):
     # Checking if there is at least one value in rows that the substring is not contained in.
     for row in rows:
         value = row[COLUMN_INDEX_IN_ROW]
-        if substring not in value:
+        if normalized_substring not in value.casefold():
             return substring
     return default
 
@@ -265,6 +279,11 @@ def handle_test_failure(parser_file_path, error_message=None):
     sys.exit(1)  # Uncomment this line to fail workflow when tests are not successful.
 
 def main():
+    if not WORKSPACE_ID:
+        print("::error::ASIM_CANARY_WORKSPACE_ID must be set.")
+        sys.stdout.flush()
+        sys.exit(1)
+
     global client
     client = attempt_to_connect()
     if client is None:
@@ -275,24 +294,28 @@ def main():
     # Get modified ASIM Parser files along with their status
     current_directory = os.path.dirname(os.path.abspath(__file__))
 
-    # Add upstream remote if not already present
-    git_remote_command = "git remote"
-    remote_result = subprocess.run(git_remote_command, shell=True, text=True, capture_output=True, check=True)
-    if 'upstream' not in remote_result.stdout.split():
-        git_add_upstream_command = f"git remote add upstream '{SentinelRepoUrl}'"
-        subprocess.run(git_add_upstream_command, shell=True, text=True, capture_output=True, check=True)
-    # Fetch from upstream
-    git_fetch_upstream_command = "git fetch upstream"
-    subprocess.run(git_fetch_upstream_command, shell=True, text=True, capture_output=True, check=True)
+    changed_files = parser_file_utils.get_query_time_modified_files()
+    if changed_files is None:
+        # Add upstream remote if not already present
+        git_remote_command = "git remote"
+        remote_result = subprocess.run(git_remote_command, shell=True, text=True, capture_output=True, check=True)
+        if 'upstream' not in remote_result.stdout.split():
+            git_add_upstream_command = f"git remote add upstream '{SentinelRepoUrl}'"
+            subprocess.run(git_add_upstream_command, shell=True, text=True, capture_output=True, check=True)
+        # Fetch from upstream
+        git_fetch_upstream_command = "git fetch upstream"
+        subprocess.run(git_fetch_upstream_command, shell=True, text=True, capture_output=True, check=True)
 
-    GetModifiedFiles = f"git diff --name-only upstream/master {current_directory}/../../../Parsers/"
-    try:
-        modified_files = subprocess.run(GetModifiedFiles, shell=True, text=True, capture_output=True, check=True)
-    except subprocess.CalledProcessError as e:
-        print(f"::error::An error occurred while executing the command: {e}")
-        sys.stdout.flush()  # Explicitly flush stdout
+        GetModifiedFiles = f"git diff --name-only upstream/master {current_directory}/../../../Parsers/"
+        try:
+            modified_files = subprocess.run(GetModifiedFiles, shell=True, text=True, capture_output=True, check=True)
+        except subprocess.CalledProcessError as e:
+            print(f"::error::An error occurred while executing the command: {e}")
+            sys.stdout.flush()  # Explicitly flush stdout
+            sys.exit(1)
+        changed_files = modified_files.stdout.splitlines()
     
-    modified_yaml_files = filter_query_time_parser_files(modified_files.stdout.splitlines())
+    modified_yaml_files = filter_query_time_parser_files(changed_files)
     print(f"{YELLOW}Following files has been detected as modified:{RESET}")
     sys.stdout.flush()  # Explicitly flush stdout
     for file in modified_yaml_files:
@@ -306,6 +329,8 @@ def main():
         if is_union_parser(parser_filename, SchemaName) or is_empty_parser(parser_filename):
             continue
         parser_file_path = PARSER_FILE_NAME
+        if os.getenv("ASIM_PR_DATA_DIR"):
+            parser_file_path = os.path.join(os.environ["ASIM_PR_DATA_DIR"], PARSER_FILE_NAME)
         sys.stdout.flush()  # Explicitly flush stdout
 
         suite = unittest.TestSuite()
@@ -378,6 +403,9 @@ class FilteringTest(unittest.TestCase):
             for param in parser_file['ParserParams']:
                 param_name = param['Name']
                 with self.subTest():
+                    if param_name == "cutofftime":
+                        self.cutofftime_test(param, query_definition)
+                        continue
                     if param_name not in param_to_column_mapping:
                         self.fail(f"parameter: {param_name} - No such parameter in {schema_of_parser} schema")
                     column_name_in_table = param_to_column_mapping[param_name]
@@ -446,29 +474,74 @@ class FilteringTest(unittest.TestCase):
         if len(missing_fields) != 0:
             self.fail(f"The following fields are missing in the file:\n{missing_fields}")
     
+    def cutofftime_test(self, param, query_definition):
+        self.assertEqual("datetime", param.get("Type"), "cutofftime must have type datetime")
+        self.assertEqual(
+            "datetime(null)", param.get("Default"),
+            "cutofftime must default to datetime(null)",
+        )
+        cutoffs = {
+            "null": "datetime(null)",
+            "before_first": "first_timestamp - 1ms",
+            "at_first": "first_timestamp",
+            "at_last": "last_timestamp",
+            "after_last": "last_timestamp + 1ms",
+            "future": "now() + 1h",
+        }
+        scenarios = []
+        for scenario, cutoff in cutoffs.items():
+            scenarios.append(
+                f"(query(cutofftime=({cutoff})) "
+                f"| summarize actual=count(), outside_cutoff=countif(TimeGenerated >= ({cutoff})) "
+                f"| extend scenario='{scenario}', "
+                f"expected=toscalar(baseline | where isnull({cutoff}) or TimeGenerated < ({cutoff}) | count) "
+                "| project scenario, actual, expected, outside_cutoff)"
+            )
+        response = self.send_query(
+            query_definition
+            + "let baseline = materialize(query());\n"
+            + "let first_timestamp = toscalar(baseline | summarize min(TimeGenerated));\n"
+            + "let last_timestamp = toscalar(baseline | summarize max(TimeGenerated));\n"
+            + "union " + ",\n".join(scenarios)
+        )
+        rows = response.tables[0].rows
+        self.assertCountEqual(list(cutoffs), [row[0] for row in rows])
+        for scenario, actual, expected, outside_cutoff in rows:
+            with self.subTest(parameter="cutofftime", scenario=scenario):
+                if scenario == "null":
+                    self.assertGreater(expected, 0, "cutofftime validation requires baseline events")
+                self.assertEqual(
+                    expected, actual,
+                    f"cutofftime {scenario}: expected precisely the historical rows before the cutoff",
+                )
+                self.assertEqual(
+                    0, outside_cutoff,
+                    f"cutofftime {scenario}: returned rows at or after the cutoff",
+                )
+
     def datetime_test(self, param, query_definition, column_name_in_table):
         param_name = param['Name']
         # Get count of rows without filtering
-        no_filter_query = query_definition + f"query() | project TimeGenerated \n"
+        no_filter_query = query_definition + f"query() | project {column_name_in_table} \n"
         no_filter_response = self.send_query(no_filter_query)
         num_of_rows_when_no_filters_in_query = len(no_filter_response.tables[0].rows)
         self.assertNotEqual(len(no_filter_response.tables[0].rows) , 0 , f"No data for parameter:{param_name}")
         datetime_mid_point_query = query_definition + (
             "query() "
-            "| summarize max_TimeGenerated = max(TimeGenerated), "
-            "min_TimeGenerated = min(TimeGenerated), "
-            "distinct_TimeGenerated = count_distinct(TimeGenerated) \n"
-            "| extend timeSpanMicroseconds = datetime_diff('microsecond', max_TimeGenerated, min_TimeGenerated) \n"
-            "| project mid_point = min_TimeGenerated + ((max_TimeGenerated - min_TimeGenerated) / 2), "
-            "distinct_TimeGenerated, timeSpanMicroseconds"
+            f"| summarize max_timestamp = max({column_name_in_table}), "
+            f"min_timestamp = min({column_name_in_table}), "
+            f"distinct_timestamps = count_distinct({column_name_in_table}) \n"
+            "| extend timeSpanMicroseconds = datetime_diff('microsecond', max_timestamp, min_timestamp) \n"
+            "| project mid_point = min_timestamp + ((max_timestamp - min_timestamp) / 2), "
+            "distinct_timestamps, timeSpanMicroseconds"
         )
         datetime_mid_point_response = self.send_query(datetime_mid_point_query)
         midpoint_row = datetime_mid_point_response.tables[0].rows[0]
-        distinct_time_generated = midpoint_row[1]
+        distinct_timestamps = midpoint_row[1]
         time_span_microseconds = midpoint_row[2]
-        if distinct_time_generated < 2 or time_span_microseconds < 2:
+        if distinct_timestamps < 2 or time_span_microseconds < 2:
             print_and_flush(
-                f"Parameter: {param_name} - TimeGenerated values do not span a testable range; "
+                f"Parameter: {param_name} - {column_name_in_table} values do not span a testable range; "
                 "datetime filtering validation is partial."
             )
             return
@@ -907,7 +980,7 @@ class FilteringTest(unittest.TestCase):
             post = get_postfix(value, rows, substrings_list, delimiter)
 
             # Add post to the list if it's not already present
-            if post and post not in substrings_list:
+            if post and post.casefold() not in {value.casefold() for value in substrings_list}:
                 substrings_list.append(post)
 
             # If the list has reached the required number of substrings, break the loop
@@ -917,7 +990,7 @@ class FilteringTest(unittest.TestCase):
             # If post is equal to value, also add pre to the list
             if post == value:
                 pre = get_prefix(value, rows, substrings_list, delimiter)
-                if pre and pre not in substrings_list:
+                if pre and pre.casefold() not in {value.casefold() for value in substrings_list}:
                     substrings_list.append(pre)
             
         return substrings_list
