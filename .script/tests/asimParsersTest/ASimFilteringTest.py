@@ -583,8 +583,8 @@ class FilteringTest(unittest.TestCase):
             ):
                 scenarios.append(
                     f"({source} | summarize event_count=count() by {column_name_in_table} "
-                    f"| extend scenario='{scenario}', kind='{kind}' "
-                    f"| project scenario, kind, {column_name_in_table}, event_count)"
+                    f"| extend scenario='{scenario}', comparison_side='{kind}' "
+                    f"| project scenario, comparison_side, {column_name_in_table}, event_count)"
                 )
         rows = self.send_query(
             query_definition

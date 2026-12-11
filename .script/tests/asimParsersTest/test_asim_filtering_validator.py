@@ -203,12 +203,12 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
                                 return response(grouped)
                             operator = ">=" if parameter == "starttime" else "<="
                             actual_branches = re.findall(
-                                rf"query\({parameter}=\((.*?)\)\) .*?scenario='([^']+)', kind='actual'",
+                                rf"query\({parameter}=\((.*?)\)\) .*?scenario='([^']+)', comparison_side='actual'",
                                 query,
                             )
                             expected_branches = re.findall(
                                 r"baseline \| where .*? or (\w+) (>=|<=) \((.*?)\) \| summarize"
-                                r".*?scenario='([^']+)', kind='expected'", query,
+                                r".*?scenario='([^']+)', comparison_side='expected'", query,
                             )
                             self.assertEqual(len(actual_branches), 6)
                             self.assertEqual(len(expected_branches), 6)
