@@ -53,11 +53,23 @@ declared source fields. An accepted upload does not repair this condition.
 Use the complete source schema at
 `.script\tests\KqlvalidationsTests\CustomTables\OktaV2_CL.json` and the fixture
 `Sample Data\ASIM\Okta_Okta_Authentication_OktaV2_CL_IngestedLogs.csv`.
-Do not delete or alter the incompatible table, infer who created it, modify
-the shared CI canary, or rewrite parser table references.
+Do not automatically replace or alter an incompatible table, infer who
+created it, modify the shared CI canary, or rewrite parser table references.
 
-The existing selection mechanism is the `ASIM_CANARY_*` environment variables,
-not a table-name override. Prepare a separate non-production workspace with
+An existing non-production table can instead receive an explicitly approved
+additive repair through `Tools\AzureMonitorLogsIngestion`. Prepare and inspect
+a complete custom-table contract using the declared source schema, retaining
+any existing columns such as `RawData`. Obtain fresh approval for the exact
+target, column additions, payload and temporary resource pair before running
+`provision`. Stop on incompatible existing types; do not delete/recreate the
+table or change grants to recover. Verify the actual schema, existing
+columns, plan and retention before `ingest`, then verify the exact structured
+rows and both parser variants. Delete only the newly created, ownership-checked
+DCR/DCE pair covered by that approval; the table, added columns and data
+persist. Upload acceptance alone does not complete this repair.
+
+For the CI entry point, target selection uses the `ASIM_CANARY_*` environment
+variables, not a table-name override. Prepare a separate non-production workspace with
 its own DCE and retain the source table name `OktaV2_CL`. The current legacy
 DCR builder uses `eastus2euap`; select compatible lab resources rather than
 assuming this entry point supports an arbitrary region. This script does not
