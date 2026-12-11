@@ -1025,6 +1025,7 @@ class SampleSourceSchemaPreflightTests(unittest.TestCase):
     def setUp(self):
         script_path = MODULE_PATH.with_name("ingestASimSampleData.py")
         tree = ast.parse(script_path.read_text(encoding="utf-8"))
+        self.ingestion_tree = tree
         names = {
             "prepare_custom_table_data", "validate_source_schema", "ensure_custom_table",
             "convert_schema_csv_to_json", "convert_data_csv_to_json",
@@ -1142,6 +1143,18 @@ class SampleSourceSchemaPreflightTests(unittest.TestCase):
         cleanup.assert_not_called()
 
     def test_missing_table_keeps_creation_path_and_checks_created_schema(self):
+        create_table = next(
+            node for node in self.ingestion_tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "create_table"
+        )
+        self.namespace.update({
+            "subscriptionId": "offline-subscription",
+            "resourceGroupName": "offline-resource-group",
+            "workspaceName": "offline-workspace",
+        })
+        exec(compile(
+            ast.Module(body=[create_table], type_ignores=[]), "<create_table>", "exec",
+        ), self.namespace)
         self.api.side_effect = [
             self.table_response(status=404),
             self.table_response(status=202),
@@ -1152,6 +1165,14 @@ class SampleSourceSchemaPreflightTests(unittest.TestCase):
         self.assertEqual(["GET", "PUT", "GET"], [
             call.args[2] for call in self.api.call_args_list
         ])
+        created_schema = self.api.call_args_list[1].args[1]["properties"]["schema"]
+        self.assertEqual("OktaV2_CL", created_schema["name"])
+        self.assertEqual(self.schema, created_schema["columns"])
+        created_names = {column["name"] for column in created_schema["columns"]}
+        self.assertTrue({
+            "EventOriginalType", "ActorUsername", "OriginalOutcomeResult", "DebugData",
+        }.issubset(created_names))
+        self.assertNotIn("DebugData", self.rows[0])
         self.namespace["get_table_status"].assert_called_once_with(self.table)
 
     def test_created_table_must_match_schema_before_ingestion(self):

@@ -19,6 +19,12 @@ The expected schema is selected in this order:
    published fixture helpers for source types and row conversion.
 3. Existing sample-row inference when neither declaration exists.
 
+When recreating `OktaV2_CL` through this entry point, retain the repository
+schema declaration. Creation sends the complete structured source schema,
+including columns not populated by the sparse fixture, rather than a
+`RawData`-only schema. The offline creation regression inspects the actual
+table PUT body, and the post-creation check rejects an incomplete result.
+
 The check requires every declared source column, even when a sparse fixture
 does not populate it. Column names must match exactly for KQL references.
 Types are compared after the fixture helper's type-alias normalization
