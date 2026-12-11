@@ -38,6 +38,27 @@ def response(rows):
     return SimpleNamespace(tables=[SimpleNamespace(rows=rows)])
 
 
+def snapshot_response(query, evaluate):
+    """Evaluate tagged KQL branches against one synthetic request snapshot."""
+    if "\nunion " not in query:
+        return evaluate(query)
+    baseline = re.search(r"let baseline = materialize\((.*?)\);\n", query)
+    if baseline is None:
+        raise AssertionError("Comparison query must materialize its baseline")
+    branches = re.findall(
+        r"\((.*?) \| project comparison_side='([^']+)', [^\n]*\)",
+        query.split("\nunion ", 1)[1],
+        re.DOTALL,
+    )
+    if not branches:
+        raise AssertionError("Comparison query must tag its result branches")
+    rows = []
+    for branch, side in branches:
+        branch = re.sub(r"\bbaseline\b", lambda match: baseline.group(1), branch)
+        rows.extend([side, *row] for row in evaluate(branch).tables[0].rows)
+    return response(rows)
+
+
 class IdentityComparedRow:
     """Model SDK rows that iterate over values but retain object equality."""
 
@@ -49,6 +70,13 @@ class IdentityComparedRow:
 
     def __repr__(self):
         return repr(self.values)
+
+
+def tagged_response(**branches):
+    return response([
+        IdentityComparedRow([side, *row])
+        for side, rows in branches.items() for row in rows
+    ])
 
 
 def filtered_rows_for_query(query, parameter_name, rows):
@@ -134,10 +162,8 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
     def test_email_event_defaults_and_pack_control_preserve_rows(self):
         test = self.make_test(
             [
-                response([[7]]),
-                response([[7]]),
-                response([[7]]),
-                response([[7]]),
+                tagged_response(baseline=[[7]], actual=[[7]]),
+                tagged_response(baseline=[[7]], actual=[[7]]),
             ]
         )
         test.email_event_default_test(
@@ -148,8 +174,8 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
             "let query=(ipaddr_has_any_prefix:dynamic=dynamic([]),eventresult:string='*') { Logs };\n",
         )
         test.pack_test("let query(pack:bool=false) { Logs };\n")
-        self.assertIn("query(ipaddr_has_any_prefix=dynamic([]), eventresult='*')", test.send_query.call_args_list[1].args[0])
-        self.assertIn("query(pack=true)", test.send_query.call_args_list[3].args[0])
+        self.assertIn("query(ipaddr_has_any_prefix=dynamic([]), eventresult='*')", test.send_query.call_args_list[0].args[0])
+        self.assertIn("query(pack=true)", test.send_query.call_args_list[1].args[0])
 
     def test_existing_schema_mappings_and_disabled_control_remain_supported(self):
         self.assertEqual(
@@ -269,15 +295,15 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
                     )
                 self.assertEqual(test.send_query.call_count, 2)
                 self.assertIn("EventStartTime", report.call_args.args[0])
-        test = self.make_test([response([[3]]), response([[3]]), response([[0]])])
+        test = self.make_test([tagged_response(baseline=[[3]], actual=[[3]]), response([[0]])])
         with patch.object(validator, "print_and_flush") as report:
             test.send_param_to_test(
                 {"Name": "starttime", "Type": "datetime", "Default": "datetime(null)"},
                 "", {"EventStartTime"}, "TimeGenerated",
             )
         self.assertIn("unavailable", report.call_args.args[0])
-        self.assertIn("query(starttime=datetime(null))", test.send_query.call_args_list[1].args[0])
-        self.assertIn("9999-12-31", test.send_query.call_args_list[2].args[0])
+        self.assertIn("query(starttime=datetime(null))", test.send_query.call_args_list[0].args[0])
+        self.assertIn("9999-12-31", test.send_query.call_args_list[1].args[0])
 
     def test_username_substrings_are_selective_regardless_of_case_and_row_order(self):
         usernames = (
@@ -318,8 +344,7 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
         test = self.make_test(
             [
                 response([["Delivered", 4]]),
-                response([["Delivered", 4]]),
-                response([["Delivered", 4]]),
+                tagged_response(expected=[["Delivered", 4]], actual=[["Delivered", 4]]),
                 response([]),
             ]
         )
@@ -328,17 +353,16 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
             "let query(eventresult:string='*') { MailLog };\n",
             "EventResult",
         )
-        self.assertIn("query(eventresult='Delivered')", test.send_query.call_args_list[2].args[0])
-        self.assertIn("!not_REAL_vAlUe", test.send_query.call_args_list[3].args[0])
+        self.assertIn("query(eventresult='Delivered')", test.send_query.call_args_list[1].args[0])
+        self.assertIn("!not_REAL_vAlUe", test.send_query.call_args_list[2].args[0])
 
     def test_sparse_dynamic_filter_checks_match_empty_and_absent_values(self):
         test = self.make_test(
             [
                 response([["Inbound", 2]]),
-                response([[2]]),
-                response([[2]]),
-                response([["Inbound", 2]]),
-                response([["Inbound", 2]]),
+                tagged_response(baseline=[[2]], actual=[[2]]),
+                tagged_response(baseline=[["Inbound", 2]], actual=[["Inbound", 2]],
+                                actual_expected=[["Inbound", 2]]),
                 response([]),
             ]
         )
@@ -347,8 +371,8 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
             "let query(emaildirection_in:dynamic=dynamic([])) { MailLog };\n",
             "EmailDirection",
         )
-        self.assertIn("emaildirection_in=dynamic([])", test.send_query.call_args_list[2].args[0])
-        self.assertIn("emaildirection_in=dynamic", test.send_query.call_args_list[5].args[0])
+        self.assertIn("emaildirection_in=dynamic([])", test.send_query.call_args_list[1].args[0])
+        self.assertIn("emaildirection_in=dynamic", test.send_query.call_args_list[3].args[0])
 
     def test_message_sender_and_subject_has_any_filters(self):
         cases = [
@@ -367,7 +391,7 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
                         return response(baseline_rows)
                     return response(filtered_rows_for_query(query, parameter_name, baseline_rows))
 
-                test.send_query.side_effect = send_query
+                test.send_query.side_effect = lambda query: snapshot_response(query, send_query)
                 test.dynamic_test(
                     {"Name": parameter_name, "Type": "dynamic", "Default": "dynamic([])"},
                     f"let query({parameter_name}:dynamic=dynamic([])) {{ Message }};\n",
@@ -394,7 +418,7 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
                 )
             )
 
-        test.send_query.side_effect = send_query
+        test.send_query.side_effect = lambda query: snapshot_response(query, send_query)
         test.dynamic_test(
             {"Name": "ipaddr_has_any_prefix", "Type": "dynamic", "Default": "dynamic([])"},
             "let query(ipaddr_has_any_prefix:dynamic=dynamic([])) { Message };\n",
@@ -406,13 +430,13 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
         )
 
     def test_unavailable_column_still_checks_empty_and_absent_filters(self):
-        test = self.make_test([response([[5]]), response([[5]]), response([[0]])])
+        test = self.make_test([tagged_response(baseline=[[5]], actual=[[5]]), response([[0]])])
         test.unavailable_column_test(
             {"Name": "emaildirection_in", "Type": "dynamic", "Default": "dynamic([])"},
             "let query(emaildirection_in:dynamic=dynamic([])) { MailLog };\n",
         )
-        self.assertIn("query(emaildirection_in=dynamic([]))", test.send_query.call_args_list[1].args[0])
-        self.assertIn("!not_REAL_vAlUe", test.send_query.call_args_list[2].args[0])
+        self.assertIn("query(emaildirection_in=dynamic([]))", test.send_query.call_args_list[0].args[0])
+        self.assertIn("!not_REAL_vAlUe", test.send_query.call_args_list[1].args[0])
 
     def validator_classes(self):
         legacy_path = os.path.join(
@@ -431,6 +455,273 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
         namespace = dict(vars(validator))
         exec(compile(ast.Module(body=definitions, type_ignores=[]), legacy_path, "exec"), namespace)
         return (validator.FilteringTest, namespace["FilteringTest"])
+
+    def test_dynamic_snapshot_uses_current_baseline_not_stale_discovery_counts(self):
+        for test_class in self.validator_classes():
+            for parameter, column, values in (
+                ("targetfilepath_has_any", "TargetFilePath", ["/"]),
+                ("emaildirection_in", "EmailDirection", ["Inbound"]),
+                ("ipaddr_has_any_prefix", "IpAddr", ["192.0.2."]),
+            ):
+                with self.subTest(validator=test_class, parameter=parameter):
+                    test = test_class()
+                    value = "/etc/a" if values == ["/"] else "Inbound" if column == "EmailDirection" else "192.0.2.1"
+
+                    def send_query(query):
+                        def evaluate(branch):
+                            return response([] if "!not_REAL_vAlUe" in branch else [[value, 15]])
+                        return snapshot_response(query, evaluate)
+
+                    test.send_query = Mock(side_effect=send_query)
+                    test.dynamic_tests_helper(
+                        parameter, "", [[value, 14]], column, values, "regression"
+                    )
+                    self.assertEqual(test.send_query.call_count, 2)
+                    comparison, absent = [call.args[0] for call in test.send_query.call_args_list]
+                    self.assertEqual(comparison.count("let baseline = materialize(query());"), 1)
+                    self.assertIn(f"query({parameter}=dynamic([", comparison)
+                    self.assertIn("comparison_side='baseline'", comparison)
+                    if test.filter_is_single_column(parameter):
+                        self.assertIn("comparison_side='actual_expected'", comparison)
+                    self.assertIn("!not_REAL_vAlUe", absent)
+
+    def test_default_count_comparisons_share_one_snapshot(self):
+        for test_class in self.validator_classes():
+            for case in ("email-defaults", "pack", "unavailable", "recipient-empty"):
+                for defect in (None, "changed", "missing-response"):
+                    with self.subTest(validator=test_class, case=case, defect=defect):
+                        test = test_class()
+
+                        def send_query(query):
+                            if defect == "missing-response":
+                                return response([])
+                            count = 99 if test.send_query.call_count == 1 else 90
+
+                            def evaluate(branch):
+                                if "!not_REAL_vAlUe" in branch:
+                                    return response([[0]])
+                                is_actual = bool(re.search(r"query\((?!\))", branch)) and "query(pack=false)" not in branch
+                                return response([[count - (defect == "changed" and is_actual)]])
+                            return snapshot_response(query, evaluate)
+
+                        test.send_query = Mock(side_effect=send_query)
+                        if case == "email-defaults":
+                            run = lambda: test.email_event_default_test(
+                                [{"Name": "eventresult", "Type": "string", "Default": "*"}], ""
+                            )
+                        elif case == "pack":
+                            run = lambda: test.pack_test("")
+                        elif case == "unavailable":
+                            run = lambda: test.unavailable_column_test(
+                                {"Name": "eventresult", "Type": "string", "Default": "*"}, ""
+                            )
+                        else:
+                            run = lambda: test.email_recipient_test(
+                                "emailrecipient_has_any", "", ("EmailToRecipients",), set()
+                            )
+                        if defect is None:
+                            run()
+                            self.assertEqual(test.send_query.call_count,
+                                             2 if case in ("unavailable", "recipient-empty") else 1)
+                            comparison = test.send_query.call_args_list[0].args[0]
+                            self.assertIn("let baseline = materialize(", comparison)
+                            self.assertIn("comparison_side='actual'", comparison)
+                            self.assertIn("comparison_side='baseline'", comparison)
+                        else:
+                            with self.assertRaises(AssertionError):
+                                run()
+
+    def test_snapshot_comparison_provider_errors_are_not_hidden(self):
+        for test_class in self.validator_classes():
+            with self.subTest(validator=test_class):
+                test = test_class()
+                test.send_query = Mock(side_effect=RuntimeError("query provider failed"))
+                with self.assertRaisesRegex(RuntimeError, "query provider failed"):
+                    test.get_response_for_query_with_parameters(
+                        "targetfilepath_has_any", "", "TargetFilePath", ["/"]
+                    )
+                self.assertEqual(test.send_query.call_count, 1)
+
+    def test_dynamic_union_comparisons_share_one_snapshot(self):
+        for test_class in self.validator_classes():
+            for parameter in ("emailsubject_has_any", "hostname_has_any"):
+                with self.subTest(validator=test_class, parameter=parameter):
+                    test = test_class()
+
+                    def send_query(query):
+                        count = 15 + test.send_query.call_count
+
+                        def evaluate(branch):
+                            if "!not_REAL_vAlUe" in branch:
+                                return response([])
+                            rows = [["alpha", count], ["beta", count]]
+                            return response(filtered_rows_for_query(branch, parameter, rows))
+                        return snapshot_response(query, evaluate)
+
+                    test.send_query = Mock(side_effect=send_query)
+                    test.dynamic_tests_helper(
+                        parameter, "", [["alpha", 14], ["beta", 14]], "Value",
+                        ["alpha", "beta"], "regression",
+                    )
+                    self.assertEqual(test.send_query.call_count, 2)
+                    comparison = test.send_query.call_args_list[0].args[0]
+                    for literal in ("@'alpha'", "@'beta'", "@'alpha',@'beta'"):
+                        self.assertIn(f"query({parameter}=dynamic([{literal}]))", comparison)
+                    for side in ("first", "second", "actual", "baseline"):
+                        self.assertIn(f"comparison_side='{side}'", comparison)
+
+    def test_has_all_comparisons_use_their_own_snapshot_baselines(self):
+        for test_class in self.validator_classes():
+            with self.subTest(validator=test_class):
+                test = test_class()
+
+                def send_query(query):
+                    count = 15 + test.send_query.call_count
+
+                    def evaluate(branch):
+                        return response([] if "!not_REAL_vAlUe" in branch else [["alpha-beta", count]])
+                    return snapshot_response(query, evaluate)
+
+                test.send_query = Mock(side_effect=send_query)
+                test.has_all_test("value_has_all", "", [["alpha-beta", 14]], "Value")
+                self.assertEqual(test.send_query.call_count, 3)
+                for call in test.send_query.call_args_list[:2]:
+                    self.assertIn("baseline | where Value has_all (dynamic([", call.args[0])
+                    self.assertIn("query(value_has_all=dynamic([", call.args[0])
+                    self.assertIn("comparison_side='baseline'", call.args[0])
+
+    def test_dynamic_snapshot_preserves_native_and_baseline_failure_checks(self):
+        for test_class in self.validator_classes():
+            for defect in ("excessive", "missing", "ignored", "value", "duplicate", "outside-baseline"):
+                with self.subTest(validator=test_class, defect=defect):
+                    test = test_class()
+
+                    def send_query(query):
+                        def evaluate(branch):
+                            if "query() | summarize" in branch:
+                                return response([["/etc/a", 15], ["/var/b", 2]])
+                            matches = [["/etc/a", 15]]
+                            if "query(targetfilepath_has_any=" in branch:
+                                if defect == "excessive":
+                                    matches = [["/etc/a", 16]]
+                                elif defect == "missing":
+                                    matches = [["/etc/a", 14]]
+                                elif defect == "ignored":
+                                    matches.append(["/var/b", 2])
+                                elif defect == "value":
+                                    matches = [["/etc/other", 15]]
+                                elif defect == "duplicate":
+                                    matches *= 2
+                            if defect == "outside-baseline":
+                                matches = [["/etc/a", 16]]
+                            return response(matches)
+                        return snapshot_response(query, evaluate)
+
+                    test.send_query = Mock(side_effect=send_query)
+                    with self.assertRaises(AssertionError):
+                        test.dynamic_tests_helper(
+                            "targetfilepath_has_any", "", [["/etc/a", 14]], "TargetFilePath",
+                            ["etc"], "regression",
+                        )
+                    self.assertEqual(test.send_query.call_count, 1)
+
+    def test_scalar_default_and_positive_comparisons_each_share_one_snapshot(self):
+        for test_class in self.validator_classes():
+            for defect in (None, "default", "positive", "missing-baseline"):
+                with self.subTest(validator=test_class, defect=defect):
+                    test = test_class()
+
+                    def send_query(query):
+                        count = 14 + test.send_query.call_count
+
+                        def evaluate(branch):
+                            if "!not_REAL_vAlUe" in branch:
+                                return response([])
+                            if defect == "missing-baseline" and "query() | summarize" in branch:
+                                return response([])
+                            is_defective = (
+                                defect == "default" and "query(eventresult='*')" in branch
+                                or defect == "positive" and "query(eventresult='Success')" in branch
+                            )
+                            return response([["Success", count - bool(is_defective)]])
+                        # Discovery remains populated even when a later baseline is empty.
+                        if "\nunion " not in query and "!not_REAL_vAlUe" not in query:
+                            return response([["Success", 14]])
+                        return snapshot_response(query, evaluate)
+
+                    test.send_query = Mock(side_effect=send_query)
+                    args = ({"Name": "eventresult", "Type": "string", "Default": "*"}, "", "EventResult")
+                    if defect is None:
+                        test.scalar_test(*args)
+                        self.assertEqual(test.send_query.call_count, 4)
+                        default_query, positive_query = [
+                            call.args[0] for call in test.send_query.call_args_list[1:3]
+                        ]
+                        self.assertIn("query(eventresult='*')", default_query)
+                        self.assertIn("comparison_side='baseline'", default_query)
+                        self.assertIn("query(eventresult='Success')", positive_query)
+                        self.assertIn("baseline | where EventResult == 'Success'", positive_query)
+                    else:
+                        with self.assertRaises(AssertionError):
+                            test.scalar_test(*args)
+
+    def test_dynamic_empty_default_comparison_shares_one_snapshot(self):
+        for test_class in self.validator_classes():
+            for changed in (False, True):
+                with self.subTest(validator=test_class, changed=changed):
+                    test = test_class()
+                    test.dynamic_common_tests = Mock()
+
+                    def send_query(query):
+                        if "\nunion " not in query:
+                            return response([["Inbound", 14]])
+
+                        def evaluate(branch):
+                            count = 99 - (changed and "query(emaildirection_in=" in branch)
+                            return response([[count]])
+                        return snapshot_response(query, evaluate)
+
+                    test.send_query = Mock(side_effect=send_query)
+                    args = ({"Name": "emaildirection_in", "Type": "dynamic",
+                             "Default": "dynamic([])"}, "", "EmailDirection")
+                    if changed:
+                        with self.assertRaisesRegex(AssertionError, "Empty array"):
+                            test.dynamic_test(*args)
+                    else:
+                        test.dynamic_test(*args)
+                        self.assertEqual(test.send_query.call_count, 2)
+                        comparison = test.send_query.call_args_list[1].args[0]
+                        self.assertIn("comparison_side='baseline'", comparison)
+                        self.assertIn("query(emaildirection_in=dynamic([]))", comparison)
+
+    def test_recipient_positive_multisets_share_one_snapshot(self):
+        for test_class in self.validator_classes():
+            with self.subTest(validator=test_class):
+                test = test_class()
+
+                def send_query(query):
+                    request = test.send_query.call_count
+
+                    def evaluate(branch):
+                        if "mv-expand" in branch:
+                            return response([["alice@example.com"]])
+                        if "pack_all()" in branch:
+                            return response([[json.dumps({"id": request, "recipient": "alice@example.com"})]])
+                        return response([[0 if "!not_REAL_vAlUe" in branch else 1]])
+                    return snapshot_response(query, evaluate)
+
+                test.send_query = Mock(side_effect=send_query)
+                test.email_recipient_test(
+                    "emailrecipient_has_any", "", ("EmailToRecipients",), {"EmailToRecipients"}
+                )
+                self.assertEqual(test.send_query.call_count, 4)
+                comparisons = [call.args[0] for call in test.send_query.call_args_list
+                               if "pack_all()" in call.args[0]]
+                self.assertEqual(len(comparisons), 1)
+                self.assertIn("baseline | where array_concat(", comparisons[0])
+                self.assertIn("query(emailrecipient_has_any=dynamic([@'alice@example.com']))", comparisons[0])
+                self.assertIn("comparison_side='expected'", comparisons[0])
+                self.assertIn("comparison_side='actual'", comparisons[0])
 
     def test_recipient_filters_cover_each_array_and_reject_ignored_cc_bcc(self):
         columns = ("EmailToRecipients", "EmailCCRecipients", "EmailBCCRecipients")
@@ -467,7 +758,7 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
                                              for row in matches])
                         return response([[0 if "!not_REAL_vAlUe" in query else len(rows)]])
 
-                    test.send_query = Mock(side_effect=send_query)
+                    test.send_query = Mock(side_effect=lambda query: snapshot_response(query, send_query))
                     args = ("emailrecipient_has_any", "let query=() { Logs };\n", columns, set(columns))
                     if defect is None:
                         test.email_recipient_test(*args)
@@ -509,15 +800,15 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
             with self.subTest(validator=test_class):
                 test = test_class()
                 test.send_query = Mock(side_effect=[
-                    response([[3]]), response([[3]]), response([[0]])
+                    tagged_response(baseline=[[3]], actual=[[3]]), response([[0]])
                 ])
                 test.email_recipient_test(
                     "emailrecipient_has_any", "let query=() { Logs };\n",
                     ("EmailToRecipients", "EmailCCRecipients", "EmailBCCRecipients"), set()
                 )
-                self.assertEqual(test.send_query.call_count, 3)
-                self.assertIn("dynamic([])", test.send_query.call_args_list[1].args[0])
-                self.assertIn("!not_REAL_vAlUe", test.send_query.call_args_list[2].args[0])
+                self.assertEqual(test.send_query.call_count, 2)
+                self.assertIn("dynamic([])", test.send_query.call_args_list[0].args[0])
+                self.assertIn("!not_REAL_vAlUe", test.send_query.call_args_list[1].args[0])
 
     def test_recipient_contract_receives_parser_metadata(self):
         for test_class in self.validator_classes():
@@ -632,7 +923,7 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
                                 return response([[len(rows) - (defect == "empty-filter")]])
                             return response([[len(rows)]])
 
-                        test.send_query = Mock(side_effect=send_query)
+                        test.send_query = Mock(side_effect=lambda query: snapshot_response(query, send_query))
                         args = ("emailrecipient_has_any", "let query=() { Logs };\n",
                                 columns, {"EmailToRecipients", "EmailCCRecipients", "Dst"},
                                 parser_name)
@@ -660,7 +951,7 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
                             return response([])
                         return response([[0 if "!not_REAL_vAlUe" in query else 3]])
 
-                    test.send_query = Mock(side_effect=send_query)
+                    test.send_query = Mock(side_effect=lambda query: snapshot_response(query, send_query))
                     report = Mock()
                     with patch.dict(test.email_recipient_test.__globals__,
                                     {"print_and_flush": report, "print": report}):
@@ -680,14 +971,14 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
             with self.subTest(validator=test_class):
                 test = test_class()
                 rows = [["198.51.100.2;192.0.2.1", 2]]
-                test.send_query = Mock(side_effect=[response(rows), response(rows)])
+                test.send_query = Mock(return_value=tagged_response(baseline=rows, actual=rows, actual_expected=rows))
                 result, _ = test.get_response_for_query_with_parameters(
                     "response_has_any_prefix", "", "DnsResponseName", ["192.0.2."]
                 )
-                test.dynamic_response_matches_filter("response_has_any_prefix", result, ["192.0.2."])
+                test.dynamic_response_matches_filter("response_has_any_prefix", result["actual"], ["192.0.2."])
                 self.assertIn("has_any_ipv4_prefix(tostring(DnsResponseName)",
-                              test.send_query.call_args_list[1].args[0])
-                test.send_query = Mock(side_effect=[response(rows), response([])])
+                              test.send_query.call_args_list[0].args[0])
+                test.send_query = Mock(return_value=tagged_response(baseline=rows, actual=rows, actual_expected=[]))
                 with self.assertRaisesRegex(AssertionError, "KQL IPv4-prefix"):
                     test.get_response_for_query_with_parameters(
                         "response_has_any_prefix", "", "DnsResponseName", ["203.0.113."]
@@ -708,14 +999,13 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
             for name, actual, expected in cases:
                 with self.subTest(validator=test_class, case=name):
                     test = test_class()
-                    test.send_query = Mock(side_effect=[
-                        response([IdentityComparedRow(row) for row in actual]),
-                        response([IdentityComparedRow(row) for row in expected]),
-                    ])
+                    test.send_query = Mock(return_value=tagged_response(
+                        baseline=expected, actual=actual, actual_expected=expected,
+                    ))
                     test.get_response_for_query_with_parameters(
                         "srcipaddr_has_any_prefix", "", "SrcIpAddr", ["198.51.100."]
                     )
-                    self.assertEqual(test.send_query.call_count, 2)
+                    self.assertEqual(test.send_query.call_count, 1)
 
     def test_prefix_results_reject_sdk_row_value_and_multiplicity_differences(self):
         cases = [
@@ -734,10 +1024,9 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
             for name, actual, expected in cases:
                 with self.subTest(validator=test_class, case=name):
                     test = test_class()
-                    test.send_query = Mock(side_effect=[
-                        response([IdentityComparedRow(row) for row in actual]),
-                        response([IdentityComparedRow(row) for row in expected]),
-                    ])
+                    test.send_query = Mock(return_value=tagged_response(
+                        baseline=expected, actual=actual, actual_expected=expected,
+                    ))
                     with self.assertRaisesRegex(AssertionError, "KQL IPv4-prefix"):
                         test.get_response_for_query_with_parameters(
                             "srcipaddr_has_any_prefix", "", "SrcIpAddr", ["198.51.100."]
@@ -747,17 +1036,19 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
         for test_class in self.validator_classes():
             with self.subTest(validator=test_class):
                 test = test_class()
-                test.send_query = Mock(return_value=response([["198.51.100.2", 1]]))
+                test.send_query = Mock(return_value=tagged_response(
+                    baseline=[["198.51.100.2", 1]], actual=[["198.51.100.2", 1]],
+                ))
                 result, _ = test.get_response_for_query_with_parameters(
                     "ipaddr_has_any_prefix", "", "IpAddr", ["192.0.2."]
                 )
-                test.dynamic_response_matches_filter("ipaddr_has_any_prefix", result, ["192.0.2."])
+                test.dynamic_response_matches_filter("ipaddr_has_any_prefix", result["actual"], ["192.0.2."])
                 self.assertEqual(test.send_query.call_count, 1)
                 for parameter in ("hostname_has_any", "username_has_any", "hashes_has_any"):
-                    test.dynamic_response_matches_filter(parameter, result, ["destination"])
+                    test.dynamic_response_matches_filter(parameter, result["actual"], ["destination"])
                 with self.assertRaisesRegex(AssertionError, "unrelated"):
                     test.dynamic_response_matches_filter(
-                        "emailsubject_has_any", response([["unrelated", 1]]), ["invoice"]
+                        "emailsubject_has_any", [["unrelated", 1]], ["invoice"]
                     )
 
     def test_prefix_candidates_are_individual_ipv4_values_not_response_lists(self):
@@ -814,6 +1105,8 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
                             selected = re.findall(r"@?'([^']*)'", query)
                             if "!not_REAL_vAlUe" in query:
                                 return response([])
+                            if "query() | summarize" in query:
+                                return response(rows)
                             matches = [list(row) for row in rows if any(
                                 row[0].startswith(value) if parameter.endswith("_prefix")
                                 else value in row[0] for value in selected
@@ -825,7 +1118,7 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
                                     matches = rows
                             return response(matches)
 
-                        test.send_query = Mock(side_effect=send_query)
+                        test.send_query = Mock(side_effect=lambda query: snapshot_response(query, send_query))
                         args = (parameter, "", rows, column, values, "regression")
                         if defect is None or (defect == "ignored" and values == ["/"]):
                             test.dynamic_tests_helper(*args)
@@ -847,7 +1140,8 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
                         combined[2][1] = 2
                     test = test_class()
                     test.send_query = Mock(side_effect=[
-                        response(first), response(second), response(combined), response([]),
+                        tagged_response(baseline=baseline, first=first, second=second,
+                                        actual=combined), response([]),
                     ])
                     report = Mock()
                     with patch.dict(test.dynamic_tests_helper.__globals__,
@@ -897,7 +1191,7 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
                         return response([row for row, tokens in zip(rows, addresses)
                                          if any(ip.startswith(value) for ip in tokens for value in values)])
 
-                    test.send_query = Mock(side_effect=send_query)
+                    test.send_query = Mock(side_effect=lambda query: snapshot_response(query, send_query))
                     report = Mock()
                     with patch.dict(test.dynamic_test.__globals__,
                                     {"print_and_flush": report, "print": report}):
@@ -950,7 +1244,7 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
                             return response(matches if defect is None else
                                             matches[:-1] if defect == "dropped" else rows)
 
-                        test.send_query = Mock(side_effect=send_query)
+                        test.send_query = Mock(side_effect=lambda query: snapshot_response(query, send_query))
                         args = ({"Name": parameter, "Type": "string", "Default": "*"}, "", column)
                         if defect is None:
                             test.scalar_test(*args)
@@ -968,7 +1262,7 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
                 with self.subTest(validator=test_class, parameter=parameter):
                     test = test_class()
                     test.send_query = Mock(side_effect=[
-                        response(rows), response(rows), response([]),
+                        response(rows), tagged_response(baseline=rows, actual=rows), response([]),
                     ])
                     report = Mock()
                     with patch.dict(test.scalar_test.__globals__,
