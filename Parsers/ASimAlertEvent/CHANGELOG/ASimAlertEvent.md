@@ -1,5 +1,13 @@
 # Changelog for ASimAlertEvent.yaml
 
+## Version 0.2.6
+
+- (2026-12-01) Pass ASIM disable settings to the Cato source parser.
+
+## Version 0.2.5
+
+- (2026-11-25) Add Cato Cloud AlertEvent parser to the source-agnostic parser - [PR #15671](https://github.com/Azure/Azure-Sentinel/pull/15671)
+
 ## Version 0.2.4
 
 - (2026-11-09) Add Google Cloud Security Command Center AlertEvent parser. - [PR #15638](https://github.com/Azure/Azure-Sentinel/pull/15638)
