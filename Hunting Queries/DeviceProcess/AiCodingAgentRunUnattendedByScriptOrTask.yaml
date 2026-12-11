@@ -1,0 +1,121 @@
+id: 7c8d24e4-f9b5-40f8-be99-20fb0f9de8bd
+name: AI coding agent run unattended with auto-approval by a script, scheduled task or unusual path
+description: |
+  Identifies an AI coding agent CLI (OpenCode, Claude Code, Gemini CLI, Codex) run with auto-approval by a scheduled task, script host or hidden shell, or from an unusual folder, as in a December 2026 ClickFix campaign that abused OpenCode.
+description-detailed: |
+  Identifies an AI coding agent command-line tool running in auto-approval mode when it was not started by a person at
+  a terminal or in an editor. In December 2026 Microsoft Threat Intelligence described a ClickFix campaign against
+  cryptocurrency users that installed a malicious browser extension and an "AI task runner". A hidden PowerShell script,
+  refreshed by an hourly scheduled task, downloaded a legitimate OpenCode release into a user-writable folder, gave it a
+  configuration with all permissions allowed, and ran it with automatic approval against an attacker-supplied prompt that
+  copied browser cookie databases and uploaded them. The malicious logic lives in natural-language prompts, so the agent
+  binary and its command line are legitimate and file hashes do not help.
+  Microsoft's published hunting queries match this campaign's domain, folder and task names. This query looks for the
+  underlying technique so that renamed folders and other agents are also found. It matches agent CLIs by file name and,
+  for Node.js-based agents, by package path in the command line, then requires an auto-approval flag such as
+  --dangerously-skip-permissions, --yolo, --full-auto or --auto.
+  This complements "AI coding CLI launched with permission bypass by a package manager process", which covers agents
+  started by npm, node or other package managers in supply chain attacks. This query covers agents started by scheduled
+  tasks, script hosts, hidden shells and dropped copies, and adds OpenCode and its --auto flag.
+  Results are labelled:
+  - High: the agent was started under a scheduled task, by a script host (wscript, cscript, mshta), or runs from a
+    folder that is not a normal install location, such as a subfolder of AppData\Local or Temp.
+  - Medium: the agent was started by a hidden, non-interactive or execution-policy-bypass PowerShell or cmd, or by a
+    script stored under AppData, Temp, ProgramData or Users\Public.
+  False positives and exclusions:
+  - Developers who run an agent with auto-approval from Windows Terminal, an IDE or a CI runner are not reported, because
+    none of the launcher signals apply.
+  - Approved automation, such as a nightly documentation job that runs an agent from a scheduled task, will be reported.
+    Add a distinctive part of its launcher command line to ExpectedAutomation.
+  - Agent flags change between releases; review AutoApprovePattern when agents are updated.
+  Known limits:
+  - Only one level of ancestry is checked through InitiatingProcessParentFileName. A deeper wrapper chain can hide the
+    scheduled task, although the folder and hidden-shell signals usually still apply.
+  - Environment-variable overrides used by the campaign (OPENCODE_CONFIG, HOME, USERPROFILE) are not recorded in
+    DeviceProcessEvents.
+  Reference: https://www.microsoft.com/en-us/security/blog/2026/12/08/clickfix-campaign-targets-crypto-users-with-ai-coding-agent/
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceProcessEvents
+tactics:
+  - Execution
+  - Persistence
+  - CredentialAccess
+  - Collection
+relevantTechniques:
+  - T1059
+  - T1053
+  - T1539
+  - T1074
+query: |
+  let lookback = 14d;
+  // Native agent executables
+  let AgentBinaries = dynamic(["opencode.exe", "opencode", "claude.exe", "claude", "gemini.exe", "gemini", "codex.exe", "codex", "qwen.exe", "qwen"]);
+  // Node.js-based agents appear as node.exe with the package path in the command line
+  let AgentPackagePattern = @"(?i)(@anthropic-ai[\\/]claude-code|@google[\\/]gemini-cli|@openai[\\/]codex|opencode-ai|@qwen-code[\\/]qwen-code)";
+  // Flags that let the agent act without asking the user
+  let AutoApprovePattern = @"(?i)(--dangerously-skip-permissions|--permission-mode[\s=]+bypasspermissions|--yolo\b|--approval-mode[\s=]+yolo|--full-auto\b|--dangerously-bypass-approvals-and-sandbox|\s--auto(\s|$))";
+  // Normal install locations for agent executables
+  let KnownInstallPattern = @"(?i)(\\program files|\\appdata\\roaming\\npm\\|\\appdata\\local\\programs\\|\\scoop\\|\\\.opencode\\|\\\.local\\bin\\|\\\.bun\\|\\nodejs\\|\\chocolatey\\|\\windowsapps\\|\\\.cargo\\|\\pnpm|\\\.volta\\|\\nvm|\\winget\\)";
+  let HiddenShellPattern = @"(?i)(\s-w(indowstyle)?\s+h(idden)?|\s-(ep|executionpolicy)\s+bypass|\s-enc(odedcommand)?\s|\s-noni(nteractive)?\b)";
+  let UserWritableScriptPattern = @"(?i)\\(appdata|temp|programdata|users\\public)\\[^""]*\.(ps1|cmd|bat|vbs|js)";
+  let SchedulerProcesses = dynamic(["svchost.exe", "taskhostw.exe", "taskeng.exe"]);
+  let ScriptHosts = dynamic(["wscript.exe", "cscript.exe", "mshta.exe"]);
+  let Shells = dynamic(["powershell.exe", "pwsh.exe", "cmd.exe"]);
+  // Approved automation that runs an agent on purpose (part of the launcher command line)
+  let ExpectedAutomation = dynamic([]);
+  DeviceProcessEvents
+  | where TimeGenerated >= ago(lookback)
+  | where FileName in~ (AgentBinaries) or ProcessCommandLine matches regex AgentPackagePattern
+  | where ProcessCommandLine matches regex AutoApprovePattern
+  | where not(InitiatingProcessCommandLine has_any (ExpectedAutomation))
+  | extend Agent = case(
+      ProcessCommandLine contains "claude-code" or FileName startswith "claude", "Claude Code",
+      ProcessCommandLine contains "gemini-cli" or FileName startswith "gemini", "Gemini CLI",
+      ProcessCommandLine contains "codex" or FileName startswith "codex", "Codex CLI",
+      ProcessCommandLine contains "opencode" or FileName startswith "opencode", "OpenCode",
+      ProcessCommandLine contains "qwen-code" or FileName startswith "qwen", "Qwen Code",
+      "Other agent")
+  | extend ScheduledTask = InitiatingProcessFileName in~ (Shells) and InitiatingProcessParentFileName in~ (SchedulerProcesses)
+  | extend ScriptHost = InitiatingProcessFileName in~ (ScriptHosts) or InitiatingProcessParentFileName in~ (ScriptHosts)
+  | extend UnusualFolder = FileName in~ (AgentBinaries) and isnotempty(FolderPath) and not(FolderPath matches regex KnownInstallPattern)
+  | extend HiddenShell = InitiatingProcessFileName in~ (Shells) and InitiatingProcessCommandLine matches regex HiddenShellPattern
+  | extend UserWritableScript = InitiatingProcessCommandLine matches regex UserWritableScriptPattern
+  | where ScheduledTask or ScriptHost or UnusualFolder or HiddenShell or UserWritableScript
+  | summarize FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), Runs = count(),
+      AgentCommandLines = make_set(ProcessCommandLine, 5), LauncherCommandLines = make_set(InitiatingProcessCommandLine, 5),
+      ScheduledTask = max(toint(ScheduledTask)), ScriptHost = max(toint(ScriptHost)), UnusualFolder = max(toint(UnusualFolder)),
+      HiddenShell = max(toint(HiddenShell)), UserWritableScript = max(toint(UserWritableScript))
+      by DeviceId, DeviceName, AccountName, Agent, FileName, FolderPath, InitiatingProcessFileName, InitiatingProcessParentFileName
+  | extend Signals = strcat_array(array_concat(
+      iff(ScheduledTask == 1, dynamic(["started under a scheduled task"]), dynamic([])),
+      iff(ScriptHost == 1, dynamic(["started by a script host"]), dynamic([])),
+      iff(UnusualFolder == 1, dynamic(["runs from an unusual folder"]), dynamic([])),
+      iff(HiddenShell == 1, dynamic(["hidden or bypass shell"]), dynamic([])),
+      iff(UserWritableScript == 1, dynamic(["launcher script in a user-writable folder"]), dynamic([]))), ", ")
+  | extend Verdict = iff(ScheduledTask == 1 or ScriptHost == 1 or UnusualFolder == 1,
+      strcat("High: ", Signals), strcat("Medium: ", Signals))
+  | project FirstSeen, LastSeen, DeviceName, AccountName, Agent, Verdict, Runs, FileName, FolderPath,
+      AgentCommandLines, InitiatingProcessFileName, LauncherCommandLines, InitiatingProcessParentFileName, DeviceId
+  | order by Verdict asc, LastSeen desc
+  | extend AccountCustomEntity = AccountName, HostCustomEntity = DeviceName
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountCustomEntity
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: HostCustomEntity
+version: 1.0.0
+metadata:
+    source:
+        kind: Community
+    author:
+        name: Syed Ishrar Ali
+    support:
+        tier: Community
+    categories:
+        domains: [ "Security - Threat Protection" ]
