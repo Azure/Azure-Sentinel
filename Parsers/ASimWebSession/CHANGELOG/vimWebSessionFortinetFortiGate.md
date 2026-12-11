@@ -2,7 +2,7 @@
 
 ## Version 0.3.2
 
-- (2026-12-10) Filter on the extracted HttpUserAgent after resolving both supported formats instead of matching unrelated extension values - [PR #15948](https://github.com/Azure/Azure-Sentinel/pull/15948)
+- (2026-12-10) Filter on the extracted HttpUserAgent after resolving both supported formats instead of matching unrelated extension values - [PR #15951](https://github.com/Azure/Azure-Sentinel/pull/15951)
 
 ## Version 0.3.1
 
