@@ -1,5 +1,9 @@
 # Changelog for vimWebSessionFortinetFortiGate.yaml
 
+## Version 0.3.2
+
+- (2026-12-10) Filter on the extracted HttpUserAgent after resolving both supported formats instead of matching unrelated extension values.
+
 ## Version 0.3.1
 
 - (2026-10-28) Standardize EventProduct casing to FortiGate - [PR #15478](https://github.com/Azure/Azure-Sentinel/pull/15478)
