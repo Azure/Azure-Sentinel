@@ -364,6 +364,33 @@ def _write(path: Path, content: bytes, previous: bytes | None) -> None:
                 staged.unlink()
 
 
+def _legacy_migration_review(root: Path, row: dict, original: bytes | None, review) -> dict:
+    if (not isinstance(review, dict) or review.get("decision") != "accept"
+            or any(not isinstance(review.get(key), str) or not review[key].strip()
+                   for key in ("actor", "reference"))
+            or original is None
+            or review.get("sourceSha256") != row["sha256"]
+            or review.get("outputSha256") != _sha(original)):
+        raise ValueError("Legacy workbook migration requires current source/output hashes and explicit actor/reference acceptance.")
+    document = _load_json(original)
+    metadata = document.get("xdrMetadata", {}) if isinstance(document, dict) else {}
+    provenance = document.get("contentProvenance", {}) if isinstance(document, dict) else {}
+    source = provenance.get("source", {}) if isinstance(provenance, dict) else {}
+    legacy_instance = str(uuid5(
+        NAMESPACE_URL, f"xdr-workbook-instance:{root.name}:{row['identity']}"))
+    if (not isinstance(metadata, dict) or metadata.get("contentId") != row["identity"]
+            or metadata.get("instanceId") != legacy_instance
+            or not isinstance(source, dict) or source.get("path") != row["path"]
+            or source.get("sha256") != row["sha256"]):
+        raise ValueError("Legacy workbook migration requires the exact source-bound legacy workbook identity.")
+    return {
+        **review,
+        "previousInstanceId": legacy_instance,
+        "instanceId": row["identity"],
+        "original": f"legacy-workbooks/{_sha(original)}.json",
+    }
+
+
 def convert_workbooks(solution, *, config=None, report_directory=None, overwrite=False) -> dict:
     root = _root(solution)
     inventory = inventory_workbooks(root)
@@ -375,11 +402,16 @@ def convert_workbooks(solution, *, config=None, report_directory=None, overwrite
         validate_v31_target_version(settings["targetVersion"])
     resolutions = settings.get("workbookResolutions", {})
     dependencies = settings.get("workbookDependencies", {})
+    migrations = settings.get("legacyWorkbookMigrations", {})
     if not isinstance(resolutions, dict) or not isinstance(dependencies, dict):
         raise ValueError("Workbook resolutions and dependencies must be objects.")
+    if not isinstance(migrations, dict) or (migrations and not overwrite):
+        raise ValueError("Legacy workbook migration requires an object and explicit workbook overwrite.")
     sources = {row["path"] for row in inventory}
     if set(resolutions) - sources or set(dependencies) - sources:
         raise ValueError("Workbook configuration references missing source content.")
+    if set(migrations) - sources:
+        raise ValueError("Legacy workbook migration references missing source content.")
     from solution_manager.authoring.workbook_functions import validate_functions
     function_dependencies = {}
     for relative, configured in dependencies.items():
@@ -507,6 +539,8 @@ def convert_workbooks(solution, *, config=None, report_directory=None, overwrite
         output = _path(root, relative)
         content = (json.dumps(target, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
         old = output.read_bytes() if output.exists() else None
+        migration = (_legacy_migration_review(root, row, old, migrations[row["path"]])
+                     if row["path"] in migrations else None)
         issues = report["issues"] + [
             {"code": "dependency-review", "message": message}
             for message in dependency["reviewReasons"]]
@@ -515,7 +549,7 @@ def convert_workbooks(solution, *, config=None, report_directory=None, overwrite
             receipt = previous_results.get(row["path"])
             managed_hash = (receipt.get("managedOutputSha256", receipt.get("outputSha256"))
                             if receipt else None)
-            if not overwrite or not receipt or managed_hash != _sha(old):
+            if not migration and (not overwrite or not receipt or managed_hash != _sha(old)):
                 status = "conflict"
                 issues.append({"code": "output-conflict",
                                "message": "Existing edited/unbound workbook retained; explicit review required."})
@@ -530,12 +564,24 @@ def convert_workbooks(solution, *, config=None, report_directory=None, overwrite
             "instanceId": instance, "issues": issues, "queries": report["queries"],
             "gates": report["gates"], "validation": report["validation"],
         }
+        if migration:
+            if status != "converted":
+                raise ValueError("Legacy workbook migration requires fully reviewed, unblocked conversion.")
+            result["legacyMigration"] = migration
         planned.append((path, source_bytes, output, content, old, result))
     # Complete all conflict/malformed-input checks before touching content.
     for path, source_bytes, output, content, old, result in planned:
         if path.read_bytes() != source_bytes:
             raise ValueError("Source changed before conversion commit.")
         if result["status"] != "conflict" and old != content:
+            if "legacyMigration" in result and old is not None:
+                original_path = _path(report_dir, result["legacyMigration"]["original"])
+                original_path.parent.mkdir(parents=True, exist_ok=True)
+                if original_path.exists():
+                    if original_path.read_bytes() != old:
+                        raise ValueError("Legacy workbook migration original artifact does not match.")
+                else:
+                    _write(original_path, old, None)
             output.parent.mkdir(parents=True, exist_ok=True)
             _write(output, content, old)
     results = [p[-1] for p in planned]

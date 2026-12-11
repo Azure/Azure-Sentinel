@@ -1,5 +1,6 @@
 | **Version** | **Date Modified (DD-MM-YYYY)** | **Change History**                                            	|
 |-------------|--------------------------------|----------------------------------------------------------------|
+| 3.3.0       | 09-12-2026                     | Added independent Qualys account connections, aliases, an Add Connection pane, and a management grid to the **CCF Data Connector**; completed table descriptions without changing ingested records or adding source-tenant tagging. Refreshed disabled **XDR Custom Detections** and their dependencies, aligned the **Defender Workbook** installation ID with its content ID, and moved private workbook review history to local receipts while preserving all workbook queries. |
 | 3.2.2       | 21-10-2026                     | Added Microsoft Defender XDR Custom Detections migrated from the **Analytic Rules** and a Defender XDR version of the **Workbook**; updated **Analytic Rule** New High Severity Vulnerability Detected Across Multiple Hosts. |
 | 3.1.1       | 22-09-2026                     | Updated the Playbooks to fix the Azure deploy button issue for GOV and corrected the parameter value for Service Endpoint. |
 | 3.1.0       | 14-09-2026                     | Updated the **QualysHostDetection Parser** to reliably parse both single-object and array detection responses from the CCF connector. |

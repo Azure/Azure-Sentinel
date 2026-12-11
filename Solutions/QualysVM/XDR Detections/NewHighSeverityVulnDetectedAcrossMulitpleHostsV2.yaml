@@ -1,5 +1,5 @@
 schemaVersion: 1.0.0
-version: 3.2.2
+version: 3.2.3
 kind: CustomDetection
 resourceType: Microsoft.Security/detectionRules
 apiVersion: 2026-06-01-preview
@@ -17,8 +17,11 @@ contentProvenance:
   requiredDataConnectors:
   - connectorId: QualysVMLogsCCPDefinition
     dataTypes:
-    - QualysHostDetection
     - QualysHostDetectionV3_CL
+  - connectorId: QualysVulnerabilityManagement
+    dataTypes:
+    - QualysHostDetection_CL
+    - QualysHostDetectionV2_CL
   dependencyReviewRequired: false
   source:
     platform: Microsoft Sentinel
@@ -39,11 +42,17 @@ contentProvenance:
     requiredWorkloads:
     - sentinel
     warnings:
+    - isfuzzy unions can still fail semantic binding in Advanced Hunting
     - 'Schedule assessment: source frequency=1h, lookback=1h; target frequency=PT1H, native lookback=unknown/unconfigured;
       mixed, Sentinel-only, or unknown query surface; no custom lookback is configured in the payload. See https://learn.microsoft.com/en-us/defender-xdr/custom-detection-rules#lookback'
-    - customDetails 'QID' column `QID` requires runtime output-schema binding verification
-    - customDetails 'AffectedHosts' column `AffectedHosts` requires runtime output-schema binding verification
-    - customDetails 'AffectedHostCount' column `AffectedHostCount` requires runtime output-schema binding verification
+    - customDetails 'QID' column `QID` has an unproven output binding after a destructive projection; the explicit binding
+      is retained, but static analysis cannot establish its output and runtime output-schema verification is required
+    - customDetails 'AffectedHosts' column `AffectedHosts` has an unproven output binding after a destructive projection;
+      the explicit binding is retained, but static analysis cannot establish its output and runtime output-schema verification
+      is required
+    - customDetails 'AffectedHostCount' column `AffectedHostCount` has an unproven output binding after a destructive projection;
+      the explicit binding is retained, but static analysis cannot establish its output and runtime output-schema verification
+      is required
     - Custom-detail values must remain within the documented combined 4 KB per-alert limit; runtime values are unverified
       and the service drops all custom details if exceeded
     informational: []
@@ -54,7 +63,12 @@ contentProvenance:
     - T1190
     reviewScope:
       sourceDocumentSha256: e883a7d584ed74805417f3d218172d948b9e8a0fe8ca2a9a21b1a6a3e237b5b2
-      targetQuerySha256: 4333ab62878227f7efabe82327f3b1259dfdce396d69bedff9fb0fea77256850
+      targetQuerySha256: bf1443592e73c2b8445069d373e7d334d7db94f89e91886e7d28812ea8fb141c
+    reviewDecisions:
+    - reason: isfuzzy unions can still fail semantic binding in Advanced Hunting
+      decision: accepted
+      sourceDocumentSha256: e883a7d584ed74805417f3d218172d948b9e8a0fe8ca2a9a21b1a6a3e237b5b2
+      targetQuerySha256: bf1443592e73c2b8445069d373e7d334d7db94f89e91886e7d28812ea8fb141c
     eventTimeWindow:
       status: default-native-lookback
       appliedDefault: hourly-1h-to-native-4h-lookback
@@ -75,13 +89,16 @@ contentProvenance:
         window without an injected 1h event-time filter may aggregate up to 4 hours of events per hourly run instead of 1
         hour.
       sourceDocumentSha256: e883a7d584ed74805417f3d218172d948b9e8a0fe8ca2a9a21b1a6a3e237b5b2
-      targetQuerySha256: 4333ab62878227f7efabe82327f3b1259dfdce396d69bedff9fb0fea77256850
+      targetQuerySha256: bf1443592e73c2b8445069d373e7d334d7db94f89e91886e7d28812ea8fb141c
+    acceptedReviewReasons:
+    - isfuzzy unions can still fail semantic binding in Advanced Hunting
 properties:
   id: xdr-6116dc19-475a-4148-84b2-efe89c073e27
   displayName: New High Severity Vulnerability Detected Across Multiple Hosts
   status: disabled
   queryCondition:
     queryText: |-
+      let threshold = 10;
       let QualysHostDetection_view = view () {
         QualysHostDetection_CL
         | mv-expand todynamic(Detections_s)
@@ -125,8 +142,8 @@ properties:
             Results_0 = column_ifexists('Results_0_s', ''),
             Type = column_ifexists('Type', ''),
             _ResourceId = column_ifexists('_ResourceId', '')
-      };
-      let QualysHostDetectionV2_view = view () {
+        };
+        let QualysHostDetectionV2_view = view () {
         QualysHostDetectionV2_CL
         | extend
             TenantId = column_ifexists('TenantId', ''),
@@ -163,8 +180,8 @@ properties:
             Results_0 = column_ifexists('Results_0_s', ''),
             Type = column_ifexists('Type', ''),
             _ResourceId = column_ifexists('_ResourceId', '')
-      };
-      let QualysHostDetectionV3_view = view () {
+        };
+        let QualysHostDetectionV3_view = view () {
         QualysHostDetectionV3_CL
         | extend DetectionList = todynamic(DetectionList)
         | extend DetectionItems = iff(
@@ -214,8 +231,8 @@ properties:
         | extend _IngestionTime = todatetime(TimeGenerated)
         | summarize arg_max(_IngestionTime, *) by HostId, QID, Status, SSL, Ignored, Severity, Disabled, LastFixed, LastFound, TimesFound, FirstFound, Result_column_count, Results_0, Type
         | project-away _IngestionTime
-      };
-      let QualysHostDetectionEvents = union isfuzzy=true
+        };
+        union isfuzzy=true
         (QualysHostDetection_view),
         (QualysHostDetectionV2_view),
         (QualysHostDetectionV3_view)
@@ -262,9 +279,7 @@ properties:
             LastProcessedDateTime = todatetime(LastProcessedDateTime),
             LastUpdate = todatetime(LastUpdate),
             LastFound = todatetime(LastFound)
-        | extend DetectionTime = coalesce(LastProcessedDateTime, LastUpdate, LastFound, todatetime(TimeGenerated));
-      let threshold = 10;
-      QualysHostDetectionEvents
+        | extend DetectionTime = coalesce(LastProcessedDateTime, LastUpdate, LastFound, todatetime(TimeGenerated))
       | extend Status = tostring(Status), Vulnerability = tostring(QID), Severity = tostring(Severity)
       | where Status =~ "New" and Severity == "5"
       | summarize StartTime = min(TimeGenerated), EndTime = max(TimeGenerated), AffectedHostCount = dcount(NetBios), AffectedHosts = make_set(NetBios, 100), HostName = take_any(NetBios) by QID = tostring(QID)
@@ -275,7 +290,7 @@ properties:
   detectionAction:
     alertTemplate:
       title: New High Severity Vulnerability Detected Across Multiple Hosts
-      description: '''This creates an incident when a new high severity vulnerability is detected across multiple hosts'''
+      description: '''This creates an incident when a new high severity vulnerability is detected across multilple hosts'''
       severity: medium
       entityMappings:
         hosts:
