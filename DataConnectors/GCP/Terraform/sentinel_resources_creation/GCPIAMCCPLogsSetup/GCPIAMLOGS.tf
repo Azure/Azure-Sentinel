@@ -30,6 +30,16 @@ resource "google_project_service" "enable-logging-api" {
   project = data.google_project.project.project_id
 }
 
+locals {
+  iam_log_filter = <<-EOT
+    (log_id("cloudaudit.googleapis.com/activity") OR
+     log_id("cloudaudit.googleapis.com/data_access") OR
+     log_id("cloudaudit.googleapis.com/system_event") OR
+     log_id("cloudaudit.googleapis.com/policy"))
+    AND protoPayload.serviceName=("iam.googleapis.com" OR "iamcredentials.googleapis.com" OR "sts.googleapis.com")
+  EOT
+}
+
 resource "google_pubsub_topic" "sentineliam-topic" {
   count = "${var.topic-name != "sentineliam-topic" ? 0 : 1}"
   name = var.topic-name
@@ -50,7 +60,7 @@ resource "google_logging_project_sink" "sentinel-sink" {
   destination = "pubsub.googleapis.com/projects/${data.google_project.project.project_id}/topics/${var.topic-name}"
   depends_on = [google_pubsub_topic.sentineliam-topic]
 
-  filter = "protoPayload.serviceName=iam.googleapis.com"
+  filter = local.iam_log_filter
   unique_writer_identity = true
 }
 
@@ -60,7 +70,7 @@ resource "google_logging_organization_sink" "sentinel-organization-sink" {
   org_id = var.organization-id
   destination = "pubsub.googleapis.com/projects/${data.google_project.project.project_id}/topics/${var.topic-name}"
 
-  filter = "protoPayload.serviceName=iam.googleapis.com"
+  filter = local.iam_log_filter
   depends_on = [google_pubsub_topic.sentineliam-topic]
   include_children = true
 }
