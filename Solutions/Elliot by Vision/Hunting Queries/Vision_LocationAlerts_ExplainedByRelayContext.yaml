@@ -1,0 +1,54 @@
+id: 9a4c2f70-1d6b-4b8e-a3f5-2c7e9d0b4a61
+name: Vision - location incidents with relay context, for analyst review
+description: |
+  'Identifies impossible-travel and unfamiliar-location incidents whose source address Vision classifies as commercial VPN, residential proxy or relay infrastructure, as review candidates. Context, never a suppression.'
+description-detailed: |
+  'Lists incidents whose title points at a location anomaly (impossible travel, atypical travel, unfamiliar location, new country) and which the Vision enrichment playbook assessed COMPLETELY as relay context only (commercial VPN, residential proxy, iCloud relay or anonymizer) with no high-risk or suspicious evidence. These are review candidates, not proven false positives: the apparent location is the exit of an anonymizing service, and device, MFA and session evidence still has to be checked. The closing classification shows how often analysts agreed. Elliot's own triage verdict and confidence are shown beside the infrastructure assessment. Tor is excluded on purpose (a Tor exit is a risk signal, not benign context).'
+requiredDataConnectors: []
+tactics:
+  - InitialAccess
+relevantTechniques:
+  - T1078
+query: |
+  let lookback = 30d;
+  SecurityIncident
+  | where TimeGenerated > ago(lookback)
+  | summarize arg_max(TimeGenerated, *) by TenantId, IncidentName
+  | where Status != 'Deleted'
+  | where Title has_any ('travel', 'location', 'unfamiliar', 'new country', 'geo')
+  | extend LabelArray = coalesce(Labels, dynamic([]))
+  | mv-apply Label = LabelArray on (
+      summarize Vision_Tags = make_set(tostring(Label.labelName))
+    )
+  | extend LabelsText = tostring(Labels)
+  | extend LabelsText = replace_regex(LabelsText, @'"labelName"\s*:\s*"V[H]: ', '"labelName":"Vision: ')   // labels written before the rebrand read as Vision labels
+  // tag model v4 (Vision: <readable label>) first; v3/v2 forms kept for incidents enriched before
+  | where (LabelsText has 'Vision: ' and not(LabelsText has 'Vision: Partial assessment') and not(LabelsText has 'Vision: Assessment failed')) or set_has_element(Vision_Tags, 'VH:state:complete') or set_has_element(Vision_Tags, 'VH:complete')
+  // 2.0.0 label model: relay context is read from the one infrastructure class label (Vision: Anonymizer (<vendor>), Vision: Residential proxy (<provider>),
+  // Vision: Datacenter proxy (<vendor>), Vision: iCloud Private Relay) or from the assessment verdict; earlier models kept below
+  | where LabelsText has_any ('Vision: Anonymizer', 'Vision: Residential proxy', 'Vision: Datacenter proxy', 'Vision: iCloud Private Relay', 'Vision: Assessed: Relay context') or set_has_element(Vision_Tags, 'Vision: Relay context only') or set_has_element(Vision_Tags, 'VH:verdict:Relay context')
+  | where not(LabelsText has_any ('Vision: Tor exit', 'Vision: C2', 'Vision: Exploit attempts', 'Vision: High-risk', 'Vision: Assessed: High risk', 'Vision: Assessed: Suspicious', 'Vision: True positive')) and not(set_has_element(Vision_Tags, 'Vision: Conflict: Elliot vs evidence')) and not(set_has_element(Vision_Tags, 'Vision: High-risk infrastructure')) and not(set_has_element(Vision_Tags, 'Vision: Suspicious infrastructure'))
+  | where not(set_has_element(Vision_Tags, 'VH:risk:HIGH')) and not(set_has_element(Vision_Tags, 'VH:risk:SUSPICIOUS')) and not(set_has_element(Vision_Tags, 'VH:context:tor-exit')) and not(set_has_element(Vision_Tags, 'VH:conflict'))
+  | where not(set_has_element(Vision_Tags, 'VH:HIGH')) and not(set_has_element(Vision_Tags, 'VH:SUSPICIOUS')) and not(set_has_element(Vision_Tags, 'VH:tor-exit'))   // v2 tag names
+  | extend RelayType = case(
+      LabelsText has 'Vision: Anonymizer' or LabelsText has 'Vision: Commercial VPN' or set_has_element(Vision_Tags, 'VH:context:vpn') or set_has_element(Vision_Tags, 'VH:vpn'), 'Commercial VPN',
+      LabelsText has 'Vision: Residential proxy', 'Residential proxy',
+      LabelsText has 'Vision: Datacenter proxy', 'Datacenter proxy',
+      LabelsText has 'Vision: iCloud Private Relay', 'iCloud Private Relay',
+      set_has_element(Vision_Tags, 'VH:context:residential-proxy') or set_has_element(Vision_Tags, 'VH:residential-proxy'), 'Residential proxy',
+      set_has_element(Vision_Tags, 'VH:context:relay') or set_has_element(Vision_Tags, 'VH:relay'), 'iCloud Private Relay',
+      'Anonymizer')
+  | extend ElliotVerdict = coalesce(extract(@'"labelName"\s*:\s*"Vision: (True positive|False positive|Needs review|Insufficient evidence) \(', 1, LabelsText), extract(@'"labelName"\s*:\s*"Vision: Assessed: ([A-Za-z ]+) \(', 1, LabelsText), extract(@'"labelName"\s*:\s*"Vision: Elliot ([A-Za-z ]+) \(', 1, LabelsText), extract(@'"labelName"\s*:\s*"VH:elliot:([^"]+)"', 1, LabelsText), 'no verdict'),
+           ElliotConfidence = coalesce(extract(@'"labelName"\s*:\s*"Vision: (?:Assessed: |Elliot )?[A-Za-z ]+ \(([a-z]+)\)"', 1, LabelsText), extract(@'"labelName"\s*:\s*"VH:elliot-confidence:([^"]+)"', 1, LabelsText), '')
+  | extend ResolutionMinutes = iff(Status == 'Closed', datetime_diff('minute', todatetime(ClosedTime), todatetime(CreatedTime)), long(null))
+  | extend DefenderIncidentId = iff(ProviderName == 'Microsoft XDR', tostring(ProviderIncidentId), ''), DefenderUrl = tostring(parse_json(AdditionalData).providerIncidentUrl)
+  | project IncidentNumber, DefenderIncidentId, Title, Severity, Status, Classification, ClassificationReason, ElliotVerdict, ElliotConfidence, RelayType, Vision_Tags, CreatedTime, ClosedTime, ResolutionMinutes, DefenderUrl, IncidentUrl
+  | order by CreatedTime desc
+entityMappings:
+  - entityType: URL
+    fieldMappings:
+      - identifier: Url
+        columnName: IncidentUrl
+tags:
+  - Vision
+version: 1.1.0

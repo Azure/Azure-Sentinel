@@ -4,6 +4,7 @@ import os
 import re
 import json
 import unittest
+from datetime import datetime, timedelta, timezone
 from itertools import permutations
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -52,6 +53,8 @@ class IdentityComparedRow:
 
 def filtered_rows_for_query(query, parameter_name, rows):
     parameter_match = re.search(rf"{parameter_name}=dynamic\(\[([^\]]*)\]\)", query)
+    if parameter_match is None and "| where" in query:
+        parameter_match = re.search(r"dynamic\(\[([^\]]*)\]\)", query.split("query() | where", 1)[1])
     if parameter_match is None:
         return rows
     values = re.findall(r"@'([^']*)'", parameter_match.group(1))
@@ -162,34 +165,92 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
         self.assertIn("query(disabled=true)", test.send_query.call_args_list[0].args[0])
         self.assertIn("query(disabled=false)", test.send_query.call_args_list[1].args[0])
 
-    def test_datetime_filter_uses_the_mapped_timestamp_column(self):
-        for parameter, column in (
-            ("starttime", "EventStartTime"),
-            ("endtime", "EventEndTime"),
-            ("starttime", "TimeGenerated"),
-        ):
-            with self.subTest(parameter=parameter, column=column):
-                test = self.make_test(
-                    [
-                        response([["2026-10-21T00:00:00Z"], ["2026-10-22T00:00:00Z"]]),
-                        response([["2026-10-21T12:00:00Z", 2, 86400000000]]),
-                        response([["2026-10-22T00:00:00Z"]]),
-                    ]
-                )
-                test.datetime_test(
-                    {"Name": parameter, "Type": "datetime"},
-                    f"let query({parameter}:datetime=datetime(null)) {{ Logs }};\n",
-                    column,
-                )
-                query_text = "\n".join(call.args[0] for call in test.send_query.call_args_list)
-                self.assertIn(f"max({column})", query_text)
-                self.assertIn(f"min({column})", query_text)
-                self.assertIn(f"count_distinct({column})", query_text)
-                self.assertIn(f"project {column}", query_text)
-                if column != "TimeGenerated":
-                    self.assertNotIn("TimeGenerated", query_text)
-                self.assertIn(f"query({parameter}=datetime(2026-10-21T12:00:00Z))", query_text)
-                self.assertEqual(test.send_query.call_count, 3)
+    def test_datetime_contracts_use_inclusive_native_multisets_with_divergent_clocks(self):
+        first_raw = datetime(2026, 10, 21, tzinfo=timezone.utc)
+        first_event = datetime(2001, 1, 1, tzinfo=timezone.utc)
+        events = [
+            {"TimeGenerated": first_raw + timedelta(days=offset),
+             "EventStartTime": first_event + timedelta(days=offset),
+             "EventEndTime": first_event + timedelta(days=offset, hours=1)}
+            for offset in (0, 1, 1, 2)
+        ]
+        for schema in ("NetworkSession", "ProcessEvent", "EmailEvent"):
+            for parameter in ("starttime", "endtime"):
+                for defect in (None, "exclusive", "wrong-clock", "duplicates"):
+                    with self.subTest(schema=schema, parameter=parameter, defect=defect):
+                        column = validator.all_schemas_parameters[schema][parameter]
+                        contract = (("EventStartTime" if parameter == "starttime" else "EventEndTime")
+                                    if schema == "EmailEvent" else "TimeGenerated")
+                        timestamps = sorted({event[column] for event in events})
+                        grouped = [[value, sum(event[column] == value for event in events)]
+                                   for value in timestamps]
+                        bound_values = {
+                            "datetime(null)": None,
+                            "first_timestamp - 1ms": timestamps[0] - timedelta(milliseconds=1),
+                            "first_timestamp": timestamps[0],
+                            "midpoint": timestamps[1],
+                            "last_timestamp": timestamps[-1],
+                            "last_timestamp + 1ms": timestamps[-1] + timedelta(milliseconds=1),
+                        }
+
+                        def send_query(query):
+                            if "| project mid_point" in query:
+                                for function in ("min", "max", "count_distinct"):
+                                    self.assertIn(f"{function}({column})", query)
+                                return response([[timestamps[1], 3, 172800000000]])
+                            if "union " not in query:
+                                self.assertIn(f"project {column}", query)
+                                return response(grouped)
+                            operator = ">=" if parameter == "starttime" else "<="
+                            actual_branches = re.findall(
+                                rf"query\({parameter}=\((.*?)\)\) .*?scenario='([^']+)', comparison_side='actual'",
+                                query,
+                            )
+                            expected_branches = re.findall(
+                                r"baseline \| where .*? or (\w+) (>=|<=) \((.*?)\) \| summarize"
+                                r".*?scenario='([^']+)', comparison_side='expected'", query,
+                            )
+                            self.assertEqual(len(actual_branches), 6)
+                            self.assertEqual(len(expected_branches), 6)
+                            branches = [(scenario, "actual", contract, operator, expression)
+                                        for expression, scenario in actual_branches]
+                            branches.extend((scenario, "expected", clock, comparison, expression)
+                                            for clock, comparison, expression, scenario in expected_branches)
+                            result = []
+                            for scenario, kind, clock, comparison, expression in branches:
+                                bound = bound_values[expression]
+                                if kind == "actual" and defect == "wrong-clock":
+                                    clock = "TimeGenerated" if schema == "EmailEvent" else "EventStartTime"
+                                matches = []
+                                for event in events:
+                                    value = event[clock]
+                                    matched = (bound is None or
+                                               (value >= bound if comparison == ">=" else value <= bound))
+                                    if kind == "actual" and defect == "exclusive" and bound == value:
+                                        matched = False
+                                    if matched:
+                                        matches.append(event)
+                                if kind == "actual" and defect == "duplicates" and matches:
+                                    matches = matches[:-1]
+                                result.extend([
+                                    [scenario, kind, value,
+                                     sum(event[column] == value for event in matches)]
+                                    for value in timestamps
+                                    if any(event[column] == value for event in matches)
+                                ])
+                            return response(result)
+
+                        test = self.make_test([])
+                        test.send_query.side_effect = send_query
+                        args = ({"Name": parameter, "Type": "datetime"}, "", column)
+                        if defect is None:
+                            test.datetime_test(*args)
+                        else:
+                            with self.assertRaises(AssertionError):
+                                test.datetime_test(*args)
+                        if defect is None:
+                            self.assertEqual(column, contract)
+                            self.assertEqual(test.send_query.call_count, 3)
 
     def test_datetime_filter_reports_an_untestable_mapped_timestamp_range(self):
         for distinct_timestamps, microseconds in ((0, None), (1, 0), (2, 1)):
@@ -208,6 +269,15 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
                     )
                 self.assertEqual(test.send_query.call_count, 2)
                 self.assertIn("EventStartTime", report.call_args.args[0])
+        test = self.make_test([response([[3]]), response([[3]]), response([[0]])])
+        with patch.object(validator, "print_and_flush") as report:
+            test.send_param_to_test(
+                {"Name": "starttime", "Type": "datetime", "Default": "datetime(null)"},
+                "", {"EventStartTime"}, "TimeGenerated",
+            )
+        self.assertIn("unavailable", report.call_args.args[0])
+        self.assertIn("query(starttime=datetime(null))", test.send_query.call_args_list[1].args[0])
+        self.assertIn("9999-12-31", test.send_query.call_args_list[2].args[0])
 
     def test_username_substrings_are_selective_regardless_of_case_and_row_order(self):
         usernames = (
@@ -249,6 +319,7 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
             [
                 response([["Delivered", 4]]),
                 response([["Delivered", 4]]),
+                response([["Delivered", 4]]),
                 response([]),
             ]
         )
@@ -257,8 +328,8 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
             "let query(eventresult:string='*') { MailLog };\n",
             "EventResult",
         )
-        self.assertIn("query(eventresult='Delivered')", test.send_query.call_args_list[1].args[0])
-        self.assertIn("!not_REAL_vAlUe", test.send_query.call_args_list[2].args[0])
+        self.assertIn("query(eventresult='Delivered')", test.send_query.call_args_list[2].args[0])
+        self.assertIn("!not_REAL_vAlUe", test.send_query.call_args_list[3].args[0])
 
     def test_sparse_dynamic_filter_checks_match_empty_and_absent_values(self):
         test = self.make_test(
@@ -266,6 +337,7 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
                 response([["Inbound", 2]]),
                 response([[2]]),
                 response([[2]]),
+                response([["Inbound", 2]]),
                 response([["Inbound", 2]]),
                 response([]),
             ]
@@ -276,7 +348,7 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
             "EmailDirection",
         )
         self.assertIn("emaildirection_in=dynamic([])", test.send_query.call_args_list[2].args[0])
-        self.assertIn("emaildirection_in=dynamic", test.send_query.call_args_list[4].args[0])
+        self.assertIn("emaildirection_in=dynamic", test.send_query.call_args_list[5].args[0])
 
     def test_message_sender_and_subject_has_any_filters(self):
         cases = [
@@ -349,10 +421,15 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
         )
         with open(legacy_path, encoding="utf-8") as legacy_file:
             tree = ast.parse(legacy_file.read())
-        class_node = next(node for node in tree.body
-                          if isinstance(node, ast.ClassDef) and node.name == "FilteringTest")
+        # Load the legacy implementation without its CLI/authentication side effects.
+        definitions = [node for node in tree.body
+                       if isinstance(node, (ast.FunctionDef, ast.ClassDef))
+                       or (isinstance(node, ast.Assign)
+                           and any(isinstance(target, ast.Name)
+                                   and target.id == "all_schemas_parameters"
+                                   for target in node.targets))]
         namespace = dict(vars(validator))
-        exec(compile(ast.Module(body=[class_node], type_ignores=[]), legacy_path, "exec"), namespace)
+        exec(compile(ast.Module(body=definitions, type_ignores=[]), legacy_path, "exec"), namespace)
         return (validator.FilteringTest, namespace["FilteringTest"])
 
     def test_recipient_filters_cover_each_array_and_reject_ignored_cc_bcc(self):
@@ -526,6 +603,245 @@ class EmailEventFilteringValidatorTests(unittest.TestCase):
                     test.dynamic_response_matches_filter(
                         "emailsubject_has_any", response([["unrelated", 1]]), ["invoice"]
                     )
+
+    def test_prefix_candidates_are_individual_ipv4_values_not_response_lists(self):
+        rows = [
+            ["", 1], [None, 1], ["2001:db8::1;cname.example.test", 1],
+            ["999.51.100.1,198.51.100.2;192.0.2.1,cname.test", 2],
+            ["198.51.100.3", 1],
+        ]
+        for test_class in self.validator_classes():
+            with self.subTest(validator=test_class):
+                test = test_class()
+                test.dynamic_tests_helper = Mock()
+                test.has_any_prefix_test("response_has_any_prefix", "", rows, "DnsResponseName")
+                groups = [call.args[4] for call in test.dynamic_tests_helper.call_args_list]
+                self.assertEqual(groups, [
+                    ["198.51.100.2", "192.0.2.1"],
+                    ["198.51.100.", "192.0.2."],
+                ])
+
+    def test_commandline_ip_prefix_dispatch_uses_ipv4_candidates(self):
+        for test_class in self.validator_classes():
+            for value, expected in (
+                ("curl https://198.51.100.2/path", ["198.51.100.2"]),
+                ("curl https://[2001:db8::1]/path", []),
+            ):
+                with self.subTest(validator=test_class, value=value):
+                    test = test_class()
+                    test.send_query = Mock(return_value=response([[value, 104]]))
+                    test.dynamic_tests_helper = Mock()
+                    test.dynamic_test(
+                        {"Name": "commandline_has_any_ip_prefix", "Type": "dynamic",
+                         "Default": "dynamic(null)"},
+                        "", "CommandLine",
+                    )
+                    self.assertEqual(test.dynamic_tests_helper.call_args_list[0].args[4], expected)
+                    self.assertEqual(test.dynamic_tests_helper.call_args_list[1].args[4],
+                                     ["198.51.100."] if expected else [])
+
+    def test_dynamic_selectivity_uses_native_matches_not_input_count(self):
+        cases = [
+            ("srcipaddr_has_any_prefix", "SrcIpAddr",
+             [["198.51.100.1", 3], ["198.51.100.2", 2], ["192.0.2.1", 3]],
+             ["198.51.100.", "192.0.2."]),
+            ("targetfilepath_has_any", "TargetFilePath",
+             [["/etc/a", 4], ["/etc/b", 3], ["/var/c", 1]], ["/"]),
+        ]
+        for test_class in self.validator_classes():
+            for parameter, column, rows, values in cases:
+                for defect in (None, "dropped-count", "ignored"):
+                    with self.subTest(validator=test_class, parameter=parameter, defect=defect):
+                        test = test_class()
+
+                        def send_query(query):
+                            selected = re.findall(r"@?'([^']*)'", query)
+                            if "!not_REAL_vAlUe" in query:
+                                return response([])
+                            matches = [list(row) for row in rows if any(
+                                row[0].startswith(value) if parameter.endswith("_prefix")
+                                else value in row[0] for value in selected
+                            )]
+                            if f"query({parameter}=" in query:
+                                if defect == "dropped-count" and matches:
+                                    matches[0][1] -= 1
+                                elif defect == "ignored":
+                                    matches = rows
+                            return response(matches)
+
+                        test.send_query = Mock(side_effect=send_query)
+                        args = (parameter, "", rows, column, values, "regression")
+                        if defect is None or (defect == "ignored" and values == ["/"]):
+                            test.dynamic_tests_helper(*args)
+                        else:
+                            with self.assertRaises(AssertionError):
+                                test.dynamic_tests_helper(*args)
+
+    def test_multifield_reduction_can_retain_every_alias_and_empty_source(self):
+        baseline = [["198.51.100.1", 4], ["192.0.2.1", 3], ["", 2]]
+        first = [["198.51.100.1", 2], ["192.0.2.1", 1], ["", 1]]
+        second = [["192.0.2.1", 1]]
+        for test_class in self.validator_classes():
+            for defect in (None, "lost", "extra"):
+                with self.subTest(validator=test_class, defect=defect):
+                    combined = [list(row) for row in first]
+                    if defect == "lost":
+                        combined[0][1] = 1
+                    elif defect == "extra":
+                        combined[2][1] = 2
+                    test = test_class()
+                    test.send_query = Mock(side_effect=[
+                        response(first), response(second), response(combined), response([]),
+                    ])
+                    report = Mock()
+                    with patch.dict(test.dynamic_tests_helper.__globals__,
+                                    {"print_and_flush": report, "print": report}):
+                        args = ("ipaddr_has_any_prefix", "", baseline, "IpAddr",
+                                ["198.51.100.", "192.0.2."], "regression")
+                        if defect is None:
+                            test.dynamic_tests_helper(*args)
+                        else:
+                            with self.assertRaisesRegex(AssertionError, "Union"):
+                                test.dynamic_tests_helper(*args)
+                    self.assertTrue(any("partial" in str(call) for call in report.call_args_list))
+                    self.assertFalse(any("all baseline" in str(call) for call in report.call_args_list))
+
+    def test_dns_and_commandline_ipv4_controls_run_without_malformed_positive_arguments(self):
+        cases = [
+            ("response_has_any_prefix", "DnsResponseName", [
+                ["198.51.100.2;192.0.2.1,cname.test", 2],
+                ["cname.test,198.51.100.3", 3],
+                ["2001:db8::1", 1],
+            ], [["198.51.100.2", "192.0.2.1"], ["198.51.100.3"], []]),
+            ("commandline_has_any_ip_prefix", "CommandLine", [
+                ["curl https://198.51.100.2/path", 104],
+                ["ping 192.0.2.1", 2],
+                ["echo no-address", 1],
+            ], [["198.51.100.2"], ["192.0.2.1"], []]),
+            ("response_has_any_prefix", "DnsResponseName",
+             [["2001:db8::1;cname.test", 2]], [[]]),
+        ]
+        for test_class in self.validator_classes():
+            for parameter, column, rows, addresses in cases:
+                with self.subTest(validator=test_class, parameter=parameter, rows=rows):
+                    test = test_class()
+
+                    def send_query(query):
+                        if "!not_REAL_vAlUe" in query:
+                            return response([])
+                        if "| count" in query:
+                            return response([[sum(row[1] for row in rows)]])
+                        if f"query() | summarize count() by {column}" in query:
+                            return response(rows)
+                        values = re.findall(r"@'([^']*)'", query)
+                        for value in values:
+                            self.assertRegex(value, r"^(?:[0-9]{1,3}\.){3}[0-9]{0,3}$")
+                        if "| where" in query:
+                            self.assertIn(f"has_any_ipv4_prefix(tostring({column})", query)
+                        return response([row for row, tokens in zip(rows, addresses)
+                                         if any(ip.startswith(value) for ip in tokens for value in values)])
+
+                    test.send_query = Mock(side_effect=send_query)
+                    report = Mock()
+                    with patch.dict(test.dynamic_test.__globals__,
+                                    {"print_and_flush": report, "print": report}):
+                        test.dynamic_test(
+                            {"Name": parameter, "Type": "dynamic", "Default": "dynamic([])"},
+                            "", column,
+                        )
+                    queries = [call.args[0] for call in test.send_query.call_args_list]
+                    self.assertTrue(any(f"query({parameter}=dynamic([]))" in query for query in queries))
+                    self.assertTrue(any("!not_REAL_vAlUe" in query for query in queries))
+                    if not any(addresses):
+                        self.assertTrue(any("no values" in str(call) and "partial" in str(call)
+                                            for call in report.call_args_list))
+
+    def test_scalar_ipv4_and_process_terms_compare_all_matching_groups(self):
+        cases = [
+            ("response_has_ipv4", "DnsResponseName", "198.51.100.2",
+             [["", 1], ["2001:db8::1", 1],
+              ["198.51.100.2;192.0.2.1", 3], ["cname.test,198.51.100.2", 2]]),
+            ("targetusername_has", "TargetUsername", "alice",
+             [["", 1], ["alice@alpha.test", 3], ["CONTOSO\\alice", 2],
+              ["malice@alpha.test", 1]]),
+            ("actorusername_has", "ActorUsername", "alice",
+             [["", 1], ["alice@alpha.test", 3], ["CONTOSO\\alice", 2],
+              ["malice@alpha.test", 1]]),
+            ("responsecodename", "DnsResponseCodeName", "NOERROR",
+             [["", 1], ["NOERROR", 3], ["NXDOMAIN", 2]]),
+        ]
+        for test_class in self.validator_classes():
+            for parameter, column, value, rows in cases:
+                for defect in (None, "dropped", "overmatched"):
+                    with self.subTest(validator=test_class, parameter=parameter, defect=defect):
+                        test = test_class()
+                        matches = (rows[2:] if parameter == "response_has_ipv4" else
+                                   rows[1:3] if parameter.endswith("_has") else rows[1:2])
+
+                        def send_query(query):
+                            if "!not_REAL_vAlUe" in query:
+                                return response([])
+                            if f"query({parameter}='*')" in query or "query() | summarize" in query:
+                                return response(rows)
+                            if "| where" in query:
+                                predicate = (f"has_ipv4(tostring({column}), '{value}')"
+                                             if parameter == "response_has_ipv4"
+                                             else f"{column} has '{value}'" if parameter.endswith("_has")
+                                             else f"{column} == '{value}'")
+                                self.assertIn(predicate, query)
+                                return response(matches)
+                            self.assertIn(f"query({parameter}='{value}')", query)
+                            return response(matches if defect is None else
+                                            matches[:-1] if defect == "dropped" else rows)
+
+                        test.send_query = Mock(side_effect=send_query)
+                        args = ({"Name": parameter, "Type": "string", "Default": "*"}, "", column)
+                        if defect is None:
+                            test.scalar_test(*args)
+                        else:
+                            with self.assertRaises(AssertionError):
+                                test.scalar_test(*args)
+
+    def test_missing_scalar_positive_values_keep_default_and_absent_checks(self):
+        for test_class in self.validator_classes():
+            for parameter, rows in (
+                ("response_has_ipv4", [["2001:db8::1;cname.test", 2]]),
+                ("responsecodename", [["", 2], [None, 1]]),
+                ("srcipaddr", [["", 2]]),
+            ):
+                with self.subTest(validator=test_class, parameter=parameter):
+                    test = test_class()
+                    test.send_query = Mock(side_effect=[
+                        response(rows), response(rows), response([]),
+                    ])
+                    report = Mock()
+                    with patch.dict(test.scalar_test.__globals__,
+                                    {"print": report, "print_and_flush": report}):
+                        test.scalar_test(
+                            {"Name": parameter, "Type": "string", "Default": "*"},
+                            "", "Value",
+                        )
+                    self.assertEqual(test.send_query.call_count, 3)
+                    self.assertIn(f"query({parameter}='*')", test.send_query.call_args_list[1].args[0])
+                    self.assertIn("!not_REAL_vAlUe", test.send_query.call_args_list[2].args[0])
+                    self.assertTrue(any("positive" in str(call) and "partial" in str(call)
+                                        for call in report.call_args_list))
+
+    def test_process_creation_and_termination_use_canonical_username_parameters(self):
+        for test_class in self.validator_classes():
+            mapping = test_class.tests_main_func.__globals__["all_schemas_parameters"]["ProcessEvent"]
+            for parameter, column in (
+                ("targetusername_has", "TargetUsername"),
+                ("actorusername_has", "ActorUsername"),
+            ):
+                with self.subTest(validator=test_class, parameter=parameter):
+                    test = test_class()
+                    test.scalar_test = Mock()
+                    test.send_param_to_test(
+                        {"Name": parameter, "Type": "string", "Default": "*"}, "",
+                        {"EventType", column}, mapping[parameter],
+                    )
+                    self.assertEqual(test.scalar_test.call_args.args[2], column)
 
 
 if __name__ == "__main__":

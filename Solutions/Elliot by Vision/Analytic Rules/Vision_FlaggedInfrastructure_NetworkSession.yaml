@@ -1,0 +1,166 @@
+id: 3e74924a-c54c-4128-8f61-d59acfaf7a79
+name: Vision - network contact with flagged infrastructure (ASIM Network Session)
+version: 2.0.2
+kind: Scheduled
+description: |
+  'Identifies network sessions to or from infrastructure on a Vision feed marked Detect in the Vision Feeds watchlist, imported by the Vision Feeds data connector (or the Threat Intelligence - TAXII connector). Allowed outbound sessions are High, denied ones Low, otherwise Medium.'
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: ThreatIntelligenceTaxii
+    dataTypes:
+      - ThreatIntelIndicators
+  - connectorId: VisionFeedsCCFDefinition
+    dataTypes:
+      - ThreatIntelIndicators
+queryFrequency: 1h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - CommandAndControl
+  - InitialAccess
+  - Reconnaissance
+relevantTechniques:
+  - T1071
+  - T1190
+  - T1595
+query: |
+  // --- Vision TAXII indicators of the feeds marked Detect in the VisionFeeds watchlist (shipped defaults if it is empty) ---
+  // A feed is recognised by Data.created_by_ref, the identity the Vision TAXII server derives from the feed name.
+  let VisionFeedIdentity = (feed:string) {
+      let h = hash_md5(feed);
+      strcat('identity--', substring(h, 0, 8), '-', substring(h, 8, 4), '-3', substring(h, 13, 3), '-',
+             substring('89ab', indexof('0123456789abcdef', substring(h, 16, 1)) % 4, 1), substring(h, 17, 3), '-', substring(h, 20, 12))
+  };
+  let DefaultOn = dynamic(['Pulse Signal', 'C2', 'High Risk Domains']);
+  let Shipped = dynamic(['Pulse Signal', 'C2', 'High Risk Domains', 'Commercial VPNs', 'Crawlers', 'Cyber Ops', 'Halo: Github', 'Honeypots', 'Java4Shell Exploiters', 'Scanners', 'Noisy Scanners', 'Crypto Hosting', 'TOR Exit Nodes']);
+  let FeedRows = _GetWatchlist('VisionFeeds')
+      | project Feed = trim(@'\s+', tostring(column_ifexists('Feed', ''))), Detect = tolower(trim(@'\s+', tostring(column_ifexists('Detect', 'true')))) in ('true', '')
+      | where isnotempty(Feed);
+  // a row that differs from the shipped default is the customer's choice; a Content Hub update re-adds default rows, which change nothing
+  let FeedDetect = union FeedRows, (print x = 1 | mv-expand Feed = Shipped to typeof(string) | where toscalar(FeedRows | count) == 0 | project Feed, Detect = Feed in (DefaultOn))
+      | extend Default = Feed in (DefaultOn), Known = Feed in (Shipped)
+      | summarize Overrides = countif(Known and Detect != Default), AnyTrue = max(Detect), Default = take_any(Default), Known = take_any(Known) by Feed
+      | extend Detect = iff(Known, iff(Overrides > 0, not(Default), Default), AnyTrue);
+  let DetectFeeds = FeedDetect | where Detect | project Feed | extend Identity = VisionFeedIdentity(Feed);
+  let Vision_TI = materialize(
+      ThreatIntelIndicators
+      | where TimeGenerated >= ago(14d)
+      | summarize arg_max(TimeGenerated, *) by Id
+      | extend Identity = tostring(Data.created_by_ref)
+      | join kind=inner DetectFeeds on Identity
+      | where IsActive == true and coalesce(IsDeleted, false) == false and coalesce(Revoked, false) == false
+      // TAXII indicators carry no expiry: an indicator stays active until its feed revokes it
+      | where ValidFrom <= now() and (isnull(ValidUntil) or ValidUntil > now())
+      | where ObservableKey in ('ipv4-addr:value', 'ipv6-addr:value')
+      | extend VisionLabels = todynamic(Data.labels), MatchIP = parse_ipv6(ObservableValue)
+      | where isnotempty(MatchIP)
+      | summarize arg_max(Modified, *), IndicatorIds = make_set(Id, 128) by MatchIP
+      | project MatchIP, IoCIP = ObservableValue, IndicatorId = Id, IndicatorIdsText = substring(tostring(IndicatorIds), 0, 200),
+                Vision_Labels = substring(strcat_array(VisionLabels, ', '), 0, 200), Confidence, ValidFrom, ValidUntil,
+                IoCDescription = substring(strcat('Vision feed ', Feed, iff(array_length(VisionLabels) > 0, strcat('; tags: ', strcat_array(VisionLabels, ', ')), '')), 0, 300),
+                InvestigationUrl = strcat('https://elliot.visionheight.com/?ip=', ObservableValue)
+  );
+  // --- sessions ingested between 75 and 15 minutes ago, looked up to 3 hours back by event time (late-arrival tolerant) ---
+  let Sessions = materialize(
+      _Im_NetworkSession(starttime=ago(3h), endtime=now())
+      | where TimeGenerated >= ago(3h)
+      // Delayed, contiguous window for an hourly rule (Microsoft's ingestion-delay pattern): the run reads the rows INGESTED between
+      // 75 and 15 minutes ago (rows are queryable a few minutes after ingestion_time()) and looks 3 hours back by event time, so a row
+      // ingested up to 105 minutes after it was generated is still read by the run that owns its ingestion minute. Consecutive runs
+      // are contiguous. A run delayed by scheduler jitter re-reads a few minutes of the previous window: MatchKey drops an exact
+      // re-read, and an already-alerted event can appear once more inside a new group (it groups into the same open incident).
+      | where (ingestion_time() > ago(75m) and ingestion_time() <= ago(15m)) or (isnull(ingestion_time()) and TimeGenerated > ago(75m) and TimeGenerated <= ago(15m))
+      | where isnotempty(SrcIpAddr) and isnotempty(DstIpAddr)
+      | extend EventTime = coalesce(EventStartTime, TimeGenerated),
+               Outcome = case(DvcAction in~ ('Deny', 'Drop', 'Drop ICMP', 'Block', 'Reject'), 'Blocked',
+                              DvcAction in~ ('Reset', 'Reset Source', 'Reset Destination'), 'Reset',
+                              DvcAction =~ 'Allow' and EventResult =~ 'Success', 'Allowed', 'Unknown'),
+               Direction = case(NetworkDirection =~ 'Outbound', 'Outbound',
+                                NetworkDirection =~ 'Inbound', 'Inbound',
+                                NetworkDirection in~ ('Local', 'External', 'Listen'), NetworkDirection, 'Unknown')
+      | extend MatchCandidates = pack_array(pack('IP', SrcIpAddr, 'Role', 'Source'), pack('IP', DstIpAddr, 'Role', 'Destination'))
+      | mv-expand MatchCandidates
+      | extend MatchIP = parse_ipv6(tostring(MatchCandidates.IP)), MatchRole = tostring(MatchCandidates.Role)
+      | extend DstHostname = tostring(column_ifexists('DstHostname', ''))
+      | project EventTime, TimeGenerated, SrcIpAddr, DstIpAddr, DstPortNumber, DstHostname,
+                MatchIP, MatchRole, Outcome, Direction, Dvc, EventVendor, EventProduct, EventOriginalUid = tostring(column_ifexists('EventOriginalUid', '')),
+                EventCount = tolong(coalesce(EventCount, 1)), SrcBytes, DstBytes
+  );
+  Sessions
+  | join kind=inner Vision_TI on MatchIP
+  | summarize FirstContact = min(EventTime), LastContact = max(EventTime), Sessions = sum(EventCount),
+              BytesFromSource = sum(SrcBytes), BytesFromDestination = sum(DstBytes), EventIds = make_set(EventOriginalUid, 100),
+              DstHostname = take_any(DstHostname)
+      by SrcIpAddr, DstIpAddr, DstPortNumber, IoCIP, MatchRole, Direction, Outcome,
+         Dvc, EventVendor, EventProduct, IndicatorId, IndicatorIdsText, Vision_Labels, Confidence, ValidFrom, ValidUntil,
+         IoCDescription, InvestigationUrl
+  // One alert per set of source events: the key carries the vendor event ids (EventOriginalUid) of the sessions in the group,
+  // so an exact re-read of the same rows (a run delayed by scheduler jitter) is dropped, while a genuinely NEW session with the same
+  // address/port/outcome tuple (tomorrow, after closure) produces a new key and a new alert that groups into the open incident.
+  // Sources without a stable EventOriginalUid fall back to the tuple plus the first-contact minute.
+  | extend EventIdentity = iff(array_length(set_difference(EventIds, dynamic(['', null]))) > 0, tostring(array_sort_asc(EventIds)), format_datetime(FirstContact, 'yyyy-MM-dd HH:mm'))   // sorted: make_set order is not stable between runs
+  | extend MatchKey = hash_sha256(strcat(SrcIpAddr, '|', DstIpAddr, '|', DstPortNumber, '|', Outcome, '|', Direction, '|', IndicatorId, '|', EventIdentity))
+  | join kind=leftanti (
+      SecurityAlert
+      | where TimeGenerated > ago(14d)
+      | where AlertName startswith 'Vision'
+      | extend MatchKey = tostring(parse_json(tostring(parse_json(ExtendedProperties)['Custom Details']))['MatchKey'][0])
+      | where isnotempty(MatchKey)
+      | distinct MatchKey
+    ) on MatchKey
+  | extend AlertSeverity = case(Outcome == 'Blocked', 'Low',
+                                Outcome == 'Allowed' and Direction == 'Outbound' and MatchRole == 'Destination', 'High', 'Medium')
+  | extend Situation = strcat(Direction, ' ', Outcome, ' contact with flagged infrastructure')
+  // the destination host name (proxy/firewall FQDN logging) is a DNS entity when the flagged address is the destination: the enrichment assesses both
+  | extend DstDomainName = iff(MatchRole == 'Destination' and DstHostname has '.', DstHostname, '')
+  | extend OtherIP = iff(MatchRole == 'Destination', SrcIpAddr, DstIpAddr),
+           TimeGenerated = LastContact, timestamp = LastContact,
+           AlertDescription = substring(strcat(Situation, ': ', SrcIpAddr, ' to ', DstIpAddr, ' port ', DstPortNumber,
+               '. Vision labels: ', Vision_Labels, '. ', IoCDescription,
+               '. This is an infrastructure-risk match, not proof of compromise. Investigation: ', InvestigationUrl), 0, 1500)
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IoCIP
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: OtherIP
+  - entityType: DNS
+    fieldMappings:
+      - identifier: DomainName
+        columnName: DstDomainName
+customDetails:
+  Situation: Situation
+  Direction: Direction
+  MatchRole: MatchRole
+  Outcome: Outcome
+  Sessions: Sessions
+  FirstContact: FirstContact
+  LastContact: LastContact
+  IndicatorId: IndicatorId
+  MatchedIndicatorIds: IndicatorIdsText
+  Confidence: Confidence
+  MatchKey: MatchKey
+alertDetailsOverride:
+  alertDisplayNameFormat: 'Vision: {{Situation}} - {{IoCIP}}'
+  alertDescriptionFormat: '{{AlertDescription}}'
+  alertSeverityColumnName: AlertSeverity
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: PT5H
+    matchingMethod: Selected
+    groupByEntities:
+      - IP
+suppressionDuration: 5h
+suppressionEnabled: false
+tags:
+  - Vision
