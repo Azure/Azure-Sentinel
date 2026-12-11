@@ -1,9 +1,5 @@
 # Changelog for imFileEvent.yaml
 
-## Version 0.2.5
-
-- (2026-12-11) Align the AWS CloudTrail built-in parser list entry with the filtering parser's existing _vim_FileEvent_AWSCloudTrail identity without changing runtime calls - [PR #15951](https://github.com/Azure/Azure-Sentinel/pull/15951)
-
 ## Version 0.2.4
 
 - (2026-10-30) Add Salesforce Real-Time Event Monitoring FileEvent parser. - [PR #15514](https://github.com/Azure/Azure-Sentinel/pull/15514)
