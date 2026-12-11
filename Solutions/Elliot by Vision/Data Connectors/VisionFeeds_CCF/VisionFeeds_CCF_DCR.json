@@ -1,0 +1,105 @@
+[
+    {
+        "name": "VisionFeedsDCR",
+        "apiVersion": "2021-09-01-preview",
+        "type": "Microsoft.Insights/dataCollectionRules",
+        "location": "{{location}}",
+        "properties": {
+            "dataCollectionEndpointId": "{{dataCollectionEndpointId}}",
+            "streamDeclarations": {
+                "Custom-VisionFeeds": {
+                    "columns": [
+                        {
+                            "name": "type",
+                            "type": "string"
+                        },
+                        {
+                            "name": "spec_version",
+                            "type": "string"
+                        },
+                        {
+                            "name": "id",
+                            "type": "string"
+                        },
+                        {
+                            "name": "created",
+                            "type": "string"
+                        },
+                        {
+                            "name": "modified",
+                            "type": "string"
+                        },
+                        {
+                            "name": "created_by_ref",
+                            "type": "string"
+                        },
+                        {
+                            "name": "confidence",
+                            "type": "int"
+                        },
+                        {
+                            "name": "labels",
+                            "type": "dynamic"
+                        },
+                        {
+                            "name": "name",
+                            "type": "string"
+                        },
+                        {
+                            "name": "pattern",
+                            "type": "string"
+                        },
+                        {
+                            "name": "pattern_type",
+                            "type": "string"
+                        },
+                        {
+                            "name": "valid_from",
+                            "type": "string"
+                        },
+                        {
+                            "name": "valid_until",
+                            "type": "string"
+                        },
+                        {
+                            "name": "revoked",
+                            "type": "boolean"
+                        },
+                        {
+                            "name": "score",
+                            "type": "int"
+                        },
+                        {
+                            "name": "x_ip_country",
+                            "type": "string"
+                        },
+                        {
+                            "name": "x_company_name",
+                            "type": "string"
+                        }
+                    ]
+                }
+            },
+            "destinations": {
+                "logAnalytics": [
+                    {
+                        "workspaceResourceId": "{{workspaceResourceId}}",
+                        "name": "clv2ws1"
+                    }
+                ]
+            },
+            "dataFlows": [
+                {
+                    "streams": [
+                        "Custom-VisionFeeds"
+                    ],
+                    "destinations": [
+                        "clv2ws1"
+                    ],
+                    "transformKql": "source\n| where type == 'indicator' and pattern_type == 'stix' and isnotempty(pattern)\n| extend TimeGenerated = now()\n| extend Pattern = tostring(pattern)\n| extend ParsedKey = extract(@\"^\\[([^ ]+) = '\", 1, Pattern), ParsedValue = extract(@\" = '(.*)'\\]$\", 1, Pattern)\n| extend ObservableKey = iff(isempty(ParsedKey), 'stix:pattern', ParsedKey), ObservableValue = iff(isempty(ParsedKey), Pattern, ParsedValue)\n| extend IsRevoked = iff(isnull(revoked), false, revoked)\n| extend Id = tostring(id), SourceSystem = 'Vision', LastUpdateMethod = 'Vision connector'\n| extend Confidence = toint(confidence), Revoked = IsRevoked, IsDeleted = false\n| extend ValidFrom = todatetime(valid_from), ValidUntil = todatetime(valid_until), Created = todatetime(created), Modified = todatetime(modified)\n| extend IsActive = iff(IsRevoked, false, iff(isempty(tostring(valid_until)), true, todatetime(valid_until) > now()))\n| extend AdditionalFields = pack('score', score, 'country', x_ip_country, 'organization', x_company_name)\n| extend Data = pack('type', 'indicator', 'spec_version', '2.1', 'id', Id, 'created', created, 'modified', modified, 'created_by_ref', created_by_ref, 'confidence', Confidence, 'labels', labels, 'name', name, 'pattern', Pattern, 'pattern_type', 'stix', 'valid_from', valid_from, 'valid_until', ValidUntil, 'revoked', IsRevoked)\n| project TimeGenerated, Id, ObservableKey, ObservableValue, Pattern, SourceSystem, Confidence, IsActive, IsDeleted, Revoked, ValidFrom, ValidUntil, Created, Modified, LastUpdateMethod, AdditionalFields, Data",
+                    "outputStream": "Microsoft-ThreatIntelIndicators"
+                }
+            ]
+        }
+    }
+]

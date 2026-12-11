@@ -283,7 +283,7 @@ def test_bad_selection_and_existing_identity_are_not_mutated_by_import(solution)
     assert not candidate(solution).exists()
 
 
-@pytest.mark.parametrize("provider", [0, "logAnalytics", ""])
+@pytest.mark.parametrize("provider", [0, "logAnalytics", "", 14, "prometheus", 99])
 def test_native_provider_is_not_converted(solution, provider):
     path = solution / SOURCE
     document = json.loads(path.read_bytes())
@@ -292,6 +292,55 @@ def test_native_provider_is_not_converted(solution, provider):
     assert native.plan_native_workbook(solution, SOURCE)["queries"][0]["blockers"]
     with pytest.raises(ValueError, match="advancedHunting"):
         imported(solution)
+
+
+@pytest.mark.parametrize(("content", "expected_qt"), [
+    ({
+        "version": "KqlItem/1.0",
+        "query": "securityresources | where type =~ 'microsoft.security/pricings' | count",
+        "queryType": 1,
+        "resourceType": "microsoft.resources/tenants",
+    }, 1),
+    ({
+        "version": "KqlItem/1.0",
+        "query": '{"version":"ARMEndpoint/1.0","path":"/subscriptions/s1/resourceGroups","httpMethod":"GET"}',
+        "queryType": 3,
+        "resourceType": "microsoft.resources/subscriptions",
+    }, 3),
+    ({
+        "version": "KqlItem/1.0",
+        "query": None,
+        "merges": [{"id": "m1", "mergeType": "table", "leftTable": "T1"}],
+        "queryType": 7,
+    }, 7),
+    ({
+        "version": "KqlItem/1.0",
+        "query": '[{"k":"v"}]',
+        "queryType": 8,
+    }, 8),
+    ({
+        "version": "MetricsItem/2.0",
+        "query": None,
+        "queryType": 10,
+        "resourceType": "microsoft.compute/virtualmachines",
+        "metrics": [{"namespace": "microsoft.compute/virtualmachines", "metric": "Percentage CPU"}],
+    }, 10),
+    ({
+        "version": "KqlItem/1.0",
+        "query": '{"version":"CustomEndpoint/1.0","url":"https://prices.azure.com/api/retail/prices","httpMethod":"GET"}',
+        "queryType": 12,
+    }, 12),
+])
+def test_native_preserves_supported_non_la_providers(solution, content, expected_qt):
+    path = solution / SOURCE
+    document = json.loads(path.read_bytes())
+    document["items"][1]["content"] = content
+    path.write_text(json.dumps(document), encoding="utf-8")
+    plan = native.plan_native_workbook(solution, SOURCE)
+    assert plan["queries"]
+    assert all(not q["blockers"] for q in plan["queries"])
+    imported(solution)
+    assert workbooks.validate_workbooks(solution, selected_only=True)["invalid"] == 0
 
 
 @pytest.mark.parametrize("mutation", [
