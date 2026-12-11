@@ -1,0 +1,65 @@
+id: 5f952e43-f55d-4473-b2b7-ff2c931394a1
+name: TAJ APPS Android C2 Feed - Top Android malware families in the feed
+description: |
+  'Ranks the malware families of the live TAJ APPS Android C2 Feed by the number of active C2 servers, with the share answering at discovery, average confidence, samples and the newest C2. Feed context for threat briefings; it does not search your logs.'
+description-detailed: |
+  Each row is one family: active live C2 servers, how many answered as the C2 at discovery, average confidence, the number of samples that used them, and when the newest C2 was first seen. Uses the feed table TajAppsAndroidC2_CL (all feed fields) and falls back to threat intelligence when the table is empty.
+requiredDataConnectors:
+  - connectorId: ThreatIntelligenceUploadIndicatorsAPI
+    dataTypes:
+      - ThreatIntelIndicators
+  - connectorId: ThreatIntelligence
+    dataTypes:
+      - ThreatIntelIndicators
+  - connectorId: TajAppsAndroidC2FeedCCFDefinition
+    dataTypes:
+      - TajAppsAndroidC2_CL
+tactics:
+  - CommandAndControl
+relevantTechniques:
+  - T1071
+query: |
+  let FromTable = TajAppsAndroidC2_CL
+      | where TimeGenerated > ago(3d)
+      | summarize arg_max(TimeGenerated, *) by IndicatorId
+      | where TimeGenerated > ago(50h) and Collection == "live" and State == "live" and Revoked != true and ValidUntil > now()
+      | where tolower(tostring(column_ifexists("IndicatorClass", ""))) in ("", "c2")
+      | extend Family = iff(isempty(Family), "unattributed", Family)
+      | summarize C2Servers = count(), LiveAtDiscovery = countif(LiveAtDiscovery == true), AvgConfidence = round(avg(Confidence), 0), Samples = sum(SamplesCount), NewestC2 = max(FirstSeen) by Family;
+  let TajC2 = ThreatIntelIndicators
+      | where TimeGenerated > ago(14d)
+      | where SourceSystem == "TAJ APPS Android C2 Feed"
+      | summarize arg_max(TimeGenerated, *) by Id
+      | where IsActive == true and IsDeleted != true and tobool(Data.revoked) != true and (isnull(ValidUntil) or ValidUntil > now())
+      | extend Labels = Data.labels
+      | where tostring(Labels) !has "historical"
+      | extend C2Ip = extract(@"(?:ipv4-addr:value|dst_ref\.value)\s*=\s*'([0-9.]+)'", 1, Pattern),
+          C2Port = toint(extract(@"dst_port\s*=\s*([0-9]+)", 1, Pattern)),
+          C2Domain = tolower(extract(@"domain-name:value\s*=\s*'([^']+)'", 1, Pattern)),
+          C2Url = extract(@"url:value\s*=\s*'([^']+)'", 1, Pattern),
+          FileSHA256 = tolower(extract(@"file:hashes\.'?SHA-?256'?\s*=\s*'([0-9a-fA-F]{64})'", 1, Pattern)),
+          LabelText = tostring(Labels)
+      | extend ContextLabels = extract_all(@'"((?:country|brand):[^"]+)"', LabelText),
+          TargetCountries = extract_all(@'"country:([A-Za-z][A-Za-z])"', LabelText),
+          Brands = extract_all(@'"brand:([^"]+)"', LabelText)
+      | extend ContextLabels = iff(isnull(ContextLabels), dynamic([]), ContextLabels),
+          TargetCountries = iff(isnull(TargetCountries), dynamic([]), TargetCountries),
+          Brands = iff(isnull(Brands), dynamic([]), Brands)
+      | extend IndicatorClass = case(set_has_element(Labels, "delivery"), "delivery", set_has_element(Labels, "payload") or isnotempty(FileSHA256), "payload", "c2"),
+          C2Value = coalesce(C2Url, C2Domain, iff(isnotempty(C2Ip) and isnotnull(C2Port), strcat(C2Ip, ":", C2Port), C2Ip), FileSHA256),
+          Family = tostring(set_difference(Labels, dynamic(["android", "c2", "delivery", "payload", "live", "historical", "publicly-known", "revived", "unattributed"]), ContextLabels)[0]),
+          SampleSHA256 = iff(isnotempty(FileSHA256), FileSHA256, tolower(extract(@"([0-9a-fA-F]{64})", 1, tostring(Data.external_references)))),
+          StixId = tostring(Data.id)
+      | where isnotempty(C2Value)
+      | extend Family = iff(isempty(Family), "unattributed", Family),
+          Defanged = replace_string(replace_string(C2Value, ".", "[.]"), "http", "hxxp"),
+          Confidence = toint(Confidence), FirstSeen = Created, PublishedAt = Created, Source = "Threat intelligence"
+      | project StixId, IndicatorClass, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, FileSHA256, Family, Confidence, SampleSHA256, TargetCountries, Brands, FirstSeen, PublishedAt, ValidUntil, Source
+      | where IndicatorClass == "c2";
+  let FromTI = TajC2
+      | summarize C2Servers = count(), LiveAtDiscovery = long(null), AvgConfidence = round(avg(Confidence), 0), Samples = long(null), NewestC2 = max(FirstSeen) by Family;
+  let TableRows = toscalar(FromTable | count);
+  union FromTable, (FromTI | where TableRows == 0)
+  | sort by C2Servers desc
+  | take 25
+version: 1.0.1

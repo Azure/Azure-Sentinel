@@ -1,0 +1,178 @@
+id: a8060d02-c089-4b26-93f0-e998279af9b3
+name: TAJ APPS Android C2 Feed - Android malware APK seen on a device or in an email attachment
+description: |
+  'Detects the SHA-256 of an Android malware APK (payload) of the TAJ APPS Android C2 Feed in Microsoft Defender for Endpoint file events or Defender for Office 365 email attachments, with the delivery sites and C2s it is linked to.'
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: ThreatIntelligenceUploadIndicatorsAPI
+    dataTypes:
+      - ThreatIntelIndicators
+  - connectorId: ThreatIntelligence
+    dataTypes:
+      - ThreatIntelIndicators
+  - connectorId: TajAppsAndroidC2FeedCCFDefinition
+    dataTypes:
+      - TajAppsAndroidC2_CL
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceFileEvents
+      - EmailAttachmentInfo
+queryFrequency: 1h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Execution
+  - InitialAccess
+relevantTechniques:
+  - T1204.002
+  - T1566.001
+  - T1660
+query: |
+  let dt_lookBack = 1h;
+  let TajAll = union isfuzzy=true
+      (ThreatIntelIndicators
+      | where TimeGenerated > ago(14d)
+      | where SourceSystem == "TAJ APPS Android C2 Feed"
+      | summarize arg_max(TimeGenerated, *) by Id
+      | where IsActive == true and IsDeleted != true and tobool(Data.revoked) != true and (isnull(ValidUntil) or ValidUntil > now())
+      | extend Labels = Data.labels
+      | where tostring(Labels) !has "historical"
+      | extend C2Ip = extract(@"(?:ipv4-addr:value|dst_ref\.value)\s*=\s*'([0-9.]+)'", 1, Pattern),
+          C2Port = toint(extract(@"dst_port\s*=\s*([0-9]+)", 1, Pattern)),
+          C2Domain = tolower(extract(@"domain-name:value\s*=\s*'([^']+)'", 1, Pattern)),
+          C2Url = extract(@"url:value\s*=\s*'([^']+)'", 1, Pattern),
+          FileSHA256 = tolower(extract(@"file:hashes\.'?SHA-?256'?\s*=\s*'([0-9a-fA-F]{64})'", 1, Pattern)),
+          LabelText = tostring(Labels)
+      | extend ContextLabels = extract_all(@'"((?:country|brand):[^"]+)"', LabelText),
+          TargetCountries = extract_all(@'"country:([A-Za-z][A-Za-z])"', LabelText),
+          Brands = extract_all(@'"brand:([^"]+)"', LabelText)
+      | extend ContextLabels = iff(isnull(ContextLabels), dynamic([]), ContextLabels),
+          TargetCountries = iff(isnull(TargetCountries), dynamic([]), TargetCountries),
+          Brands = iff(isnull(Brands), dynamic([]), Brands)
+      | extend IndicatorClass = case(set_has_element(Labels, "delivery"), "delivery", set_has_element(Labels, "payload") or isnotempty(FileSHA256), "payload", "c2"),
+          C2Value = coalesce(C2Url, C2Domain, iff(isnotempty(C2Ip) and isnotnull(C2Port), strcat(C2Ip, ":", C2Port), C2Ip), FileSHA256),
+          Family = tostring(set_difference(Labels, dynamic(["android", "c2", "delivery", "payload", "live", "historical", "publicly-known", "revived", "unattributed"]), ContextLabels)[0]),
+          SampleSHA256 = iff(isnotempty(FileSHA256), FileSHA256, tolower(extract(@"([0-9a-fA-F]{64})", 1, tostring(Data.external_references)))),
+          StixId = tostring(Data.id)
+      | where isnotempty(C2Value)
+      | extend Family = iff(isempty(Family), "unattributed", Family),
+          Defanged = replace_string(replace_string(C2Value, ".", "[.]"), "http", "hxxp"),
+          Confidence = toint(Confidence), FirstSeen = Created, PublishedAt = Created, Source = "Threat intelligence"
+      | project StixId, IndicatorClass, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, FileSHA256, Family, Confidence, SampleSHA256, TargetCountries, Brands, FirstSeen, PublishedAt, ValidUntil, Source),
+      (TajAppsAndroidC2_CL
+      | where TimeGenerated > ago(3d)
+      | summarize arg_max(TimeGenerated, *) by IndicatorId
+      | where TimeGenerated > ago(50h)
+      | where Collection == "live" and State == "live" and Revoked != true and ValidUntil > now()
+      | extend IndicatorClass = tolower(tostring(column_ifexists("IndicatorClass", ""))),
+          TargetCountries = column_ifexists("TargetCountries", dynamic([])), Brands = column_ifexists("Brands", dynamic([]))
+      | extend IndicatorClass = iff(isempty(IndicatorClass), "c2", IndicatorClass),
+          TargetCountries = iff(isnull(TargetCountries), dynamic([]), TargetCountries), Brands = iff(isnull(Brands), dynamic([]), Brands)
+      | extend C2Ip = iff(HostType == "ipv4", Host, ""), C2Port = Port, C2Domain = iff(ValueType == "domain", Host, ""), C2Url = iff(ValueType == "url", Value, ""),
+          FileSHA256 = iff(ValueType == "sha256", tolower(Value), "")
+      | extend C2Value = Value, Family = iff(isempty(Family), "unattributed", Family), Source = "Feed table"
+      | project StixId, IndicatorClass, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, FileSHA256, Family, Confidence, SampleSHA256, TargetCountries, Brands, FirstSeen, PublishedAt, ValidUntil, Source)
+      // The push stores an IP:port C2 as its bare IP, the feed table keeps ip:port: merge the two copies by STIX id.
+      | extend MergeKey = iff(isnotempty(StixId), StixId, C2Value)
+      | summarize arg_max(Confidence, *) by MergeKey;
+  let TajEdges = union isfuzzy=true
+      (TajAppsAndroidC2_CL
+          | where TimeGenerated > ago(3d)
+          | summarize arg_max(TimeGenerated, *) by IndicatorId
+          | where Collection == "live" and State == "live" and Revoked != true
+          | mv-expand Link = column_ifexists("Links", dynamic([]))
+          | extend Other = tostring(Link.stix_id), LinkKind = tolower(tostring(Link.kind)), Dir = tolower(tostring(Link.direction))
+          | where isnotempty(Other) and isnotempty(LinkKind)
+          | project FromId = iff(Dir == "in", Other, StixId), ToId = iff(Dir == "in", StixId, Other), LinkKind),
+      (ThreatIntelObjects
+          | where TimeGenerated > ago(14d)
+          | where SourceSystem == "TAJ APPS Android C2 Feed" and StixType == "relationship"
+          | summarize arg_max(TimeGenerated, *) by Id
+          | where IsDeleted != true and Revoked != true
+          | extend Desc = tolower(tostring(Data.description))
+          | project FromId = tostring(Data.source_ref), ToId = tostring(Data.target_ref),
+              LinkKind = case(Desc contains "deliver", "delivers", Desc contains "communicat", "communicates-with", Desc contains "sister", "sister-of", "related-to")),
+      (print FromId = "", ToId = "", LinkKind = "" | where false)
+      | where isnotempty(FromId) and isnotempty(ToId)
+      | summarize by FromId, ToId, LinkKind;
+  let TajPayload = TajAll | where IndicatorClass == "payload" and isnotempty(FileSHA256);
+  let HashList = toscalar(TajPayload | summarize make_set(FileSHA256, 10000));
+  // Chain context from the feed's links: the delivery sites that served this APK and the C2s it contacts (defanged).
+  let Linked = TajEdges
+      | where LinkKind in ("delivers", "communicates-with")
+      | extend PayloadId = iff(LinkKind == "delivers", ToId, FromId), OtherId = iff(LinkKind == "delivers", FromId, ToId)
+      | join kind=inner (TajAll | project OtherId = StixId, OtherDefanged = Defanged) on OtherId
+      | summarize LinkedDelivery = make_set_if(OtherDefanged, LinkKind == "delivers", 10), LinkedC2 = make_set_if(OtherDefanged, LinkKind == "communicates-with", 10) by PayloadId;
+  let Seen = union isfuzzy=true
+      (DeviceFileEvents
+          | where TimeGenerated > ago(dt_lookBack) and SHA256 in~ (HashList)
+          | project TimeGenerated, FileSHA256 = tolower(SHA256), FileName, FolderPath, DeviceName, DeviceId, AccountUpn = InitiatingProcessAccountUpn, NetworkMessageId = "", OriginUrl = FileOriginUrl, Evidence = "File on a device", Action = ActionType),
+      (EmailAttachmentInfo
+          | where TimeGenerated > ago(dt_lookBack) and SHA256 in~ (HashList)
+          | project TimeGenerated, FileSHA256 = tolower(SHA256), FileName, FolderPath = "", DeviceName = "", DeviceId = "", AccountUpn = RecipientEmailAddress, NetworkMessageId, OriginUrl = "", Evidence = "Email attachment", Action = "");
+  Seen
+  | join kind=inner TajPayload on FileSHA256
+  | join kind=leftouter Linked on $left.StixId == $right.PayloadId
+  | summarize EventStartTime = min(TimeGenerated), EventEndTime = max(TimeGenerated), EventCount = count(), Evidence = make_set(Evidence, 5), Actions = make_set_if(Action, isnotempty(Action), 5),
+      FileName = take_any(FileName), FolderPath = take_anyif(FolderPath, isnotempty(FolderPath)), OriginUrl = take_anyif(OriginUrl, isnotempty(OriginUrl)),
+      LinkedDelivery = take_any(LinkedDelivery), LinkedC2 = take_any(LinkedC2), Brands = take_any(Brands), TargetCountries = take_any(TargetCountries)
+      by FileSHA256, DeviceName, DeviceId, AccountUpn, NetworkMessageId, Family, Confidence, StixId, Source, FirstSeen
+  | extend AlertSeverity = case(Confidence >= 80, "High", Confidence >= 50, "Medium", "Low"), HashAlgorithm = "SHA256", OriginDefanged = replace_string(replace_string(OriginUrl, ".", "[.]"), "http", "hxxp"),
+      DeliverySites = strcat_array(iff(isnull(LinkedDelivery), dynamic([]), LinkedDelivery), ", "), C2Servers = strcat_array(iff(isnull(LinkedC2), dynamic([]), LinkedC2), ", "),
+      BrandList = strcat_array(iff(isnull(Brands), dynamic([]), Brands), ", "), CountryList = strcat_array(iff(isnull(TargetCountries), dynamic([]), TargetCountries), ", "), EvidenceList = strcat_array(Evidence, ", "), ActionList = strcat_array(Actions, ", "),
+      AccountName = tostring(split(AccountUpn, "@")[0]), AccountUPNSuffix = tostring(split(AccountUpn, "@")[1]), Recipient = iff(isnotempty(NetworkMessageId), AccountUpn, "")
+  | project EventStartTime, EventEndTime, EventCount, EvidenceList, ActionList, FileSHA256, HashAlgorithm, FileName, FolderPath, OriginDefanged, DeviceName, DeviceId, AccountName, AccountUPNSuffix, NetworkMessageId, Recipient, Family, Confidence, DeliverySites, C2Servers, BrandList, CountryList, StixId, Source, FirstSeen, AlertSeverity
+entityMappings:
+  - entityType: FileHash
+    fieldMappings:
+      - identifier: Algorithm
+        columnName: HashAlgorithm
+      - identifier: Value
+        columnName: FileSHA256
+  - entityType: File
+    fieldMappings:
+      - identifier: Name
+        columnName: FileName
+      - identifier: Directory
+        columnName: FolderPath
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: DeviceName
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountName
+      - identifier: UPNSuffix
+        columnName: AccountUPNSuffix
+  - entityType: MailMessage
+    fieldMappings:
+      - identifier: NetworkMessageId
+        columnName: NetworkMessageId
+      - identifier: Recipient
+        columnName: Recipient
+customDetails:
+  PayloadSHA256: FileSHA256
+  FileName: FileName
+  MalwareFamily: Family
+  FeedConfidence: Confidence
+  DeliverySites: DeliverySites
+  C2Servers: C2Servers
+  TargetBrands: BrandList
+  TargetCountries: CountryList
+  Evidence: EvidenceList
+  FileOrigin: OriginDefanged
+  EventCount: EventCount
+  FeedStixId: StixId
+  IndicatorSource: Source
+alertDetailsOverride:
+  alertDisplayNameFormat: 'TajApps Android malware APK {{FileName}} ({{Family}}) seen'
+  alertDescriptionFormat: |
+    The Android malware APK {{FileName}} (SHA-256 {{FileSHA256}}) of the TAJ APPS Android C2 Feed was seen on a device or in an email attachment. Delete it, find the phones it may have reached and block the linked C2s listed in the custom details.
+  alertSeverityColumnName: AlertSeverity
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+version: 1.0.0
+kind: Scheduled

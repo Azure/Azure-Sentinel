@@ -1,0 +1,92 @@
+id: 06ce7419-32b4-426e-85a5-c9100884ff07
+name: TAJ APPS Android C2 Feed - Android C2 hits by malware family
+description: |
+  'Counts contacts with live Android malware C2 servers of the TAJ APPS Android C2 Feed in the last 7 days, per malware family: sources, C2 servers and events. Uses ASIM network session, DNS and web session data.'
+description-detailed: |
+  Shows which Android malware families are active in your organization. Each row is one family with the number of distinct source addresses, C2 servers contacted, events and first and last contact. Indicators come from threat intelligence (source TAJ APPS Android C2 Feed) and the feed table TajAppsAndroidC2_CL. Only live indicators are used; the historical hunting queries cover dead C2s.
+requiredDataConnectors:
+  - connectorId: ThreatIntelligenceUploadIndicatorsAPI
+    dataTypes:
+      - ThreatIntelIndicators
+  - connectorId: ThreatIntelligence
+    dataTypes:
+      - ThreatIntelIndicators
+  - connectorId: TajAppsAndroidC2FeedCCFDefinition
+    dataTypes:
+      - TajAppsAndroidC2_CL
+tactics:
+  - CommandAndControl
+relevantTechniques:
+  - T1071
+query: |
+  let TajC2 = union isfuzzy=true
+      (ThreatIntelIndicators
+      | where TimeGenerated > ago(14d)
+      | where SourceSystem == "TAJ APPS Android C2 Feed"
+      | summarize arg_max(TimeGenerated, *) by Id
+      | where IsActive == true and IsDeleted != true and tobool(Data.revoked) != true and (isnull(ValidUntil) or ValidUntil > now())
+      | extend Labels = Data.labels
+      | where tostring(Labels) !has "historical"
+      | extend C2Ip = extract(@"(?:ipv4-addr:value|dst_ref\.value)\s*=\s*'([0-9.]+)'", 1, Pattern),
+          C2Port = toint(extract(@"dst_port\s*=\s*([0-9]+)", 1, Pattern)),
+          C2Domain = tolower(extract(@"domain-name:value\s*=\s*'([^']+)'", 1, Pattern)),
+          C2Url = extract(@"url:value\s*=\s*'([^']+)'", 1, Pattern),
+          FileSHA256 = tolower(extract(@"file:hashes\.'?SHA-?256'?\s*=\s*'([0-9a-fA-F]{64})'", 1, Pattern)),
+          LabelText = tostring(Labels)
+      | extend ContextLabels = extract_all(@'"((?:country|brand):[^"]+)"', LabelText),
+          TargetCountries = extract_all(@'"country:([A-Za-z][A-Za-z])"', LabelText),
+          Brands = extract_all(@'"brand:([^"]+)"', LabelText)
+      | extend ContextLabels = iff(isnull(ContextLabels), dynamic([]), ContextLabels),
+          TargetCountries = iff(isnull(TargetCountries), dynamic([]), TargetCountries),
+          Brands = iff(isnull(Brands), dynamic([]), Brands)
+      | extend IndicatorClass = case(set_has_element(Labels, "delivery"), "delivery", set_has_element(Labels, "payload") or isnotempty(FileSHA256), "payload", "c2"),
+          C2Value = coalesce(C2Url, C2Domain, iff(isnotempty(C2Ip) and isnotnull(C2Port), strcat(C2Ip, ":", C2Port), C2Ip), FileSHA256),
+          Family = tostring(set_difference(Labels, dynamic(["android", "c2", "delivery", "payload", "live", "historical", "publicly-known", "revived", "unattributed"]), ContextLabels)[0]),
+          SampleSHA256 = iff(isnotempty(FileSHA256), FileSHA256, tolower(extract(@"([0-9a-fA-F]{64})", 1, tostring(Data.external_references)))),
+          StixId = tostring(Data.id)
+      | where isnotempty(C2Value)
+      | extend Family = iff(isempty(Family), "unattributed", Family),
+          Defanged = replace_string(replace_string(C2Value, ".", "[.]"), "http", "hxxp"),
+          Confidence = toint(Confidence), FirstSeen = Created, PublishedAt = Created, Source = "Threat intelligence"
+      | project StixId, IndicatorClass, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, FileSHA256, Family, Confidence, SampleSHA256, TargetCountries, Brands, FirstSeen, PublishedAt, ValidUntil, Source
+      | where IndicatorClass == "c2"),
+      (TajAppsAndroidC2_CL
+      | where TimeGenerated > ago(3d)
+      | summarize arg_max(TimeGenerated, *) by IndicatorId
+      | where TimeGenerated > ago(50h)
+      | where Collection == "live" and State == "live" and Revoked != true and ValidUntil > now()
+      | extend IndicatorClass = tolower(tostring(column_ifexists("IndicatorClass", ""))),
+          TargetCountries = column_ifexists("TargetCountries", dynamic([])), Brands = column_ifexists("Brands", dynamic([]))
+      | extend IndicatorClass = iff(isempty(IndicatorClass), "c2", IndicatorClass),
+          TargetCountries = iff(isnull(TargetCountries), dynamic([]), TargetCountries), Brands = iff(isnull(Brands), dynamic([]), Brands)
+      | extend C2Ip = iff(HostType == "ipv4", Host, ""), C2Port = Port, C2Domain = iff(ValueType == "domain", Host, ""), C2Url = iff(ValueType == "url", Value, ""),
+          FileSHA256 = iff(ValueType == "sha256", tolower(Value), "")
+      | extend C2Value = Value, Family = iff(isempty(Family), "unattributed", Family), Source = "Feed table"
+      | project StixId, IndicatorClass, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, FileSHA256, Family, Confidence, SampleSHA256, TargetCountries, Brands, FirstSeen, PublishedAt, ValidUntil, Source
+      | where IndicatorClass == "c2")
+      // The push stores an IP:port C2 as its bare IP, the feed table keeps ip:port: merge the two copies by STIX id.
+      | extend MergeKey = iff(isnotempty(StixId), StixId, C2Value)
+      | summarize arg_max(Confidence, *) by MergeKey;
+  let TajHosts = TajC2
+      | extend C2Host = coalesce(C2Ip, C2Domain, tolower(extract(@"^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:[^@/]*@)?([^/:?#]+)", 1, C2Url)))
+      | where isnotempty(C2Host)
+      // A URL indicator is matched by host only in hunting, where a person reviews the result.
+      | summarize arg_max(Confidence, *) by C2Host;
+  let IpList = toscalar(TajHosts | where isnotempty(C2Ip) | summarize make_set(C2Host, 10000));
+  let HostList = toscalar(TajHosts | where isempty(C2Ip) | summarize make_set(C2Host, 10000));
+  let Contacts = union isfuzzy=true
+      (_Im_NetworkSession(starttime = ago(7d), dstipaddr_has_any_prefix = IpList)
+          | project TimeGenerated, SrcIpAddr, SrcHostname, C2Host = tolower(DstIpAddr), DstPortNumber, Evidence = "Network session"),
+      (_Im_Dns(starttime = ago(7d), domain_has_any = HostList)
+          | project TimeGenerated, SrcIpAddr, SrcHostname, C2Host = tolower(trim_end(@"\.", DnsQuery)), DstPortNumber = int(null), Evidence = "DNS query"),
+      (_Im_WebSession(starttime = ago(7d), url_has_any = HostList)
+          | extend C2Host = tolower(extract(@"^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:[^@/]*@)?([^/:?#]+)", 1, Url))
+          | project TimeGenerated, SrcIpAddr, SrcHostname, C2Host, DstPortNumber = int(null), Evidence = "Web request")
+      | where isnotempty(C2Host)
+      | where C2Host in (IpList) or C2Host in (HostList);
+  Contacts
+  | join kind=inner TajHosts on C2Host
+  | where isnull(C2Port) or isnull(DstPortNumber) or DstPortNumber == C2Port
+  | summarize Sources = dcount(SrcIpAddr), C2Servers = dcount(C2Host), Events = count(), FirstContact = min(TimeGenerated), LastContact = max(TimeGenerated), ExampleC2 = take_any(Defanged), Evidence = make_set(Evidence, 5) by Family
+  | sort by Sources desc, Events desc
+version: 1.0.1

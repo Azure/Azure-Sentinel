@@ -1,0 +1,43 @@
+id: 563bbf17-5016-4f1f-88f4-7b3da0f9d598
+name: TAJ APPS Android C2 Feed (historical) - Historical Android C2 hits by malware family
+description: |
+  'Counts contacts in the last 90 days with historical (dead) TAJ APPS Android C2 Feed servers per malware family, separating contact while the C2 was live from contact after it went dead.'
+description-detailed: |
+  Each row is one family with the number of sources and C2 servers contacted while the C2 was live (strong evidence of a past infection) and after it went dead (weak evidence: the address may be reassigned). Uses only the historical collection and ASIM network session, DNS and web session data.
+requiredDataConnectors:
+  - connectorId: TajAppsAndroidC2FeedCCFDefinition
+    dataTypes:
+      - TajAppsAndroidC2Historical_CL
+tactics:
+  - CommandAndControl
+relevantTechniques:
+  - T1071
+query: |
+  let TajHist = TajAppsAndroidC2Historical_CL
+      | where TimeGenerated > ago(400d)
+      | summarize arg_max(TimeGenerated, *) by IndicatorId
+      | where Collection == "historical" and Revoked != true
+      | where tolower(tostring(column_ifexists("IndicatorClass", ""))) in ("", "c2")
+      | extend C2Host = case(ValueType == "url", tolower(extract(@"^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:[^@/]*@)?([^/:?#]+)", 1, Value)), Host), WentDeadAt = ValidUntil
+      | where isnotempty(C2Host)
+      | extend Family = iff(isempty(Family), "unattributed", Family)
+      | project IndicatorId, StixId, Defanged, ValueType, HostType, C2Host, C2Port = Port, Family, Confidence, FirstSeen, WentDeadAt, SampleSHA256;
+  let IpList = toscalar(TajHist | where HostType == "ipv4" | summarize make_set(C2Host, 10000));
+  let HostList = toscalar(TajHist | where HostType != "ipv4" | summarize make_set(C2Host, 10000));
+  let Contacts = union isfuzzy=true
+      (_Im_NetworkSession(starttime = ago(90d), dstipaddr_has_any_prefix = IpList)
+          | project TimeGenerated, SrcIpAddr, SrcHostname, C2Host = tolower(DstIpAddr), DstPortNumber, Evidence = "Network session"),
+      (_Im_Dns(starttime = ago(90d), domain_has_any = HostList)
+          | project TimeGenerated, SrcIpAddr, SrcHostname, C2Host = tolower(trim_end(@"\.", DnsQuery)), DstPortNumber = int(null), Evidence = "DNS query"),
+      (_Im_WebSession(starttime = ago(90d), url_has_any = HostList)
+          | extend C2Host = tolower(extract(@"^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?(?:[^@/]*@)?([^/:?#]+)", 1, Url))
+          | project TimeGenerated, SrcIpAddr, SrcHostname, C2Host, DstPortNumber = int(null), Evidence = "Web request")
+      | where isnotempty(C2Host)
+      | where C2Host in (IpList) or C2Host in (HostList);
+  Contacts
+  | join kind=inner TajHist on C2Host
+  | where isnull(C2Port) or isnull(DstPortNumber) or DstPortNumber == C2Port
+  | extend WhileLive = TimeGenerated between (FirstSeen .. WentDeadAt)
+  | summarize SourcesWhileLive = dcountif(SrcIpAddr, WhileLive), SourcesAfterDead = dcountif(SrcIpAddr, not(WhileLive)), C2Servers = dcount(C2Host), Events = count(), LastContact = max(TimeGenerated) by Family
+  | sort by SourcesWhileLive desc, SourcesAfterDead desc
+version: 1.0.1

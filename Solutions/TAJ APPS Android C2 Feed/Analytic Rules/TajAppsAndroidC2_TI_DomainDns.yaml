@@ -1,0 +1,111 @@
+id: 4a8e21b6-0062-464f-8b69-fd464ba6f503
+name: TAJ APPS Android C2 Feed - DNS query for an Android malware C2 domain (ASIM DNS)
+description: |
+  'Detects DNS queries for a domain that the TAJ APPS Android C2 Feed lists as a live command-and-control (C2) server of Android malware (exact name match). Only live C2 indicators of the TAJ APPS Android C2 Feed are used (threat intelligence source "TAJ APPS Android C2 Feed", active, not revoked, not expired); delivery sites and payload hashes have their own rules. Historical (dead) C2s are never used in this rule: their addresses are often reassigned. Severity follows the feed confidence: 80 or more High, 50 to 79 Medium, below 50 Low.
+  This rule uses [ASIM](https://aka.ms/AboutASIM) and supports any source that supports the ASIM DNS schema (Windows DNS servers, Azure Firewall DNS proxy, Infoblox, Cisco Umbrella and others). Without ASIM, replace _Im_Dns with DnsEvents (Name, ClientIP).'
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: ThreatIntelligenceUploadIndicatorsAPI
+    dataTypes:
+      - ThreatIntelIndicators
+  - connectorId: ThreatIntelligence
+    dataTypes:
+      - ThreatIntelIndicators
+  - connectorId: DNS
+    dataTypes:
+      - DnsEvents
+  - connectorId: ASimDnsActivityLogs
+    dataTypes:
+      - ASimDnsActivityLogs
+  - connectorId: AzureFirewall
+    dataTypes:
+      - AzureDiagnostics
+queryFrequency: 1h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - CommandAndControl
+relevantTechniques:
+  - T1071
+  - T1571
+  - T1437
+query: |
+  let dt_lookBack = 1h;
+  let TajC2 = ThreatIntelIndicators
+      | where TimeGenerated > ago(14d)
+      | where SourceSystem == "TAJ APPS Android C2 Feed"
+      | summarize arg_max(TimeGenerated, *) by Id
+      | where IsActive == true and IsDeleted != true and tobool(Data.revoked) != true and (isnull(ValidUntil) or ValidUntil > now())
+      | extend Labels = Data.labels
+      | where tostring(Labels) !has "historical"
+      | extend C2Ip = extract(@"(?:ipv4-addr:value|dst_ref\.value)\s*=\s*'([0-9.]+)'", 1, Pattern),
+          C2Port = toint(extract(@"dst_port\s*=\s*([0-9]+)", 1, Pattern)),
+          C2Domain = tolower(extract(@"domain-name:value\s*=\s*'([^']+)'", 1, Pattern)),
+          C2Url = extract(@"url:value\s*=\s*'([^']+)'", 1, Pattern),
+          FileSHA256 = tolower(extract(@"file:hashes\.'?SHA-?256'?\s*=\s*'([0-9a-fA-F]{64})'", 1, Pattern)),
+          LabelText = tostring(Labels)
+      | extend ContextLabels = extract_all(@'"((?:country|brand):[^"]+)"', LabelText),
+          TargetCountries = extract_all(@'"country:([A-Za-z][A-Za-z])"', LabelText),
+          Brands = extract_all(@'"brand:([^"]+)"', LabelText)
+      | extend ContextLabels = iff(isnull(ContextLabels), dynamic([]), ContextLabels),
+          TargetCountries = iff(isnull(TargetCountries), dynamic([]), TargetCountries),
+          Brands = iff(isnull(Brands), dynamic([]), Brands)
+      | extend IndicatorClass = case(set_has_element(Labels, "delivery"), "delivery", set_has_element(Labels, "payload") or isnotempty(FileSHA256), "payload", "c2"),
+          C2Value = coalesce(C2Url, C2Domain, iff(isnotempty(C2Ip) and isnotnull(C2Port), strcat(C2Ip, ":", C2Port), C2Ip), FileSHA256),
+          Family = tostring(set_difference(Labels, dynamic(["android", "c2", "delivery", "payload", "live", "historical", "publicly-known", "revived", "unattributed"]), ContextLabels)[0]),
+          SampleSHA256 = iff(isnotempty(FileSHA256), FileSHA256, tolower(extract(@"([0-9a-fA-F]{64})", 1, tostring(Data.external_references)))),
+          StixId = tostring(Data.id)
+      | where isnotempty(C2Value)
+      | extend Family = iff(isempty(Family), "unattributed", Family),
+          Defanged = replace_string(replace_string(C2Value, ".", "[.]"), "http", "hxxp"),
+          Confidence = toint(Confidence), FirstSeen = Created, PublishedAt = Created, Source = "Threat intelligence"
+      | project StixId, IndicatorClass, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, FileSHA256, Family, Confidence, SampleSHA256, TargetCountries, Brands, FirstSeen, PublishedAt, ValidUntil, Source
+      | where IndicatorClass == "c2";
+  let C2Domains = TajC2 | where isnotempty(C2Domain);
+  let DomainList = toscalar(C2Domains | summarize make_set(C2Domain, 10000));
+  _Im_Dns(starttime = ago(dt_lookBack), domain_has_any = DomainList)
+  | extend C2Domain = tolower(trim_end(@"\.", DnsQuery))
+  | where C2Domain in (DomainList)
+  | summarize EventStartTime = min(TimeGenerated), EventEndTime = max(TimeGenerated), QueryCount = count() by SrcIpAddr, SrcHostname, C2Domain, Dvc, EventVendor, EventProduct
+  | join kind=inner C2Domains on C2Domain
+  | summarize arg_max(Confidence, *) by SrcIpAddr, SrcHostname, C2Domain
+  | extend AlertSeverity = case(Confidence >= 80, "High", Confidence >= 50, "Medium", "Low")
+  | project EventStartTime, EventEndTime, QueryCount, SrcIpAddr, SrcHostname, C2Domain, C2Value, Defanged, Family, Confidence, SampleSHA256, StixId, Source, FirstSeen, Dvc, EventVendor, EventProduct, AlertSeverity
+entityMappings:
+  - entityType: DNS
+    fieldMappings:
+      - identifier: DomainName
+        columnName: C2Domain
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: SrcIpAddr
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: SrcHostname
+customDetails:
+  C2Defanged: Defanged
+  MalwareFamily: Family
+  C2Confidence: Confidence
+  SampleSHA256: SampleSHA256
+  FeedStixId: StixId
+  IndicatorSource: Source
+  C2FirstSeen: FirstSeen
+  QueryCount: QueryCount
+  EventStartTime: EventStartTime
+  EventEndTime: EventEndTime
+alertDetailsOverride:
+  alertDisplayNameFormat: 'TajApps Android C2: {{SrcIpAddr}} resolved {{Defanged}} ({{Family}})'
+  alertDescriptionFormat: |
+    {{SrcIpAddr}} queried DNS for {{Defanged}}, a live Android malware C2 domain in the TAJ APPS Android C2 Feed ({{Family}}). A phone or another device behind this address is likely infected. See the custom details for the sample SHA-256 and confidence.
+  alertSeverityColumnName: AlertSeverity
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+tags:
+  - Schema: ASIMDns
+    SchemaVersion: 0.1.7
+version: 1.0.1
+kind: Scheduled
