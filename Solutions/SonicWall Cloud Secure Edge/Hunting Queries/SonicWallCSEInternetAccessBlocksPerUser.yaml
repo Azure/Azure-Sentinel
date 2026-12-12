@@ -1,7 +1,7 @@
 id: 9e3e97b0-450b-4914-ac6d-a9639bf53360
 name: SonicWall CSE - Internet Access blocks per user
 description: |
-  'This query searches for users with the most SonicWall Cloud Secure Edge (CSE) Internet Access blocks, with the blocked domains, categories, and reasons.'
+  'This query searches for users with the most SonicWall Cloud Secure Edge (CSE) Internet Access blocks, with the blocked domains, categories, and reasons. A threat block logged as both a Threat and a Compliance event is counted once.'
 requiredDataConnectors:
   - connectorId: SonicWallCSEEvents
     dataTypes:
@@ -14,8 +14,14 @@ relevantTechniques:
   - T1189
 query: |
   CSEEvents
-  | where EventType in ("Threat", "Compliance", "Malware", "SAASSecurity") and Action == "Denied"
+  | where EventType in ("Threat", "Compliance", "Malware", "SaaS Security", "SAASSecurity") and Action == "Denied"
   | where isnotempty(UserEmail)
+  // One threat request logs a Threat event and a Compliance event with block_threat: count it once.
+  | extend _Key = strcat(OrgId, "|", UserEmail, "|", UrlDomain), _ThreatLike = EventType == "Compliance" and BlockReason has "block_threat"
+  | sort by _Key asc, EventTime asc
+  | extend _PrevKey = prev(_Key), _PrevType = prev(EventType), _PrevTime = prev(EventTime), _NextKey = next(_Key), _NextType = next(EventType), _NextTime = next(EventTime)
+  | where not(_ThreatLike and ((_PrevKey == _Key and _PrevType == "Threat" and EventTime - _PrevTime <= 60s) or (_NextKey == _Key and _NextType == "Threat" and _NextTime - EventTime <= 60s)))
+  | project-away _*
   | summarize
       Blocks = count(),
       Domains = make_set(UrlDomain, 20),
@@ -37,4 +43,4 @@ entityMappings:
         columnName: AccountName
       - identifier: UPNSuffix
         columnName: UPNSuffix
-version: 1.0.0
+version: 1.0.2
