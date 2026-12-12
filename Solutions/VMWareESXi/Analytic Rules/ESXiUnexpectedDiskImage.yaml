@@ -6,7 +6,7 @@ severity: Medium
 status: Available
 requiredDataConnectors:
   - connectorId: SyslogAma
-    datatypes:
+    dataTypes:
       - Syslog
 queryFrequency: 1h
 queryPeriod: 14d
@@ -19,21 +19,23 @@ relevantTechniques:
 query: |
   let img_ =
   VMwareESXi
+  | where TimeGenerated < ago(1h)
   | where SyslogMessage has ('Matched discovered VM')
   | extend DstHostname = extract(@'vim.VirtualMachine\S+,(.*?)\]', 1, SyslogMessage)
   | extend kImageName = extract(@'ds:///vmfs/volumes/(.*)/(.*?),', 2, SyslogMessage)
-  | summarize img_lst = makeset(kImageName) by DstHostname;
+  | summarize img_lst = make_set(tolower(kImageName)) by DstHostname;
   VMwareESXi
+  | where TimeGenerated >= ago(1h)
   | where SyslogMessage has ('Matched discovered VM')
   | extend DstHostname = extract(@'vim.VirtualMachine\S+,(.*?)\]', 1, SyslogMessage)
   | extend ImageName = extract(@'ds:///vmfs/volumes/(.*)/(.*?),', 2, SyslogMessage)
-  | join (img_) on DstHostname
-  | where img_lst !has ImageName
+  | join kind=inner (img_) on DstHostname
+  | where isnotempty(ImageName) and not(set_has_element(img_lst, tolower(ImageName)))
   | extend HostCustomEntity = DstHostname
 entityMappings:
   - entityType: Host
     fieldMappings:
       - identifier: FullName
         columnName: HostCustomEntity
-version: 1.0.2
+version: 1.0.3
 kind: Scheduled

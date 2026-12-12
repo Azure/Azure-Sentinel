@@ -1,5 +1,6 @@
 | **Version** | **Date Modified (DD-MM-YYYY)** | **Change History**                                                     |
 |-------------|--------------------------------|------------------------------------------------------------------------|
+| 3.2.3       | 04-12-2026                     | Fixed the **VMware ESXi - Unexpected disk image** Analytic Rule so it compares the last hour against the user's baseline and can raise an alert. |
 | 3.2.2       | 22-10-2026                     | Added Microsoft Defender XDR **Custom Detections** and **Workbook** migration support. |
 | 3.0.6       | 25-09-2026                     | Remove broken VMware ESXi link. <br>  Update outdated API versions.    |
 | 3.0.5       | 03-11-2025                     | Added new **Analytic Rule** (VMware ESXi - Root change password) and (VMware ESXi - Multiple Failed SSH Login)      |
@@ -8,4 +9,3 @@
 | 3.0.2       | 01-08-2024                     | Update **Parser** as part of Syslog migration                          |
 |             |                                | Deprecating data connectors                                            |
 | 3.0.1       | 30-04-2024                     | Repackaged for parser name issue                                       |
-| 3.0.0       | 15-04-2024                     | Updated **Parser** VMwareESXi.yaml to automatic update applicable logs |
