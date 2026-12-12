@@ -1,7 +1,7 @@
 Parser:
   Title: Process Event ASIM parser
-  Version: '0.1.5'
-  LastUpdated: Oct 21, 2026
+  Version: '0.1.6'
+  LastUpdated: Dec 03, 2026
 Product:
   Name: Source Agnostic
 Normalization:
@@ -39,7 +39,15 @@ Parsers:
   - _ASim_ProcessEvent_CrowdStrikeFalconEndpointProtection
 
 ParserQuery: |
-  let DisabledParsers=materialize(_GetWatchlist('ASimDisabledParsers') | where SearchKey in ('Any', 'ExcludeASimProcessEvent') | extend SourceSpecificParser=column_ifexists('SourceSpecificParser','') | distinct SourceSpecificParser);
+  let ParserExclusions=materialize(_GetWatchlist('ASimDisabledParsers')
+    | where SearchKey in ('Any', 'ExcludeASimProcessEvent')
+    | extend SourceSpecificParser=tostring(column_ifexists('SourceSpecificParser','')),
+        CutoffTimeUtc=todatetime(tostring(column_ifexists('CutoffTimeUtc','')))
+    | extend IsCutoff=isnotnull(CutoffTimeUtc) and SourceSpecificParser in ('ExcludeASimProcessEventCrowdStrikeFalconEndpointProtection'));
+  let DisabledParsers=materialize(ParserExclusions | where not(IsCutoff) | distinct SourceSpecificParser);
+  let GetParserCutoff = (source: string) {
+    toscalar(ParserExclusions | where IsCutoff and SourceSpecificParser == source | summarize min(CutoffTimeUtc))
+  };
   let imProcessEventBuiltInDisabled=toscalar('ExcludeASimProcessEventBuiltIn' in (DisabledParsers) or 'Any' in (DisabledParsers)); 
   union isfuzzy=true
     vimProcessEmpty,
@@ -60,4 +68,4 @@ ParserQuery: |
     ASimProcessCreateVMwareCarbonBlackCloud (imProcessEventBuiltInDisabled or ('ExcludeASimProcessCreateVMwareCarbonBlackCloud' in (DisabledParsers))),
     ASimProcessTerminateVMwareCarbonBlackCloud (imProcessEventBuiltInDisabled or ('ExcludeASimProcessTerminateVMwareCarbonBlackCloud' in (DisabledParsers))),
     ASimProcessCreateTrendMicroVisionOne (imProcessEventBuiltInDisabled or ('ExcludeASimProcessCreateTrendMicroVisionOne' in (DisabledParsers))),
-    ASimProcessEventCrowdStrikeFalconEndpointProtection (disabled=(imProcessEventBuiltInDisabled or ('ExcludeASimProcessEventCrowdStrikeFalconEndpointProtection' in (DisabledParsers))))
+    ASimProcessEventCrowdStrikeFalconEndpointProtection (disabled=(imProcessEventBuiltInDisabled or ('ExcludeASimProcessEventCrowdStrikeFalconEndpointProtection' in (DisabledParsers))), cutofftime=GetParserCutoff('ExcludeASimProcessEventCrowdStrikeFalconEndpointProtection'))

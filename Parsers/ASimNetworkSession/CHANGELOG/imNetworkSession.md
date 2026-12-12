@@ -1,5 +1,10 @@
 # Changelog for imNetworkSession.yaml
 
+## Version 0.6.10
+
+- (2026-12-03) Honor exact workspace watchlist keys and forward raw-event cutoffs without converting built-in identities. - [PR #15874](https://github.com/Azure/Azure-Sentinel/pull/15874)
+- Set the declared schema version to `1.0.0`.
+
 ## Version 0.6.9
 
 - (2026-10-26) Add the CrowdStrike Falcon Data Replicator Network Session filtering parser - [PR #15438](https://github.com/Azure/Azure-Sentinel/pull/15438)
