@@ -1,9 +1,12 @@
 # Changelog for ASimWebSessionFortinetFortiGate.yaml
 
-## Version 0.3.2
+## Version 0.5.2
 
-- (2026-12-01) Add optional cutofftime filtering on raw TimeGenerated before parsing; preserve existing arguments and output. - [PR #15874](https://github.com/Azure/Azure-Sentinel/pull/15874)
-- Set the declared and emitted schema versions to `1.0.0`.
+- (2026-12-11) Add optional cutofftime filtering on raw TimeGenerated before parsing; preserve existing arguments and output. - [PR #15874](https://github.com/Azure/Azure-Sentinel/pull/15874)
+
+## Version 0.5.1
+
+- (2026-12-11) Align declared and emitted WebSession schema versions with the documented version 1.0.0 - [PR #15951](https://github.com/Azure/Azure-Sentinel/pull/15951)
 
 ## Version 0.3.1
 
