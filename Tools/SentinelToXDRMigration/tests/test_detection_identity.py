@@ -318,17 +318,38 @@ class PackagedIdentityTests(unittest.TestCase):
                 registration = next(r for r in template["resources"]
                                     if r.get("properties", {}).get("contentKind") == "CustomDetection")
                 packaged_id = f"xdr-{SOURCE_ID}"
-                expected_id = f"[if(true(), '{packaged_id}', '{packaged_id}')]"
+                expected_install_id = (
+                    f"[if(empty(parameters('workspaceId')), '{packaged_id}', "
+                    f"concat('{packaged_id}', '_', parameters('workspaceId')))]"
+                )
+                expected_registered_id = f"[if(true(), '{packaged_id}', '{packaged_id}')]"
                 install_properties = install["properties"]["template"]["resources"]["detectionRule"]["properties"]
                 registered_properties = registration["properties"]["mainTemplate"]["resources"]["detectionRule"]["properties"]
-                self.assertEqual(expected_id, install_properties["id"])
-                self.assertEqual(expected_id, registered_properties["id"])
-                self.assertEqual(packaged_id, registration["properties"]["contentId"])
                 self.assertEqual(
-                    f"Sample-CD-{packaged_id}", install["name"],
+                    {"type": "string", "defaultValue": ""},
+                    template["parameters"]["workspaceId"],
                 )
                 self.assertEqual(
-                    f"[resourceId('Microsoft.Resources/deployments', 'Sample-CD-{packaged_id}')]",
+                    "[if(empty(parameters('workspaceId')), reference(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), '2025-02-01').customerId, parameters('workspaceId'))]",
+                    install["properties"]["parameters"]["workspaceId"]["value"],
+                )
+                self.assertEqual(
+                    {"workspaceId": {"type": "string"}},
+                    install["properties"]["template"]["parameters"],
+                )
+                self.assertEqual(expected_install_id, install_properties["id"])
+                self.assertNotIn("workspaceId", install_properties)
+                self.assertEqual(expected_registered_id, registered_properties["id"])
+                self.assertNotIn("parameters", registration["properties"]["mainTemplate"])
+                self.assertNotIn("workspaceId", json.dumps(registration["properties"]["mainTemplate"]))
+                self.assertEqual(packaged_id, registration["properties"]["contentId"])
+                expected_deployment_name = (
+                    f"[concat('Sample-CD-', uniqueString(parameters('workspace'), "
+                    f"parameters('workspaceId'), 'Sample', '{packaged_id}'))]"
+                )
+                self.assertEqual(expected_deployment_name, install["name"])
+                self.assertEqual(
+                    f"[resourceId('Microsoft.Resources/deployments', {expected_deployment_name[1:-1]})]",
                     registration["dependsOn"][0],
                 )
                 self.assertIn(
@@ -533,6 +554,79 @@ class PackagedIdentityTests(unittest.TestCase):
             if resource.get("properties", {}).get("contentKind") == "CustomDetection"
         ]
         self.assertEqual({f"xdr-{SOURCE_ID}", f"xdr-{OTHER_ID}"}, set(registrations))
+
+    def test_per_workspace_deployment_name_uses_unique_string_within_64_chars(self):
+        script = (
+            f". '{attribution.PACKAGER / 'common/customDetections.ps1'}'; "
+            "$longSolution = 'A' * 80; "
+            f"$id = 'xdr-{SOURCE_ID}'; "
+            "[pscustomobject]@{ "
+            "  wsName = Get-CustomDetectionDeploymentName -SolutionName $longSolution -DetectionId $id -HasWorkspaceParameter $true; "
+            "  e5Name = Get-CustomDetectionDeploymentName -SolutionName $longSolution -DetectionId $id -HasWorkspaceParameter $false "
+            "} | ConvertTo-Json -Compress"
+        )
+        result = self.run_ps(script)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        names = json.loads(result.stdout)
+        ws_name = names["wsName"]
+        e5_name = names["e5Name"]
+        self.assertTrue(ws_name.startswith("[concat('"))
+        self.assertIn("uniqueString(parameters('workspace'), parameters('workspaceId'), ", ws_name)
+        prefix = ws_name.split("'")[1]
+        # ARM uniqueString() evaluates to 13 characters.
+        self.assertLessEqual(len(prefix) + 13, 64)
+        self.assertIn("uniqueString(parameters('workspaceId'), ", e5_name)
+        self.assertNotIn("parameters('workspace')", e5_name)
+        self.assertLessEqual(len(e5_name.split("'")[1]) + 13, 64)
+
+    def test_emit_workspace_id_property_opt_in_and_e5_only_without_workspace_param(self):
+        workspace_guid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        packaged_id = f"xdr-{SOURCE_ID}"
+        self.assertEqual(40, len(packaged_id))
+        self.assertEqual(77, len(f"{packaged_id}_{workspace_guid}"))
+        script = (
+            f". '{attribution.PACKAGER / 'common/customDetections.ps1'}'; "
+            "$det = [pscustomobject]@{ "
+            "  type = 'Microsoft.Security/detectionRules'; "
+            "  properties = [pscustomobject]@{ "
+            f"    id = '{packaged_id}'; "
+            "    displayName = 'Test'; "
+            "    detectionAction = [pscustomobject]@{ alertTemplate = [pscustomobject]@{ "
+            "      entityMappings = [pscustomobject]@{}; customDetails = [pscustomobject]@{} } }; "
+            "    contentProvenance = [pscustomobject]@{ "
+            f"      packageId = 'pub.sol'; packageVersion = '1.0.0'; contentId = '{packaged_id}'; contentVersion = '1.0.0' "
+            "    } "
+            "  } "
+            "}; "
+            f"$nameWs = Get-CustomDetectionDeploymentName -SolutionName 'Sol' -DetectionId '{packaged_id}' -HasWorkspaceParameter $true; "
+            f"$nameE5 = Get-CustomDetectionDeploymentName -SolutionName 'Sol' -DetectionId '{packaged_id}' -HasWorkspaceParameter $false; "
+            "$defaultWs = New-CustomDetectionInstallDeployment -DeploymentName $nameWs -DetectionResource $det -ExtensionVersion '1.0.0' -HasWorkspaceParameter $true; "
+            "$optInWs = New-CustomDetectionInstallDeployment -DeploymentName $nameWs -DetectionResource $det -ExtensionVersion '1.0.0' -HasWorkspaceParameter $true -EmitWorkspaceIdProperty; "
+            "$e5Only = New-CustomDetectionInstallDeployment -DeploymentName $nameE5 -DetectionResource $det -ExtensionVersion '1.0.0' -HasWorkspaceParameter $false; "
+            "$tmpl = [pscustomobject]@{ parameters = [pscustomobject]@{ workspaceId = [pscustomobject]@{ type = 'string'; defaultValue = 'custom' } } }; "
+            "Add-CustomDetectionWorkspaceIdParameter -Template $tmpl; "
+            "[pscustomobject]@{ defaultWs = $defaultWs; optInWs = $optInWs; e5Only = $e5Only; existingParam = $tmpl.parameters.workspaceId } | ConvertTo-Json -Depth 20 -Compress"
+        )
+        result = self.run_ps(script)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        payload = json.loads(result.stdout)
+
+        default_props = payload["defaultWs"]["properties"]["template"]["resources"]["detectionRule"]["properties"]
+        opt_in_props = payload["optInWs"]["properties"]["template"]["resources"]["detectionRule"]["properties"]
+        e5_deploy = payload["e5Only"]
+        expected_id = (
+            f"[if(empty(parameters('workspaceId')), '{packaged_id}', "
+            f"concat('{packaged_id}', '_', parameters('workspaceId')))]"
+        )
+        self.assertEqual(expected_id, default_props["id"])
+        self.assertNotIn("workspaceId", default_props)
+        self.assertEqual(expected_id, opt_in_props["id"])
+        self.assertEqual("[parameters('workspaceId')]", opt_in_props["workspaceId"])
+
+        self.assertEqual("[parameters('workspaceId')]", e5_deploy["properties"]["parameters"]["workspaceId"]["value"])
+        self.assertEqual([], e5_deploy["dependsOn"])
+        self.assertNotIn("parameters('workspace')", json.dumps(e5_deploy))
+        self.assertEqual({"type": "string", "defaultValue": "custom"}, payload["existingParam"])
 
 
 if __name__ == "__main__":

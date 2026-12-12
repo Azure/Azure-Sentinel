@@ -103,25 +103,61 @@ function Get-CustomDetectionDeploymentName {
         [Parameter(Mandatory = $true)]
         [string]$SolutionName,
         [Parameter(Mandatory = $true)]
-        [string]$DetectionId
+        [string]$DetectionId,
+        [bool]$HasWorkspaceParameter = $true
     )
 
-    $name = (($SolutionName -replace '[^A-Za-z0-9]', '') + '-CD-' + $DetectionId)
-    if ($name.Length -le 64) {
-        return $name
+    $sanitizedSolution = $SolutionName -replace '[^A-Za-z0-9]', ''
+    if ([string]::IsNullOrWhiteSpace($sanitizedSolution)) {
+        $sanitizedSolution = 'Solution'
+    }
+    if ($sanitizedSolution.Length -gt 20) {
+        $sanitizedSolution = $sanitizedSolution.Substring(0, 20)
     }
 
-    $sha256 = [System.Security.Cryptography.SHA256]::Create()
-    try {
-        $hashBytes = $sha256.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($name))
-        $digest = ([System.BitConverter]::ToString($hashBytes) -replace '-', '').Substring(0, 8).ToLowerInvariant()
-    }
-    finally {
-        $sha256.Dispose()
+    $escapedSolution = $SolutionName.Replace("'", "''")
+    $escapedDetectionId = $DetectionId.Replace("'", "''")
+    if ($HasWorkspaceParameter) {
+        return "[concat('$sanitizedSolution-CD-', uniqueString(parameters('workspace'), parameters('workspaceId'), '$escapedSolution', '$escapedDetectionId'))]"
     }
 
-    $prefixLength = 64 - $digest.Length - 1
-    return $name.Substring(0, $prefixLength).TrimEnd('-') + '-' + $digest
+    return "[concat('$sanitizedSolution-CD-', uniqueString(parameters('workspaceId'), '$escapedSolution', '$escapedDetectionId'))]"
+}
+
+function ConvertTo-CustomDetectionDeploymentResourceId {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$DeploymentName
+    )
+
+    if ($DeploymentName.StartsWith('[') -and $DeploymentName.EndsWith(']') -and -not $DeploymentName.StartsWith('[[')) {
+        $innerExpression = $DeploymentName.Substring(1, $DeploymentName.Length - 2)
+        return "[resourceId('Microsoft.Resources/deployments', $innerExpression)]"
+    }
+
+    $escapedName = $DeploymentName.Replace("'", "''")
+    return "[resourceId('Microsoft.Resources/deployments', '$escapedName')]"
+}
+
+function Add-CustomDetectionWorkspaceIdParameter {
+    param(
+        [Parameter(Mandatory = $true)]
+        [psobject]$Template
+    )
+
+    if ($null -eq $Template.PSObject.Properties['parameters'] -or $null -eq $Template.parameters) {
+        $Template | Add-Member -MemberType NoteProperty -Name parameters -Value ([pscustomobject]@{}) -Force
+    }
+
+    $existing = $Template.parameters.PSObject.Properties |
+        Where-Object { $_.Name -ieq 'workspaceId' } |
+        Select-Object -First 1
+    if ($null -eq $existing) {
+        $Template.parameters | Add-Member -MemberType NoteProperty -Name workspaceId -Value ([pscustomobject]@{
+            type         = 'string'
+            defaultValue = ''
+        })
+    }
 }
 
 function Copy-CustomDetectionObject {
@@ -146,10 +182,17 @@ function ConvertTo-CustomDetectionArmLiteral {
 function Set-CustomDetectionArmIdentifiers {
     param(
         [Parameter(Mandatory = $true)]
-        [psobject]$DetectionResource
+        [psobject]$DetectionResource,
+        [switch]$WorkspaceScopedId
     )
 
-    $DetectionResource.properties.id = ConvertTo-CustomDetectionArmLiteral -Value ([string]$DetectionResource.properties.id)
+    if ($WorkspaceScopedId) {
+        $escapedId = ([string]$DetectionResource.properties.id).Replace("'", "''")
+        $DetectionResource.properties.id = "[if(empty(parameters('workspaceId')), '$escapedId', concat('$escapedId', '_', parameters('workspaceId')))]"
+    }
+    else {
+        $DetectionResource.properties.id = ConvertTo-CustomDetectionArmLiteral -Value ([string]$DetectionResource.properties.id)
+    }
     foreach ($mappingGroup in $DetectionResource.properties.detectionAction.alertTemplate.entityMappings.PSObject.Properties) {
         foreach ($mapping in @($mappingGroup.Value)) {
             if (-not [string]::IsNullOrWhiteSpace([string]$mapping.id)) {
@@ -356,30 +399,57 @@ function New-CustomDetectionInstallDeployment {
         [Parameter(Mandatory = $true)]
         [psobject]$DetectionResource,
         [Parameter(Mandatory = $true)]
-        [string]$ExtensionVersion
+        [string]$ExtensionVersion,
+        [bool]$HasWorkspaceParameter = $true,
+        [switch]$EmitWorkspaceIdProperty
     )
 
     if ($null -eq $DetectionResource.properties.contentProvenance) {
         throw 'Custom Detection installation requires resolved content provenance.'
     }
     $deploymentDetection = Copy-CustomDetectionObject -InputObject $DetectionResource
-    Set-CustomDetectionArmIdentifiers -DetectionResource $deploymentDetection
+    Set-CustomDetectionArmIdentifiers -DetectionResource $deploymentDetection -WorkspaceScopedId
+    if ($EmitWorkspaceIdProperty) {
+        $deploymentDetection.properties | Add-Member -MemberType NoteProperty -Name workspaceId -Value "[parameters('workspaceId')]" -Force
+    }
+
+    $workspaceIdValue = if ($HasWorkspaceParameter) {
+        "[if(empty(parameters('workspaceId')), reference(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), '2025-02-01').customerId, parameters('workspaceId'))]"
+    }
+    else {
+        "[parameters('workspaceId')]"
+    }
+
+    [object[]]$dependsOn = @()
+    if ($HasWorkspaceParameter) {
+        $dependsOn = @(
+            "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+        )
+    }
 
     return [pscustomobject]@{
         type       = 'Microsoft.Resources/deployments'
         apiVersion = '2025-04-01'
         name       = $DeploymentName
         condition  = "[parameters('DeployCustomDetection')]"
-        dependsOn  = @(
-            "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
-        )
+        dependsOn  = $dependsOn
         properties = [pscustomobject]@{
             mode                        = 'Incremental'
             expressionEvaluationOptions = [pscustomobject]@{ scope = 'inner' }
+            parameters                  = [pscustomobject]@{
+                workspaceId = [pscustomobject]@{
+                    value = $workspaceIdValue
+                }
+            }
             template                    = [pscustomobject]@{
                 '$schema'       = 'https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#'
                 languageVersion = '2.0'
                 contentVersion  = '1.0.0.0'
+                parameters      = [pscustomobject]@{
+                    workspaceId = [pscustomobject]@{
+                        type = 'string'
+                    }
+                }
                 imports         = [pscustomobject]@{
                     MicrosoftSecurity = [pscustomobject]@{
                         provider = 'MicrosoftSecurity'
@@ -454,7 +524,7 @@ function New-CustomDetectionRegistration {
         location   = "[parameters('workspace-location')]"
         condition  = "[parameters('DeployCustomDetection')]"
         dependsOn  = @(
-            "[resourceId('Microsoft.Resources/deployments', '$DeploymentName')]",
+            (ConvertTo-CustomDetectionDeploymentResourceId -DeploymentName $DeploymentName),
             "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
         )
         properties = [pscustomobject]$properties
@@ -504,7 +574,8 @@ function Add-XdrCustomDetectionsToSolution {
         [Parameter(Mandatory = $true)]
         [psobject]$ContentToImport,
         [Parameter(Mandatory = $true)]
-        [psobject]$Template
+        [psobject]$Template,
+        [switch]$EmitWorkspaceIdProperty
     )
 
     $detectionProperty = Get-CustomDetectionDataProperty -ContentToImport $ContentToImport
@@ -547,6 +618,10 @@ function Add-XdrCustomDetectionsToSolution {
         throw 'Unable to resolve the repository root while packaging Custom Detections.'
     }
 
+    $hasWorkspaceParameter = ($null -ne $Template.PSObject.Properties['parameters']) -and
+        ($null -ne $Template.parameters) -and
+        ($null -ne $Template.parameters.PSObject.Properties['workspace'])
+    Add-CustomDetectionWorkspaceIdParameter -Template $Template
     $analyticRuleIndex = Get-AnalyticRuleContentTemplateIndex -Template $Template
     $parserNames = @(Get-CustomDetectionParserNames -SolutionPath (Join-Path $repoRoot "Solutions/$SolutionName"))
     $seenIds = @{}
@@ -702,8 +777,8 @@ function Add-XdrCustomDetectionsToSolution {
             contentId = $detectionId
             contentVersion = $contentVersion
         }) -Force
-        $deploymentName = Get-CustomDetectionDeploymentName -SolutionName $SolutionName -DetectionId $detectionId
-        $installDeployment = New-CustomDetectionInstallDeployment -DeploymentName $deploymentName -DetectionResource $detectionResource -ExtensionVersion $extensionVersion
+        $deploymentName = Get-CustomDetectionDeploymentName -SolutionName $SolutionName -DetectionId $detectionId -HasWorkspaceParameter $hasWorkspaceParameter
+        $installDeployment = New-CustomDetectionInstallDeployment -DeploymentName $deploymentName -DetectionResource $detectionResource -ExtensionVersion $extensionVersion -HasWorkspaceParameter $hasWorkspaceParameter -EmitWorkspaceIdProperty:$EmitWorkspaceIdProperty
         $registration = New-CustomDetectionRegistration -DeploymentName $deploymentName -DetectionResource $detectionResource -DetectionDocument $detectionDocument -ContentVersion $contentVersion -ExtensionVersion $extensionVersion
         $Template.resources = @($Template.resources) + @($installDeployment, $registration)
         $dependencyCriteria += [pscustomobject]@{

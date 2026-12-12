@@ -921,6 +921,16 @@ def _verify_package_selection(
                     dependencies = resource.get("dependsOn") or []
                     if isinstance(dependencies, str):
                         dependencies = [dependencies]
+                    expected_dependencies = {
+                        (
+                            f"[resourceId('Microsoft.Resources/deployments', {install_name[1:-1]})]"
+                            if install_name.startswith("[")
+                            and install_name.endswith("]")
+                            and not install_name.startswith("[[")
+                            else f"[resourceId('Microsoft.Resources/deployments', '{install_name.replace(chr(39), chr(39) * 2)}')]"
+                        ).casefold()
+                        for install_name in install_names
+                    }
                     dependency_names = [
                         name.casefold()
                         for dependency in dependencies
@@ -932,6 +942,13 @@ def _verify_package_selection(
                             install_name.casefold() for install_name in install_names
                         }
                     ]
+                    if not linked_installations:
+                        linked_installations = [
+                            dependency.casefold()
+                            for dependency in dependencies
+                            if isinstance(dependency, str)
+                            and dependency.casefold() in expected_dependencies
+                        ]
                     if len(linked_installations) == 1:
                         registration_count += 1
             expected_count = 1 if item.get("included") else 0

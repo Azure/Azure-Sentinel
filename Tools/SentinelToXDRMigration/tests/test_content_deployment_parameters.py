@@ -226,8 +226,12 @@ class ContentDeploymentTests(unittest.TestCase):
                     registered = next(r for r in template["resources"]
                                       if r.get("properties", {}).get("contentKind") == "CustomDetection")
                     self.assertEqual(installed["condition"], registered["condition"])
-                    self.assertIn(f"[resourceId('Microsoft.Resources/deployments', '{installed['name']}')]",
-                                  registered["dependsOn"])
+                    expected_dep = (
+                        f"[resourceId('Microsoft.Resources/deployments', {installed['name'][1:-1]})]"
+                        if installed["name"].startswith("[") and installed["name"].endswith("]")
+                        else f"[resourceId('Microsoft.Resources/deployments', '{installed['name']}')]"
+                    )
+                    self.assertIn(expected_dep, registered["dependsOn"])
                     self.assertFalse(any(registered["name"] in dep for dep in installed["dependsOn"]))
                     for body in (installed["properties"]["template"], registered["properties"]["mainTemplate"]):
                         self.assertEqual("2.0", body["languageVersion"])
@@ -486,27 +490,34 @@ class ContentDeploymentTests(unittest.TestCase):
                     self.assertEqual(0, result.returncode, result.stdout + result.stderr)
                     self.assertNotIn("V3.1 TACTIC SELECTION:", result.stdout)
                     template = json.loads((self.solution / "Package/mainTemplate.json").read_text())
-                    bodies = []
-                    for resource in template["resources"]:
-                        if resource["type"] == "Microsoft.Resources/deployments" and resource.get("condition"):
-                            bodies.append(resource["properties"]["template"])
-                        elif resource.get("properties", {}).get("contentKind") == "CustomDetection":
-                            bodies.append(resource["properties"]["mainTemplate"])
-                    self.assertEqual(2, len(bodies))
-                    expected = copy.deepcopy(document["properties"])
-                    expected["id"] = (
-                        "xdr-" + document["contentProvenance"]["source"]["id"]
+                    install_body = next(
+                        resource["properties"]["template"]
+                        for resource in template["resources"]
+                        if resource["type"] == "Microsoft.Resources/deployments" and resource.get("condition")
                     )
-                    expected["id"] = f"[if(true(), '{expected['id']}', '{expected['id']}')]"
-                    expected["detectionAction"]["alertTemplate"]["tactics"] = copy.deepcopy(authored)
-                    expected["contentProvenance"] = {
+                    registration_body = next(
+                        resource["properties"]["mainTemplate"]
+                        for resource in template["resources"]
+                        if resource.get("properties", {}).get("contentKind") == "CustomDetection"
+                    )
+                    packaged_id = "xdr-" + document["contentProvenance"]["source"]["id"]
+                    expected_base = copy.deepcopy(document["properties"])
+                    expected_base["detectionAction"]["alertTemplate"]["tactics"] = copy.deepcopy(authored)
+                    expected_base["contentProvenance"] = {
                         "packageId": "[if(true(), 'testpublisher.test-sentinel', 'testpublisher.test-sentinel')]",
                         "packageVersion": "3.2.2",
-                        "contentId": "xdr-" + document["contentProvenance"]["source"]["id"],
+                        "contentId": packaged_id,
                         "contentVersion": document["version"],
                     }
-                    for body in bodies:
-                        self.assertEqual(expected, body["resources"]["detectionRule"]["properties"])
+                    expected_install = copy.deepcopy(expected_base)
+                    expected_install["id"] = (
+                        f"[if(empty(parameters('workspaceId')), '{packaged_id}', "
+                        f"concat('{packaged_id}', '_', parameters('workspaceId')))]"
+                    )
+                    expected_registration = copy.deepcopy(expected_base)
+                    expected_registration["id"] = f"[if(true(), '{packaged_id}', '{packaged_id}')]"
+                    self.assertEqual(expected_install, install_body["resources"]["detectionRule"]["properties"])
+                    self.assertEqual(expected_registration, registration_body["resources"]["detectionRule"]["properties"])
                     self.assertEqual(original, {p: p.read_bytes() for p in original})
 
     def test_invalid_tactic_lists_are_rejected_before_any_payload_selection(self):
