@@ -54,8 +54,36 @@ This Function App Connector is to connect DomainTools API.
 2. Fill in the required parameters:
     - DomainTools Username 
     - DomainTools API Key
+3. Optional: **SentinelWorkspaceResourceID**, needed only for the DomainTools ASIM DNS playbook. See "Saving Iris Enrich results to Microsoft Sentinel" below.
 
 [![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2FAzure%2FAzure-Sentinel%2Fmaster%2FSolutions%2FDomainTools%2FPlaybooks%2FCustomConnector%2FDomainTools_FunctionAppConnector%2Fazuredeploy.json) [![Deploy to Azure](https://aka.ms/deploytoazuregovbutton)](https://portal.azure.us/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2FAzure%2FAzure-Sentinel%2Fmaster%2FSolutions%2FDomainTools%2FPlaybooks%2FCustomConnector%2FDomainTools_FunctionAppConnector%2Fazuredeploy.json)
+
+### Saving Iris Enrich results to Microsoft Sentinel
+
+The DomainTools ASIM DNS playbook calls **EnrichDomain** with `asim: true`. The Function App then writes the Iris Enrich results to the `DomainToolsDomainEnrichment_CL` table, which the `DomainToolsDNSActivity` parser reads. It uses the Azure Monitor **Logs Ingestion API** with the Function App's managed identity. The workspace shared key and the retired HTTP Data Collector API are no longer used.
+
+When **SentinelWorkspaceResourceID** is set (the workspace's Resource ID from Log Analytics workspace > Properties), the deployment creates:
+- the `DomainToolsDomainEnrichment_CL` table, with the same column names as before (`Domain_s`, `Risk_Score_d`, ...), so existing queries keep working;
+- a data collection endpoint and a data collection rule in the workspace's region;
+- a **Monitoring Metrics Publisher** role assignment for the Function App's managed identity on the data collection rule. The user who deploys the template needs permission to assign roles (for example Owner or User Access Administrator);
+- the app settings `DCR_ENDPOINT`, `DCR_IMMUTABLE_ID` and `DCR_STREAM_NAME`.
+
+#### Permissions
+
+To deploy the Function App with **SentinelWorkspaceResourceID** set, the deploying user (or service principal) needs:
+- **Contributor** on the resource group of the Function App (Function App, storage, Application Insights, data collection endpoint and rule);
+- **Contributor** or **Log Analytics Contributor** on the Microsoft Sentinel workspace, to create the `DomainToolsDomainEnrichment_CL` table (the workspace can be in another resource group);
+- **Owner** or **User Access Administrator** on the Function App's resource group, to assign the **Monitoring Metrics Publisher** role to the Function App's managed identity. A User Access Administrator assignment can be limited with a condition to this role.
+
+To save results, the Function App's managed identity only needs **Monitoring Metrics Publisher** on the data collection rule; the template assigns it. No workspace key is used.
+
+**Upgrading from an earlier version.** If `DomainToolsDomainEnrichment_CL` was already created by an earlier version of the Function App, it is a classic custom table. Migrate it to a data collection rule-based table before you redeploy, so the existing data stays in the same table:
+
+```
+az rest --method post --url "https://management.azure.com/<SentinelWorkspaceResourceID>/tables/DomainToolsDomainEnrichment_CL/migrate?api-version=2021-12-01-preview"
+```
+
+Then redeploy the Function App with **SentinelWorkspaceResourceID** set. Until then, EnrichDomain calls with `asim: true` return an error ("Invalid Settings. Configuration is missing."), because the data collection rule settings are missing. Role assignments can take a few minutes to apply after deployment.
 
 ### Function App Settings (DomainTools Username, DomainTools API Key) Update Instruction
 1. Select the Function App.

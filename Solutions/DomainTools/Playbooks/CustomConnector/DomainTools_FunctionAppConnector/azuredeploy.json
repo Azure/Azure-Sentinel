@@ -4,13 +4,13 @@
     "parameters": {
         "DomainToolsAPIUsername": {
             "type": "securestring",
-			"metadata": {
+            "metadata": {
                 "description": "API Username provisioned by DomainTools"
             }
         },
         "DomainToolsAPIKey": {
             "type": "securestring",
-			"metadata": {
+            "metadata": {
                 "description": "API Key provisioned by DomainTools"
             }
         },
@@ -23,11 +23,27 @@
             "metadata": {
                 "description": "Migrate Classic Application Insights to Log Analytic Workspace which is retiring by 29 Febraury 2024. Use 'Log Analytic Workspace-->Properties' blade having 'Resource ID' property value. This is a fully qualified resourceId which is in format '/subscriptions/{subscriptionId}/resourceGroups/{resourceGroupName}/providers/Microsoft.OperationalInsights/workspaces/{workspaceName}'"
             }
+        },
+        "SentinelWorkspaceResourceID": {
+            "type": "string",
+            "defaultValue": "",
+            "metadata": {
+                "description": "Optional. Resource ID of the Microsoft Sentinel workspace where the DomainTools ASIM DNS playbook saves Iris Enrich results (table DomainToolsDomainEnrichment_CL), in the format '/subscriptions/{subscriptionId}/resourceGroups/{resourceGroupName}/providers/Microsoft.OperationalInsights/workspaces/{workspaceName}'. Creates the table, a data collection endpoint and rule, and gives the Function App's managed identity the Monitoring Metrics Publisher role on the rule (the deploying user needs permission to assign roles). Leave empty if you don't use the ASIM DNS playbook."
+            }
         }
     },
     "variables": {
         "FunctionName": "[concat(toLower(parameters('FunctionAppName')), take(uniqueString(resourceGroup().id), 3))]",
-        "StorageSuffix": "[environment().suffixes.storage]"
+        "StorageSuffix": "[environment().suffixes.storage]",
+        "SaveToSentinel": "[not(empty(parameters('SentinelWorkspaceResourceID')))]",
+        "WorkspaceSubscriptionId": "[if(variables('SaveToSentinel'), split(parameters('SentinelWorkspaceResourceID'), '/')[2], subscription().subscriptionId)]",
+        "WorkspaceResourceGroup": "[if(variables('SaveToSentinel'), split(parameters('SentinelWorkspaceResourceID'), '/')[4], resourceGroup().name)]",
+        "WorkspaceName": "[if(variables('SaveToSentinel'), last(split(parameters('SentinelWorkspaceResourceID'), '/')), '')]",
+        "TableName": "DomainToolsDomainEnrichment_CL",
+        "StreamName": "Custom-DomainToolsDomainEnrichment",
+        "DataCollectionEndpointName": "[concat(variables('FunctionName'), '-dce')]",
+        "DataCollectionRuleName": "[concat(variables('FunctionName'), '-dcr')]",
+        "MonitoringMetricsPublisherRole": "3913510d-42f4-4e42-8a64-420c390055eb"
     },
     "resources": [
         {
@@ -141,20 +157,649 @@
                     "type": "config",
                     "name": "appsettings",
                     "dependsOn": [
-                        "[concat('Microsoft.Web/sites/', variables('FunctionName'))]"
+                        "[concat('Microsoft.Web/sites/', variables('FunctionName'))]",
+                        "[resourceId('Microsoft.Resources/deployments', concat(variables('FunctionName'), '-ingestion'))]"
                     ],
                     "properties": {
                         "FUNCTIONS_EXTENSION_VERSION": "~4",
                         "FUNCTIONS_WORKER_RUNTIME": "python",
                         "APPINSIGHTS_INSTRUMENTATIONKEY": "[reference(resourceId('Microsoft.insights/components', variables('FunctionName')), '2020-02-02').InstrumentationKey]",
                         "APPLICATIONINSIGHTS_CONNECTION_STRING": "[reference(resourceId('microsoft.insights/components', variables('FunctionName')), '2020-02-02').ConnectionString]",
-                        "AzureWebJobsStorage": "[concat('DefaultEndpointsProtocol=https;AccountName=', toLower(variables('FunctionName')),';AccountKey=',listKeys(resourceId('Microsoft.Storage/storageAccounts', toLower(variables('FunctionName'))), '2023-04-01').keys[0].value, ';EndpointSuffix=',toLower(variables('StorageSuffix')))]",
+                        "AzureWebJobsStorage": "[concat('DefaultEndpointsProtocol=https;AccountName=', toLower(variables('FunctionName')),';AccountKey=',listKeys(resourceId('Microsoft.Storage/storageAccounts', toLower(variables('FunctionName'))), '2025-06-01').keys[0].value, ';EndpointSuffix=',toLower(variables('StorageSuffix')))]",
                         "APIKey": "[parameters('DomainToolsAPIKey')]",
                         "APIUsername": "[parameters('DomainToolsAPIUsername')]",
+                        "DCR_ENDPOINT": "[if(variables('SaveToSentinel'), reference(resourceId('Microsoft.Resources/deployments', concat(variables('FunctionName'), '-ingestion')), '2025-04-01').outputs.logsIngestionEndpoint.value, '')]",
+                        "DCR_IMMUTABLE_ID": "[if(variables('SaveToSentinel'), reference(resourceId('Microsoft.Resources/deployments', concat(variables('FunctionName'), '-ingestion')), '2025-04-01').outputs.immutableId.value, '')]",
+                        "DCR_STREAM_NAME": "[variables('StreamName')]",
                         "WEBSITE_RUN_FROM_PACKAGE": "https://aka.ms/sentinel-DomainTools-Playbook_FunctionAppConnector"
                     }
                 }
             ]
+        },
+        {
+            "condition": "[variables('SaveToSentinel')]",
+            "type": "Microsoft.Resources/deployments",
+            "apiVersion": "2025-04-01",
+            "name": "[concat(variables('FunctionName'), '-enrichment-table')]",
+            "subscriptionId": "[variables('WorkspaceSubscriptionId')]",
+            "resourceGroup": "[variables('WorkspaceResourceGroup')]",
+            "properties": {
+                "mode": "Incremental",
+                "template": {
+                    "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                    "contentVersion": "1.0.0.0",
+                    "resources": [
+                        {
+                            "type": "Microsoft.OperationalInsights/workspaces/tables",
+                            "apiVersion": "2022-10-01",
+                            "name": "[concat(variables('WorkspaceName'), '/', variables('TableName'))]",
+                            "properties": {
+                                "schema": {
+                                    "name": "[variables('TableName')]",
+                                    "columns": [
+                                        {
+                                            "name": "TimeGenerated",
+                                            "type": "datetime"
+                                        },
+                                        {
+                                            "name": "Adsense_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "Contact_Country_Code_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "Contact_Name_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "Contact_Phone_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "Contact_Street_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "Risk_Score_d",
+                                            "type": "real"
+                                        },
+                                        {
+                                            "name": "Create_Date_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "Domain_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "Admin_Contact_Email_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "Billing_Contact_Email_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "SOA_Email_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "Registrant_Contact_Email_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "Technical_Contact_Email_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "Whois_Email_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "Email_Domain_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "Expiration_Date_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "First_Seen_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "Google_Analytics_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "Google_Analytics_4_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "GTM_Codes_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "Facebook_Codes_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "Hotjar_Codes_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "Baidu_Codes_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "Yandex_Codes_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "Matomo_Codes_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "Statcounter_Project_Codes_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "Statcounter_Security_Codes_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "IP_Address_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "IP_ASN_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "IP_Country_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "IP_ISP_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "MX_Host_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "MX_Domain_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "MX_IP_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "Nameserver_Host_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "Nameserver_Domain_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "Nameserver_IP_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "Popularity_Rank_d",
+                                            "type": "real"
+                                        },
+                                        {
+                                            "name": "Redirect_Domain_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "Registrant_Name_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "Registrant_Org_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "Registrar_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "SSL_Alt__Names_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "SSL_Duration_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "SSL_Email_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "SSL_Hash_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "SSL_Issuer_Common_Name_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "SSL_Not_After_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "SSL_Not_Before_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "SSL_Subject_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "SSL_Subject_Common_Name_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "SSL_Organization_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "Server_Type_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "Status_b",
+                                            "type": "boolean"
+                                        },
+                                        {
+                                            "name": "TLD_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "Tags_s",
+                                            "type": "string"
+                                        },
+                                        {
+                                            "name": "Website_Title_s",
+                                            "type": "string"
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        },
+        {
+            "condition": "[variables('SaveToSentinel')]",
+            "type": "Microsoft.Resources/deployments",
+            "apiVersion": "2025-04-01",
+            "name": "[concat(variables('FunctionName'), '-ingestion')]",
+            "dependsOn": [
+                "[resourceId('Microsoft.Resources/deployments', concat(variables('FunctionName'), '-enrichment-table'))]"
+            ],
+            "properties": {
+                "mode": "Incremental",
+                "expressionEvaluationOptions": {
+                    "scope": "inner"
+                },
+                "parameters": {
+                    "location": {
+                        "value": "[if(variables('SaveToSentinel'), reference(parameters('SentinelWorkspaceResourceID'), '2022-10-01', 'Full').location, resourceGroup().location)]"
+                    },
+                    "workspaceResourceId": {
+                        "value": "[parameters('SentinelWorkspaceResourceID')]"
+                    },
+                    "dataCollectionEndpointName": {
+                        "value": "[variables('DataCollectionEndpointName')]"
+                    },
+                    "dataCollectionRuleName": {
+                        "value": "[variables('DataCollectionRuleName')]"
+                    },
+                    "streamName": {
+                        "value": "[variables('StreamName')]"
+                    },
+                    "tableName": {
+                        "value": "[variables('TableName')]"
+                    }
+                },
+                "template": {
+                    "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                    "contentVersion": "1.0.0.0",
+                    "parameters": {
+                        "location": {
+                            "type": "string"
+                        },
+                        "workspaceResourceId": {
+                            "type": "string"
+                        },
+                        "dataCollectionEndpointName": {
+                            "type": "string"
+                        },
+                        "dataCollectionRuleName": {
+                            "type": "string"
+                        },
+                        "streamName": {
+                            "type": "string"
+                        },
+                        "tableName": {
+                            "type": "string"
+                        }
+                    },
+                    "resources": [
+                        {
+                            "type": "Microsoft.Insights/dataCollectionEndpoints",
+                            "apiVersion": "2024-03-11",
+                            "name": "[parameters('dataCollectionEndpointName')]",
+                            "location": "[parameters('location')]",
+                            "properties": {
+                                "networkAcls": {
+                                    "publicNetworkAccess": "Enabled"
+                                }
+                            }
+                        },
+                        {
+                            "type": "Microsoft.Insights/dataCollectionRules",
+                            "apiVersion": "2024-03-11",
+                            "name": "[parameters('dataCollectionRuleName')]",
+                            "location": "[parameters('location')]",
+                            "dependsOn": [
+                                "[resourceId('Microsoft.Insights/dataCollectionEndpoints', parameters('dataCollectionEndpointName'))]"
+                            ],
+                            "properties": {
+                                "dataCollectionEndpointId": "[resourceId('Microsoft.Insights/dataCollectionEndpoints', parameters('dataCollectionEndpointName'))]",
+                                "streamDeclarations": {
+                                    "[parameters('streamName')]": {
+                                        "columns": [
+                                            {
+                                                "name": "Adsense_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "Contact_Country_Code_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "Contact_Name_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "Contact_Phone_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "Contact_Street_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "Risk_Score_d",
+                                                "type": "real"
+                                            },
+                                            {
+                                                "name": "Create_Date_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "Domain_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "Admin_Contact_Email_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "Billing_Contact_Email_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "SOA_Email_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "Registrant_Contact_Email_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "Technical_Contact_Email_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "Whois_Email_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "Email_Domain_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "Expiration_Date_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "First_Seen_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "Google_Analytics_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "Google_Analytics_4_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "GTM_Codes_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "Facebook_Codes_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "Hotjar_Codes_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "Baidu_Codes_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "Yandex_Codes_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "Matomo_Codes_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "Statcounter_Project_Codes_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "Statcounter_Security_Codes_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "IP_Address_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "IP_ASN_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "IP_Country_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "IP_ISP_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "MX_Host_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "MX_Domain_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "MX_IP_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "Nameserver_Host_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "Nameserver_Domain_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "Nameserver_IP_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "Popularity_Rank_d",
+                                                "type": "real"
+                                            },
+                                            {
+                                                "name": "Redirect_Domain_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "Registrant_Name_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "Registrant_Org_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "Registrar_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "SSL_Alt__Names_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "SSL_Duration_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "SSL_Email_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "SSL_Hash_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "SSL_Issuer_Common_Name_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "SSL_Not_After_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "SSL_Not_Before_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "SSL_Subject_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "SSL_Subject_Common_Name_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "SSL_Organization_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "Server_Type_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "Status_b",
+                                                "type": "boolean"
+                                            },
+                                            {
+                                                "name": "TLD_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "Tags_s",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "Website_Title_s",
+                                                "type": "string"
+                                            }
+                                        ]
+                                    }
+                                },
+                                "destinations": {
+                                    "logAnalytics": [
+                                        {
+                                            "workspaceResourceId": "[parameters('workspaceResourceId')]",
+                                            "name": "sentinelWorkspace"
+                                        }
+                                    ]
+                                },
+                                "dataFlows": [
+                                    {
+                                        "streams": [
+                                            "[parameters('streamName')]"
+                                        ],
+                                        "destinations": [
+                                            "sentinelWorkspace"
+                                        ],
+                                        "transformKql": "source | extend TimeGenerated = now()",
+                                        "outputStream": "[concat('Custom-', parameters('tableName'))]"
+                                    }
+                                ]
+                            }
+                        }
+                    ],
+                    "outputs": {
+                        "logsIngestionEndpoint": {
+                            "type": "string",
+                            "value": "[reference(resourceId('Microsoft.Insights/dataCollectionEndpoints', parameters('dataCollectionEndpointName')), '2024-03-11').logsIngestion.endpoint]"
+                        },
+                        "immutableId": {
+                            "type": "string",
+                            "value": "[reference(resourceId('Microsoft.Insights/dataCollectionRules', parameters('dataCollectionRuleName')), '2024-03-11').immutableId]"
+                        }
+                    }
+                }
+            }
+        },
+        {
+            "condition": "[variables('SaveToSentinel')]",
+            "type": "Microsoft.Authorization/roleAssignments",
+            "apiVersion": "2022-04-01",
+            "name": "[guid(resourceGroup().id, variables('DataCollectionRuleName'), variables('FunctionName'), variables('MonitoringMetricsPublisherRole'))]",
+            "scope": "[concat('Microsoft.Insights/dataCollectionRules/', variables('DataCollectionRuleName'))]",
+            "dependsOn": [
+                "[resourceId('Microsoft.Resources/deployments', concat(variables('FunctionName'), '-ingestion'))]",
+                "[resourceId('Microsoft.Web/sites', variables('FunctionName'))]"
+            ],
+            "properties": {
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('MonitoringMetricsPublisherRole'))]",
+                "principalId": "[reference(resourceId('Microsoft.Web/sites', variables('FunctionName')), '2025-05-01', 'Full').identity.principalId]",
+                "principalType": "ServicePrincipal"
+            }
         },
         {
             "type": "Microsoft.Storage/storageAccounts/blobServices/containers",
@@ -192,6 +837,5 @@
                 "shareQuota": 5120
             }
         }
-
     ]
 }

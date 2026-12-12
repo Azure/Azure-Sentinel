@@ -9,13 +9,15 @@ from urllib.parse import urlencode, urlunparse
 import azure.functions as func
 import requests
 import tldextract
-from .utils import save_to_sentinel
+from .utils import legacy_column_name, save_to_sentinel
 
 
 DATE_TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 ENDPOINT = f"/v1/iris-enrich/"
 DOMAINTOOLS_API_BASE_URL = "api.domaintools.com"
 DEFAULT_HEADERS = {"accept": "application/json", "Content-Type": "application/json"}
+# Iris Enrich accepts at most 100 domains per request
+MAX_DOMAINS_PER_REQUEST = 100
 
 
 custom_tuple = [
@@ -74,7 +76,6 @@ custom_tuple = [
     ("SSL Alt  Names", "ssl_info.alt_names", "ssl.alt_names", list),
     ("SSL Duration", "ssl_info.duration", "ssl.duration", dict),
     ("SSL Email", "ssl_info.email", "ssl.em", list),
-    ("SSL Hash", "ssl_info.hash", "ssl.em", dict),
     ("SSL Hash", "ssl_info.hash", "ssl.sh", dict),
     (
         "SSL Issuer Common Name",
@@ -84,7 +85,6 @@ custom_tuple = [
     ),
     ("SSL Not After", "ssl_info.not_after", "ssl.not_after", dict),
     ("SSL Not Before", "ssl_info.not_before", "ssl.not_before", dict),
-    ("SSL Subject", "ssl_info.subject", "ssl.s", dict),
     ("SSL Subject", "ssl_info.subject", "ssl.s", dict),
     ("SSL Subject Common Name", "ssl_info.common_name", "ssl.common_name", dict),
     ("SSL Organization", "ssl_info.organization", "ssl.so", dict),
@@ -99,6 +99,9 @@ custom_tuple = [
 def extract_domain(url):
     try:
         extract_result = tldextract.extract(url)
+        # IP addresses have no suffix and bare suffixes (".com") have no domain: nothing to enrich
+        if not extract_result.domain or not extract_result.suffix:
+            return ""
         domain = f"{extract_result.domain}.{extract_result.suffix}"
         return domain
     except Exception as ex:
@@ -114,22 +117,22 @@ def table_results(custom_tuple, api_resp_json, asim=False):
             if key_type not in [list, dict]:
                 if "." in key:
                     keys = key.split(".")
-                    data = api_resp_json[keys[0]]
+                    data = api_resp_json.get(keys[0]) or {}
                     if key_type is int:
                         table_data[title] = (
-                            data.get(keys[1]) if data.get(keys[1]) else ""
+                            data.get(keys[1]) if data.get(keys[1]) is not None else ""
                         )
                 else:
                     table_data[title] = api_resp_json.get(key)
             else:
                 if "." in key:
                     keys = key.split(".")
-                    data = api_resp_json[keys[0]]
+                    data = api_resp_json.get(keys[0])
                     if isinstance(data, list):
                         if key_type is dict:
                             l1 = []
                             for x in data:
-                                l1.append(x.get(keys[1]))
+                                l1.append(x.get(keys[1]) or {})
                             l2 = []
                             for z in l1:
                                 l2.append(str(z.get("value")))
@@ -137,7 +140,7 @@ def table_results(custom_tuple, api_resp_json, asim=False):
                         else:
                             l1 = []
                             for x in data:
-                                for y in x.get(keys[1]):
+                                for y in x.get(keys[1]) or []:
                                     l1.append(y)
                             l2 = []
                             for z in l1:
@@ -159,10 +162,12 @@ def table_results(custom_tuple, api_resp_json, asim=False):
                                 table_data[title] = ", ".join(l2)
                             else:
                                 table_data[title] = ""
+                    else:
+                        table_data[title] = ""
 
                 else:
                     if key == "tags":
-                        data = api_resp_json.get(key)
+                        data = api_resp_json.get(key) or []
                         labels = [z.get("label") for z in data]
                         table_data[title] = ", ".join(labels)
                     else:
@@ -194,6 +199,7 @@ def table_results(custom_tuple, api_resp_json, asim=False):
 
 
 def do_hmac_request(api_username, api_key, params=None):
+    response = None
     try:
         signer = DTSigner(api_username, api_key)
         timestamp = datetime.utcnow().strftime(DATE_TIME_FORMAT)
@@ -214,7 +220,8 @@ def do_hmac_request(api_username, api_key, params=None):
         return response
     except requests.exceptions.RequestException as e:
         logging.info(f"Request failed: {e}")
-        return response
+        # an HTTP error has the API's response; a network error has none
+        return e.response if e.response is not None else response
 
 
 class DTSigner:
@@ -244,6 +251,25 @@ def chunk_list(lst, n):
     for i in range(0, len(lst), n):
         yield lst[i : i + n]
 
+
+
+def asim_row(api_resp_json):
+    """
+    One DomainToolsDomainEnrichment_CL row, with the column names and types the table has
+    had since it was created by the HTTP Data Collector API (e.g. Risk_Score_d, Domain_s).
+    """
+    table_data = table_results(custom_tuple, api_resp_json, True) or {}
+    row = {}
+    for title, _, _, key_type in custom_tuple:
+        value = table_data.get(title)
+        if key_type is int:
+            value = value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+        elif key_type is bool:
+            value = value if isinstance(value, bool) else None
+        else:
+            value = "" if value is None else str(value)
+        row[legacy_column_name(title, key_type)] = value
+    return row
 
 
 def modified_resp(responses: list):
@@ -279,17 +305,32 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
                 workspace_id = req_body.get("workspace_id")
                 workspace_key = req_body.get("workspace_key")
 
-        domains_list = [extract_domain(x) for x in domain]
+        if workspace_id or workspace_key:
+            logging.warning(
+                "workspace_id and workspace_key are no longer used: rows are saved with the "
+                "Logs Ingestion API and the Function App's managed identity."
+            )
+
+        if isinstance(domain, str):
+            domain = [domain]
+        domains_list = list(dict.fromkeys(filter(None, (extract_domain(x) for x in domain or []))))
         api_response = []
         api_results = []
-        for batch in chunk_list(domains_list, 500):
+        for batch in chunk_list(domains_list, MAX_DOMAINS_PER_REQUEST):
             params = {"domain": ",".join(batch)}
             response = do_hmac_request(api_username, api_key, params)
-            if response.ok:
+            if response is None:
+                api_response.append({"error": {"message": "Unable to reach the DomainTools API."}})
+            elif response.ok:
                 api_response.append(response.json()["response"])
                 api_results.extend(response.json()["response"]["results"])
             else:
-                api_response.append(response.json())
+                try:
+                    api_response.append(response.json())
+                except ValueError:
+                    api_response.append(
+                        {"error": {"code": response.status_code, "message": response.text}}
+                    )
         if api_results:
             if from_playbook:
                 output = {}
@@ -298,18 +339,8 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
                     api_results
                 )
             elif asim:
-                sentinel_logs = [
-                    table_results(custom_tuple, log, True)
-                    for log in api_results
-                ]
-                sentinel_resp = save_to_sentinel(
-                    f"https://{workspace_id}.ods.opinsights.azure.com/api/logs?api-version=2016-04-01",
-                    workspace_id,
-                    workspace_key,
-                    json.dumps(sentinel_logs),
-                    "DomainToolsDomainEnrichment",
-                )
-                if sentinel_resp in range(200, 299):
+                sentinel_logs = [asim_row(log) for log in api_results]
+                if save_to_sentinel(sentinel_logs):
                     logging.info(
                         f"Data saved in DomainToolsDomainEnrichment custom table successfully."
                     )
@@ -321,7 +352,7 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
                 return func.HttpResponse(
                     json.dumps({"status": "error"}),
                     headers={"Content-Type": "application/json"},
-                    status_code=200,
+                    status_code=500,
                 )
 
             else:
