@@ -1,0 +1,361 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/0.1.2-preview/CreateUIDefinition.MultiVm.json#",
+  "handler": "Microsoft.Azure.CreateUIDef",
+  "version": "0.1.2-preview",
+  "parameters": {
+    "config": {
+      "isWizard": false,
+      "basics": {
+        "description": "<img src=\"https://raw.githubusercontent.com/Azure/Azure-Sentinel/master/Logos/DugganUSA.svg\" width=\"75px\" height=\"75px\">\n\n**Note:** Please refer to the following before installing the solution: \n\n• Review the solution [Release Notes](https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/DugganUSA%20Threat%20Intelligence/ReleaseNotes.md)\n\n • There may be [known issues](https://aka.ms/sentinelsolutionsknownissues) pertaining to this Solution, please refer to them before installing.\n\nThe [DugganUSA](https://www.dugganusa.com) solution for Microsoft Sentinel adds a connector page, analytic rules, hunting queries and a workbook for the DugganUSA threat-intelligence feed, published as STIX 2.1 indicators over a TAXII 2.1 server. DugganUSA LLC licenses threat-intelligence data: IPv4 addresses, domains, URLs, file hashes (MD5, SHA-1, SHA-256) and X.509 certificate hashes, each with a confidence score you can filter on. Indicators from third-party sources we redistribute are labeled as such, never as our own observations, and corrections are published openly at [analytics.dugganusa.com/updates](https://analytics.dugganusa.com/updates).\n\nIndicators arrive through Microsoft Sentinel's built-in **Threat Intelligence - TAXII** data connector and land in the **ThreatIntelIndicators** table. The solution adds a **DugganUSA Threat Intelligence (via TAXII)** connector page that sets up that connection: a one-step deployment where you paste your API key and choose a polling frequency, or the values to enter by hand. It also installs five analytic rules, eight hunting queries and a workbook.\n\n**Before you install**\n\nYou need a DugganUSA API key. Register at [analytics.dugganusa.com/stix/register](https://analytics.dugganusa.com/stix/register). A free tier exists: 24 feed pulls a day per TAXII collection, counted apart from its 10 daily queries, which suits hourly or daily polling. Paid tiers are listed at [analytics.dugganusa.com/pricing](https://analytics.dugganusa.com/pricing).\n\n**Connecting the feed**\n\nAfter installing, open **Data connectors**, find **DugganUSA Threat Intelligence (via TAXII)** and select **Open connector page**. Use **Deploy to Azure** there, or open **Threat Intelligence - TAXII** (install the **Threat Intelligence** solution from the Content hub if it is missing), select **Add**, and enter:\n\n| Field | Value |\n|---|---|\n| Friendly name | `DugganUSA` |\n| API root URL | `https://analytics.dugganusa.com/api/v1/taxii/` |\n| Collection ID | `dugganusa-threat-intel` |\n| Username | any value, for example `sentinel` |\n| Password | your DugganUSA API key |\n\n**Prerequisites for the analytic rules and hunting queries**\n\nThe analytic rules and hunting queries match indicators against network-session and DNS activity through the [Advanced Security Information Model (ASIM)](https://learn.microsoft.com/azure/sentinel/normalization). They return results only when the workspace receives telemetry covered by the ASIM NetworkSession or Dns parsers.\n\nFour of the hunting queries read Microsoft Defender XDR tables instead (DeviceNetworkEvents, DeviceFileEvents, DeviceProcessEvents, EmailEvents, EmailUrlInfo, UrlClickEvents). They return results when those tables reach the workspace through the Microsoft Defender XDR connector, and they run unchanged in advanced hunting in the Microsoft Defender portal when the workspace is onboarded there.\n\n**Underlying Microsoft Technologies used:**\n\nThis solution takes a dependency on the following technologies, and some of these dependencies either may be in [Preview](https://azure.microsoft.com/support/legal/preview-supplemental-terms/) state or might result in additional ingestion or operational costs:\n\na. [Threat Intelligence - TAXII data connector](https://learn.microsoft.com/azure/sentinel/connect-threat-intelligence-taxii)\n\n**Data Connectors:** 1, **Workbooks:** 1, **Analytic Rules:** 5, **Hunting Queries:** 8\n\n[Learn more about Microsoft Sentinel](https://aka.ms/azuresentinel) | [Learn more about Solutions](https://aka.ms/azuresentinelsolutionsdoc)",
+        "subscription": {
+          "resourceProviders": [
+            "Microsoft.OperationsManagement/solutions",
+            "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+            "Microsoft.Insights/workbooks",
+            "Microsoft.Logic/workflows"
+          ]
+        },
+        "location": {
+          "metadata": {
+            "hidden": "Hiding location, we get it from the log analytics workspace"
+          },
+          "visible": false
+        },
+        "resourceGroup": {
+          "allowExisting": true
+        }
+      }
+    },
+    "basics": [
+      {
+        "name": "getLAWorkspace",
+        "type": "Microsoft.Solutions.ArmApiControl",
+        "toolTip": "This filters by workspaces that exist in the Resource Group selected",
+        "condition": "[greater(length(resourceGroup().name),0)]",
+        "request": {
+          "method": "GET",
+          "path": "[concat(subscription().id,'/providers/Microsoft.OperationalInsights/workspaces?api-version=2020-08-01')]"
+        }
+      },
+      {
+        "name": "workspace",
+        "type": "Microsoft.Common.DropDown",
+        "label": "Workspace",
+        "placeholder": "Select a workspace",
+        "toolTip": "This dropdown will list only workspace that exists in the Resource Group selected",
+        "constraints": {
+          "allowedValues": "[map(filter(basics('getLAWorkspace').value, (filter) => contains(toLower(filter.id), toLower(resourceGroup().name))), (item) => parse(concat('{\"label\":\"', item.name, '\",\"value\":\"', item.name, '\"}')))]",
+          "required": true
+        },
+        "visible": true
+      }
+    ],
+    "steps": [
+      {
+        "name": "dataconnectors",
+        "label": "Data Connectors",
+        "bladeTitle": "Data Connectors",
+        "elements": [
+          {
+            "name": "dataconnectors1-text",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "text": "This Solution installs the data connector for DugganUSA Threat Intelligence. You can get DugganUSA Threat Intelligence custom log data in your Microsoft Sentinel workspace. After installing the solution, configure and enable this data connector by following guidance in Manage solution view."
+            }
+          },
+          {
+            "name": "dataconnectors-link1",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "link": {
+                "label": "Learn more about connecting data sources",
+                "uri": "https://docs.microsoft.com/azure/sentinel/connect-data-sources"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "name": "workbooks",
+        "label": "Workbooks",
+        "subLabel": {
+          "preValidation": "Configure the workbooks",
+          "postValidation": "Done"
+        },
+        "bladeTitle": "Workbooks",
+        "elements": [
+          {
+            "name": "workbooks-text",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "text": "This Microsoft Sentinel solution installs a workbook that shows DugganUSA indicator volume by type, the confidence distribution, matches against your own network and DNS activity, a 30-day lookback across the logs you already hold and, for DugganUSA edge customers, what the edge blocked."
+            }
+          },
+          {
+            "name": "workbooks-link",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "link": {
+                "label": "Learn more",
+                "uri": "https://docs.microsoft.com/azure/sentinel/tutorial-monitor-your-data"
+              }
+            }
+          },
+          {
+            "name": "workbook1",
+            "type": "Microsoft.Common.Section",
+            "label": "DugganUSA Threat Intelligence",
+            "elements": [
+              {
+                "name": "workbook1-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "DugganUSA threat intelligence in Microsoft Sentinel: active indicators by type, average confidence, indicators received over time, the confidence distribution, the indicators that matched your ASIM network-session and DNS activity, a 30-day lookback of matches in the logs the workspace already holds, and edge-shield blocks and canary hits when the DugganUSAEdgeDecisions_CL table exists."
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "analytics",
+        "label": "Analytics",
+        "subLabel": {
+          "preValidation": "Configure the analytics",
+          "postValidation": "Done"
+        },
+        "bladeTitle": "Analytics",
+        "elements": [
+          {
+            "name": "analytics-text",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "text": "This solution installs the following analytic rule templates. After installing the solution, create and enable analytic rules in Manage solution view."
+            }
+          },
+          {
+            "name": "analytics-link",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "link": {
+                "label": "Learn more",
+                "uri": "https://docs.microsoft.com/azure/sentinel/tutorial-detect-threats-custom?WT.mc_id=Portal-Microsoft_Azure_CreateUIDef"
+              }
+            }
+          },
+          {
+            "name": "analytic1",
+            "type": "Microsoft.Common.Section",
+            "label": "DugganUSA - IP indicator matched in network sessions (ASIM)",
+            "elements": [
+              {
+                "name": "analytic1-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies network sessions, normalized by the ASIM NetworkSession schema, to or from active DugganUSA IPv4 indicators, in both directions: a host inside the estate connected to an indicator, or an indicator connected in. Indicators are selected by a TAXII friendly name containing \"DugganUSA\" or by the DugganUSA STIX identity (created_by_ref), so a renamed connector still matches. Expired (ValidUntil in the past), inactive and deleted indicators are excluded. The confidence score is a dial for you to set, not a verdict: the rule defaults to 80. Requires the ASIM NetworkSession parsers and network telemetry in the workspace."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic2",
+            "type": "Microsoft.Common.Section",
+            "label": "DugganUSA - domain indicator matched in DNS activity (ASIM)",
+            "elements": [
+              {
+                "name": "analytic2-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies DNS activity, normalized by the ASIM Dns schema, that resolved an active DugganUSA domain indicator: a host inside the estate resolved a domain in the DugganUSA feed. Indicators are selected by a TAXII friendly name containing \"DugganUSA\" or by the DugganUSA STIX identity (created_by_ref), so a renamed connector still matches. Expired (ValidUntil in the past), inactive and deleted indicators are excluded. The confidence score is a dial for you to set, not a verdict: the rule defaults to 80. Requires the ASIM Dns parsers and DNS telemetry in the workspace."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic3",
+            "type": "Microsoft.Common.Section",
+            "label": "DugganUSA - working credential used from a DugganUSA IP indicator",
+            "elements": [
+              {
+                "name": "analytic3-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies Microsoft Entra ID sign-ins (interactive and non-interactive) from active DugganUSA IPv4 and IPv6 indicators where the credential was not rejected: someone used a working credential for your tenant from an address in the DugganUSA feed. Alerts on every outcome except the result codes known to mean the credential was rejected (bad password, locked out, unknown or disabled user, unknown tenant): a success, a password accepted and then stopped by MFA, Conditional Access or an interruption, and any result code it does not recognize (fail closed). Rejected credentials do not alert here; failed attempts are rolled into one daily Informational alert by the companion rule, so a password-spray from a listed address does not page anyone. Indicators are selected by a TAXII friendly name containing \"DugganUSA\" or by the DugganUSA STIX identity (created_by_ref). Expired, inactive and deleted indicators are excluded. The confidence floor defaults to 80 and is a dial for you to set, not a verdict. Requires Entra ID sign-in logs in the workspace (Microsoft Entra ID P1 or P2 for the diagnostic export)."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic4",
+            "type": "Microsoft.Common.Section",
+            "label": "DugganUSA - daily digest of failed sign-ins from DugganUSA IP indicators",
+            "elements": [
+              {
+                "name": "analytic4-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies every DugganUSA IPv4 and IPv6 indicator that failed to sign in to Microsoft Entra ID (interactive and non-interactive) in the last 24 hours, and lists them once a day in one Informational alert with attempt counts and the accounts targeted. It exists so failed attempts from listed addresses are recorded without paging anyone: only result codes known to mean the credential was rejected are counted here (bad password, locked out, unknown or disabled user, unknown tenant). Every other outcome, including a success, a password accepted and then stopped by MFA or Conditional Access, and any unrecognized code, alerts at High in the companion rule \"DugganUSA - working credential used from a DugganUSA IP indicator\", so neither rule drops an attempt. No row cap: every listed address that failed is in the alert. Indicators are selected by a TAXII friendly name containing \"DugganUSA\" or by the DugganUSA STIX identity (created_by_ref). Expired, inactive and deleted indicators are excluded. The confidence floor defaults to 80 and is a dial for you to set. Requires Entra ID sign-in logs in the workspace (Microsoft Entra ID P1 or P2 for the diagnostic export)."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic5",
+            "type": "Microsoft.Common.Section",
+            "label": "DugganUSA - key-shaped secret written to your logs",
+            "elements": [
+              {
+                "name": "analytic5-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies a key or token in a recognized format written to one of your logs: AWS access keys, GitHub tokens, Slack tokens, Stripe live keys, Anthropic, OpenAI and Google API keys, npm tokens, Azure storage account keys and SAS signatures, private keys (PEM), DugganUSA keys, JWTs and opaque bearer tokens. Anyone who can read that log can use the secret. The alert never contains the secret: it carries the type, the tables and columns, a hint (at most one sixth of the value) and a fingerprint, the first 16 hex characters of the SHA-256 of the exact value (for a private key, of its base64 body with line breaks removed), so you can confirm which key it is by hashing your own copy. Severity is High for keys and private keys and Medium for JWTs, bearer tokens, SAS signatures and Slack tokens. Tables your workspace does not have are skipped. Documented example keys are ignored. One incident per secret: repeat sightings of the same fingerprint within 7 days join it."
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "huntingqueries",
+        "label": "Hunting Queries",
+        "bladeTitle": "Hunting Queries",
+        "elements": [
+          {
+            "name": "huntingqueries-text",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "text": "This solution installs the following hunting queries. After installing the solution, run these hunting queries to hunt for threats in Manage solution view."
+            }
+          },
+          {
+            "name": "huntingqueries-link",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "link": {
+                "label": "Learn more",
+                "uri": "https://docs.microsoft.com/azure/sentinel/hunting"
+              }
+            }
+          },
+          {
+            "name": "huntingquery1",
+            "type": "Microsoft.Common.Section",
+            "label": "DugganUSA - IP indicator seen in network sessions",
+            "elements": [
+              {
+                "name": "huntingquery1-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Active DugganUSA IPv4 indicators in ASIM NetworkSession data, both directions: hosts that connected to one, and indicators that connected in. Set confidence_floor to your tolerance. Requires the ASIM NetworkSession parsers and network telemetry. This hunting query depends on ThreatIntelligenceTaxii data connector (ThreatIntelIndicators Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery2",
+            "type": "Microsoft.Common.Section",
+            "label": "DugganUSA - domain indicator resolved in DNS",
+            "elements": [
+              {
+                "name": "huntingquery2-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Hosts that resolved an active DugganUSA domain indicator, from ASIM Dns activity. Set dns_lookback to your DNS retention to retro-hunt. Confidence is a dial you set, not a verdict. Requires the ASIM Dns parsers and DNS telemetry. This hunting query depends on ThreatIntelligenceTaxii data connector (ThreatIntelIndicators Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery3",
+            "type": "Microsoft.Common.Section",
+            "label": "DugganUSA - device connected to an IP indicator (Defender for Endpoint)",
+            "elements": [
+              {
+                "name": "huntingquery3-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Devices that connected to, or accepted a connection from, an active DugganUSA IP indicator, from Defender for Endpoint DeviceNetworkEvents. The confidence floor (default 80) is your dial. This hunting query depends on MicrosoftThreatProtection ThreatIntelligenceTaxii data connector (DeviceNetworkEvents ThreatIntelIndicators Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery4",
+            "type": "Microsoft.Common.Section",
+            "label": "DugganUSA - device reached a domain or URL indicator (Defender for Endpoint)",
+            "elements": [
+              {
+                "name": "huntingquery4-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Devices whose network connections reached a DugganUSA domain (exact host or subdomain) or URL indicator, from Defender for Endpoint DeviceNetworkEvents.RemoteUrl. This hunting query depends on MicrosoftThreatProtection ThreatIntelligenceTaxii data connector (DeviceNetworkEvents ThreatIntelIndicators Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery5",
+            "type": "Microsoft.Common.Section",
+            "label": "DugganUSA - email carried an indicator, and who clicked (Defender for Office 365)",
+            "elements": [
+              {
+                "name": "huntingquery5-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Messages carrying a DugganUSA URL or domain indicator, or sent from a DugganUSA sender domain or IP, with Safe Links click-through outcome. Needs Defender for Office 365. This hunting query depends on MicrosoftThreatProtection ThreatIntelligenceTaxii data connector (EmailEvents EmailUrlInfo UrlClickEvents ThreatIntelIndicators Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery6",
+            "type": "Microsoft.Common.Section",
+            "label": "DugganUSA - file or process matched a file-hash indicator (Defender for Endpoint)",
+            "elements": [
+              {
+                "name": "huntingquery6-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Files written or processes run whose SHA-256, SHA-1 or MD5 is a DugganUSA file-hash indicator, from DeviceFileEvents and DeviceProcessEvents. This hunting query depends on MicrosoftThreatProtection ThreatIntelligenceTaxii data connector (DeviceFileEvents DeviceProcessEvents ThreatIntelIndicators Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery7",
+            "type": "Microsoft.Common.Section",
+            "label": "DugganUSA - retro-hunt, which indicators already reached you (last 30 days)",
+            "elements": [
+              {
+                "name": "huntingquery7-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Run after connecting the feed, then monthly. Matches active DugganUSA IPs and domains against 30 days of sign-in, Defender, email, DNS, firewall and activity logs. One row per indicator and table. A match is not proof of compromise. This hunting query depends on ThreatIntelligenceTaxii data connector (ThreatIntelIndicators Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery8",
+            "type": "Microsoft.Common.Section",
+            "label": "DugganUSA - key-shaped secrets already in your logs (30-day sweep)",
+            "elements": [
+              {
+                "name": "huntingquery8-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Run at install and after any incident: the leaked-secret rule over 30 days. Finds keys and tokens written to your logs. Alerts carry the type, location, a short hint and a SHA-256 fingerprint, never the secret. Missing tables are skipped. This hunting query depends on Syslog AzureActivity data connector (Syslog AzureActivity Parser or Table)"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "outputs": {
+      "workspace-location": "[first(map(filter(basics('getLAWorkspace').value, (filter) => and(contains(toLower(filter.id), toLower(resourceGroup().name)),equals(filter.name,basics('workspace')))), (item) => item.location))]",
+      "location": "[location()]",
+      "workspace": "[basics('workspace')]"
+    }
+  }
+}

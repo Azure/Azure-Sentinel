@@ -1,0 +1,114 @@
+{
+    "id": "DugganUSAThreatIntelligence",
+    "title": "DugganUSA Threat Intelligence (via TAXII)",
+    "publisher": "DugganUSA",
+    "descriptionMarkdown": "The DugganUSA Threat Intelligence connector brings DugganUSA STIX 2.1 indicators (IPv4 and IPv6 addresses, domains, URLs, file hashes and X.509 certificate hashes, each with a confidence score) into Microsoft Sentinel. Ingestion runs on Microsoft Sentinel's built-in **Threat Intelligence - TAXII** connector polling the DugganUSA TAXII 2.1 server, so indicators land in the `ThreatIntelIndicators` table and the Threat intelligence page. This page sets that connection up for you: paste your DugganUSA API key into a one-step deployment, or enter the values below in the TAXII connector by hand. Indicators from third-party sources we redistribute are labeled as such, never as our own observations.",
+    "graphQueries": [
+        {
+            "metricName": "Total indicators received",
+            "legend": "DugganUSA indicators",
+            "baseQuery": "ThreatIntelIndicators | where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\""
+        }
+    ],
+    "sampleQueries": [
+        {
+            "description": "Active DugganUSA indicators by type",
+            "query": "ThreatIntelIndicators\n| where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\"\n| summarize arg_max(TimeGenerated, *) by Id\n| where IsActive == true and IsDeleted == false and (isempty(ValidUntil) or ValidUntil > now())\n| summarize Indicators = dcount(Id), MaxConfidence = max(Confidence), Newest = max(TimeGenerated) by IndicatorType = tostring(split(ObservableKey, \":\")[0])"
+        },
+        {
+            "description": "Newest DugganUSA indicators at confidence 80 or higher",
+            "query": "ThreatIntelIndicators\n| where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\"\n| where Confidence >= 80\n| summarize arg_max(TimeGenerated, *) by Id\n| project TimeGenerated, ObservableKey, ObservableValue, Confidence, ValidUntil, Name = tostring(Data.name)\n| sort by TimeGenerated desc\n| take 100"
+        }
+    ],
+    "dataTypes": [
+        {
+            "name": "ThreatIntelIndicators",
+            "lastDataReceivedQuery": "ThreatIntelIndicators\n| where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\"\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+        }
+    ],
+    "connectivityCriterias": [
+        {
+            "type": "IsConnectedQuery",
+            "value": [
+                "ThreatIntelIndicators\n| where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\"\n| summarize LastLogReceived = max(TimeGenerated)\n| project IsConnected = LastLogReceived > ago(7d)"
+            ]
+        }
+    ],
+    "availability": {
+        "status": 1,
+        "isPreview": false
+    },
+    "permissions": {
+        "resourceProvider": [
+            {
+                "provider": "Microsoft.OperationalInsights/workspaces",
+                "permissionsDisplayText": "read and write permissions on the workspace are required.",
+                "providerDisplayName": "Workspace",
+                "scope": "Workspace",
+                "requiredPermissions": {
+                    "write": true,
+                    "read": true,
+                    "delete": true
+                }
+            }
+        ],
+        "customs": [
+            {
+                "name": "DugganUSA API key",
+                "description": "A DugganUSA API key is the TAXII password. Register at [analytics.dugganusa.com/stix/register](https://analytics.dugganusa.com/stix/register). The free tier includes 24 feed pulls a day per TAXII collection, apart from its 10 daily queries, so hourly polling fits. Tiers: [analytics.dugganusa.com/pricing](https://analytics.dugganusa.com/pricing)."
+            },
+            {
+                "name": "Microsoft Sentinel Contributor",
+                "description": "Creating the TAXII connection needs the **Microsoft Sentinel Contributor** role on the workspace's resource group."
+            }
+        ]
+    },
+    "instructionSteps": [
+        {
+            "title": "1. Get a DugganUSA API key",
+            "description": "Register at [analytics.dugganusa.com/stix/register](https://analytics.dugganusa.com/stix/register). Already have a key for the DugganUSA feed, API or MCP servers? It is the same key. Keep it out of chat, tickets and URLs: it is the TAXII password."
+        },
+        {
+            "title": "2. Connect DugganUSA (recommended: one-step deployment)",
+            "description": "Select **Deploy to Azure**, choose the resource group of this workspace, type the workspace name, paste your API key and choose a polling frequency: **OnceAnHour** or **OnceADay**; both fit the free tier. The key is a secure parameter: the portal masks it and Azure does not return it in deployment history. The deployment creates the **Threat Intelligence - TAXII** connection for the DugganUSA collection (importing the last 7 days by default) and three DugganUSA hunting queries.\n\n[![Deploy To Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2FAzure%2FAzure-Sentinel%2Fmaster%2FSolutions%2FDugganUSA%2520Threat%2520Intelligence%2FData%2520Connectors%2Fazuredeploy_DugganUSA_ThreatIntelligence_TAXII.json)\n\nTo rotate the key later, run the same deployment again with the new key: it updates the existing connection in place."
+        },
+        {
+            "title": "3. Or connect by hand in the Threat Intelligence - TAXII connector",
+            "description": "Install the **Threat Intelligence** solution by Microsoft from the Content hub if it is not installed, open the **Threat Intelligence - TAXII** data connector, select **Add**, and enter these values. Microsoft Sentinel rejects spaces in the friendly name.",
+            "instructions": [
+                {
+                    "parameters": {
+                        "label": "Friendly name",
+                        "value": "DugganUSA"
+                    },
+                    "type": "CopyableLabel"
+                },
+                {
+                    "parameters": {
+                        "label": "API root URL",
+                        "value": "https://analytics.dugganusa.com/api/v1/taxii/"
+                    },
+                    "type": "CopyableLabel"
+                },
+                {
+                    "parameters": {
+                        "label": "Collection ID",
+                        "value": "dugganusa-threat-intel"
+                    },
+                    "type": "CopyableLabel"
+                },
+                {
+                    "parameters": {
+                        "label": "Username (any value)",
+                        "value": "sentinel"
+                    },
+                    "type": "CopyableLabel"
+                }
+            ]
+        },
+        {
+            "title": "4. Confirm indicators arrived",
+            "description": "After the first poll, this page shows **Connected** and the graph above starts to fill. Open the **DugganUSA Threat Intelligence** workbook for indicator counts, confidence and matches, then enable the two DugganUSA analytic rules (IP indicator in ASIM network sessions, domain indicator in ASIM DNS activity) from **Analytics > Rule templates**. Indicators carry an expiry (`ValidUntil`): IPs and URLs 30 days, domains 60, file hashes 120, refreshed while they stay listed. Setup guide: [docs.dugganusa.com/siem/sentinel/](https://docs.dugganusa.com/siem/sentinel/)."
+        }
+    ]
+}
