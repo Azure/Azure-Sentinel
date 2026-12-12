@@ -56,11 +56,11 @@ Authentication methods this connector supports:
 <a name="postdeployment">
 
 ### Post-Deployment instructions
-Once deployment is complete, you can change the playbook parameters to get the desired results as explained below.
-- Open the Logic App in the edit mode. click on parameters
-  ![pivots](images/parameters.png)
-- You need to provide a "Workspace ID" and "Workspace Key", You can obtain the "Workspace ID" in the overview of your "Log Analytics Workspace" and "Workspace key" from the "Agents> Log Analytics agent instructions" section. You can use either a "Primary key" or a "Secondary key".  
-- Save the Logic App.
+The playbook saves the Iris Enrich results through the DomainTools Function App, which writes them to the `DomainToolsDomainEnrichment_CL` table with the Azure Monitor Logs Ingestion API and its managed identity. No workspace ID or workspace key is needed in the playbook.
+- Deploy (or redeploy) the DomainTools Function App with the **SentinelWorkspaceResourceID** parameter set to your Microsoft Sentinel workspace. This creates the table, a data collection rule, and the role the Function App needs to write to it. See the Function App readme.
+- If you set "Workspace ID" and "Workspace Key" parameters in an earlier version of this playbook, you can remove them. The Function App ignores them.
+- Give the playbook's managed identity the **Microsoft Sentinel Responder** role on the Microsoft Sentinel workspace (Logic App → Identity → Azure role assignments), so it can read the alert's entities.
+- Allow Microsoft Sentinel to run playbooks from the playbook's resource group: Microsoft Sentinel → Settings → Settings → **Playbook permissions** → Configure permissions → select the resource group → Apply. Without it, automation rules can't trigger the playbook.
 - As a best practice, we have used the Sentinel connection in Logic Apps that use "ManagedSecurityIdentity" permissions. Please refer to [this document](https://techcommunity.microsoft.com/t5/microsoft-sentinel-blog/what-s-new-managed-identity-for-azure-sentinel-logic-apps/ba-p/2068204) and provide permissions to the Logic App accordingly.
 #### b. Configurations in Sentinel:
 - In Azure Sentinel, analytical rules should be configured to trigger an alert with newly found Domain indicators.
