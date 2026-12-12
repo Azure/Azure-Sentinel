@@ -96,12 +96,23 @@ function Assert-DefenderWorkbookDocument {
     Assert-DefenderWorkbookSerializationDepth -Value $Document
     $metadata = $Document.xdrMetadata
     $guidPattern = '\A[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\z'
-    if ($metadata -isnot [pscustomobject] -or $metadata.schemaVersion -cne '1.0.0' -or
-        $metadata.contentId -isnot [string] -or $metadata.contentId -cnotmatch $guidPattern -or
-        $metadata.instanceId -isnot [string] -or $metadata.instanceId -cnotmatch $guidPattern -or
-        $metadata.contentId -ine $metadata.instanceId -or
-        $metadata.displayName -isnot [string] -or [string]::IsNullOrWhiteSpace($metadata.displayName)) {
-        throw "Defender Workbook '$ContentPath' requires matching canonical contentId/instanceId GUIDs and reviewed displayName."
+    if ($metadata -isnot [pscustomobject]) {
+        throw "Defender Workbook '$ContentPath' is missing the required 'xdrMetadata' object."
+    }
+    if ($metadata.schemaVersion -isnot [string] -or $metadata.schemaVersion -cne '1.0.0') {
+        throw "Defender Workbook '$ContentPath' has unsupported xdrMetadata.schemaVersion '$($metadata.schemaVersion)'; expected '1.0.0'."
+    }
+    if ($metadata.contentId -isnot [string] -or $metadata.contentId -cnotmatch $guidPattern) {
+        throw "Defender Workbook '$ContentPath' has invalid xdrMetadata.contentId '$($metadata.contentId)'; expected a canonical GUID."
+    }
+    if ($metadata.instanceId -isnot [string] -or $metadata.instanceId -cnotmatch $guidPattern) {
+        throw "Defender Workbook '$ContentPath' has invalid xdrMetadata.instanceId '$($metadata.instanceId)'; expected a canonical GUID."
+    }
+    if ($metadata.contentId -ine $metadata.instanceId) {
+        throw "Defender Workbook '$ContentPath' has mismatched GUIDs: xdrMetadata.instanceId ('$($metadata.instanceId)') must match xdrMetadata.contentId ('$($metadata.contentId)'). Update xdrMetadata.instanceId to '$($metadata.contentId)' and re-run packaging."
+    }
+    if ($metadata.displayName -isnot [string] -or [string]::IsNullOrWhiteSpace($metadata.displayName)) {
+        throw "Defender Workbook '$ContentPath' is missing a non-empty xdrMetadata.displayName."
     }
     Assert-DefenderWorkbookReleaseVersion -Version $metadata.version
     $provenance = $Document.contentProvenance
