@@ -27,13 +27,27 @@
       "metadata": {
         "description": "Workspace name for Log Analytics where Microsoft Sentinel is setup"
       }
+    },
+    "DeployPlaybook": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the playbooks carried by this solution and the automation assets they depend on (PlaybookTemplate, AzureFunction, LogicAppsCustomConnector). These are never shipped independently of the playbook they serve."
+      }
+    },
+    "DeployParser": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the parsers and their registrations carried by this solution."
+      }
     }
   },
   "variables": {
     "email": "memberservices@domaintools.com",
     "_email": "[variables('email')]",
     "_solutionName": "DomainTools",
-    "_solutionVersion": "3.0.3",
+    "_solutionVersion": "3.2.2",
     "solutionId": "domaintoolsllc1647901527537.domaintools-iris-investigate",
     "_solutionId": "[variables('solutionId')]",
     "DomainTools_FunctionAppConnector": "DomainTools_FunctionAppConnector",
@@ -47,13 +61,13 @@
     "_playbookcontentProductId1": "[concat(take(variables('_solutionId'),50),'-','fa','-', uniqueString(concat(variables('_solutionId'),'-','AzureFunction','-',variables('_playbookContentId1'),'-', variables('playbookVersion1'))))]",
     "DomainTools-ASIM-DNS-Playbook": "DomainTools-ASIM-DNS-Playbook",
     "_DomainTools-ASIM-DNS-Playbook": "[variables('DomainTools-ASIM-DNS-Playbook')]",
-    "blanks": "[replace('b', 'b', '')]",
     "playbookVersion2": "1.0",
     "playbookContentId2": "DomainTools-ASIM-DNS-Playbook",
     "_playbookContentId2": "[variables('playbookContentId2')]",
     "playbookId2": "[resourceId('Microsoft.Logic/workflows', variables('playbookContentId2'))]",
     "playbookTemplateSpecName2": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-pl-',uniquestring(variables('_playbookContentId2'))))]",
     "_playbookcontentProductId2": "[concat(take(variables('_solutionId'),50),'-','pl','-', uniqueString(concat(variables('_solutionId'),'-','Playbook','-',variables('_playbookContentId2'),'-', variables('playbookVersion2'))))]",
+    "blanks": "[replace('b', 'b', '')]",
     "DomainTools-DNSDB-Co-Located-Addresses": "DomainTools-DNSDB-Co-Located-Addresses",
     "_DomainTools-DNSDB-Co-Located-Addresses": "[variables('DomainTools-DNSDB-Co-Located-Addresses')]",
     "playbookVersion3": "1.0",
@@ -129,7 +143,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "DomainTools_FunctionAppConnector Playbook with template version 3.0.3",
+        "description": "DomainTools_FunctionAppConnector Playbook with template version 3.2.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('playbookVersion1')]",
@@ -155,11 +169,27 @@
               "metadata": {
                 "description": "Migrate Classic Application Insights to Log Analytic Workspace which is retiring by 29 Febraury 2024. Use 'Log Analytic Workspace-->Properties' blade having 'Resource ID' property value. This is a fully qualified resourceId which is in format '/subscriptions/{subscriptionId}/resourceGroups/{resourceGroupName}/providers/Microsoft.OperationalInsights/workspaces/{workspaceName}'"
               }
+            },
+            "SentinelWorkspaceResourceID": {
+              "type": "string",
+              "defaultValue": "",
+              "metadata": {
+                "description": "Optional. Resource ID of the Microsoft Sentinel workspace where the DomainTools ASIM DNS playbook saves Iris Enrich results (table DomainToolsDomainEnrichment_CL), in the format '/subscriptions/{subscriptionId}/resourceGroups/{resourceGroupName}/providers/Microsoft.OperationalInsights/workspaces/{workspaceName}'. Creates the table, a data collection endpoint and rule, and gives the Function App's managed identity the Monitoring Metrics Publisher role on the rule (the deploying user needs permission to assign roles). Leave empty if you don't use the ASIM DNS playbook."
+              }
             }
           },
           "variables": {
             "FunctionName": "[[concat(toLower(parameters('FunctionAppName')), take(uniqueString(resourceGroup().id), 3))]",
             "StorageSuffix": "[[environment().suffixes.storage]",
+            "SaveToSentinel": "[[not(empty(parameters('SentinelWorkspaceResourceID')))]",
+            "WorkspaceSubscriptionId": "[[if(variables('SaveToSentinel'), split(parameters('SentinelWorkspaceResourceID'), '/')[2], subscription().subscriptionId)]",
+            "WorkspaceResourceGroup": "[[if(variables('SaveToSentinel'), split(parameters('SentinelWorkspaceResourceID'), '/')[4], resourceGroup().name)]",
+            "WorkspaceName": "[[if(variables('SaveToSentinel'), last(split(parameters('SentinelWorkspaceResourceID'), '/')), '')]",
+            "TableName": "DomainToolsDomainEnrichment_CL",
+            "StreamName": "Custom-DomainToolsDomainEnrichment",
+            "DataCollectionEndpointName": "[[concat(variables('FunctionName'), '-dce')]",
+            "DataCollectionRuleName": "[[concat(variables('FunctionName'), '-dcr')]",
+            "MonitoringMetricsPublisherRole": "3913510d-42f4-4e42-8a64-420c390055eb",
             "workspace-location-inline": "[concat('[resourceGroup().locatio', 'n]')]",
             "playbookContentId1": "DomainTools_FunctionAppConnector",
             "playbookId1": "[[resourceId('Microsoft.Logic/workflows', variables('playbookContentId1'))]",
@@ -278,20 +308,649 @@
                   "type": "config",
                   "name": "appsettings",
                   "dependsOn": [
-                    "[[concat('Microsoft.Web/sites/', variables('FunctionName'))]"
+                    "[[concat('Microsoft.Web/sites/', variables('FunctionName'))]",
+                    "[[resourceId('Microsoft.Resources/deployments', concat(variables('FunctionName'), '-ingestion'))]"
                   ],
                   "properties": {
                     "FUNCTIONS_EXTENSION_VERSION": "~4",
                     "FUNCTIONS_WORKER_RUNTIME": "python",
                     "APPINSIGHTS_INSTRUMENTATIONKEY": "[[reference(resourceId('Microsoft.insights/components', variables('FunctionName')), '2020-02-02').InstrumentationKey]",
                     "APPLICATIONINSIGHTS_CONNECTION_STRING": "[[reference(resourceId('microsoft.insights/components', variables('FunctionName')), '2020-02-02').ConnectionString]",
-                    "AzureWebJobsStorage": "[[concat('DefaultEndpointsProtocol=https;AccountName=', toLower(variables('FunctionName')),';AccountKey=',listKeys(resourceId('Microsoft.Storage/storageAccounts', toLower(variables('FunctionName'))), '2023-04-01').keys[0].value, ';EndpointSuffix=',toLower(variables('StorageSuffix')))]",
+                    "AzureWebJobsStorage": "[[concat('DefaultEndpointsProtocol=https;AccountName=', toLower(variables('FunctionName')),';AccountKey=',listKeys(resourceId('Microsoft.Storage/storageAccounts', toLower(variables('FunctionName'))), '2025-06-01').keys[0].value, ';EndpointSuffix=',toLower(variables('StorageSuffix')))]",
                     "APIKey": "[[parameters('DomainToolsAPIKey')]",
                     "APIUsername": "[[parameters('DomainToolsAPIUsername')]",
+                    "DCR_ENDPOINT": "[[if(variables('SaveToSentinel'), reference(resourceId('Microsoft.Resources/deployments', concat(variables('FunctionName'), '-ingestion')), '2025-04-01').outputs.logsIngestionEndpoint.value, '')]",
+                    "DCR_IMMUTABLE_ID": "[[if(variables('SaveToSentinel'), reference(resourceId('Microsoft.Resources/deployments', concat(variables('FunctionName'), '-ingestion')), '2025-04-01').outputs.immutableId.value, '')]",
+                    "DCR_STREAM_NAME": "[[variables('StreamName')]",
                     "WEBSITE_RUN_FROM_PACKAGE": "https://aka.ms/sentinel-DomainTools-Playbook_FunctionAppConnector"
                   }
                 }
               ]
+            },
+            {
+              "condition": "[[variables('SaveToSentinel')]",
+              "type": "Microsoft.Resources/deployments",
+              "apiVersion": "2025-04-01",
+              "name": "[[concat(variables('FunctionName'), '-enrichment-table')]",
+              "subscriptionId": "[[variables('WorkspaceSubscriptionId')]",
+              "resourceGroup": "[[variables('WorkspaceResourceGroup')]",
+              "properties": {
+                "mode": "Incremental",
+                "template": {
+                  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                  "contentVersion": "1.0.0.0",
+                  "resources": [
+                    {
+                      "type": "Microsoft.OperationalInsights/workspaces/tables",
+                      "apiVersion": "2022-10-01",
+                      "name": "[[concat(variables('WorkspaceName'), '/', variables('TableName'))]",
+                      "properties": {
+                        "schema": {
+                          "name": "[[variables('TableName')]",
+                          "columns": [
+                            {
+                              "name": "TimeGenerated",
+                              "type": "datetime"
+                            },
+                            {
+                              "name": "Adsense_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "Contact_Country_Code_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "Contact_Name_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "Contact_Phone_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "Contact_Street_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "Risk_Score_d",
+                              "type": "real"
+                            },
+                            {
+                              "name": "Create_Date_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "Domain_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "Admin_Contact_Email_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "Billing_Contact_Email_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "SOA_Email_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "Registrant_Contact_Email_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "Technical_Contact_Email_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "Whois_Email_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "Email_Domain_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "Expiration_Date_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "First_Seen_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "Google_Analytics_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "Google_Analytics_4_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "GTM_Codes_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "Facebook_Codes_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "Hotjar_Codes_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "Baidu_Codes_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "Yandex_Codes_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "Matomo_Codes_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "Statcounter_Project_Codes_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "Statcounter_Security_Codes_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "IP_Address_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "IP_ASN_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "IP_Country_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "IP_ISP_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "MX_Host_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "MX_Domain_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "MX_IP_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "Nameserver_Host_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "Nameserver_Domain_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "Nameserver_IP_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "Popularity_Rank_d",
+                              "type": "real"
+                            },
+                            {
+                              "name": "Redirect_Domain_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "Registrant_Name_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "Registrant_Org_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "Registrar_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "SSL_Alt__Names_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "SSL_Duration_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "SSL_Email_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "SSL_Hash_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "SSL_Issuer_Common_Name_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "SSL_Not_After_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "SSL_Not_Before_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "SSL_Subject_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "SSL_Subject_Common_Name_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "SSL_Organization_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "Server_Type_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "Status_b",
+                              "type": "boolean"
+                            },
+                            {
+                              "name": "TLD_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "Tags_s",
+                              "type": "string"
+                            },
+                            {
+                              "name": "Website_Title_s",
+                              "type": "string"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "condition": "[[variables('SaveToSentinel')]",
+              "type": "Microsoft.Resources/deployments",
+              "apiVersion": "2025-04-01",
+              "name": "[[concat(variables('FunctionName'), '-ingestion')]",
+              "dependsOn": [
+                "[[resourceId('Microsoft.Resources/deployments', concat(variables('FunctionName'), '-enrichment-table'))]"
+              ],
+              "properties": {
+                "mode": "Incremental",
+                "expressionEvaluationOptions": {
+                  "scope": "inner"
+                },
+                "parameters": {
+                  "location": {
+                    "value": "[[if(variables('SaveToSentinel'), reference(parameters('SentinelWorkspaceResourceID'), '2022-10-01', 'Full').location, variables('workspace-location-inline'))]"
+                  },
+                  "workspaceResourceId": {
+                    "value": "[[parameters('SentinelWorkspaceResourceID')]"
+                  },
+                  "dataCollectionEndpointName": {
+                    "value": "[[variables('DataCollectionEndpointName')]"
+                  },
+                  "dataCollectionRuleName": {
+                    "value": "[[variables('DataCollectionRuleName')]"
+                  },
+                  "streamName": {
+                    "value": "[[variables('StreamName')]"
+                  },
+                  "tableName": {
+                    "value": "[[variables('TableName')]"
+                  }
+                },
+                "template": {
+                  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                  "contentVersion": "1.0.0.0",
+                  "parameters": {
+                    "location": {
+                      "type": "string"
+                    },
+                    "workspaceResourceId": {
+                      "type": "string"
+                    },
+                    "dataCollectionEndpointName": {
+                      "type": "string"
+                    },
+                    "dataCollectionRuleName": {
+                      "type": "string"
+                    },
+                    "streamName": {
+                      "type": "string"
+                    },
+                    "tableName": {
+                      "type": "string"
+                    }
+                  },
+                  "resources": [
+                    {
+                      "type": "Microsoft.Insights/dataCollectionEndpoints",
+                      "apiVersion": "2024-03-11",
+                      "name": "[[parameters('dataCollectionEndpointName')]",
+                      "location": "[[parameters('location')]",
+                      "properties": {
+                        "networkAcls": {
+                          "publicNetworkAccess": "Enabled"
+                        }
+                      }
+                    },
+                    {
+                      "type": "Microsoft.Insights/dataCollectionRules",
+                      "apiVersion": "2024-03-11",
+                      "name": "[[parameters('dataCollectionRuleName')]",
+                      "location": "[[parameters('location')]",
+                      "dependsOn": [
+                        "[[resourceId('Microsoft.Insights/dataCollectionEndpoints', parameters('dataCollectionEndpointName'))]"
+                      ],
+                      "properties": {
+                        "dataCollectionEndpointId": "[[resourceId('Microsoft.Insights/dataCollectionEndpoints', parameters('dataCollectionEndpointName'))]",
+                        "streamDeclarations": {
+                          "[parameters('streamName')]": {
+                            "columns": [
+                              {
+                                "name": "Adsense_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "Contact_Country_Code_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "Contact_Name_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "Contact_Phone_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "Contact_Street_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "Risk_Score_d",
+                                "type": "real"
+                              },
+                              {
+                                "name": "Create_Date_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "Domain_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "Admin_Contact_Email_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "Billing_Contact_Email_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "SOA_Email_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "Registrant_Contact_Email_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "Technical_Contact_Email_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "Whois_Email_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "Email_Domain_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "Expiration_Date_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "First_Seen_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "Google_Analytics_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "Google_Analytics_4_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "GTM_Codes_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "Facebook_Codes_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "Hotjar_Codes_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "Baidu_Codes_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "Yandex_Codes_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "Matomo_Codes_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "Statcounter_Project_Codes_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "Statcounter_Security_Codes_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "IP_Address_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "IP_ASN_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "IP_Country_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "IP_ISP_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "MX_Host_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "MX_Domain_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "MX_IP_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "Nameserver_Host_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "Nameserver_Domain_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "Nameserver_IP_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "Popularity_Rank_d",
+                                "type": "real"
+                              },
+                              {
+                                "name": "Redirect_Domain_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "Registrant_Name_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "Registrant_Org_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "Registrar_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "SSL_Alt__Names_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "SSL_Duration_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "SSL_Email_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "SSL_Hash_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "SSL_Issuer_Common_Name_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "SSL_Not_After_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "SSL_Not_Before_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "SSL_Subject_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "SSL_Subject_Common_Name_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "SSL_Organization_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "Server_Type_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "Status_b",
+                                "type": "boolean"
+                              },
+                              {
+                                "name": "TLD_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "Tags_s",
+                                "type": "string"
+                              },
+                              {
+                                "name": "Website_Title_s",
+                                "type": "string"
+                              }
+                            ]
+                          }
+                        },
+                        "destinations": {
+                          "logAnalytics": [
+                            {
+                              "workspaceResourceId": "[[parameters('workspaceResourceId')]",
+                              "name": "sentinelWorkspace"
+                            }
+                          ]
+                        },
+                        "dataFlows": [
+                          {
+                            "streams": [
+                              "[[parameters('streamName')]"
+                            ],
+                            "destinations": [
+                              "sentinelWorkspace"
+                            ],
+                            "transformKql": "source | extend TimeGenerated = now()",
+                            "outputStream": "[[concat('Custom-', parameters('tableName'))]"
+                          }
+                        ]
+                      }
+                    }
+                  ],
+                  "outputs": {
+                    "logsIngestionEndpoint": {
+                      "type": "string",
+                      "value": "[[reference(resourceId('Microsoft.Insights/dataCollectionEndpoints', parameters('dataCollectionEndpointName')), '2024-03-11').logsIngestion.endpoint]"
+                    },
+                    "immutableId": {
+                      "type": "string",
+                      "value": "[[reference(resourceId('Microsoft.Insights/dataCollectionRules', parameters('dataCollectionRuleName')), '2024-03-11').immutableId]"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "condition": "[[variables('SaveToSentinel')]",
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "name": "[[guid(resourceGroup().id, variables('DataCollectionRuleName'), variables('FunctionName'), variables('MonitoringMetricsPublisherRole'))]",
+              "scope": "[[concat('Microsoft.Insights/dataCollectionRules/', variables('DataCollectionRuleName'))]",
+              "dependsOn": [
+                "[[resourceId('Microsoft.Resources/deployments', concat(variables('FunctionName'), '-ingestion'))]",
+                "[[resourceId('Microsoft.Web/sites', variables('FunctionName'))]"
+              ],
+              "properties": {
+                "roleDefinitionId": "[[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('MonitoringMetricsPublisherRole'))]",
+                "principalId": "[[reference(resourceId('Microsoft.Web/sites', variables('FunctionName')), '2025-05-01', 'Full').identity.principalId]",
+                "principalType": "ServicePrincipal"
+              }
             },
             {
               "type": "Microsoft.Storage/storageAccounts/blobServices/containers",
@@ -368,7 +1027,8 @@
         "contentProductId": "[variables('_playbookcontentProductId1')]",
         "id": "[variables('_playbookcontentProductId1')]",
         "version": "[variables('playbookVersion1')]"
-      }
+      },
+      "condition": "[parameters('DeployPlaybook')]"
     },
     {
       "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
@@ -379,7 +1039,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "DomainTools-ASIM-DNS-Playbook Playbook with template version 3.0.3",
+        "description": "DomainTools-ASIM-DNS-Playbook Playbook with template version 3.2.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('playbookVersion2')]",
@@ -442,19 +1102,6 @@
                   "parameters": {
                     "$connections": {
                       "type": "Object"
-                    },
-                    "Workspace ID": {
-                      "defaultValue": "[variables('blanks')]",
-                      "type": "string",
-                      "metadata": {
-                        "description": "Log Analytics Workspace ID"
-                      }
-                    },
-                    "Workspace Key": {
-                      "type": "SecureString",
-                      "metadata": {
-                        "description": "Log Analytics Workspace Key"
-                      }
                     }
                   },
                   "triggers": {
@@ -481,9 +1128,7 @@
                           "inputs": {
                             "body": {
                               "asim": "@true",
-                              "domain": "@variables('domains_list')",
-                              "workspace_id": "@parameters('Workspace ID')",
-                              "workspace_key": "@parameters('Workspace Key')"
+                              "domain": "@variables('domains_list')"
                             },
                             "function": {
                               "id": "[[concat('/subscriptions/', subscription().subscriptionId, '/resourceGroups/', resourceGroup().name, '/providers/Microsoft.Web/sites/', variables('Functionappname'), '/functions/EnrichDomain')]"
@@ -726,7 +1371,8 @@
         "contentProductId": "[variables('_playbookcontentProductId2')]",
         "id": "[variables('_playbookcontentProductId2')]",
         "version": "[variables('playbookVersion2')]"
-      }
+      },
+      "condition": "[parameters('DeployPlaybook')]"
     },
     {
       "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
@@ -737,7 +1383,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "DomainTools-DNSDB-Co-Located-IP-Addresses Playbook with template version 3.0.3",
+        "description": "DomainTools-DNSDB-Co-Located-IP-Addresses Playbook with template version 3.2.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('playbookVersion3')]",
@@ -1758,7 +2404,8 @@
         "contentProductId": "[variables('_playbookcontentProductId3')]",
         "id": "[variables('_playbookcontentProductId3')]",
         "version": "[variables('playbookVersion3')]"
-      }
+      },
+      "condition": "[parameters('DeployPlaybook')]"
     },
     {
       "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
@@ -1769,7 +2416,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "DomainTools-DNSDB-Co-Located-Hosts Playbook with template version 3.0.3",
+        "description": "DomainTools-DNSDB-Co-Located-Hosts Playbook with template version 3.2.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('playbookVersion4')]",
@@ -3030,7 +3677,8 @@
         "contentProductId": "[variables('_playbookcontentProductId4')]",
         "id": "[variables('_playbookcontentProductId4')]",
         "version": "[variables('playbookVersion4')]"
-      }
+      },
+      "condition": "[parameters('DeployPlaybook')]"
     },
     {
       "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
@@ -3041,7 +3689,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "DomainTools-DNSDB-Historical-IP-Addresses Playbook with template version 3.0.3",
+        "description": "DomainTools-DNSDB-Historical-IP-Addresses Playbook with template version 3.2.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('playbookVersion5')]",
@@ -4174,7 +4822,8 @@
         "contentProductId": "[variables('_playbookcontentProductId5')]",
         "id": "[variables('_playbookcontentProductId5')]",
         "version": "[variables('playbookVersion5')]"
-      }
+      },
+      "condition": "[parameters('DeployPlaybook')]"
     },
     {
       "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
@@ -4185,7 +4834,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "DomainTools-DNSDB-Historical-Hosts Playbook with template version 3.0.3",
+        "description": "DomainTools-DNSDB-Historical-Hosts Playbook with template version 3.2.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('playbookVersion6')]",
@@ -5072,7 +5721,8 @@
         "contentProductId": "[variables('_playbookcontentProductId6')]",
         "id": "[variables('_playbookcontentProductId6')]",
         "version": "[variables('playbookVersion6')]"
-      }
+      },
+      "condition": "[parameters('DeployPlaybook')]"
     },
     {
       "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
@@ -5083,7 +5733,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "DomainTools-IP-Address-Playbook Playbook with template version 3.0.3",
+        "description": "DomainTools-IP-Address-Playbook Playbook with template version 3.2.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('playbookVersion7')]",
@@ -5800,7 +6450,8 @@
         "contentProductId": "[variables('_playbookcontentProductId7')]",
         "id": "[variables('_playbookcontentProductId7')]",
         "version": "[variables('playbookVersion7')]"
-      }
+      },
+      "condition": "[parameters('DeployPlaybook')]"
     },
     {
       "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
@@ -5811,7 +6462,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "DomainTools-Iris-Enrich-Playbook Playbook with template version 3.0.3",
+        "description": "DomainTools-Iris-Enrich-Playbook Playbook with template version 3.2.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('playbookVersion8')]",
@@ -6405,7 +7056,8 @@
         "contentProductId": "[variables('_playbookcontentProductId8')]",
         "id": "[variables('_playbookcontentProductId8')]",
         "version": "[variables('playbookVersion8')]"
-      }
+      },
+      "condition": "[parameters('DeployPlaybook')]"
     },
     {
       "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
@@ -6416,7 +7068,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "DomainTools-Iris-Investigate-Playbook Playbook with template version 3.0.3",
+        "description": "DomainTools-Iris-Investigate-Playbook Playbook with template version 3.2.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('playbookVersion9')]",
@@ -7597,7 +8249,8 @@
         "contentProductId": "[variables('_playbookcontentProductId9')]",
         "id": "[variables('_playbookcontentProductId9')]",
         "version": "[variables('playbookVersion9')]"
-      }
+      },
+      "condition": "[parameters('DeployPlaybook')]"
     },
     {
       "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
@@ -7608,7 +8261,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "DomainToolsDNS Data Parser with template version 3.0.3",
+        "description": "DomainToolsDNS Data Parser with template version 3.2.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('parserObject1').parserVersion1]",
@@ -7617,7 +8270,7 @@
           "resources": [
             {
               "name": "[variables('parserObject1')._parserName1]",
-              "apiVersion": "2022-10-01",
+              "apiVersion": "2025-07-01",
               "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
               "location": "[parameters('workspace-location')]",
               "properties": {
@@ -7678,11 +8331,12 @@
         "contentProductId": "[concat(take(variables('_solutionId'),50),'-','pr','-', uniqueString(concat(variables('_solutionId'),'-','Parser','-',variables('parserObject1').parserContentId1,'-', '1.0.0')))]",
         "id": "[concat(take(variables('_solutionId'),50),'-','pr','-', uniqueString(concat(variables('_solutionId'),'-','Parser','-',variables('parserObject1').parserContentId1,'-', '1.0.0')))]",
         "version": "[variables('parserObject1').parserVersion1]"
-      }
+      },
+      "condition": "[parameters('DeployParser')]"
     },
     {
       "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
-      "apiVersion": "2022-10-01",
+      "apiVersion": "2025-07-01",
       "name": "[variables('parserObject1')._parserName1]",
       "location": "[parameters('workspace-location')]",
       "properties": {
@@ -7699,7 +8353,8 @@
             "value": ""
           }
         ]
-      }
+      },
+      "condition": "[parameters('DeployParser')]"
     },
     {
       "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
@@ -7729,14 +8384,15 @@
           "email": "memberservices@domaintools.com",
           "link": "https://www.domaintools.com/support/"
         }
-      }
+      },
+      "condition": "[parameters('DeployParser')]"
     },
     {
       "type": "Microsoft.OperationalInsights/workspaces/providers/contentPackages",
       "apiVersion": "2023-04-01-preview",
       "location": "[parameters('workspace-location')]",
       "properties": {
-        "version": "3.0.3",
+        "version": "3.2.2",
         "kind": "Solution",
         "contentSchemaVersion": "3.0.0",
         "displayName": "DomainTools",
@@ -7830,6 +8486,19 @@
         }
       },
       "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('_solutionId'))]"
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "pid-8e8fd32b-28ed-4db7-9507-4f67dc1818af-partnercenter",
+      "properties": {
+        "mode": "Incremental",
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "resources": []
+        }
+      }
     }
   ],
   "outputs": {}
