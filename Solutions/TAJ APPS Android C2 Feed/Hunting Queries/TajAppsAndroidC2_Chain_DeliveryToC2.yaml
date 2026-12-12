@@ -24,8 +24,7 @@ relevantTechniques:
 query: |
   let TajAll = union isfuzzy=true
       (ThreatIntelIndicators
-      | where TimeGenerated > ago(14d)
-      | where SourceSystem == "TAJ APPS Android C2 Feed"
+      | where TimeGenerated > ago(14d) and SourceSystem == "TAJ APPS Android C2 Feed"
       | summarize arg_max(TimeGenerated, *) by Id
       | where IsActive == true and IsDeleted != true and tobool(Data.revoked) != true and (isnull(ValidUntil) or ValidUntil > now())
       | extend Labels = Data.labels
@@ -44,18 +43,18 @@ query: |
           Brands = iff(isnull(Brands), dynamic([]), Brands)
       | extend IndicatorClass = case(set_has_element(Labels, "delivery"), "delivery", set_has_element(Labels, "payload") or isnotempty(FileSHA256), "payload", "c2"),
           C2Value = coalesce(C2Url, C2Domain, iff(isnotempty(C2Ip) and isnotnull(C2Port), strcat(C2Ip, ":", C2Port), C2Ip), FileSHA256),
-          Family = tostring(set_difference(Labels, dynamic(["android", "c2", "delivery", "payload", "live", "historical", "publicly-known", "revived", "unattributed"]), ContextLabels)[0]),
+          Family = tostring(set_difference(Labels, dynamic(["android", "c2", "delivery", "payload", "live", "historical", "publicly-known", "first-found",  "revived", "unconfirmed", "no-longer-live", "unattributed"]), ContextLabels)[0]),
           SampleSHA256 = iff(isnotempty(FileSHA256), FileSHA256, tolower(extract(@"([0-9a-fA-F]{64})", 1, tostring(Data.external_references)))),
-          StixId = tostring(Data.id)
+          StixId = tostring(Data.id), FirstFound = set_has_element(Labels, "first-found")
       | where isnotempty(C2Value)
       | extend Family = iff(isempty(Family), "unattributed", Family),
           Defanged = replace_string(replace_string(C2Value, ".", "[.]"), "http", "hxxp"),
           Confidence = toint(Confidence), FirstSeen = Created, PublishedAt = Created, Source = "Threat intelligence"
-      | project StixId, IndicatorClass, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, FileSHA256, Family, Confidence, SampleSHA256, TargetCountries, Brands, FirstSeen, PublishedAt, ValidUntil, Source),
+      | project StixId, IndicatorClass, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, FileSHA256, Family, Confidence, SampleSHA256, TargetCountries, Brands, FirstFound, FirstSeen, PublishedAt, ValidUntil, Source),
       (TajAppsAndroidC2_CL
       | where TimeGenerated > ago(3d)
       | summarize arg_max(TimeGenerated, *) by IndicatorId
-      | where TimeGenerated > ago(50h)
+      | where TimeGenerated > ago(50h) and TimeGenerated >= coalesce(toscalar(TajAppsAndroidC2_CL | where TimeGenerated > ago(50h) and column_ifexists("PollType", "") == "full" | summarize max(TimeGenerated) - 2h), ago(50h))
       | where Collection == "live" and State == "live" and Revoked != true and ValidUntil > now()
       | extend IndicatorClass = tolower(tostring(column_ifexists("IndicatorClass", ""))),
           TargetCountries = column_ifexists("TargetCountries", dynamic([])), Brands = column_ifexists("Brands", dynamic([]))
@@ -63,9 +62,8 @@ query: |
           TargetCountries = iff(isnull(TargetCountries), dynamic([]), TargetCountries), Brands = iff(isnull(Brands), dynamic([]), Brands)
       | extend C2Ip = iff(HostType == "ipv4", Host, ""), C2Port = Port, C2Domain = iff(ValueType == "domain", Host, ""), C2Url = iff(ValueType == "url", Value, ""),
           FileSHA256 = iff(ValueType == "sha256", tolower(Value), "")
-      | extend C2Value = Value, Family = iff(isempty(Family), "unattributed", Family), Source = "Feed table"
-      | project StixId, IndicatorClass, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, FileSHA256, Family, Confidence, SampleSHA256, TargetCountries, Brands, FirstSeen, PublishedAt, ValidUntil, Source)
-      // The push stores an IP:port C2 as its bare IP, the feed table keeps ip:port: merge the two copies by STIX id.
+      | extend C2Value = Value, Family = iff(isempty(Family), "unattributed", Family), Source = "Feed table", FirstFound = IndicatorClass == "c2" and PubliclyKnown == false
+      | project StixId, IndicatorClass, C2Value, Defanged, C2Ip, C2Port, C2Domain, C2Url, FileSHA256, Family, Confidence, SampleSHA256, TargetCountries, Brands, FirstFound, FirstSeen, PublishedAt, ValidUntil, Source)
       | extend MergeKey = iff(isnotempty(StixId), StixId, C2Value)
       | summarize arg_max(Confidence, *) by MergeKey;
   let SharedHosts = dynamic(["github.com", "github.io", "githubusercontent.com", "gitlab.com", "gitlab.io", "bitbucket.org", "google.com", "googleapis.com", "googleusercontent.com", "drive.google.com", "docs.google.com", "sites.google.com", "firebaseapp.com", "firebasestorage.app", "web.app", "appspot.com", "dropbox.com", "dropboxusercontent.com", "mediafire.com", "mega.nz", "t.me", "telegram.me", "telegram.org", "telegra.ph", "discord.com", "discordapp.com", "discordapp.net", "pages.dev", "workers.dev", "r2.dev", "netlify.app", "vercel.app", "herokuapp.com", "glitch.me", "onrender.com", "replit.app", "1drv.ms", "onedrive.live.com", "live.com", "sharepoint.com", "amazonaws.com", "cloudfront.net", "azurewebsites.net", "windows.net", "blogspot.com", "wixsite.com", "weebly.com", "000webhostapp.com", "apkpure.com", "uptodown.com", "bit.ly", "tinyurl.com", "cutt.ly", "is.gd", "t.co", "goo.gl", "rb.gy", "shorturl.at"]);
@@ -88,21 +86,20 @@ query: |
       | where C2Host in (IpList) or C2Host in (HostList);
   let TajEdges = union isfuzzy=true
       (TajAppsAndroidC2_CL
-          | where TimeGenerated > ago(3d)
-          | summarize arg_max(TimeGenerated, *) by IndicatorId
-          | where Collection == "live" and State == "live" and Revoked != true
-          | mv-expand Link = column_ifexists("Links", dynamic([]))
-          | extend Other = tostring(Link.stix_id), LinkKind = tolower(tostring(Link.kind)), Dir = tolower(tostring(Link.direction))
-          | where isnotempty(Other) and isnotempty(LinkKind)
-          | project FromId = iff(Dir == "in", Other, StixId), ToId = iff(Dir == "in", StixId, Other), LinkKind),
+        | where TimeGenerated > ago(3d)
+        | summarize arg_max(TimeGenerated, *) by IndicatorId
+        | where StixId in ((TajAll | project StixId))
+        | mv-expand Link = column_ifexists("Links", dynamic([]))
+        | extend Other = tostring(Link.stix_id), LinkKind = tolower(tostring(Link.kind)), Dir = tolower(tostring(Link.direction))
+        | where isnotempty(Other) and isnotempty(LinkKind)
+        | project FromId = iff(Dir == "in", Other, StixId), ToId = iff(Dir == "in", StixId, Other), LinkKind),
       (ThreatIntelObjects
-          | where TimeGenerated > ago(14d)
-          | where SourceSystem == "TAJ APPS Android C2 Feed" and StixType == "relationship"
-          | summarize arg_max(TimeGenerated, *) by Id
-          | where IsDeleted != true and Revoked != true
-          | extend Desc = tolower(tostring(Data.description))
-          | project FromId = tostring(Data.source_ref), ToId = tostring(Data.target_ref),
-              LinkKind = case(Desc contains "deliver", "delivers", Desc contains "communicat", "communicates-with", Desc contains "sister", "sister-of", "related-to")),
+        | where TimeGenerated > ago(14d) and SourceSystem == "TAJ APPS Android C2 Feed" and StixType == "relationship"
+        | summarize arg_max(TimeGenerated, *) by Id
+        | where IsDeleted != true and Revoked != true
+        | extend Desc = tolower(tostring(Data.description))
+        | project FromId = tostring(Data.source_ref), ToId = tostring(Data.target_ref),
+            LinkKind = case(Desc contains "deliver", "delivers", Desc contains "communicat", "communicates-with", Desc contains "sister", "sister-of", "related-to")),
       (print FromId = "", ToId = "", LinkKind = "" | where false)
       | where isnotempty(FromId) and isnotempty(ToId)
       | summarize by FromId, ToId, LinkKind;
@@ -121,8 +118,8 @@ query: |
   | extend NodeId = tostring(Node.Id), Role = tostring(Node.Role)
   | join kind=inner Hits on $left.NodeId == $right.StixId
   | summarize DeliveryContact = minif(FirstContact, Role == "delivery"), C2Contact = minif(FirstContact, Role == "c2"), LastContact = max(LastContact), Events = sum(Events) by SrcIpAddr, SrcHostname, DeliveryId, PayloadId, C2Id
-  | extend Stage = case(isnotnull(DeliveryContact) and isnotnull(C2Contact), "Delivery site and C2", isnotnull(C2Contact), "C2 only", "Delivery site only"),
-      StageOrder = case(isnotnull(DeliveryContact) and isnotnull(C2Contact), 1, isnotnull(C2Contact), 2, 3)
+  | extend StageOrder = case(isnotnull(DeliveryContact) and isnotnull(C2Contact), 1, isnotnull(C2Contact), 2, 3)
+  | extend Stage = case(StageOrder == 1, "Delivery site and C2", StageOrder == 2, "C2 only", "Delivery site only")
   | join kind=leftouter (TajAll | project DeliveryId = StixId, DeliverySite = Defanged, Brands, TargetCountries) on DeliveryId
   | join kind=leftouter (TajAll | project PayloadId = StixId, PayloadSHA256 = FileSHA256) on PayloadId
   | join kind=leftouter (TajAll | project C2Id = StixId, C2 = Defanged, Family) on C2Id
