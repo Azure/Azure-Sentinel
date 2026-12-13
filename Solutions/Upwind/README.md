@@ -126,6 +126,8 @@ Click the button below to deploy all required Azure resources (DCE, 6 custom tab
 | `image_name` | string | `image.name` |
 | `remediation` | dynamic | `remediation` |
 
+> **Known limitation — no closure signal.** Every row in this table is an open finding. The connector reads only the active findings search, so `status` is always `OPEN`. When a finding is fixed it simply stops being returned, and since rows in a Log Analytics custom table can't be updated, the rows already ingested for it stay exactly as they were. Nothing here marks a finding as resolved, so treat the latest row per `id` as the last known open state and age rows out by `TimeGenerated` when building alerts. The Upwind API does expose resolved findings, but on a separate endpoint with its own document shape, so ingesting them is a distinct dataset rather than a field on this one; it is not part of this release.
+
 ### `UpwindThreatDetections_CL`
 
 | Column | Type | API field |
