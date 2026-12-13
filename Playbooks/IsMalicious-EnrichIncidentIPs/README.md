@@ -93,3 +93,19 @@ setup. Do not activate a production automation rule during validation.
 Record actual results alongside these expectations. Redact credentials and
 customer data before sharing evidence. ARM/schema checks alone do not satisfy
 the live deployment and incident-run requirements.
+
+## Support
+
+This playbook is a community contribution maintained by IsMalicious. It is not supported by Microsoft Support; open questions about the playbook with IsMalicious, not with Microsoft.
+
+| Need | Where |
+| --- | --- |
+| Playbook, deployment or run issues | Email [contact@ismalicious.com](mailto:contact@ismalicious.com) or use the [support page](https://ismalicious.com/support). Include the Logic App run ID, the failing action name, the HTTP status shown in the incident comment, and the playbook version (1.0.0). Redact the API key and any customer data. |
+| API reference, authentication and error codes | [API documentation](https://ismalicious.com/api-docs) |
+| Microsoft Sentinel integration guide | [IsMalicious for Microsoft Sentinel](https://ismalicious.com/integrations/microsoft-sentinel) |
+| Account, API key and quota | [Pricing and plans](https://ismalicious.com/pricing); quota and plan questions go to [contact@ismalicious.com](mailto:contact@ismalicious.com) |
+| A verdict you believe is wrong (false positive) | [Request a review / delisting](https://ismalicious.com/delist) |
+| Other enquiries | [Contact form](https://ismalicious.com/resources/contact) |
+| Sentinel, Logic Apps and automation-rule questions | [Microsoft Sentinel documentation](https://learn.microsoft.com/azure/sentinel/automation/automate-responses-with-playbooks) |
+
+Bug reports and improvements to the template can also be raised as a GitHub issue or pull request in this repository, mentioning `IsMalicious-EnrichIncidentIPs`.
