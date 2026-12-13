@@ -1,5 +1,10 @@
 # Changelog for vimAuthenticationCrowdStrikeFalconDataReplicator.yaml
 
+## Version 0.1.1
+
+- (2026-12-11) Apply inclusive starttime and endtime filters to raw TimeGenerated before parsing instead of the calculated EventStartTime.
+- Preserve payload timestamp normalization and optional original-source packing.
+
 ## Version 0.1.0
 
 - (2026-10-23) Initial CrowdStrike Falcon Data Replicator Authentication filtering parser for CrowdStrike_Auth_Events_CL. - [PR #15415](https://github.com/Azure/Azure-Sentinel/pull/15415)

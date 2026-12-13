@@ -1,5 +1,10 @@
 # Changelog for vimAlertEventCrowdStrikeFalcon.yaml
 
+## Version 0.1.4
+
+- (2026-12-11) Apply inclusive starttime and endtime filters to raw TimeGenerated instead of CreatedTimestamp.
+- Preserve CreatedTimestamp normalization into EventStartTime and EventEndTime.
+
 ## Version 0.1.3
 
 - (2026-11-06) Align query-time and ingestion-time parser output for data parity - [PR #15265]()

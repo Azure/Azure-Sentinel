@@ -1,4 +1,9 @@
-# Changelog for vimAlertEventAWSGuardDuty
+# Changelog for vimAlertEventAWSGuardDuty.yaml
+
+## Version 0.1.2
+
+- (2026-12-11) Use term-based has_any matching for threatcategory_has_any on the normalized ThreatCategory.
+- Preserve the empty-array guard and category normalization, including Security Policy Violation.
 
 ## Version 0.1.1 - 2026-11-09
 
