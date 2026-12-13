@@ -287,3 +287,16 @@ def test_sanitize_and_scan_connection_strings_quoted_secrets_cli_flags_and_kql_l
     # Partially redacted quoted secret must still be rejected by scan
     partial = 'password="<redacted-secret> horse battery staple"'
     assert scan_public_markdown(partial)["safe"] is False
+
+    # Redaction summary JSON itself must never false-positive in scan_public_markdown
+    summary_json = json.dumps({
+        "jwt": 1,
+        "azureConnString": 1,
+        "authHeader": 1,
+        "bearerToken": 1,
+        "githubToken": 1,
+        "secretAssignment": 1,
+        "cliSecretFlag": 1,
+        "kqlLiteral": 1,
+    })
+    assert scan_public_markdown(f"Redactions applied: `{summary_json}`")["safe"] is True

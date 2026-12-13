@@ -33,7 +33,7 @@ _REDACTION_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
         "<redacted-jwt>",
     ),
     (
-        "connectionString",
+        "azureConnString",
         re.compile(
             r"(?i)\b(?:DefaultEndpointsProtocol=https?;[^\s'\"`}\]]*(?:AccountKey|SharedAccessSignature)=[^\s'\"`}\]]+"
             r"|Endpoint=sb://[^\s'\"`}\]]*SharedAccessKey=[^\s'\"`}\]]+)"
@@ -79,14 +79,14 @@ _REDACTION_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
     (
         "secretAssignment",
         re.compile(
-            rf"(?i)(['\"`]?)({_SECRET_KEY_NAMES})(\1\s*[:=]\s*)(['\"`])(?!<redacted-[a-z-]+>\4)(?:\\.|(?!\4).)+(\4)"
+            rf"(?i)(['\"`]?)\b({_SECRET_KEY_NAMES})\b(\1\s*[:=]\s*)(['\"`])(?!<redacted-[a-z-]+>\4)(?:\\.|(?!\4).)+(\4)"
         ),
         r"\1\2\3\4<redacted-secret>\5",
     ),
     (
         "secretAssignment",
         re.compile(
-            rf"(?i)(['\"`]?)({_SECRET_KEY_NAMES})(\1\s*[:=]\s*)(?!['\"`])(?!<redacted-)[^\s,'\"`;}}\]]+"
+            rf"(?i)(['\"`]?)\b({_SECRET_KEY_NAMES})\b(\1\s*[:=]\s*)(?!['\"`])(?!<redacted-)[^\s,'\"`;}}\]]+"
         ),
         r"\1\2\3<redacted-secret>",
     ),
@@ -148,7 +148,7 @@ _REDACTION_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
 _SCAN_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")),
     (
-        "connectionString",
+        "azureConnString",
         re.compile(
             r"(?i)\b(?:DefaultEndpointsProtocol=https?;[^\s'\"`}\]]*(?:AccountKey|SharedAccessSignature)="
             r"|Endpoint=sb://[^\s'\"`}\]]*SharedAccessKey=)"
@@ -173,13 +173,13 @@ _SCAN_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "secretAssignment",
         re.compile(
-            rf"(?i)(['\"`]?)(?:{_SECRET_KEY_NAMES})\1\s*[:=]\s*(['\"`])(?!<redacted-[a-z-]+>\2)(?:\\.|(?!\2).)+\2"
+            rf"(?i)(['\"`]?)\b(?:{_SECRET_KEY_NAMES})\b\1\s*[:=]\s*(['\"`])(?!<redacted-[a-z-]+>\2)(?:\\.|(?!\2).)+\2"
         ),
     ),
     (
         "secretAssignment",
         re.compile(
-            rf"(?i)(['\"`]?)(?:{_SECRET_KEY_NAMES})\1\s*[:=]\s*(?!['\"`])(?!<redacted-)[^\s,'\"`;}}\]]+"
+            rf"(?i)(['\"`]?)\b(?:{_SECRET_KEY_NAMES})\b\1\s*[:=]\s*(?!['\"`])(?!<redacted-)[^\s,'\"`;}}\]]+"
         ),
     ),
     (
