@@ -17,6 +17,7 @@ coordinates these specialist skills:
 - `sentinel-xdr-alert-parity-validator`
 - `sentinel-solution-mock-data-generation`
 - `sentinel-solution-optional-testing`
+- `sentinel-xdr-issue-reporter`
 
 Keep deterministic conversion, validation, authentication, and reporting in
 the `sentinel-xdr-migration` CLI. Do not reproduce those implementations in the
