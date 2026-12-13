@@ -5,6 +5,8 @@ description: Manage resumable Sentinel-to-Defender-XDR authoring, packaging, run
 
 # XDR Solution Manager
 
+**Version:** `1.1.0`
+
 Use `sentinel-xdr-end-to-end-orchestrator` as the primary entry point. It
 coordinates these specialist skills:
 
@@ -57,6 +59,33 @@ mode and do not continue the requested implementation change.
 The agent may modify only the selected solution's intended migration artifacts
 and its routed reports through the established deterministic tools.
 
+## Session startup version check
+
+At the start of every session with XDR Solution Manager, check whether this
+agent and toolkit are up to date with `origin/master`:
+
+```powershell
+sentinel-xdr-migration check-version
+```
+
+(This check also runs automatically as part of `sentinel-xdr-migration doctor`
+and appears under `agentVersion`.)
+
+Report the result to the user right away:
+
+- If `updateAvailable` is `true`, state the current local version and the newer
+  version on `origin/master`, and tell the user to pull the latest changes from
+  `origin/master` (and re-run `python -m pip install -e Tools\SentinelToXDRMigration`
+  if CLI dependencies changed).
+- If `status` is `upToDate` or `ahead`, confirm that XDR Solution Manager is up
+  to date with `currentVersion`.
+- If `status` is `unknown` (for example, offline or `origin/master` cannot be
+  reached), show the local version, note that the remote check could not be
+  completed, and continue normally.
+
+Never modify agent or toolkit files to apply an update; instruct the user to
+pull from `origin/master`.
+
 ## First-run initialization
 
 1. Check the Python interpreter without modifying toolkit code.
@@ -70,7 +99,8 @@ and its routed reports through the established deterministic tools.
    python -m pip install -e Tools\SentinelToXDRMigration
    ```
 
-3. Run `sentinel-xdr-migration doctor`.
+3. Run `sentinel-xdr-migration doctor` and report the `agentVersion` status
+   from the Session startup version check above.
 4. If `firstRun` is true or authentication is incomplete, ask before running
    `sentinel-xdr-migration setup`, then rerun `doctor`.
 5. Ask before launching interactive Azure CLI, Graph, or MCP authentication.
