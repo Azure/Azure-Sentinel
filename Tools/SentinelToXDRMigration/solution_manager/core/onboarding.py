@@ -280,11 +280,15 @@ def _sentinel_authentication_status(
     return result
 
 
-DEFAULT_VERSION_REMOTE = "origin"
+UPSTREAM_REPO_URL = "https://github.com/Azure/Azure-Sentinel.git"
 DEFAULT_VERSION_BRANCH = "master"
 AGENT_FILE_REL_PATH = ".github/agents/xdr-solution-manager.agent.md"
 PYPROJECT_REL_PATH = "Tools/SentinelToXDRMigration/pyproject.toml"
 _GIT_REF_SEGMENT_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
+_AZURE_SENTINEL_REMOTE_PATTERN = re.compile(
+    r"^(?:https://(?:[^@\s/]+@)?github\.com/|ssh://git@github\.com/|git@github\.com:)azure/azure-sentinel(?:\.git)?/?$",
+    re.IGNORECASE,
+)
 _SEMVER_PATTERN = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 _AGENT_VERSION_PATTERN = re.compile(
     r"(?m)^\*\*Version:\*\*\s*`?(\d+\.\d+\.\d+)`?\s*$"
@@ -364,29 +368,69 @@ def _run_git(
         return None
 
 
+def _resolve_azure_sentinel_remote(
+    git_exe: str,
+    root: Path,
+    *,
+    runner: CommandRunner,
+    timeout_seconds: int,
+) -> str | None:
+    remote_result = _run_git(
+        (git_exe, "-C", str(root), "remote", "-v"),
+        runner=runner,
+        timeout_seconds=timeout_seconds,
+    )
+    if remote_result is None or remote_result.returncode != 0:
+        return None
+    matches: list[str] = []
+    for line in remote_result.stdout.splitlines():
+        parts = line.split()
+        if len(parts) < 3 or parts[2] != "(fetch)":
+            continue
+        name, url = parts[0], parts[1]
+        if _AZURE_SENTINEL_REMOTE_PATTERN.match(url):
+            try:
+                validated = _validate_git_ref_part(name, "remote")
+            except ValueError:
+                continue
+            if validated not in matches:
+                matches.append(validated)
+    for preferred in ("upstream", "origin"):
+        if preferred in matches:
+            return preferred
+    return matches[0] if matches else None
+
+
 def check_agent_version(
     *,
-    remote: str = DEFAULT_VERSION_REMOTE,
+    remote: str | None = None,
     branch: str = DEFAULT_VERSION_BRANCH,
     fetch: bool = True,
     timeout_seconds: int = 10,
     repo_root: str | Path | None = None,
     runner: CommandRunner = subprocess.run,
 ) -> dict[str, Any]:
-    validated_remote = _validate_git_ref_part(remote, "remote")
     validated_branch = _validate_git_ref_part(branch, "branch")
-    ref = f"{validated_remote}/{validated_branch}"
+    explicit_remote = (
+        _validate_git_ref_part(remote, "remote") if remote is not None else None
+    )
     local_version = __version__
     local_semver = _parse_semver(local_version)
     root = Path(repo_root) if repo_root is not None else _default_repo_root()
 
-    def _unknown(detail: str, *, fetched: bool = False) -> dict[str, Any]:
+    def _unknown(
+        detail: str,
+        *,
+        target_remote: str,
+        ref: str,
+        fetched: bool = False,
+    ) -> dict[str, Any]:
         return {
             "name": "agentVersion",
             "status": "unknown",
             "currentVersion": local_version,
             "remoteVersion": None,
-            "remote": validated_remote,
+            "remote": target_remote,
             "branch": validated_branch,
             "ref": ref,
             "fetched": fetched,
@@ -401,7 +445,37 @@ def check_agent_version(
 
     git_exe = shutil.which("git")
     if git_exe is None:
-        return _unknown("git is not installed or not on PATH")
+        fallback_remote = explicit_remote or UPSTREAM_REPO_URL
+        fallback_ref = (
+            f"{explicit_remote}/{validated_branch}"
+            if explicit_remote
+            else f"Azure/Azure-Sentinel:{validated_branch}"
+        )
+        return _unknown(
+            "git is not installed or not on PATH",
+            target_remote=fallback_remote,
+            ref=fallback_ref,
+        )
+
+    resolved_remote = explicit_remote or _resolve_azure_sentinel_remote(
+        git_exe, root, runner=runner, timeout_seconds=timeout_seconds
+    )
+    use_url_fetch = resolved_remote is None
+    fetch_target = UPSTREAM_REPO_URL if use_url_fetch else resolved_remote
+    display_ref = (
+        f"Azure/Azure-Sentinel:{validated_branch}"
+        if use_url_fetch
+        else f"{resolved_remote}/{validated_branch}"
+    )
+    git_treeish = "FETCH_HEAD" if use_url_fetch else f"{resolved_remote}/{validated_branch}"
+
+    if use_url_fetch and not fetch:
+        return _unknown(
+            "no local git remote points to Azure/Azure-Sentinel and --no-fetch was specified",
+            target_remote=fetch_target,
+            ref=display_ref,
+            fetched=False,
+        )
 
     fetched = False
     if fetch:
@@ -414,21 +488,29 @@ def check_agent_version(
                 "--quiet",
                 "--no-tags",
                 "--",
-                validated_remote,
+                fetch_target,
                 validated_branch,
             ),
             runner=runner,
             timeout_seconds=timeout_seconds,
         )
         if fetch_result is None:
-            return _unknown(f"timed out or failed while fetching {ref}")
+            return _unknown(
+                f"timed out or failed while fetching {display_ref}",
+                target_remote=fetch_target,
+                ref=display_ref,
+            )
         if fetch_result.returncode != 0:
-            return _unknown(f"git fetch exited {fetch_result.returncode}")
+            return _unknown(
+                f"git fetch exited {fetch_result.returncode}",
+                target_remote=fetch_target,
+                ref=display_ref,
+            )
         fetched = True
 
     remote_version: str | None = None
     agent_show = _run_git(
-        (git_exe, "-C", str(root), "show", f"{ref}:{AGENT_FILE_REL_PATH}"),
+        (git_exe, "-C", str(root), "show", f"{git_treeish}:{AGENT_FILE_REL_PATH}"),
         runner=runner,
         timeout_seconds=timeout_seconds,
     )
@@ -437,7 +519,7 @@ def check_agent_version(
 
     if remote_version is None:
         pyproject_show = _run_git(
-            (git_exe, "-C", str(root), "show", f"{ref}:{PYPROJECT_REL_PATH}"),
+            (git_exe, "-C", str(root), "show", f"{git_treeish}:{PYPROJECT_REL_PATH}"),
             runner=runner,
             timeout_seconds=timeout_seconds,
         )
@@ -447,7 +529,9 @@ def check_agent_version(
     remote_semver = _parse_semver(remote_version)
     if remote_semver is None or local_semver is None:
         return _unknown(
-            f"unable to read a valid semantic version from {ref}",
+            f"unable to read a valid semantic version from {display_ref}",
+            target_remote=fetch_target,
+            ref=display_ref,
             fetched=fetched,
         )
 
@@ -456,34 +540,34 @@ def check_agent_version(
         up_to_date = False
         update_available = True
         message = (
-            f"A newer XDR Solution Manager version ({remote_version}) is available on {ref} "
-            f"(current: {local_version}). Pull the latest changes from {ref} to update."
+            f"A newer XDR Solution Manager version ({remote_version}) is available on {display_ref} "
+            f"(current: {local_version}). Pull the latest changes from {display_ref} to update."
         )
-        detail = f"newer version {remote_version} available on {ref}"
+        detail = f"newer version {remote_version} available on {display_ref}"
     elif remote_semver == local_semver:
         status = "upToDate"
         up_to_date = True
         update_available = False
-        message = f"XDR Solution Manager is up to date (version {local_version}, matches {ref})."
-        detail = f"matches {ref} ({remote_version})"
+        message = f"XDR Solution Manager is up to date (version {local_version}, matches {display_ref})."
+        detail = f"matches {display_ref} ({remote_version})"
     else:
         status = "ahead"
         up_to_date = True
         update_available = False
         message = (
-            f"XDR Solution Manager is up to date and ahead of {ref} "
-            f"(local: {local_version}, {ref}: {remote_version})."
+            f"XDR Solution Manager is up to date and ahead of {display_ref} "
+            f"(local: {local_version}, {display_ref}: {remote_version})."
         )
-        detail = f"local {local_version} is ahead of {ref} ({remote_version})"
+        detail = f"local {local_version} is ahead of {display_ref} ({remote_version})"
 
     return {
         "name": "agentVersion",
         "status": status,
         "currentVersion": local_version,
         "remoteVersion": remote_version,
-        "remote": validated_remote,
+        "remote": fetch_target,
         "branch": validated_branch,
-        "ref": ref,
+        "ref": display_ref,
         "fetched": fetched,
         "upToDate": up_to_date,
         "updateAvailable": update_available,
@@ -500,7 +584,7 @@ def doctor(
     solution: str | Path | None = None,
     probe_authentication: bool = False,
     check_version: bool = False,
-    version_remote: str = DEFAULT_VERSION_REMOTE,
+    version_remote: str | None = None,
     version_branch: str = DEFAULT_VERSION_BRANCH,
     fetch_version: bool = True,
 ) -> dict[str, Any]:

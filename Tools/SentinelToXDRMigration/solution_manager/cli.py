@@ -28,7 +28,6 @@ from solution_manager.core.budget import (
 )
 from solution_manager.core.onboarding import (
     DEFAULT_VERSION_BRANCH,
-    DEFAULT_VERSION_REMOTE,
     check_agent_version,
     configure_workspace,
     doctor,
@@ -398,12 +397,12 @@ def main(argv: list[str] | None = None) -> int:
     doctor_parser.add_argument(
         "--skip-version-check",
         action="store_true",
-        help="Skip comparing the local XDR Solution Manager version against origin/master.",
+        help="Skip comparing the local XDR Solution Manager version against Azure/Azure-Sentinel.",
     )
     doctor_parser.add_argument(
         "--version-remote",
-        default=DEFAULT_VERSION_REMOTE,
-        help=f"Git remote to check for newer versions (default: {DEFAULT_VERSION_REMOTE}).",
+        default=None,
+        help="Override git remote for version checks (default: auto-detect Azure/Azure-Sentinel).",
     )
     doctor_parser.add_argument(
         "--version-branch",
@@ -417,12 +416,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     version_parser = subparsers.add_parser(
         "check-version",
-        help="Check whether XDR Solution Manager is up to date with origin/master.",
+        help="Check whether XDR Solution Manager is up to date with Azure/Azure-Sentinel.",
     )
     version_parser.add_argument(
         "--remote",
-        default=DEFAULT_VERSION_REMOTE,
-        help=f"Git remote to check (default: {DEFAULT_VERSION_REMOTE}).",
+        default=None,
+        help="Override git remote to check (default: auto-detect Azure/Azure-Sentinel).",
     )
     version_parser.add_argument(
         "--branch",

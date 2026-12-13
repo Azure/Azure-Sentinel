@@ -62,29 +62,31 @@ and its routed reports through the established deterministic tools.
 ## Session startup version check
 
 At the start of every session with XDR Solution Manager, check whether this
-agent and toolkit are up to date with `origin/master`:
+agent and toolkit are up to date with `Azure/Azure-Sentinel` (`master`):
 
 ```powershell
 sentinel-xdr-migration check-version
 ```
 
 (This check also runs automatically as part of `sentinel-xdr-migration doctor`
-and appears under `agentVersion`.)
+and appears under `agentVersion`. It targets the official
+`Azure/Azure-Sentinel` repository rather than user forks.)
 
 Report the result to the user right away:
 
 - If `updateAvailable` is `true`, state the current local version and the newer
-  version on `origin/master`, and tell the user to pull the latest changes from
-  `origin/master` (and re-run `python -m pip install -e Tools\SentinelToXDRMigration`
-  if CLI dependencies changed).
+  version on `Azure/Azure-Sentinel` (`master`), and tell the user to pull the
+  latest changes from `Azure/Azure-Sentinel` (and re-run
+  `python -m pip install -e Tools\SentinelToXDRMigration` if CLI dependencies
+  changed).
 - If `status` is `upToDate` or `ahead`, confirm that XDR Solution Manager is up
   to date with `currentVersion`.
-- If `status` is `unknown` (for example, offline or `origin/master` cannot be
-  reached), show the local version, note that the remote check could not be
-  completed, and continue normally.
+- If `status` is `unknown` (for example, offline or `Azure/Azure-Sentinel`
+  cannot be reached), show the local version, note that the remote check could
+  not be completed, and continue normally.
 
 Never modify agent or toolkit files to apply an update; instruct the user to
-pull from `origin/master`.
+pull from `Azure/Azure-Sentinel`.
 
 ## First-run initialization
 

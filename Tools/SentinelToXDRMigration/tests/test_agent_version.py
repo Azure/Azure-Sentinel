@@ -12,6 +12,7 @@ from solution_manager import __version__
 from solution_manager.core.onboarding import (
     AGENT_FILE_REL_PATH,
     PYPROJECT_REL_PATH,
+    UPSTREAM_REPO_URL,
     check_agent_version,
     doctor,
     parse_agent_version,
@@ -19,6 +20,12 @@ from solution_manager.core.onboarding import (
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+UPSTREAM_REMOTES_OUTPUT = (
+    "origin\thttps://github.com/someuser/Azure-Sentinel.git (fetch)\n"
+    "origin\thttps://github.com/someuser/Azure-Sentinel.git (push)\n"
+    "upstream\thttps://github.com/Azure/Azure-Sentinel.git (fetch)\n"
+    "upstream\thttps://github.com/Azure/Azure-Sentinel.git (push)\n"
+)
 
 
 class AgentVersionTests(unittest.TestCase):
@@ -34,11 +41,15 @@ class AgentVersionTests(unittest.TestCase):
         self.assertEqual(agent_version, __version__)
 
     @mock.patch("solution_manager.core.onboarding.shutil.which", return_value="git")
-    def test_check_agent_version_reports_update_available(self, _which: mock.Mock) -> None:
+    def test_check_agent_version_prefers_official_azure_sentinel_remote_over_fork(
+        self, _which: mock.Mock
+    ) -> None:
         def runner(command, **_kwargs):
+            if "remote" in command:
+                return CompletedProcess(command, 0, UPSTREAM_REMOTES_OUTPUT, "")
             if "fetch" in command:
                 return CompletedProcess(command, 0, "", "")
-            if "show" in command and command[-1].endswith(AGENT_FILE_REL_PATH):
+            if "show" in command and command[-1] == f"upstream/master:{AGENT_FILE_REL_PATH}":
                 return CompletedProcess(
                     command, 0, "# XDR Solution Manager\n\n**Version:** `1.2.0`\n", ""
                 )
@@ -51,16 +62,58 @@ class AgentVersionTests(unittest.TestCase):
         self.assertFalse(result["upToDate"])
         self.assertEqual(result["currentVersion"], __version__)
         self.assertEqual(result["remoteVersion"], "1.2.0")
-        self.assertEqual(result["ref"], "origin/master")
+        self.assertEqual(result["remote"], "upstream")
+        self.assertEqual(result["ref"], "upstream/master")
         self.assertTrue(result["fetched"])
         self.assertIn("1.2.0", result["message"])
 
     @mock.patch("solution_manager.core.onboarding.shutil.which", return_value="git")
-    def test_check_agent_version_reports_up_to_date(self, _which: mock.Mock) -> None:
+    def test_check_agent_version_falls_back_to_official_url_when_only_fork_remote_exists(
+        self, _which: mock.Mock
+    ) -> None:
+        fork_only = (
+            "origin\thttps://github.com/someuser/Azure-Sentinel.git (fetch)\n"
+            "origin\thttps://github.com/someuser/Azure-Sentinel.git (push)\n"
+            "spoof\thttps://evil-github.com/Azure/Azure-Sentinel.git (fetch)\n"
+        )
+        seen_commands: list[list[str]] = []
+
         def runner(command, **_kwargs):
+            seen_commands.append(list(command))
+            if "remote" in command:
+                return CompletedProcess(command, 0, fork_only, "")
             if "fetch" in command:
                 return CompletedProcess(command, 0, "", "")
-            if "show" in command and command[-1].endswith(AGENT_FILE_REL_PATH):
+            if "show" in command and command[-1] == f"FETCH_HEAD:{AGENT_FILE_REL_PATH}":
+                return CompletedProcess(
+                    command,
+                    0,
+                    f"# XDR Solution Manager\n\n**Version:** `{__version__}`\n",
+                    "",
+                )
+            return CompletedProcess(command, 1, "", "not found")
+
+        result = check_agent_version(runner=runner, repo_root=REPO_ROOT)
+
+        self.assertEqual(result["status"], "upToDate")
+        self.assertFalse(result["updateAvailable"])
+        self.assertTrue(result["upToDate"])
+        self.assertEqual(result["remote"], UPSTREAM_REPO_URL)
+        self.assertEqual(result["ref"], "Azure/Azure-Sentinel:master")
+        fetch_cmds = [cmd for cmd in seen_commands if "fetch" in cmd]
+        self.assertEqual(len(fetch_cmds), 1)
+        self.assertIn(UPSTREAM_REPO_URL, fetch_cmds[0])
+
+    @mock.patch("solution_manager.core.onboarding.shutil.which", return_value="git")
+    def test_check_agent_version_reports_up_to_date(self, _which: mock.Mock) -> None:
+        direct_clone = "origin\thttps://github.com/Azure/Azure-Sentinel.git (fetch)\n"
+
+        def runner(command, **_kwargs):
+            if "remote" in command:
+                return CompletedProcess(command, 0, direct_clone, "")
+            if "fetch" in command:
+                return CompletedProcess(command, 0, "", "")
+            if "show" in command and command[-1] == f"origin/master:{AGENT_FILE_REL_PATH}":
                 return CompletedProcess(
                     command,
                     0,
@@ -75,12 +128,15 @@ class AgentVersionTests(unittest.TestCase):
         self.assertFalse(result["updateAvailable"])
         self.assertTrue(result["upToDate"])
         self.assertEqual(result["remoteVersion"], __version__)
+        self.assertEqual(result["remote"], "origin")
 
     @mock.patch("solution_manager.core.onboarding.shutil.which", return_value="git")
     def test_check_agent_version_falls_back_to_pyproject_and_reports_ahead(
         self, _which: mock.Mock
     ) -> None:
         def runner(command, **_kwargs):
+            if "remote" in command:
+                return CompletedProcess(command, 0, UPSTREAM_REMOTES_OUTPUT, "")
             if "fetch" in command:
                 return CompletedProcess(command, 0, "", "")
             if "show" in command and command[-1].endswith(AGENT_FILE_REL_PATH):
@@ -103,6 +159,8 @@ class AgentVersionTests(unittest.TestCase):
         self, _which: mock.Mock
     ) -> None:
         def runner(command, **_kwargs):
+            if "remote" in command:
+                return CompletedProcess(command, 0, UPSTREAM_REMOTES_OUTPUT, "")
             if "fetch" in command:
                 raise subprocess.TimeoutExpired(command, 10)
             return CompletedProcess(command, 0, "", "")
@@ -121,6 +179,8 @@ class AgentVersionTests(unittest.TestCase):
         secret = "ghp_super_secret_token_value"
 
         def runner(command, **_kwargs):
+            if "remote" in command:
+                return CompletedProcess(command, 0, UPSTREAM_REMOTES_OUTPUT, "")
             if "fetch" in command:
                 return CompletedProcess(
                     command,
@@ -151,6 +211,8 @@ class AgentVersionTests(unittest.TestCase):
         self, _which: mock.Mock
     ) -> None:
         def runner(command, **_kwargs):
+            if command[0] == "git" and "remote" in command:
+                return CompletedProcess(command, 0, UPSTREAM_REMOTES_OUTPUT, "")
             if command[0] == "git" and "fetch" in command:
                 return CompletedProcess(command, 0, "", "")
             if command[0] == "git" and "show" in command:
