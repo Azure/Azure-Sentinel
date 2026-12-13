@@ -362,6 +362,8 @@ def _run_git(
             capture_output=True,
             text=True,
             check=False,
+            stdin=subprocess.DEVNULL,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
             timeout=timeout_seconds,
         )
     except (OSError, subprocess.TimeoutExpired):
