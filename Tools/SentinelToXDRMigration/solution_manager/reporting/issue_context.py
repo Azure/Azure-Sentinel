@@ -79,7 +79,7 @@ _REDACTION_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
     (
         "secretAssignment",
         re.compile(
-            rf"(?i)(['\"`]?)\b({_SECRET_KEY_NAMES})\b(\1\s*[:=]\s*)(['\"`])(?!<redacted-[a-z-]+>\4)(?:\\.|(?!\4).)+(\4)"
+            rf"(?i)(['\"`]?)\b({_SECRET_KEY_NAMES})\b(\1\s*[:=]\s*)(['\"`])(?!<redacted-[a-z-]+>\4)(?:[^'\"`\\\n]|\\[^\n])+(\4)"
         ),
         r"\1\2\3\4<redacted-secret>\5",
     ),
@@ -93,7 +93,7 @@ _REDACTION_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
     (
         "cliSecretFlag",
         re.compile(
-            rf"(?i)(--(?:{_SECRET_KEY_NAMES})\s+)(['\"`])(?!<redacted-[a-z-]+>\2)(?:\\.|(?!\2).)+(\2)"
+            rf"(?i)(--(?:{_SECRET_KEY_NAMES})\s+)(['\"`])(?!<redacted-[a-z-]+>\2)(?:[^'\"`\\\n]|\\[^\n])+(\2)"
         ),
         r"\1\2<redacted-secret>\3",
     ),
@@ -107,7 +107,7 @@ _REDACTION_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
     (
         "kqlLiteral",
         re.compile(
-            r"(?i)(\|\s*where\b[^\n]*?(?:==|=~|!=|!~|\b(?:contains|contains_cs|has|has_cs|startswith|endswith)\b)\s*)(['\"])(?!<redacted-[a-z-]+>\2)(?:\\.|(?!\2).)+(\2)"
+            r"(?i)(\|\s*where\b[^\n|]*?(?:==|=~|!=|!~|\b(?:contains|contains_cs|has|has_cs|startswith|endswith)\b)\s*)(['\"])(?!<redacted-[a-z-]+>\2)(?:[^'\"\\\n]|\\[^\n])+(\2)"
         ),
         r"\1\2<redacted-kql-literal>\3",
     ),
@@ -173,7 +173,7 @@ _SCAN_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "secretAssignment",
         re.compile(
-            rf"(?i)(['\"`]?)\b(?:{_SECRET_KEY_NAMES})\b\1\s*[:=]\s*(['\"`])(?!<redacted-[a-z-]+>\2)(?:\\.|(?!\2).)+\2"
+            rf"(?i)(['\"`]?)\b(?:{_SECRET_KEY_NAMES})\b\1\s*[:=]\s*(['\"`])(?!<redacted-[a-z-]+>\2)(?:[^'\"`\\\n]|\\[^\n])+\2"
         ),
     ),
     (
@@ -185,13 +185,13 @@ _SCAN_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "cliSecretFlag",
         re.compile(
-            rf"(?i)--(?:{_SECRET_KEY_NAMES})\s+(?:(['\"`])(?!<redacted-[a-z-]+>\1)(?:\\.|(?!\1).)+\1|(?!['\"`])(?!<redacted-)(?!-)[^\s'\"`,;)}}\]]+)"
+            rf"(?i)--(?:{_SECRET_KEY_NAMES})\s+(?:(['\"`])(?!<redacted-[a-z-]+>\1)(?:[^'\"`\\\n]|\\[^\n])+\1|(?!['\"`])(?!<redacted-)(?!-)[^\s'\"`,;)}}\]]+)"
         ),
     ),
     (
         "kqlLiteral",
         re.compile(
-            r"(?i)\|\s*where\b[^\n]*?(?:==|=~|!=|!~|\b(?:contains|contains_cs|has|has_cs|startswith|endswith|in)\b)[^\n]*?(['\"])(?!<redacted-[a-z-]+>\1)(?:\\.|(?!\1).)+\1"
+            r"(?i)\|\s*where\b[^\n|]*?(?:==|=~|!=|!~|\b(?:contains|contains_cs|has|has_cs|startswith|endswith|in)\b)[\s(]+(['\"])(?!<redacted-[a-z-]+>\1)(?:[^'\"\\\n]|\\[^\n])+\1"
         ),
     ),
     ("email", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
@@ -317,6 +317,7 @@ def _git_metadata(repo_root: Path | None, solution_root: Path | None) -> dict[st
                 if solution_prefix and rel.startswith(solution_prefix):
                     dirty_solution_count += 1
     except (OSError, subprocess.SubprocessError):
+        # Git metadata is optional for issue context; ignore unavailable or failing git calls.
         pass
 
     return {
@@ -594,6 +595,7 @@ def collect_issue_context(
                         redactions.update(delta)
                         log_excerpt.append(clean_line)
                 except OSError:
+                    # Log excerpt is optional; skip if the local log file cannot be read.
                     pass
 
     return {
