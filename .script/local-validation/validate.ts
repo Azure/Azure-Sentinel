@@ -184,17 +184,25 @@ function parseArgs(argv: string[]): CLIOptions {
         break;
       case "--skip":
         i++;
-        if (i < args.length) {
-          options.skip = args[i].split(",").map(s => s.trim().toLowerCase());
-          i++;
+        if (i >= args.length || args[i].startsWith("--") || !args[i].trim()) {
+          console.error("Error: --skip requires a validator list");
+          process.exit(2);
         }
+        options.skip = args[i].split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
+        i++;
         break;
       case "--only":
         i++;
-        if (i < args.length) {
-          options.only = args[i].split(",").map(s => s.trim().toLowerCase());
-          i++;
+        if (i >= args.length || args[i].startsWith("--") || !args[i].trim()) {
+          console.error("Error: --only requires a validator list");
+          process.exit(2);
         }
+        options.only = args[i].split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
+        if (options.only.length === 0) {
+          console.error("Error: --only requires a validator list");
+          process.exit(2);
+        }
+        i++;
         break;
       case "--verbose":
         options.verbose = true;
