@@ -24,13 +24,14 @@ def write(path, document):
 
 
 def workbook():
+    identity = str(uuid4())
     return {
         "version": "Notebook/1.0",
         "items": [{"type": 3, "content": {
             "queryType": "advancedHunting", "query": "EmailEvents | take 1",
         }}],
         "xdrMetadata": {
-            "contentId": str(uuid4()), "instanceId": str(uuid4()), "version": "3.2.0",
+            "contentId": identity, "instanceId": identity, "version": "3.2.0",
             "schemaVersion": "1.0.0", "displayName": "Published fixture",
         },
         "contentProvenance": {
@@ -381,3 +382,12 @@ def test_solution_path_binding_prevents_cross_solution_replay(published):
     })
     with pytest.raises(ValueError, match="stale"):
         maintenance.validate_maintenance(root, review)
+
+
+def test_mismatched_content_and_instance_identity_rejected(published):
+    _, path, _, _ = published
+    document = json.loads(path.read_bytes())
+    document["xdrMetadata"]["instanceId"] = str(uuid4())
+    write(path, document)
+    with pytest.raises(ValueError, match="Canonical and instance identities must be matching GUIDs"):
+        plan(published)

@@ -387,8 +387,8 @@ complete proof locally and publish only this compact native provenance:
 There is no public `conversion` or `nativeReview` object. `xdrMetadata` uses the
 normal schema/version/display name fields. Canonical UUIDv5 assignment is
 `uuid5(NAMESPACE_URL, "native-xdr-workbook:<solution directory name>:<source POSIX path>")`;
-the instance is the existing
-`uuid5(NAMESPACE_URL, "xdr-workbook-instance:<solution directory name>:<canonical ID>")`.
+`instanceId` equals `contentId` (the canonical ID) so packaged
+`Microsoft.Security/workbooks` `properties.id` matches `contentProvenance.contentId`.
 Relocating a checkout, reimporting, changing query content or changing release
 does not change these IDs; renaming the solution directory/source path does.
 Import refuses differing existing candidates rather than silently overwriting

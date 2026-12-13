@@ -417,7 +417,7 @@ def inspect_content(solution: str | Path) -> dict[str, Any]:
                 "acceptance": row["acceptance"],
                 "queries": [
                     {"path": surface["path"],
-                     "querySha256": workbook.query_hash(surface["node"]["query"])}
+                     "querySha256": workbook.query_hash(workbook.surface_query_value(surface))}
                     for surface in workbook.query_surfaces(document)
                 ],
             })

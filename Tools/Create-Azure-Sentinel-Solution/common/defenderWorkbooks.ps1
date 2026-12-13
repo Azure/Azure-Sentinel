@@ -99,9 +99,9 @@ function Assert-DefenderWorkbookDocument {
     if ($metadata -isnot [pscustomobject] -or $metadata.schemaVersion -cne '1.0.0' -or
         $metadata.contentId -isnot [string] -or $metadata.contentId -cnotmatch $guidPattern -or
         $metadata.instanceId -isnot [string] -or $metadata.instanceId -cnotmatch $guidPattern -or
-        $metadata.contentId -ieq $metadata.instanceId -or
+        $metadata.contentId -ine $metadata.instanceId -or
         $metadata.displayName -isnot [string] -or [string]::IsNullOrWhiteSpace($metadata.displayName)) {
-        throw "Defender Workbook '$ContentPath' requires distinct canonical contentId/instanceId GUIDs and reviewed displayName."
+        throw "Defender Workbook '$ContentPath' requires matching canonical contentId/instanceId GUIDs and reviewed displayName."
     }
     Assert-DefenderWorkbookReleaseVersion -Version $metadata.version
     $provenance = $Document.contentProvenance
@@ -1207,8 +1207,8 @@ function Add-XdrDefenderWorkbooksToSolution {
         foreach ($record in $document.contentProvenance.requiredWorkspaceFunctions) {
             [void]$requiredAliases.Add($record.functionAlias)
         }
-        foreach ($id in @($document.xdrMetadata.contentId, $document.xdrMetadata.instanceId)) {
-            if (-not $identities.Add($id)) { throw "Duplicate Defender Workbook content/instance identity '$id'." }
+        if (-not $identities.Add($document.xdrMetadata.contentId)) {
+            throw "Duplicate Defender Workbook content/instance identity '$($document.xdrMetadata.contentId)'."
         }
         $resolved = [pscustomobject]@{
             packageId = $packageId
