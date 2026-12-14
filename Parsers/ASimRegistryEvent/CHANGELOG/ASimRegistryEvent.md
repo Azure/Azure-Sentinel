@@ -1,5 +1,9 @@
 # Changelog for ASimRegistryEvent.yaml
 
+## Version 0.1.6
+
+- (2026-12-03) Honor exact workspace watchlist keys and forward raw-event cutoffs without converting built-in identities. - [PR #15874](https://github.com/Azure/Azure-Sentinel/pull/15874)
+
 ## Version 0.1.5
 
 - (2026-10-08) Corrected the schema-level parser disable watchlist key - [PR #15291](https://github.com/Azure/Azure-Sentinel/pull/15291)
