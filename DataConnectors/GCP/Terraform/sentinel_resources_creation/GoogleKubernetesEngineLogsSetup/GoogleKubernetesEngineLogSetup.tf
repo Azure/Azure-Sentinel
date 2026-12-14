@@ -28,6 +28,24 @@ resource "google_project_service" "enable-logging-api" {
   project = data.google_project.project.project_id
 }
 
+locals {
+  gke_log_filter = <<-EOT
+    ((log_id("cloudaudit.googleapis.com/activity") OR log_id("cloudaudit.googleapis.com/data_access"))
+     AND ((resource.type="k8s_cluster" AND protoPayload.serviceName="k8s.io")
+          OR protoPayload.serviceName="container.googleapis.com"))
+    OR
+    (resource.type="k8s_cluster" AND log_id("container.googleapis.com/cluster-autoscaler-visibility"))
+    OR
+    (resource.type="k8s_control_plane_component"
+     AND (log_id("container.googleapis.com/apiserver")
+          OR log_id("container.googleapis.com/scheduler")
+          OR log_id("container.googleapis.com/controller-manager")
+          OR log_id("container.googleapis.com/hpa-controller")))
+    OR
+    (resource.type="k8s_container" AND (log_id("stdout") OR log_id("stderr")))
+  EOT
+}
+
 resource "google_pubsub_topic" "sentinel-GCPGKE-topic" {
   count = "${var.topic-name != "sentinel-GCPGKE-topic" ? 0 : 1}"
   name = var.topic-name
@@ -48,7 +66,7 @@ resource "google_logging_project_sink" "sentinel-sink" {
   destination = "pubsub.googleapis.com/projects/${data.google_project.project.project_id}/topics/${var.topic-name}"
   depends_on = [google_pubsub_topic.sentinel-GCPGKE-topic]
 
-  filter = "(resource.type=\"k8s_cluster\") OR logName =~ \"apiserver$\" OR logName =~ \"scheduler$\" OR logName =~ \"controller-manager$\" OR logName =~ \"hpa-controller$\" OR logName =~ \".*stdout$\" OR logName =~ \".*stderr$\""
+  filter = local.gke_log_filter
   unique_writer_identity = true
 }
 
@@ -58,7 +76,7 @@ resource "google_logging_organization_sink" "sentinel-organization-sink" {
   org_id = var.organization-id
   destination = "pubsub.googleapis.com/projects/${data.google_project.project.project_id}/topics/${var.topic-name}"
 
-  filter = "(resource.type=\"k8s_cluster\") OR logName =~ \"apiserver$\" OR logName =~ \"scheduler$\" OR logName =~ \"controller-manager$\" OR logName =~ \"hpa-controller$\" OR logName =~ \".*stdout$\" OR logName =~ \".*stderr$\""
+  filter = local.gke_log_filter
   include_children = true
 }
 

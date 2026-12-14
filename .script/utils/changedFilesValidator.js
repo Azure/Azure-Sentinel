@@ -3,7 +3,7 @@ import * as logger from "./logger.js";
 async function changedFilesValidator(checkOptions, fileKinds, fileTypeSuffixes, filePathFolderPrefixes) {
     const changedFiles = await GetDiffFiles(fileKinds, fileTypeSuffixes, filePathFolderPrefixes);
     if (changedFiles === undefined) {
-        return;
+        throw new Error("Unable to determine changed pull request files; validation cannot continue.");
     }
     let retCode = 0 /* ExitCode.SUCCESS */;
     for (const filePath of changedFiles) {

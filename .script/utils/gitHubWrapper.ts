@@ -59,6 +59,15 @@ export async function GetPRDetails(owner :string  = String(_owner), repo = Strin
   return pullRequestDetails;
 }
 
+export async function GetPullRequestFiles(client: Octokit, owner: string, repo: string, pull_number: number) {
+  return client.paginate(client.pulls.listFiles, {
+    owner,
+    repo,
+    pull_number,
+    per_page: 100,
+  });
+}
+
 export async function GetDiffFiles(fileKinds: string[], fileTypeSuffixes?: string[], filePathFolderPreffixes?: string[], owner :string  = String(_owner), repo = String(_repo), pull_number: number | undefined = _pr_number) {
   if (!pull_number || Number.isNaN(pull_number)) {
     pull_number = await GetPRNumber(owner, repo);
@@ -79,11 +88,7 @@ export async function GetDiffFiles(fileKinds: string[], fileTypeSuffixes?: strin
     return;
   }
 
-  const { data: changedFiles } = await octokit.pulls.listFiles({
-    owner,
-    repo,
-    pull_number,
-  });
+  const changedFiles = await GetPullRequestFiles(octokit, owner, repo, pull_number);
   console.log(`${changedFiles.length} files changed in current PR`);
 
   const filterChangedFiles = changedFiles
@@ -96,7 +101,7 @@ export async function GetDiffFiles(fileKinds: string[], fileTypeSuffixes?: strin
   if (filterChangedFiles.length === 0) {
     logger.logWarning(`No changed files in current PR after files filter. File type filter: ${fileTypeSuffixes ? fileTypeSuffixes.toString() : null}, 
         File path filter: ${filePathFolderPreffixes ? filePathFolderPreffixes.toString() : null}`);
-    return;
+    return [];
   }
 
   let fileKindsLogValue = fileKinds.join(",");
