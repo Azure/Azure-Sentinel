@@ -2,7 +2,7 @@ Description: "Normalizes Cato Cloud events to the ASIM NetworkSession schema."
 Parser:
   Title: "Cato Cloud NetworkSession parser"
   Version: "3.1.0"
-  LastUpdated: "Dec 02, 2026"
+  LastUpdated: "Dec 14, 2026"
 Product:
   Name: "Cato Cloud"
 Normalization:
@@ -70,6 +70,13 @@ ParserQuery: |-
   | where not(disabled)
   | where tostring(event_type) == 'Security'
   | where tostring(event_sub_type) in ('Internet Firewall', 'WAN Firewall', 'LAN Firewall', 'IPS', 'Suspicious Activity', 'Dynamic Prevention', 'DNS Protection')
+  | extend _CatoSrcIp = tostring(src_ip), _CatoDstIp = tostring(dest_ip)
+  | extend SrcIpAddr = iff(isnotempty(parse_ipv6(_CatoSrcIp)) and _CatoSrcIp !contains '/', _CatoSrcIp, ''), DstIpAddr = iff(isnotempty(parse_ipv6(_CatoDstIp)) and _CatoDstIp !contains '/', _CatoDstIp, '')
+  | where isnotempty(SrcIpAddr) or isnotempty(DstIpAddr)
+  | where array_length(srcipaddr_has_any_prefix) == 0 or has_any_ipv4_prefix(SrcIpAddr, srcipaddr_has_any_prefix)
+  | where array_length(dstipaddr_has_any_prefix) == 0 or has_any_ipv4_prefix(DstIpAddr, dstipaddr_has_any_prefix)
+  | extend _CatoSrcMatch = has_any_ipv4_prefix(SrcIpAddr, ipaddr_has_any_prefix), _CatoDstMatch = has_any_ipv4_prefix(DstIpAddr, ipaddr_has_any_prefix)
+  | where array_length(ipaddr_has_any_prefix) == 0 or _CatoSrcMatch or _CatoDstMatch
   | extend _CatoDstPort = toint(dest_port)
   | extend DstPortNumber = iff(_CatoDstPort between (0 .. 65535), _CatoDstPort, int(null))
   | where isnull(dstportnumber) or DstPortNumber == dstportnumber
@@ -128,23 +135,16 @@ ParserQuery: |-
       _CatoRoutedFirewall = _CatoSubtype in ('Internet Firewall', 'WAN Firewall'),
       EventSchema = 'NetworkSession'
   | extend EventType = iff(_CatoFirewall, 'NetworkSession', 'IDS'),
-      _CatoSrcIp = tostring(src_ip), _CatoDstIp = tostring(dest_ip),
       _CatoAction = tolower(tostring(action)),
       _CatoSrcHost = tostring(configured_host_name)
   // Dictionary scopes apply to inherited fields as well as firewall fields.
   // Firewall Monitor is an allowed rule decision; an IDS Monitor is not.
-  | extend SrcIpAddr = iff(isnotempty(parse_ipv6(_CatoSrcIp)) and _CatoSrcIp !contains '/', _CatoSrcIp, ''), DstIpAddr = iff(isnotempty(parse_ipv6(_CatoDstIp)) and _CatoDstIp !contains '/', _CatoDstIp, ''),
-      DvcAction = case(_CatoAction in ('allow', 'allowed') or (_CatoFirewall and _CatoAction == 'monitor'), 'Allow', _CatoAction in ('block', 'blocked', 'deny', 'denied'), 'Deny', _CatoAction == 'drop', 'Drop', _CatoAction == 'drop icmp', 'Drop ICMP', _CatoAction == 'reset', 'Reset', _CatoAction == 'reset source', 'Reset Source', _CatoAction == 'reset destination', 'Reset Destination', _CatoAction == 'encrypt', 'Encrypt', _CatoAction == 'decrypt', 'Decrypt', _CatoAction == 'vpnroute', 'VPNroute', ''),
+  | extend DvcAction = case(_CatoAction in ('allow', 'allowed') or (_CatoFirewall and _CatoAction == 'monitor'), 'Allow', _CatoAction in ('block', 'blocked', 'deny', 'denied'), 'Deny', _CatoAction == 'drop', 'Drop', _CatoAction == 'drop icmp', 'Drop ICMP', _CatoAction == 'reset', 'Reset', _CatoAction == 'reset source', 'Reset Source', _CatoAction == 'reset destination', 'Reset Destination', _CatoAction == 'encrypt', 'Encrypt', _CatoAction == 'decrypt', 'Decrypt', _CatoAction == 'vpnroute', 'VPNroute', ''),
       ThreatName = iff(EventType == 'IDS', tostring(threat_name), ''), ThreatId = iff(EventType == 'IDS', tostring(signature_id), '')
-  | where isnotempty(SrcIpAddr) or isnotempty(DstIpAddr)
   | where _CatoFirewall or isnotempty(ThreatName) or isnotempty(ThreatId)
-  | where array_length(srcipaddr_has_any_prefix) == 0 or has_any_ipv4_prefix(SrcIpAddr, srcipaddr_has_any_prefix)
-  | where array_length(dstipaddr_has_any_prefix) == 0 or has_any_ipv4_prefix(DstIpAddr, dstipaddr_has_any_prefix)
   | where isempty(tostring(dvcaction)) or tostring(dvcaction) == '[]' or DvcAction in~ (dvcaction)
   | extend EventResult = case(DvcAction in ('Deny', 'Drop', 'Drop ICMP', 'Reset', 'Reset Source', 'Reset Destination'), 'Failure', isnotempty(DvcAction), 'Success', 'NA')
   | where isempty(eventresult) or eventresult == '*' or EventResult =~ eventresult
-  | extend _CatoSrcMatch = has_any_ipv4_prefix(SrcIpAddr, ipaddr_has_any_prefix), _CatoDstMatch = has_any_ipv4_prefix(DstIpAddr, ipaddr_has_any_prefix)
-  | where array_length(ipaddr_has_any_prefix) == 0 or _CatoSrcMatch or _CatoDstMatch
   | extend _CatoSrcDnsName = isnotempty(SrcIpAddr) and isempty(parse_ipv6(_CatoSrcHost)) and _CatoSrcHost matches regex @'^[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})*$',
       _CatoSrcWindowsName = isnotempty(SrcIpAddr) and _CatoSrcHost matches regex @'^[A-Za-z0-9-]{1,63}\\[A-Za-z0-9-]{1,63}$'
   | extend SrcHostname = case(_CatoSrcWindowsName, tostring(split(_CatoSrcHost, '\\')[1]), _CatoSrcDnsName, tostring(split(_CatoSrcHost, '.')[0]), '')
@@ -202,8 +202,13 @@ ParserQuery: |-
       ASimMatchingHostname = iff(isempty(tostring(hostname_has_any)) or tostring(hostname_has_any) == '[]', '', 'SrcHostname')
   | extend AdditionalFields = iff(pack, bag_merge(AdditionalFields, iff(_CatoSubtype in ('IPS', 'Suspicious Activity', 'Dynamic Prevention'), bag_pack('CatoUrl', tostring(full_path_url)), dynamic({}))), dynamic({}))
   | project-away _Cato*
+  | extend AdditionalEntities = dynamic([]), DstApplicationEntityKey = '', DstSystemEntityKey = '',
+      DstUserAdditionalIds = dynamic([]), DstUserEntityKey = '', DvcEntityKey = '',
+      SrcApplicationEntityKey = '', SrcSystemEntityKey = '', SrcUserAdditionalIds = dynamic([]), SrcUserEntityKey = ''
   | extend AdditionalFields = iff(pack, bag_merge(AdditionalFields, pack_all(true)), dynamic({}))
-  | project ASimMatchingHostname, ASimMatchingIpAddr, AdditionalFields, Dst, DstAppId, DstAppName,
+  | project AdditionalEntities, DstApplicationEntityKey, DstSystemEntityKey, DstUserAdditionalIds, DstUserEntityKey,
+      DvcEntityKey, SrcApplicationEntityKey, SrcSystemEntityKey, SrcUserAdditionalIds, SrcUserEntityKey,
+      ASimMatchingHostname, ASimMatchingIpAddr, AdditionalFields, Dst, DstAppId, DstAppName,
       DstAppType, DstDomain, DstGeoCountry, DstIpAddr, DstNatIpAddr, DstPortNumber,
       DstVlanId, DstZone, Dvc, DvcAction, DvcOriginalAction, DvcScope,
       DvcScopeId, EventCount, EventEndTime, EventMessage, EventOriginalSubType, EventOriginalType,

@@ -2,7 +2,7 @@ Description: "Normalizes Cato Cloud events to the ASIM Dns schema."
 Parser:
   Title: "Cato Cloud Dns parser"
   Version: "3.1.0"
-  LastUpdated: "Dec 02, 2026"
+  LastUpdated: "Dec 14, 2026"
 Product:
   Name: "Cato Cloud"
 Normalization:
@@ -69,6 +69,9 @@ ParserQuery: |-
   | where tostring(event_sub_type) in (
       'Agentic Threat Prevention', 'DNS Protection', 'Dynamic Prevention', 'IPS',
       'Internet Firewall', 'Private Access Policy', 'Suspicious Activity', 'WAN Firewall')
+  | extend _CatoSrcIp = tostring(src_ip)
+  | extend SrcIpAddr = iff(isnotempty(parse_ipv6(_CatoSrcIp)) and _CatoSrcIp !contains '/', _CatoSrcIp, '')
+  | where isempty(srcipaddr) or srcipaddr == '*' or SrcIpAddr == srcipaddr
   | extend _CatoAnswers = tostring(column_ifexists('dns_answer', ''))
   | extend DnsResponseName = iff(_CatoAnswers == '[]', '', _CatoAnswers)
   | where isempty(response_has_ipv4) or has_ipv4(DnsResponseName, response_has_ipv4) or has_ipv4_prefix(DnsResponseName, response_has_ipv4)
@@ -81,9 +84,6 @@ ParserQuery: |-
       EventSubType = 'response'
   | where isempty(tostring(domain_has_any)) or tostring(domain_has_any) == '[]' or DnsQuery has_any (domain_has_any)
   | where isempty(eventtype) or eventtype == '*' or EventType =~ eventtype
-  | extend _CatoSrcIp = tostring(src_ip)
-  | extend SrcIpAddr = iff(isnotempty(parse_ipv6(_CatoSrcIp)) and _CatoSrcIp !contains '/', _CatoSrcIp, '')
-  | where isempty(srcipaddr) or srcipaddr == '*' or SrcIpAddr == srcipaddr
   | extend _CatoReply = toupper(tostring(column_ifexists('dns_reply_code', ''))),
       _CatoCodeNames = dynamic({'0':'NOERROR','1':'FORMERR','2':'SERVFAIL','3':'NXDOMAIN','4':'NOTIMP','5':'REFUSED','6':'YXDOMAIN','7':'YXRRSET','8':'NXRRSET','9':'NOTAUTH','10':'NOTZONE','11':'DSOTYPENI','16':'BADVERS','17':'BADKEY','18':'BADTIME','19':'BADMODE','20':'BADNAME','21':'BADALG','22':'BADTRUNC','23':'BADCOOKIE'}),
       _CatoCodeNumbers = dynamic({'NOERROR':0,'FORMERR':1,'SERVFAIL':2,'NXDOMAIN':3,'NOTIMP':4,'REFUSED':5,'YXDOMAIN':6,'YXRRSET':7,'NXRRSET':8,'NOTAUTH':9,'NOTZONE':10,'DSOTYPENI':11,'BADVERS':16,'BADSIG':16,'BADKEY':17,'BADTIME':18,'BADMODE':19,'BADNAME':20,'BADALG':21,'BADTRUNC':22,'BADCOOKIE':23})
@@ -171,6 +171,8 @@ ParserQuery: |-
   | extend Domain = tostring(column_ifexists('dest_domain', '')), Src = SrcIpAddr, Dst = DstIpAddr, IpAddr = SrcIpAddr, Hostname = SrcHostname, User = SrcUsername, Duration = DnsNetworkDuration
   | extend AdditionalFields = iff(pack, bag_merge(AdditionalFields, bag_pack('CatoApplicationName', tostring(application_name))), dynamic({}))
   | project-away _Cato*
+  | extend AdditionalEntities = dynamic([]), DstSystemEntityKey = '', DvcEntityKey = '',
+      SrcProcessEntityKey = '', SrcSystemEntityKey = '', SrcUserAdditionalIds = dynamic([]), SrcUserEntityKey = ''
   | extend AdditionalFields = iff(pack, bag_merge(AdditionalFields, pack_all(true)), dynamic({}))
   | project AdditionalFields, DnsNetworkDuration, DnsQuery, DnsQueryType, DnsQueryTypeName, DnsResponseCode,
       DnsResponseName, Domain, Dst, DstGeoCountry, DstHostname, DstIpAddr,
@@ -180,4 +182,5 @@ ParserQuery: |-
       EventSchemaVersion, EventStartTime, EventSubType, EventType, EventUid, EventVendor,
       Hostname, IpAddr, NetworkProtocol, NetworkProtocolVersion, Src, SrcGeoCountry,
       SrcHostname, SrcIpAddr, SrcPortNumber, SrcUsername, SrcUsernameType, TimeGenerated,
-      User, Type
+      User, Type, AdditionalEntities, DstSystemEntityKey, DvcEntityKey, SrcProcessEntityKey,
+      SrcSystemEntityKey, SrcUserAdditionalIds, SrcUserEntityKey

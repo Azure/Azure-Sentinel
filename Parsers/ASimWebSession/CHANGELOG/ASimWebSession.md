@@ -2,7 +2,7 @@
 
 ## Version 0.5.11
 
-- (2026-12-01) Pass ASIM disable settings to the Cato source parser.
+- (2026-12-01) Pass ASIM disable settings to the Cato source parser. - [PR #15671](https://github.com/Azure/Azure-Sentinel/pull/15671)
 
 ## Version 0.5.10
 
