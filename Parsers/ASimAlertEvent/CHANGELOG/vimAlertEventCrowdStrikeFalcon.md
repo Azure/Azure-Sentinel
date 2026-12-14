@@ -1,5 +1,10 @@
 # Changelog for vimAlertEventCrowdStrikeFalcon.yaml
 
+## Version 0.1.5
+
+- (2026-12-14) Filter attacktechniques_has_any on normalized AttackTechniques without prematurely rejecting combined technique names and IDs - [PR #15960](https://github.com/Azure/Azure-Sentinel/pull/15960)
+- Preserve term matching, empty-array defaults, and CrowdStrike pseudo-technique normalization.
+
 ## Version 0.1.4
 
 - (2026-12-11) Apply inclusive starttime and endtime filters to raw TimeGenerated instead of CreatedTimestamp - [PR #15960](https://github.com/Azure/Azure-Sentinel/pull/15960)
