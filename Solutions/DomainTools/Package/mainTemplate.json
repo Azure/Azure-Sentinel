@@ -61,13 +61,12 @@
     "_playbookcontentProductId1": "[concat(take(variables('_solutionId'),50),'-','fa','-', uniqueString(concat(variables('_solutionId'),'-','AzureFunction','-',variables('_playbookContentId1'),'-', variables('playbookVersion1'))))]",
     "DomainTools-ASIM-DNS-Playbook": "DomainTools-ASIM-DNS-Playbook",
     "_DomainTools-ASIM-DNS-Playbook": "[variables('DomainTools-ASIM-DNS-Playbook')]",
-    "playbookVersion2": "1.0",
+    "playbookVersion2": "1.1",
     "playbookContentId2": "DomainTools-ASIM-DNS-Playbook",
     "_playbookContentId2": "[variables('playbookContentId2')]",
     "playbookId2": "[resourceId('Microsoft.Logic/workflows', variables('playbookContentId2'))]",
     "playbookTemplateSpecName2": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-pl-',uniquestring(variables('_playbookContentId2'))))]",
     "_playbookcontentProductId2": "[concat(take(variables('_solutionId'),50),'-','pl','-', uniqueString(concat(variables('_solutionId'),'-','Playbook','-',variables('_playbookContentId2'),'-', variables('playbookVersion2'))))]",
-    "blanks": "[replace('b', 'b', '')]",
     "DomainTools-DNSDB-Co-Located-Addresses": "DomainTools-DNSDB-Co-Located-Addresses",
     "_DomainTools-DNSDB-Co-Located-Addresses": "[variables('DomainTools-DNSDB-Co-Located-Addresses')]",
     "playbookVersion3": "1.0",
@@ -76,6 +75,7 @@
     "playbookId3": "[resourceId('Microsoft.Logic/workflows', variables('playbookContentId3'))]",
     "playbookTemplateSpecName3": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-pl-',uniquestring(variables('_playbookContentId3'))))]",
     "_playbookcontentProductId3": "[concat(take(variables('_solutionId'),50),'-','pl','-', uniqueString(concat(variables('_solutionId'),'-','Playbook','-',variables('_playbookContentId3'),'-', variables('playbookVersion3'))))]",
+    "blanks": "[replace('b', 'b', '')]",
     "DomainTools-DNSDB-Co-Located-Hosts": "DomainTools-DNSDB-Co-Located-Hosts",
     "_DomainTools-DNSDB-Co-Located-Hosts": "[variables('DomainTools-DNSDB-Co-Located-Hosts')]",
     "playbookVersion4": "1.0",
@@ -653,7 +653,8 @@
               "apiVersion": "2025-04-01",
               "name": "[[concat(variables('FunctionName'), '-ingestion')]",
               "dependsOn": [
-                "[[resourceId('Microsoft.Resources/deployments', concat(variables('FunctionName'), '-enrichment-table'))]"
+                "[[resourceId('Microsoft.Resources/deployments', concat(variables('FunctionName'), '-enrichment-table'))]",
+                "[[resourceId('Microsoft.Web/sites', variables('FunctionName'))]"
               ],
               "properties": {
                 "mode": "Incremental",
@@ -678,6 +679,15 @@
                   },
                   "tableName": {
                     "value": "[[variables('TableName')]"
+                  },
+                  "functionAppName": {
+                    "value": "[[variables('FunctionName')]"
+                  },
+                  "principalId": {
+                    "value": "[[if(variables('SaveToSentinel'), reference(resourceId('Microsoft.Web/sites', variables('FunctionName')), '2025-05-01', 'Full').identity.principalId, '')]"
+                  },
+                  "roleDefinitionGuid": {
+                    "value": "[[variables('MonitoringMetricsPublisherRole')]"
                   }
                 },
                 "template": {
@@ -700,6 +710,15 @@
                       "type": "string"
                     },
                     "tableName": {
+                      "type": "string"
+                    },
+                    "functionAppName": {
+                      "type": "string"
+                    },
+                    "principalId": {
+                      "type": "string"
+                    },
+                    "roleDefinitionGuid": {
                       "type": "string"
                     }
                   },
@@ -980,6 +999,20 @@
                           }
                         ]
                       }
+                    },
+                    {
+                      "type": "Microsoft.Authorization/roleAssignments",
+                      "apiVersion": "2022-04-01",
+                      "name": "[[guid(resourceGroup().id, parameters('dataCollectionRuleName'), parameters('functionAppName'), parameters('roleDefinitionGuid'))]",
+                      "scope": "[[resourceId('Microsoft.Insights/dataCollectionRules', parameters('dataCollectionRuleName'))]",
+                      "dependsOn": [
+                        "[[resourceId('Microsoft.Insights/dataCollectionRules', parameters('dataCollectionRuleName'))]"
+                      ],
+                      "properties": {
+                        "roleDefinitionId": "[[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', parameters('roleDefinitionGuid'))]",
+                        "principalId": "[[parameters('principalId')]",
+                        "principalType": "ServicePrincipal"
+                      }
                     }
                   ],
                   "outputs": {
@@ -990,25 +1023,13 @@
                     "immutableId": {
                       "type": "string",
                       "value": "[[reference(resourceId('Microsoft.Insights/dataCollectionRules', parameters('dataCollectionRuleName')), '2024-03-11').immutableId]"
+                    },
+                    "dataCollectionRuleId": {
+                      "type": "string",
+                      "value": "[[resourceId('Microsoft.Insights/dataCollectionRules', parameters('dataCollectionRuleName'))]"
                     }
                   }
                 }
-              }
-            },
-            {
-              "condition": "[[variables('SaveToSentinel')]",
-              "type": "Microsoft.Authorization/roleAssignments",
-              "apiVersion": "2022-04-01",
-              "name": "[[guid(resourceGroup().id, variables('DataCollectionRuleName'), variables('FunctionName'), variables('MonitoringMetricsPublisherRole'))]",
-              "scope": "[[concat('Microsoft.Insights/dataCollectionRules/', variables('DataCollectionRuleName'))]",
-              "dependsOn": [
-                "[[resourceId('Microsoft.Resources/deployments', concat(variables('FunctionName'), '-ingestion'))]",
-                "[[resourceId('Microsoft.Web/sites', variables('FunctionName'))]"
-              ],
-              "properties": {
-                "roleDefinitionId": "[[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('MonitoringMetricsPublisherRole'))]",
-                "principalId": "[[reference(resourceId('Microsoft.Web/sites', variables('FunctionName')), '2025-05-01', 'Full').identity.principalId]",
-                "principalType": "ServicePrincipal"
               }
             },
             {
@@ -1147,6 +1168,10 @@
               "apiVersion": "2017-07-01",
               "name": "[[parameters('PlaybookName')]",
               "location": "[[variables('workspace-location-inline')]",
+              "tags": {
+                "hidden-SentinelTemplateVersion": "1.1",
+                "hidden-SentinelWorkspaceId": "[[variables('workspaceResourceId')]"
+              },
               "identity": {
                 "type": "SystemAssigned"
               },
@@ -1154,7 +1179,7 @@
                 "[[resourceId('Microsoft.Web/connections', variables('AzureSentinelConnectionName'))]"
               ],
               "properties": {
-                "state": "Enabled",
+                "state": "Disabled",
                 "definition": {
                   "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
                   "contentVersion": "1.0.0.0",
@@ -1355,9 +1380,6 @@
                     }
                   }
                 }
-              },
-              "tags": {
-                "hidden-SentinelWorkspaceId": "[[variables('workspaceResourceId')]"
               }
             },
             {
@@ -1398,25 +1420,42 @@
           ],
           "metadata": {
             "title": "Domain ASIM Enrichment - DomainTools Iris Enrich",
-            "description": "Given a domain or set of domains associated with an alert return all Iris Enrich data for those domains and adds the enrichment data to the custom table.",
-            "prerequisites": "A DomainTools API Key provisioned for Iris Enrich. Visit https://www.domaintools.com/integrations to request a trial key.",
-            "postDeploymentSteps": [
-              "None"
+            "description": "Given a domain or set of domains associated with an alert, return all Iris Enrich data for those domains and save the enrichment data to the DomainToolsDomainEnrichment_CL custom table through the DomainTools Function App.",
+            "prerequisites": [
+              "1. A DomainTools API Key provisioned for Iris Enrich. Visit https://www.domaintools.com/integrations to request a trial key.",
+              "2. The DomainTools Function App deployed with the SentinelWorkspaceResourceID parameter set to your Microsoft Sentinel workspace, so that EnrichDomain saves the results to the DomainToolsDomainEnrichment_CL table."
             ],
-            "lastUpdateTime": "2024-06-27T00:00:00Z",
+            "postDeployment": [
+              "1. Assign the Microsoft Sentinel Responder role on the Microsoft Sentinel workspace to the playbook's managed identity.",
+              "2. Allow Microsoft Sentinel to run playbooks in the playbook's resource group (Microsoft Sentinel > Settings > Playbook permissions).",
+              "3. Configure an analytics rule that creates alerts with DNS entities and an automation rule that runs this playbook.",
+              "4. The playbook is deployed disabled. Enable it (Logic App > Overview > Enable) after the steps above are done and a test run succeeds.",
+              "5. For more detailed steps [click here](https://github.com/Azure/Azure-Sentinel/blob/master/Solutions/DomainTools/Playbooks/DomainTools-ASIM-DNS-Playbook/readme.md)"
+            ],
+            "lastUpdateTime": "2026-12-14T00:00:00Z",
             "entities": [
               "dnsresolution"
             ],
             "tags": [
               "Enrichment"
             ],
-            "releaseNotes": {
-              "version": "1.0",
-              "title": "[variables('blanks')]",
-              "notes": [
-                "Initial version"
-              ]
-            }
+            "releaseNotes": [
+              {
+                "version": "1.1",
+                "title": "Logs Ingestion API",
+                "notes": [
+                  "Removed the Workspace ID and Workspace Key parameters. The DomainTools Function App now saves the results with the Azure Monitor Logs Ingestion API instead of the HTTP Data Collector API.",
+                  "The playbook is deployed disabled."
+                ]
+              },
+              {
+                "version": "1.0",
+                "title": "Initial version",
+                "notes": [
+                  "Initial version"
+                ]
+              }
+            ]
           }
         },
         "packageKind": "Solution",
