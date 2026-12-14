@@ -26,7 +26,7 @@ issue title, body, labels, or comments:
 - Local filesystem paths or OS usernames (`C:\Users\...`, `/Users/...`, `/home/...`)
 - Internal URLs (`*.corp.microsoft.com`, `dev.azure.com/...`, internal wikis)
 - Raw KQL queries with customer values, mock data payloads, or customer log rows
-- Raw run IDs (`YYYYMMDDTHHMMSSZ-<hex>`) or raw `localOnly.logsDirectory` paths
+- Raw run IDs (`YYYYMMDDTHHMMSSZ-<hex>`) or raw local log directory paths (emitted on `stderr`)
 
 Never rely on manual review alone—always run both the deterministic collector
 and the final Markdown scanner below.
@@ -78,15 +78,17 @@ conversation:
 
 ### 3. Check for duplicate open issues
 
-If `gh` CLI is available and authenticated, run a quick read-only search:
+If `gh` CLI is available and authenticated, run a quick read-only search against
+the target repository:
 
 ```powershell
-gh issue list --search "<short error or stage keywords> is:open" --limit 5
+gh issue list --repo "<owner>/<repo>" --search "<short error or stage keywords> is:open" --limit 5
 ```
 
 If a closely matching open issue exists, show it to the user so they can choose
-whether to comment on the existing issue or still open a new one. If `gh` is
-unavailable or unauthenticated, skip this step and note it.
+whether to comment on the existing issue (still passing through Step 4
+`issue-scan`, Step 5 approval, and `--repo "<owner>/<repo>"`) or still open a
+new one. If `gh` is unavailable or unauthenticated, skip this step and note it.
 
 ### 4. Mandatory PII/secret scan before preview
 
@@ -117,7 +119,7 @@ Immediately before asking for user approval, paste this exact notice in chat:
 
 Then ask the user for explicit approval to:
 1. **Create GitHub issue**
-2. **Edit draft**
+2. **Edit draft** (apply the requested changes, re-run Step 4 `issue-scan` until `safe` is `true`, re-display the updated draft and Privacy & Security Check notice, and re-confirm before submission)
 3. **Save locally only (do not submit)**
 
 Never run `gh issue create` without explicit user approval.
@@ -126,9 +128,9 @@ Never run `gh issue create` without explicit user approval.
 
 - **If approved and `gh` is authenticated**:
   ```powershell
-  gh issue create --title "<title>" --body-file "<temp-draft-path>" --label "bug"
+  gh issue create --repo "<owner>/<repo>" --title "<title>" --body-file "<temp-draft-path>" --label "bug"
   ```
-  Print the created issue URL in your reply, then delete `<temp-draft-path>`.
+  Always pass `--repo "<owner>/<repo>"` using the target repository confirmed in Step 5 so fork checkouts never open issues against the wrong repository. Print the created issue URL in your reply, then delete `<temp-draft-path>`.
 - **If `gh` is unavailable or unauthenticated** (or if the user chose local
   only): save the sanitized Markdown draft locally, print its path, and provide
   a short GitHub new-issue URL (do not stuff long bodies into the URL query

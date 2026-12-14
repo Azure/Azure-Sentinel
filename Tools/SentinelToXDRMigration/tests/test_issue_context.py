@@ -290,6 +290,7 @@ def test_sanitize_and_scan_connection_strings_quoted_secrets_cli_flags_and_kql_l
 
     # Redaction summary JSON itself must never false-positive in scan_public_markdown
     summary_json = json.dumps({
+        "pemPrivateKey": 1,
         "jwt": 1,
         "azureConnString": 1,
         "authHeader": 1,
@@ -300,3 +301,53 @@ def test_sanitize_and_scan_connection_strings_quoted_secrets_cli_flags_and_kql_l
         "kqlLiteral": 1,
     })
     assert scan_public_markdown(f"Redactions applied: `{summary_json}`")["safe"] is True
+
+
+def test_mixed_quotes_duplicate_scan_counts_kql_lists_pem_internal_urls_and_spaced_windows_paths() -> None:
+    mixed_quote_samples = [
+        'password="o\'reilly123"',
+        "secret='say \"hello\" now'",
+        '--password "o\'reilly`123"',
+        'DeviceProcessEvents | where ProcessCommandLine contains \'cmd /c "whoami"\'',
+        'DeviceEvents | where DeviceName in ("prod-db-01", "prod-db-02")',
+        'DeviceEvents | where DeviceName in~ ("prod)db", "secret-host") | project TimeGenerated',
+        'DeviceEvents | where DeviceName !in~ ("prod-db-01", "prod-db-02")',
+        'DeviceEvents | where AccountName has_any ("svc-admin", "svc-backup")',
+        "-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgw\n-----END PRIVATE KEY-----",
+        "-----BEGIN RSA PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgw",
+        "https://mycluster.kusto.windows.net/MyDb",
+        "https://kusto.windows.net/MyDb",
+        "https://contoso.sharepoint.com/sites/SecOps/Shared%20Documents/report.xlsx",
+        "https://contoso.sharepoint.us/sites/SecOps/report.xlsx",
+        "https://portal.eng.ms/internal/dashboard",
+        r"Failed reading C:\Users\alice\OneDrive - Contoso\Documents\report.json because missing",
+    ]
+    for raw in mixed_quote_samples:
+        assert scan_public_markdown(raw)["safe"] is False, f"Expected scan to reject: {raw}"
+        cleaned, _ = sanitize_text(raw)
+        assert "reilly" not in cleaned
+        assert "whoami" not in cleaned
+        assert "prod-db-01" not in cleaned
+        assert "prod-db-02" not in cleaned
+        assert "secret-host" not in cleaned
+        assert "svc-admin" not in cleaned
+        assert "MIIEvgIBADAN" not in cleaned
+        assert "kusto.windows.net" not in cleaned
+        assert "sharepoint.com" not in cleaned
+        assert "sharepoint.us" not in cleaned
+        assert "portal.eng.ms" not in cleaned
+        assert "OneDrive - Contoso" not in cleaned
+        assert scan_public_markdown(cleaned)["safe"] is True, f"Sanitized text failed scan: {cleaned}"
+
+    # Verify Windows path with spaces preserves trailing sentence and handles two paths on one line
+    two_paths, _ = sanitize_text(
+        r"Copied C:\Users\alice\OneDrive - Contoso\a.txt to C:\Users\bob\My Docs\b.txt successfully"
+    )
+    assert two_paths == "Copied <redacted-local-path> to <redacted-local-path> successfully"
+
+    # Duplicate category rules (quoted + unquoted secretAssignment) must accumulate, not overwrite
+    combined = 'password="quoted-secret-1"\napi_key=unquoted-secret-2\n'
+    scan_res = scan_public_markdown(combined)
+    assert scan_res["safe"] is False
+    assert scan_res["findings"]["secretAssignment"] == 2
+

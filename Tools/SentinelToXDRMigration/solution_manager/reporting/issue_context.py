@@ -26,7 +26,51 @@ _SECRET_KEY_NAMES = (
     r"|account[_-]?key|shared[_-]?access[_-]?key|shared[_-]?access[_-]?signature"
 )
 
+def _quoted_body(quote: str) -> str:
+    """Linear-time quoted value pattern excluding only its own delimiter."""
+    return rf"{quote}(?!<redacted-[a-z-]+>{quote})(?:[^{quote}\\\n]|\\[^\n])+{quote}"
+
+
+_KQL_OPERATORS = (
+    r"(?:==|=~|!=|!~|\b(?:contains|contains_cs|has|has_cs|has_any|has_all|"
+    r"startswith|startswith_cs|endswith|endswith_cs|in)\b|(?:!in~?|in~)(?=\s*\())"
+)
+
+_KQL_LIST_OPERATORS = r"(?:\b(?:in|has_any|has_all)\b|!in~?|in~)"
+
+_WIN_SEG_WORD = r"[^\s'\"`,;)}\]\\/:<>]+"
+_WINDOWS_USER_PATH = (
+    r"(?i)\b[A-Z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)"
+    rf"(?:{_WIN_SEG_WORD}(?: {_WIN_SEG_WORD}){{0,3}}(?:\\{{1,2}}|/))*"
+    r"[^\s'\"`,;)}\]]+"
+)
+
+_INTERNAL_URL_REDACT = (
+    r"(?i)\bhttps?://(?:(?:[^\s/]*\.)?(?:corp\.microsoft\.com|internal|local|visualstudio\.com"
+    r"|kusto\.windows\.net|sharepoint\.com|sharepoint\.us|eng\.ms)"
+    r"|dev\.azure\.com/[^\s'\"`)\]]+)[^\s'\"`)\]]*"
+)
+
+_INTERNAL_URL_SCAN = (
+    r"(?i)\bhttps?://(?:(?:[^\s/]*\.)?(?:corp\.microsoft\.com|internal|local|visualstudio\.com"
+    r"|kusto\.windows\.net|sharepoint\.com|sharepoint\.us|eng\.ms)|dev\.azure\.com/)"
+)
+
 _REDACTION_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
+    (
+        "pemPrivateKey",
+        re.compile(
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"
+        ),
+        "<redacted-private-key>",
+    ),
+    (
+        "pemPrivateKey",
+        re.compile(
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[^\r\n]*(?:\r?\n[A-Za-z0-9+/= ]{16,})*"
+        ),
+        "<redacted-private-key>",
+    ),
     (
         "jwt",
         re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"),
@@ -71,17 +115,18 @@ _REDACTION_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
     ),
     (
         "internalUrl",
-        re.compile(
-            r"(?i)\bhttps?://(?:[^\s/]*\.(?:corp\.microsoft\.com|internal|local|visualstudio\.com)|dev\.azure\.com/[^\s'\"`)\]]+)[^\s'\"`)\]]*"
-        ),
+        re.compile(_INTERNAL_URL_REDACT),
         "<redacted-internal-url>",
     ),
-    (
-        "secretAssignment",
-        re.compile(
-            rf"(?i)(['\"`]?)\b({_SECRET_KEY_NAMES})\b(\1\s*[:=]\s*)(['\"`])(?!<redacted-[a-z-]+>\4)(?:[^'\"`\\\n]|\\[^\n])+(\4)"
-        ),
-        r"\1\2\3\4<redacted-secret>\5",
+    *(
+        (
+            "secretAssignment",
+            re.compile(
+                rf"(?i)(['\"`]?)\b({_SECRET_KEY_NAMES})\b(\1\s*[:=]\s*){_quoted_body(q)}"
+            ),
+            rf"\1\2\3{q}<redacted-secret>{q}",
+        )
+        for q in ('"', "'", "`")
     ),
     (
         "secretAssignment",
@@ -90,12 +135,13 @@ _REDACTION_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
         ),
         r"\1\2\3<redacted-secret>",
     ),
-    (
-        "cliSecretFlag",
-        re.compile(
-            rf"(?i)(--(?:{_SECRET_KEY_NAMES})\s+)(['\"`])(?!<redacted-[a-z-]+>\2)(?:[^'\"`\\\n]|\\[^\n])+(\2)"
-        ),
-        r"\1\2<redacted-secret>\3",
+    *(
+        (
+            "cliSecretFlag",
+            re.compile(rf"(?i)(--(?:{_SECRET_KEY_NAMES})\s+){_quoted_body(q)}"),
+            rf"\1{q}<redacted-secret>{q}",
+        )
+        for q in ('"', "'", "`")
     ),
     (
         "cliSecretFlag",
@@ -107,9 +153,19 @@ _REDACTION_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
     (
         "kqlLiteral",
         re.compile(
-            r"(?i)(\|\s*where\b[^\n|]*?(?:==|=~|!=|!~|\b(?:contains|contains_cs|has|has_cs|startswith|endswith)\b)\s*)(['\"])(?!<redacted-[a-z-]+>\2)(?:[^'\"\\\n]|\\[^\n])+(\2)"
+            rf"(?i)(\|\s*where\b[^\n|]*?{_KQL_LIST_OPERATORS}\s*\()(?!<redacted-kql-literals>\))[^\n|]+"
         ),
-        r"\1\2<redacted-kql-literal>\3",
+        r"\1<redacted-kql-literals>)",
+    ),
+    *(
+        (
+            "kqlLiteral",
+            re.compile(
+                rf"(?i)(\|\s*where\b[^\n|]*?{_KQL_OPERATORS}[\s(]+){_quoted_body(q)}"
+            ),
+            rf"\1{q}<redacted-kql-literal>{q}",
+        )
+        for q in ('"', "'")
     ),
     (
         "email",
@@ -130,7 +186,7 @@ _REDACTION_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
     ),
     (
         "windowsUserPath",
-        re.compile(r"(?i)\b[A-Z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\s'\"`,;)}\]]+"),
+        re.compile(_WINDOWS_USER_PATH),
         "<redacted-local-path>",
     ),
     (
@@ -146,6 +202,7 @@ _REDACTION_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
 )
 
 _SCAN_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("pemPrivateKey", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
     ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")),
     (
         "azureConnString",
@@ -164,17 +221,15 @@ _SCAN_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("githubToken", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b")),
     ("armResourceId", re.compile(r"(?i)/subscriptions/[0-9a-f-]{8,}")),
     ("sasQuery", re.compile(r"(?i)[?&]sig=(?!<redacted-)[^&\s'\"`]+")),
-    (
-        "internalUrl",
-        re.compile(
-            r"(?i)\bhttps?://(?:[^\s/]*\.(?:corp\.microsoft\.com|internal|local|visualstudio\.com)|dev\.azure\.com/)"
-        ),
-    ),
-    (
-        "secretAssignment",
-        re.compile(
-            rf"(?i)(['\"`]?)\b(?:{_SECRET_KEY_NAMES})\b\1\s*[:=]\s*(['\"`])(?!<redacted-[a-z-]+>\2)(?:[^'\"`\\\n]|\\[^\n])+\2"
-        ),
+    ("internalUrl", re.compile(_INTERNAL_URL_SCAN)),
+    *(
+        (
+            "secretAssignment",
+            re.compile(
+                rf"(?i)(['\"`]?)\b(?:{_SECRET_KEY_NAMES})\b\1\s*[:=]\s*{_quoted_body(q)}"
+            ),
+        )
+        for q in ('"', "'", "`")
     ),
     (
         "secretAssignment",
@@ -182,17 +237,31 @@ _SCAN_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
             rf"(?i)(['\"`]?)\b(?:{_SECRET_KEY_NAMES})\b\1\s*[:=]\s*(?!['\"`])(?!<redacted-)[^\s,'\"`;}}\]]+"
         ),
     ),
+    *(
+        (
+            "cliSecretFlag",
+            re.compile(rf"(?i)--(?:{_SECRET_KEY_NAMES})\s+{_quoted_body(q)}"),
+        )
+        for q in ('"', "'", "`")
+    ),
     (
         "cliSecretFlag",
         re.compile(
-            rf"(?i)--(?:{_SECRET_KEY_NAMES})\s+(?:(['\"`])(?!<redacted-[a-z-]+>\1)(?:[^'\"`\\\n]|\\[^\n])+\1|(?!['\"`])(?!<redacted-)(?!-)[^\s'\"`,;)}}\]]+)"
+            rf"(?i)--(?:{_SECRET_KEY_NAMES})\s+(?!['\"`])(?!<redacted-)(?!-)[^\s'\"`,;)}}\]]+"
         ),
     ),
     (
         "kqlLiteral",
         re.compile(
-            r"(?i)\|\s*where\b[^\n|]*?(?:==|=~|!=|!~|\b(?:contains|contains_cs|has|has_cs|startswith|endswith|in)\b)[\s(]+(['\"])(?!<redacted-[a-z-]+>\1)(?:[^'\"\\\n]|\\[^\n])+\1"
+            rf"(?i)\|\s*where\b[^\n|]*?{_KQL_LIST_OPERATORS}\s*\((?!<redacted-kql-literals>\))"
         ),
+    ),
+    *(
+        (
+            "kqlLiteral",
+            re.compile(rf"(?i)\|\s*where\b[^\n|]*?{_KQL_OPERATORS}[\s(]+{_quoted_body(q)}"),
+        )
+        for q in ('"', "'")
     ),
     ("email", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
     ("runId", re.compile(r"\b\d{8}T\d{6}Z-[0-9a-f]{32}\b")),
@@ -202,7 +271,7 @@ _SCAN_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"
         ),
     ),
-    ("windowsUserPath", re.compile(r"(?i)\b[A-Z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\s'\"`,;)}\]]+")),
+    ("windowsUserPath", re.compile(_WINDOWS_USER_PATH)),
     ("posixUserPath", re.compile(r"(?<!\w)/(?:Users|home)/[^\s'\"`,;)}\]]+")),
     ("uncPath", re.compile(r"(?<!:)\\{2,4}[A-Za-z0-9._-]+\\{1,2}[^\s'\"`,;)}\]]+")),
 )
@@ -254,7 +323,7 @@ def scan_public_markdown(markdown: str) -> dict[str, Any]:
     for category, pattern in _SCAN_RULES:
         hits = len(pattern.findall(markdown or ""))
         if hits:
-            findings[category] = hits
+            findings[category] = findings.get(category, 0) + hits
     total = sum(findings.values())
     return {
         "safe": total == 0,
@@ -282,8 +351,11 @@ def _git_metadata(repo_root: Path | None, solution_root: Path | None) -> dict[st
         sha_proc = subprocess.run(
             ["git", "rev-parse", "--short", "HEAD"],
             cwd=str(repo_root),
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
             timeout=5,
         )
@@ -304,8 +376,11 @@ def _git_metadata(repo_root: Path | None, solution_root: Path | None) -> dict[st
         status_proc = subprocess.run(
             ["git", "status", "--porcelain"],
             cwd=str(repo_root),
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
             timeout=5,
         )
