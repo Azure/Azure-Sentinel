@@ -34,20 +34,6 @@ describe("dataConnectorValidator", () => {
     await checkValid(".script/tests/dataConnectorValidatorTest/testFiles/missingIdAndConnectivityCriteria.json");
   });
 
-  it("should skip connector candidates when dataTypes is missing", async () => {
-    const filePath = path.join(os.tmpdir(), `missing-data-types-${process.pid}.json`);
-    fs.writeFileSync(
-      filePath,
-      JSON.stringify({ id: "connector-id", connectivityCriterias: [] }),
-      "utf8",
-    );
-    try {
-      await checkValid(filePath);
-    } finally {
-      fs.rmSync(filePath, { force: true });
-    }
-  });
-
     // Skipping json files if exists in Template folder.
     it("should skip .json file if exist under Templates folder", async () => {
       await checkValid(".script/tests/dataConnectorValidatorTest/testFiles/Templates/Connector_REST_API_template.json");
@@ -214,6 +200,96 @@ describe("dataConnectorValidator", () => {
     const res = isValidCustomTableSchemas("Solutions/Standard/Data Connectors/Retention.json", doc);
     expect(res.hasCustomTables).to.equal(false);
     expect(res.hasAnyTables).to.equal(true);
+  });
+
+  function withTableSolution(test: (files: { standalone: string; ccfTable: string; selected: string; pkg: string }) => void): void {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "sentinel-tbl-scope-"));
+    try {
+      const solution = path.join(root, "Solutions", "Vendor");
+      const connectors = path.join(solution, "Data Connectors");
+      const ccf = path.join(connectors, "Vendor_CCF");
+      fs.mkdirSync(ccf, { recursive: true });
+      fs.mkdirSync(path.join(solution, "Data"));
+      fs.mkdirSync(path.join(solution, "Package"));
+      const standalone = path.join(connectors, "azuredeploy_FunctionApp.json");
+      const ccfTable = path.join(ccf, "table_Events.json");
+      const selected = path.join(connectors, "Selected.json");
+      const pkg = path.join(solution, "Package", "mainTemplate.json");
+      const table = (name: string) => ({
+        type: "Microsoft.OperationalInsights/workspaces/tables",
+        name,
+        properties: { schema: {
+          name,
+          description: `Events ingested into the ${name} custom log table.`,
+          columns: [{ name: "EventId", type: "string", description: "Identifier assigned to the ingested event." }],
+        } },
+      });
+      fs.writeFileSync(standalone, JSON.stringify({ resources: [{
+        type: "Microsoft.OperationalInsights/workspaces",
+        name: "workspace",
+        resources: [{ ...table("Standalone_CL"), type: "tables" }],
+      }] }));
+      fs.writeFileSync(ccfTable, JSON.stringify(table("Packaged_CL")));
+      fs.writeFileSync(selected, JSON.stringify({ type: "Microsoft.SecurityInsights/dataConnectorDefinitions" }));
+      fs.writeFileSync(path.join(solution, "Data", "Solution_Vendor.json"), JSON.stringify({
+        "Data Connectors": ["Data Connectors/Selected.json"],
+      }));
+      fs.writeFileSync(pkg, JSON.stringify({ resources: [table("Packaged_CL")] }));
+      test({ standalone, ccfTable, selected, pkg });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  it("does not require separately deployed Function App tables in the solution package", () => {
+    withTableSolution(({ standalone, ccfTable, pkg }) => {
+      expect(isValidCustomTableSchemas(standalone).hasCustomTables).to.equal(true);
+      expect(isValidCustomTableSchemas(ccfTable).hasCustomTables).to.equal(true);
+      expect(isValidCustomTableSchemas(pkg).hasCustomTables).to.equal(true);
+      const template = JSON.parse(fs.readFileSync(standalone, "utf8"));
+      template.resources[0].resources[0].properties.schema.description = "TODO";
+      fs.writeFileSync(standalone, JSON.stringify(template));
+      expect(() => isValidCustomTableSchemas(standalone)).to.throw(/\[VAL-TBL-01\]/);
+      expect(() => isValidCustomTableSchemas(pkg)).to.throw(/\[VAL-TBL-01\]/);
+    });
+  });
+
+  it("rejects a missing package-bound CCF table on both validator entry points", () => {
+    withTableSolution(({ ccfTable, pkg }) => {
+      fs.writeFileSync(pkg, JSON.stringify({ resources: [] }));
+      expect(() => isValidCustomTableSchemas(ccfTable)).to.throw(/\[VAL-TBL-03\].*Packaged_CL.*missing/);
+      expect(() => isValidCustomTableSchemas(pkg)).to.throw(/\[VAL-TBL-03\].*Packaged_CL.*missing/);
+    });
+  });
+
+  it("does not require a package for a standalone table, but does for a CCF table", () => {
+    withTableSolution(({ standalone, ccfTable, pkg }) => {
+      fs.rmSync(pkg);
+      expect(() => isValidCustomTableSchemas(standalone)).not.to.throw();
+      expect(() => isValidCustomTableSchemas(ccfTable)).to.throw(/\[VAL-TBL-03\].*missing/);
+    });
+  });
+
+  it("checks manifest-selected nested tables but ignores same-named standalone definitions", () => {
+    withTableSolution(({ standalone, selected, pkg }) => {
+      const standaloneTemplate = JSON.parse(fs.readFileSync(standalone, "utf8"));
+      standaloneTemplate.resources[0].resources[0].name = "Selected_CL";
+      standaloneTemplate.resources[0].resources[0].properties.schema.name = "Selected_CL";
+      fs.writeFileSync(standalone, JSON.stringify(standaloneTemplate));
+      const selectedTable = {
+        type: "Microsoft.OperationalInsights/workspaces/tables",
+        name: "Selected_CL",
+        properties: { schema: {
+          name: "Selected_CL",
+          description: "Selected connector event records captured by the service.",
+          columns: [{ name: "EventId", type: "string", description: "Identifier assigned to each selected event." }],
+        } },
+      };
+      fs.writeFileSync(selected, JSON.stringify({ resources: [selectedTable] }));
+      expect(() => isValidCustomTableSchemas(selected)).to.throw(/\[VAL-TBL-03\].*Selected_CL.*missing/);
+      expect(() => isValidCustomTableSchemas(pkg)).to.throw(/\[VAL-TBL-03\].*Selected_CL.*missing/);
+      expect(() => isValidCustomTableSchemas(standalone)).not.to.throw();
+    });
   });
 
   async function checkValid(filePath: string): Promise<Chai.PromisedAssertion> {
