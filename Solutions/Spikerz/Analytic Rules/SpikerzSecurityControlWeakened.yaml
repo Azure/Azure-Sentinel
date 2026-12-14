@@ -1,9 +1,9 @@
 id: 78c14988-45b3-49f0-a3e6-7bdd9626dc02
 name: Spikerz - Security control weakened in Spikerz
 description: |
-  Identifies changes in the Spikerz console that weaken a security control of the Spikerz workspace: SSO or two-factor enforcement turned off, a user's second factors cleared or removed, SCIM provisioning or identity provider groups disconnected, the step-up authentication policy relaxed, or SIEM delivery or alerts turned off.
+  Identifies changes in the Spikerz console that weaken a security control of the Spikerz workspace: SSO or two-factor enforcement turned off, a user's second factors cleared or removed, SCIM provisioning or identity provider groups disconnected, the step-up authentication policy relaxed, alert delivery to an integration turned off or redirected to a different destination, or alert types turned off for a channel.
   An attacker who gets into a Spikerz admin account turns these controls off to keep access and to hide what happens next.
-  Changes that turn off enforcement, clear a user's second factors or stop SIEM delivery or alerts are high severity, and the rest are medium.
+  Changes that turn off enforcement, clear a user's second factors, turn off or redirect alert delivery, or turn off alert types for the SIEM channel are high severity, and the rest are medium.
 severity: Medium
 status: Available
 requiredDataConnectors:
@@ -28,20 +28,20 @@ query: |
   let KnownActions = dynamic([
       "sso_enforcement_updated", "two_factor_login_enforcement_updated", "two_factor_login_second_factors_cleared",
       "two_factor_login_recovery_completed", "two_factor_login_method_disabled", "scim_provisioning_disconnected",
-      "user_group_idp_disconnected", "step_up_policy_updated"]);
-  let AssumedOffActions = dynamic(["siem_integration_disabled", "siem_integration_deleted", "siem_destination_removed", "alert_toggle_disabled", "sso_provider_removed"]);
-  let OffPattern = @"^(siem|alert|sso|scim)_[a-z0-9_]*_(disabled|deleted|removed|disconnected|turned_off)$";
-  let TogglePattern = @"^(siem|alert)_[a-z0-9_]*_(updated|changed|toggled)$";
+      "user_group_idp_disconnected", "step_up_policy_updated",
+      "alert_delivery_disabled", "alert_delivery_redirected", "alert_toggles_disabled"]);
   Spikerz_AuditLogs_CL
   | where TimeGenerated > ago(RunInterval + IngestionDelay)
   | where ingestion_time() > ago(RunInterval)
-  | where EventAction in (KnownActions) or EventAction in (AssumedOffActions) or EventAction matches regex @"^(siem|alert|sso|scim)_"
+  | where EventAction in (KnownActions)
   | where coalesce(IsTest, false) == false
   | where not(AccountId startswith "test_account_") and not(WorkspaceName startswith "test_workspace")
   | extend
       Enforced = tostring(Metadata.enforced),
       RequireTwoFactor = tostring(Metadata.requireTwoFactorAuth),
-      Enabled = tostring(Metadata.enabled),
+      Setting = tostring(Metadata.setting),
+      Channel = tostring(Metadata.channel),
+      DisabledGroups = strcat_array(Metadata.disabledGroups, ", "),
       StepUpRelaxed = EventAction == "step_up_policy_updated" and (tostring(Metadata.adminActions) == "false" or tostring(Metadata.credentialReveal) == "false" or tostring(Metadata.everyone) == "false")
   | extend Change = case(
       EventAction == "sso_enforcement_updated" and Enforced == "false", "SSO enforcement turned off",
@@ -52,20 +52,26 @@ query: |
       EventAction == "scim_provisioning_disconnected", "SCIM provisioning disconnected",
       EventAction == "user_group_idp_disconnected", "Identity provider groups disconnected",
       StepUpRelaxed, "Step-up authentication policy relaxed",
-      EventAction in (AssumedOffActions) or EventAction matches regex OffPattern, "SIEM, alert, SSO or SCIM setting turned off",
-      EventAction matches regex TogglePattern and Enabled == "false", "SIEM or alert setting turned off",
+      EventAction == "alert_delivery_disabled", "Alert delivery to an integration turned off",
+      EventAction == "alert_delivery_redirected", "Alert delivery redirected to a different destination",
+      EventAction == "alert_toggles_disabled", strcat("Alert types turned off for the ", Channel, " channel"),
       "")
   | where isnotempty(Change)
   | extend
-      Severity = iff(
-        EventAction in ("sso_enforcement_updated", "two_factor_login_enforcement_updated", "two_factor_login_second_factors_cleared")
-          or EventAction startswith "siem_" or EventAction startswith "alert_",
-        "High", "Medium"),
+      Severity = case(
+        EventAction in ("sso_enforcement_updated", "two_factor_login_enforcement_updated", "two_factor_login_second_factors_cleared", "alert_delivery_disabled", "alert_delivery_redirected"), "High",
+        EventAction == "alert_toggles_disabled" and Channel == "siem", "High",
+        "Medium"),
       EventTime = coalesce(EventTime, TimeGenerated),
       ActorEmail = tolower(InitiatedByEmail),
       SpikerzStaff = tolower(ActingAdminEmail),
       TargetEmail = tolower(tostring(Metadata.targetEmail)),
-      Detail = coalesce(tostring(Metadata.twoFactorMethod), tostring(Metadata.provider)),
+      Detail = coalesce(
+        tostring(Metadata.twoFactorMethod),
+        tostring(Metadata.provider),
+        iff(isnotempty(DisabledGroups), strcat("Disabled alert groups: ", DisabledGroups), ""),
+        iff(EventAction == "alert_delivery_redirected", strcat("Setting: ", Setting, ", from ", tostring(Metadata.before.url), " to ", tostring(Metadata.after.url)), ""),
+        iff(isnotempty(Setting), strcat("Setting: ", Setting), "")),
       AppName = "Spikerz"
   | extend
       Actor = coalesce(ActorEmail, InitiatedByName, InitiatedByType),
