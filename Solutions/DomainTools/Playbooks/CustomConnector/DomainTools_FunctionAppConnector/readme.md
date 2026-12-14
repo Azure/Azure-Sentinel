@@ -9,7 +9,7 @@ This Function App Connector is to connect DomainTools API.
 ### Prerequisites For DomainTools Function App Connector
 
 * DomainTools API Username
-* DomainTools API Key 
+* DomainTools API Key
 * Visit https://www.domaintools.com/integrations to request a Api key.
 
 ## Actions supported by DomainTools Function App Connector
@@ -52,7 +52,7 @@ This Function App Connector is to connect DomainTools API.
 
 1. To deploy Custom Connector, click the Deploy to Azure button. This will launch the ARM Template deployment wizard.
 2. Fill in the required parameters:
-    - DomainTools Username 
+    - DomainTools Username
     - DomainTools API Key
 3. Optional: **SentinelWorkspaceResourceID**, needed only for the DomainTools ASIM DNS playbook. See "Saving Iris Enrich results to Microsoft Sentinel" below.
 

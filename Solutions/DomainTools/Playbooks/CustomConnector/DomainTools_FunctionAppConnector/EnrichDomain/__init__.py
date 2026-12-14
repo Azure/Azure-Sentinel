@@ -244,7 +244,7 @@ class DTSigner:
         return new(
             self.api_key.encode("utf-8"), params.encode("utf-8"), digestmod=sha256
         ).hexdigest()
-    
+
 
 
 def chunk_list(lst, n):
