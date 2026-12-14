@@ -34,6 +34,20 @@ describe("dataConnectorValidator", () => {
     await checkValid(".script/tests/dataConnectorValidatorTest/testFiles/missingIdAndConnectivityCriteria.json");
   });
 
+  it("should skip connector candidates when dataTypes is missing", async () => {
+    const filePath = path.join(os.tmpdir(), `missing-data-types-${process.pid}.json`);
+    fs.writeFileSync(
+      filePath,
+      JSON.stringify({ id: "connector-id", connectivityCriterias: [] }),
+      "utf8",
+    );
+    try {
+      await checkValid(filePath);
+    } finally {
+      fs.rmSync(filePath, { force: true });
+    }
+  });
+
     // Skipping json files if exists in Template folder.
     it("should skip .json file if exist under Templates folder", async () => {
       await checkValid(".script/tests/dataConnectorValidatorTest/testFiles/Templates/Connector_REST_API_template.json");
