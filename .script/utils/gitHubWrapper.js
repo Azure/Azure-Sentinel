@@ -87,7 +87,7 @@ export async function GetDiffFiles(fileKinds, fileTypeSuffixes, filePathFolderPr
     if (filterChangedFiles.length === 0) {
         logger.logWarning(`No changed files in current PR after files filter. File type filter: ${fileTypeSuffixes ? fileTypeSuffixes.toString() : null}, 
         File path filter: ${filePathFolderPreffixes ? filePathFolderPreffixes.toString() : null}`);
-        return;
+        return [];
     }
     let fileKindsLogValue = fileKinds.join(",");
     let fileTypeSuffixesLogValue = typeof fileTypeSuffixes === "undefined" ? null : fileTypeSuffixes.join(",");
