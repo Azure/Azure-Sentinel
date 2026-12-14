@@ -1,9 +1,9 @@
 id: c1acf406-525e-4dff-832d-c9ae4955d9a8
 name: Spikerz - Possible takeover of a protected social media account
 description: |
-  Identifies protected social media accounts whose Spikerz security alerts over the last 24 hours form a takeover pattern: a new or suspicious login followed by a recovery change, two or more different recovery factors changed, a recovery change together with a new profile or pin link, or a login or recovery change together with new page permissions or roles.
+  Identifies protected social media accounts whose Spikerz security alerts over the last 24 hours form a takeover pattern: a login followed by a recovery change, two or more recovery factors changed, or a login or recovery change together with a new profile link, new privileges or roles, removed access or app sessions, anomalous content, or a Spikerz lockout that failed.
   Each signal on its own is often legitimate, but the combination is how account takeovers usually unfold.
-  Recovery factors are counted once each (email, phone, two-factor method, password), so a phone change and the Spikerz lockout it triggers count as one. A password change counts only when Spikerz did not lock the account out in the same 24 hours, because a Spikerz lockout rotates the password itself.
+  Changes that Spikerz made itself do not count, such as a password rotated by a Spikerz lockout or access that Spikerz removed, and neither does a routine new login followed only by a password change, or recovery factors that were only added without another takeover signal.
   The rule fires only when a new signal for the account arrived since the last run, and later signals on the same account are added to the same incident for 24 hours.
 severity: High
 status: Available
@@ -31,22 +31,33 @@ query: |
   let Window = 1d;
   let RunInterval = 1h;
   let AccessTypes = dynamic(["suspiciousActivityNewLogin", "newLoginDetected", "autoAccountLockoutNewLoginTriggered", "unauthorizedUserDetected", "compromisedUserDetected"]);
+  let SuspiciousAccessTypes = dynamic(["suspiciousActivityNewLogin", "autoAccountLockoutNewLoginTriggered", "unauthorizedUserDetected", "compromisedUserDetected"]);
   let RecoveryTypes = dynamic(["emailChange", "emailRemoved", "phoneNumberChange", "phoneNumberRemoved", "2faChange", "2faRemoved", "passwordChanged", "autoAccountLockoutNumberChangedTriggered", "autoAccountLockout2FAChangedTriggered"]);
-  let LockoutTypes = dynamic(["autoAccountLockoutNewLoginTriggered", "autoAccountLockoutNumberChangedTriggered", "autoAccountLockout2FAChangedTriggered"]);
+  let AddedTypes = dynamic(["emailAdded", "phoneNumberAdded", "2faAdded"]);
+  let LockoutTypes = dynamic(["autoAccountLockoutNewLoginTriggered", "autoAccountLockoutNumberChangedTriggered", "autoAccountLockout2FAChangedTriggered", "manualAccountLockoutActivated"]);
+  let LockoutFailedTypes = dynamic(["autoAccountLockoutFailed", "manualAccountLockoutFailed"]);
   let LinkTypes = dynamic(["websiteAdded", "pinLinkChanged"]);
-  let PrivilegeTypes = dynamic(["permissionAdded", "roleChanged", "pageAdded"]);
+  let PrivilegeTypes = dynamic(["permissionAdded", "roleAdded", "roleChanged", "pageAdded"]);
+  let RemovalTypes = dynamic(["permissionRemoved", "pageRemoved", "roleRemoved", "accountDisconnected", "appSessionRevoked"]);
+  let RemediationTypes = dynamic(["automaticPermissionRemovalSuccess", "compromisedUserPermissionRemoved"]);
+  let ContentTypes = dynamic(["contentAnomaly"]);
   Spikerz_Alerts_CL
   | where TimeGenerated > ago(Window)
   | where isnotempty(AccountId)
   | where coalesce(IsTest, false) == false
   | where not(AccountId startswith "test_account_") and not(WorkspaceName startswith "test_workspace")
+  | where not(AlertType == "passwordChanged" and InitiatedByType =~ "spikerz")
   | extend Signal = case(
       AlertType in (AccessTypes), "Access",
       AlertType in (RecoveryTypes), "Recovery",
+      AlertType in (AddedTypes), "Added",
       AlertType in (LinkTypes), "Link",
       AlertType in (PrivilegeTypes), "Privilege",
+      AlertType in (RemovalTypes), "Removal",
+      AlertType in (ContentTypes), "Content",
+      AlertType in (LockoutFailedTypes), "LockoutFailed",
       "")
-  | where isnotempty(Signal)
+  | where isnotempty(Signal) or AlertType in (LockoutTypes) or AlertType in (RemediationTypes)
   | extend Factor = case(
       AlertType startswith "email", "email",
       AlertType startswith "phoneNumber" or AlertType == "autoAccountLockoutNumberChangedTriggered", "phone",
@@ -64,53 +75,78 @@ query: |
   | summarize
       FirstAccess = minif(EventTime, Signal == "Access"),
       AccessCount = countif(Signal == "Access"),
-      Factors = make_set_if(Factor, Signal == "Recovery" and Factor != "password", 5),
-      LastRecovery = maxif(EventTime, Signal == "Recovery" and Factor != "password"),
+      SuspiciousAccessCount = countif(AlertType in (SuspiciousAccessTypes)),
+      ChangedFactors = make_set_if(Factor, Signal == "Recovery" and Factor != "password", 5),
+      AddedFactors = make_set_if(Factor, Signal == "Added", 5),
+      LastChange = maxif(EventTime, Signal == "Recovery" and Factor != "password"),
+      LastAdded = maxif(EventTime, Signal == "Added"),
       LastPasswordChange = maxif(EventTime, Factor == "password"),
       Lockouts = countif(AlertType in (LockoutTypes)),
+      LockoutFailures = countif(Signal == "LockoutFailed"),
       LinkCount = countif(Signal == "Link"),
       PrivilegeCount = countif(Signal == "Privilege"),
-      AlertTypes = make_set(AlertType, 20),
-      SpikerzAlertIds = make_set_if(AlertId, isnotempty(AlertId), 50),
-      Devices = make_set_if(Device, isnotempty(Device), 10),
-      Locations = make_set_if(Location, isnotempty(Location), 10),
-      NewValues = make_set_if(NewValue, isnotempty(NewValue), 10),
+      RemovalCount = countif(Signal == "Removal" and not(InitiatedByType =~ "spikerz")),
+      Remediations = countif(AlertType in (RemediationTypes)),
+      ContentCount = countif(Signal == "Content"),
+      AlertTypes = make_set(AlertType, 10),
+      SpikerzAlertIds = make_set_if(AlertId, isnotempty(AlertId), 10),
+      Devices = make_set_if(Device, isnotempty(Device), 5),
+      Locations = make_set_if(Location, isnotempty(Location), 5),
+      SourceIps = make_set_if(SourceIp, isnotempty(SourceIp), 5),
+      NewValues = make_set_if(NewValue, isnotempty(NewValue), 5),
       RawLink = take_anyif(RawLink, isnotempty(RawLink)),
+      SourceIp = take_anyif(SourceIp, isnotempty(SourceIp)),
+      EmployeeEmail = take_anyif(EmployeeEmail, isnotempty(EmployeeEmail)),
       AssetUsername = take_anyif(AssetUsername, isnotempty(AssetUsername)),
       AssetFullName = take_anyif(AssetFullName, isnotempty(AssetFullName)),
       WorkspaceName = take_anyif(WorkspaceName, isnotempty(WorkspaceName)),
       FirstSeen = min(EventTime),
       LastSeen = max(EventTime),
-      LastIngested = max(IngestedAt)
+      LastIngested = maxif(IngestedAt, isnotempty(Signal))
       by Platform, AccountId
   | where LastIngested > ago(RunInterval)
-  | extend PasswordCounts = isnotempty(LastPasswordChange) and Lockouts == 0
+  | extend
+      AddedCounts = array_length(AddedFactors) > 0 and (SuspiciousAccessCount > 0 or array_length(ChangedFactors) > 0),
+      PasswordCounts = isnotempty(LastPasswordChange) and Lockouts == 0
+  | extend
+      Factors = iff(AddedCounts, set_union(ChangedFactors, AddedFactors), ChangedFactors),
+      LastRecovery = iff(AddedCounts, max_of(coalesce(LastChange, LastAdded), LastAdded), LastChange)
+  | extend StrongRecovery = array_length(Factors) > 0
   | extend
       Factors = iff(PasswordCounts, set_union(Factors, dynamic(["password"])), Factors),
       LastRecovery = iff(PasswordCounts, max_of(coalesce(LastRecovery, LastPasswordChange), LastPasswordChange), LastRecovery)
-  | extend HasRecovery = array_length(Factors) > 0
+  | extend
+      HasRecovery = array_length(Factors) > 0,
+      HasRemoval = RemovalCount > 0 and Remediations == 0
   | extend Patterns = set_difference(pack_array(
-      iff(AccessCount > 0 and HasRecovery and LastRecovery > FirstAccess, "login followed by a recovery change", ""),
+      iff(AccessCount > 0 and HasRecovery and LastRecovery > FirstAccess and (SuspiciousAccessCount > 0 or StrongRecovery), "login followed by a recovery change", ""),
       iff(array_length(Factors) >= 2, "several recovery factors changed", ""),
       iff(HasRecovery and LinkCount > 0, "recovery change and a new profile link", ""),
-      iff((AccessCount > 0 or HasRecovery) and PrivilegeCount > 0, "login or recovery change and new privileges", "")),
+      iff((AccessCount > 0 or HasRecovery) and PrivilegeCount > 0, "login or recovery change and new privileges", ""),
+      iff((SuspiciousAccessCount > 0 or StrongRecovery) and HasRemoval, "suspicious login or recovery change and removed access", ""),
+      iff((AccessCount > 0 or HasRecovery) and ContentCount > 0, "login or recovery change and anomalous content", ""),
+      iff((AccessCount > 0 or HasRecovery) and LockoutFailures > 0, "takeover signal and a failed Spikerz lockout", "")),
       dynamic([""]))
   | where array_length(Patterns) > 0
   | extend
       Pattern = strcat_array(Patterns, "; "),
       AssetKey = strcat(Platform, ":", AccountId),
       AssetName = coalesce(AssetUsername, AccountId),
+      EmployeeEmail = tolower(EmployeeEmail),
       LinkUrl = iff(isempty(RawLink) or RawLink matches regex @"(?i)^https?://", RawLink, strcat("https://", RawLink))
   | extend
       LinkDomain = tolower(tostring(parse_url(LinkUrl).Host)),
+      EmployeeUpnName = tostring(split(EmployeeEmail, "@")[0]),
+      EmployeeUpnSuffix = tostring(split(EmployeeEmail, "@")[1]),
       TakeoverSummary = strcat(
         "Spikerz alerts on the ", Platform, " account ", AssetName, " in Spikerz workspace ", WorkspaceName,
         " match these takeover patterns: ", Pattern, ". Recovery factors changed: ", iff(HasRecovery, strcat_array(Factors, ", "), "none"), ".",
         " Alert types in the last 24 hours: ", strcat_array(AlertTypes, ", "), ".",
         iff(array_length(Devices) > 0, strcat(" Devices: ", strcat_array(Devices, ", "), "."), ""),
         iff(array_length(Locations) > 0, strcat(" Locations: ", strcat_array(Locations, ", "), "."), ""),
+        iff(array_length(SourceIps) > 0, strcat(" Source IP addresses: ", strcat_array(SourceIps, ", "), "."), ""),
         iff(array_length(NewValues) > 0, strcat(" New recovery values: ", strcat_array(NewValues, ", "), "."), ""))
-  | project LastSeen, FirstSeen, Platform, AccountId, AssetName, AssetFullName, AssetKey, WorkspaceName, Pattern, Factors, AlertTypes, SpikerzAlertIds, Devices, Locations, NewValues, LinkUrl, LinkDomain, TakeoverSummary
+  | project LastSeen, FirstSeen, Platform, AccountId, AssetName, AssetFullName, AssetKey, WorkspaceName, EmployeeEmail, EmployeeUpnName, EmployeeUpnSuffix, SourceIp, Pattern, Factors, AlertTypes, SpikerzAlertIds, Devices, Locations, SourceIps, NewValues, LinkUrl, LinkDomain, TakeoverSummary
 entityMappings:
   - entityType: Account
     fieldMappings:
@@ -120,10 +156,22 @@ entityMappings:
         columnName: AssetFullName
       - identifier: CloudAppAccountId
         columnName: AccountId
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: EmployeeEmail
+      - identifier: Name
+        columnName: EmployeeUpnName
+      - identifier: UPNSuffix
+        columnName: EmployeeUpnSuffix
   - entityType: CloudApplication
     fieldMappings:
       - identifier: Name
         columnName: Platform
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: SourceIp
   - entityType: URL
     fieldMappings:
       - identifier: Url
@@ -141,6 +189,7 @@ customDetails:
   SpikerzWorkspace: WorkspaceName
   Devices: Devices
   Locations: Locations
+  SourceIps: SourceIps
   NewValues: NewValues
   FirstSeen: FirstSeen
   LastSeen: LastSeen

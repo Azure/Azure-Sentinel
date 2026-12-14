@@ -1,7 +1,7 @@
 id: 709853c6-16c3-4e28-90ba-2a3569e5a311
-name: Spikerz - Profile links on protected accounts that match threat intelligence
+name: Spikerz - Profile links in threat intelligence
 description: |
-  Finds website or pin links added to protected social media accounts whose domain matches an active domain indicator in your threat intelligence. A bad link on a brand account often follows a takeover.
+  Finds website or pin links added to protected social media accounts whose domain matches an active domain indicator in your threat intelligence. A malicious link on a brand account often follows a takeover.
 requiredDataConnectors:
   - connectorId: SpikerzPush
     dataTypes:
@@ -36,20 +36,33 @@ query: |
     | project IndicatorDomain, IndicatorId = Id, IndicatorConfidence = Confidence, IndicatorThreatType = ThreatType, IndicatorSource = SourceSystem;
   Spikerz_Alerts_CL
   | where TimeGenerated between (starttime .. endtime)
+  | where AlertType in ("websiteAdded", "pinLinkChanged")
   | where coalesce(IsTest, false) == false
   | where not(AccountId startswith "test_account_") and not(WorkspaceName startswith "test_workspace")
-  | where AlertType in ("websiteAdded", "pinLinkChanged")
   | extend RawLink = iff(AlertType == "websiteAdded", tostring(Metadata.website), tostring(Metadata.current))
   | where isnotempty(RawLink)
   | extend LinkUrl = iff(RawLink matches regex @"(?i)^https?://", RawLink, strcat("https://", RawLink))
   | extend LinkDomain = trim_start(@"www\.", tolower(tostring(parse_url(LinkUrl).Host)))
   | where isnotempty(LinkDomain)
   | join kind=inner DomainIndicators on $left.LinkDomain == $right.IndicatorDomain
-  | extend
-      AlertTime = coalesce(AlertTime, TimeGenerated),
-      AssetName = coalesce(AssetUsername, AccountId)
-  | project AlertTime, AlertId, AlertType, Severity, Platform, AccountId, AssetName, AssetFullName, WorkspaceName, LinkUrl, LinkDomain, IndicatorId, IndicatorConfidence, IndicatorThreatType, IndicatorSource
-  | order by AlertTime desc
+  | extend AlertTime = coalesce(AlertTime, TimeGenerated)
+  | summarize
+      StartTime = min(AlertTime),
+      EndTime = max(AlertTime),
+      SpikerzAlertIds = make_set_if(AlertId, isnotempty(AlertId), 10),
+      AlertTypes = make_set(AlertType, 2),
+      Severity = take_any(Severity),
+      AssetUsername = take_anyif(AssetUsername, isnotempty(AssetUsername)),
+      AssetFullName = take_anyif(AssetFullName, isnotempty(AssetFullName)),
+      WorkspaceName = take_anyif(WorkspaceName, isnotempty(WorkspaceName)),
+      IndicatorIds = make_set(IndicatorId, 10),
+      IndicatorConfidence = max(IndicatorConfidence),
+      IndicatorThreatTypes = make_set_if(IndicatorThreatType, isnotempty(IndicatorThreatType), 10),
+      IndicatorSources = make_set_if(IndicatorSource, isnotempty(IndicatorSource), 10)
+      by Platform, AccountId, LinkUrl, LinkDomain
+  | extend AssetName = coalesce(AssetUsername, AccountId)
+  | project StartTime, EndTime, Platform, AccountId, AssetName, AssetFullName, WorkspaceName, LinkUrl, LinkDomain, AlertTypes, SpikerzAlertIds, Severity, IndicatorIds, IndicatorConfidence, IndicatorThreatTypes, IndicatorSources
+  | order by EndTime desc
 entityMappings:
   - entityType: Account
     fieldMappings:

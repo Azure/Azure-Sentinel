@@ -1,0 +1,140 @@
+id: 78c14988-45b3-49f0-a3e6-7bdd9626dc02
+name: Spikerz - Security control weakened in Spikerz
+description: |
+  Identifies changes in the Spikerz console that weaken a security control of the Spikerz workspace: SSO or two-factor enforcement turned off, a user's second factors cleared or removed, SCIM provisioning or identity provider groups disconnected, the step-up authentication policy relaxed, or SIEM delivery or alerts turned off.
+  An attacker who gets into a Spikerz admin account turns these controls off to keep access and to hide what happens next.
+  Changes that turn off enforcement, clear a user's second factors or stop SIEM delivery or alerts are high severity, and the rest are medium.
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: SpikerzPush
+    dataTypes:
+      - Spikerz_AuditLogs_CL
+queryFrequency: 15m
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - DefenseEvasion
+  - Persistence
+  - CredentialAccess
+relevantTechniques:
+  - T1556.006
+  - T1562.001
+  - T1562.008
+query: |
+  let RunInterval = 15m;
+  let IngestionDelay = 30m;
+  let KnownActions = dynamic([
+      "sso_enforcement_updated", "two_factor_login_enforcement_updated", "two_factor_login_second_factors_cleared",
+      "two_factor_login_recovery_completed", "two_factor_login_method_disabled", "scim_provisioning_disconnected",
+      "user_group_idp_disconnected", "step_up_policy_updated"]);
+  let AssumedOffActions = dynamic(["siem_integration_disabled", "siem_integration_deleted", "siem_destination_removed", "alert_toggle_disabled", "sso_provider_removed"]);
+  let OffPattern = @"^(siem|alert|sso|scim)_[a-z0-9_]*_(disabled|deleted|removed|disconnected|turned_off)$";
+  let TogglePattern = @"^(siem|alert)_[a-z0-9_]*_(updated|changed|toggled)$";
+  Spikerz_AuditLogs_CL
+  | where TimeGenerated > ago(RunInterval + IngestionDelay)
+  | where ingestion_time() > ago(RunInterval)
+  | where EventAction in (KnownActions) or EventAction in (AssumedOffActions) or EventAction matches regex @"^(siem|alert|sso|scim)_"
+  | where coalesce(IsTest, false) == false
+  | where not(AccountId startswith "test_account_") and not(WorkspaceName startswith "test_workspace")
+  | extend
+      Enforced = tostring(Metadata.enforced),
+      RequireTwoFactor = tostring(Metadata.requireTwoFactorAuth),
+      Enabled = tostring(Metadata.enabled),
+      StepUpRelaxed = EventAction == "step_up_policy_updated" and (tostring(Metadata.adminActions) == "false" or tostring(Metadata.credentialReveal) == "false" or tostring(Metadata.everyone) == "false")
+  | extend Change = case(
+      EventAction == "sso_enforcement_updated" and Enforced == "false", "SSO enforcement turned off",
+      EventAction == "two_factor_login_enforcement_updated" and RequireTwoFactor == "false", "Two-factor enforcement turned off",
+      EventAction == "two_factor_login_second_factors_cleared", "Second factors of a user cleared",
+      EventAction == "two_factor_login_recovery_completed", "Second factors of a user cleared by two-factor recovery",
+      EventAction == "two_factor_login_method_disabled", "Second factor removed by a user",
+      EventAction == "scim_provisioning_disconnected", "SCIM provisioning disconnected",
+      EventAction == "user_group_idp_disconnected", "Identity provider groups disconnected",
+      StepUpRelaxed, "Step-up authentication policy relaxed",
+      EventAction in (AssumedOffActions) or EventAction matches regex OffPattern, "SIEM, alert, SSO or SCIM setting turned off",
+      EventAction matches regex TogglePattern and Enabled == "false", "SIEM or alert setting turned off",
+      "")
+  | where isnotempty(Change)
+  | extend
+      Severity = iff(
+        EventAction in ("sso_enforcement_updated", "two_factor_login_enforcement_updated", "two_factor_login_second_factors_cleared")
+          or EventAction startswith "siem_" or EventAction startswith "alert_",
+        "High", "Medium"),
+      EventTime = coalesce(EventTime, TimeGenerated),
+      ActorEmail = tolower(InitiatedByEmail),
+      SpikerzStaff = tolower(ActingAdminEmail),
+      TargetEmail = tolower(tostring(Metadata.targetEmail)),
+      Detail = coalesce(tostring(Metadata.twoFactorMethod), tostring(Metadata.provider)),
+      AppName = "Spikerz"
+  | extend
+      Actor = coalesce(ActorEmail, InitiatedByName, InitiatedByType),
+      ActorUpnName = tostring(split(ActorEmail, "@")[0]),
+      ActorUpnSuffix = tostring(split(ActorEmail, "@")[1]),
+      TargetUpnName = tostring(split(TargetEmail, "@")[0]),
+      TargetUpnSuffix = tostring(split(TargetEmail, "@")[1])
+  | extend ChangeSummary = strcat(
+      Change, " in Spikerz workspace ", WorkspaceName, " at ", format_datetime(EventTime, "yyyy-MM-dd HH:mm"), " UTC (", EventAction, ").",
+      iff(isnotempty(Actor), strcat(" Changed by: ", Actor, "."), ""),
+      iff(isnotempty(SpikerzStaff), strcat(" Spikerz staff member: ", SpikerzStaff, "."), ""),
+      iff(isnotempty(TargetEmail), strcat(" Affected user: ", TargetEmail, "."), ""),
+      iff(isnotempty(Detail), strcat(" Detail: ", Detail, "."), ""),
+      iff(isnotempty(SourceIp), strcat(" Source IP address: ", SourceIp, "."), ""),
+      iff(isnotempty(Location), strcat(" Location: ", Location, "."), ""))
+  | project EventTime, EventId, EventAction, Change, Severity, WorkspaceId, WorkspaceName, AppName, Actor, ActorEmail, ActorUpnName, ActorUpnSuffix, SpikerzStaff, TargetEmail, TargetUpnName, TargetUpnSuffix, Detail, SourceIp, Device, Location, ChangeSummary
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: ActorEmail
+      - identifier: Name
+        columnName: ActorUpnName
+      - identifier: UPNSuffix
+        columnName: ActorUpnSuffix
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: TargetEmail
+      - identifier: Name
+        columnName: TargetUpnName
+      - identifier: UPNSuffix
+        columnName: TargetUpnSuffix
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: SourceIp
+  - entityType: CloudApplication
+    fieldMappings:
+      - identifier: Name
+        columnName: AppName
+      - identifier: InstanceName
+        columnName: WorkspaceName
+customDetails:
+  Change: Change
+  EventAction: EventAction
+  SpikerzEventId: EventId
+  SpikerzWorkspaceId: WorkspaceId
+  SpikerzWorkspace: WorkspaceName
+  ChangedBy: Actor
+  SpikerzStaff: SpikerzStaff
+  AffectedUser: TargetEmail
+  Detail: Detail
+  Device: Device
+  Location: Location
+alertDetailsOverride:
+  alertDisplayNameFormat: Spikerz - {{Change}} in {{WorkspaceName}}
+  alertDescriptionFormat: '{{ChangeSummary}}'
+  alertSeverityColumnName: Severity
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: P1D
+    matchingMethod: Selected
+    groupByCustomDetails:
+      - SpikerzWorkspaceId
+version: 1.0.0
+kind: Scheduled

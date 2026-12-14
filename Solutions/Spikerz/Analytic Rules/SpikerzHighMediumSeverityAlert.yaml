@@ -1,7 +1,7 @@
 id: 82ea9a10-9628-40e3-8042-2a2bf30694fc
 name: Spikerz - High or medium severity alert on a protected account
 description: |
-  Identifies each new high or medium severity Spikerz security alert, such as a suspicious login, an account lockout, a compromised or unauthorized user, a breached email, or a change to a password, two-factor method, recovery email, phone number or role on a protected social media account.
+  Identifies each new high or medium severity Spikerz security alert, such as a suspicious login, an account lockout, a compromised or unauthorized user, a breached email, an impersonator, or a change to a password, two-factor method, recovery email, phone number or role on a protected social media account.
   Each Spikerz alert becomes one alert with the severity Spikerz assigned, and alerts on the same protected account within six hours are grouped into one incident.
   Alerts are deduplicated on the Spikerz alert ID, and the hourly connection test and the alerts sent by the Test SIEM alerts button are ignored.
 severity: High
@@ -28,10 +28,10 @@ query: |
   let RunInterval = 5m;
   let IngestionDelay = 30m;
   let DedupeWindow = 6h;
-  let RecentAlerts = Spikerz_Alerts_CL
+  let RecentAlerts = materialize(Spikerz_Alerts_CL
     | where TimeGenerated > ago(DedupeWindow)
     | where isnotempty(AlertId)
-    | extend IngestedAt = ingestion_time();
+    | extend IngestedAt = ingestion_time());
   let SeenBefore = RecentAlerts
     | where IngestedAt <= ago(RunInterval)
     | distinct AlertId;
@@ -48,10 +48,17 @@ query: |
       UserEmail = tolower(coalesce(tostring(Metadata.employeeEmail), tostring(Metadata.email))),
       NewValue = tostring(Metadata.newValue),
       TwoFactorMethod = tostring(Metadata.authName),
-      Roles = tostring(coalesce(Metadata.afterRoles, Metadata.roles)),
+      RoleList = coalesce(Metadata.afterRoles, Metadata.roles),
+      RawUrl = case(
+        AlertType == "websiteAdded", tostring(Metadata.website),
+        AlertType == "pinLinkChanged", tostring(Metadata.current),
+        Category == "impersonation", coalesce(tostring(Metadata.profileUrl), tostring(Metadata.url)),
+        ""),
       InitiatedBy = coalesce(InitiatedByEmail, InitiatedByName),
       AssetName = coalesce(AssetUsername, AccountId)
   | extend
+      Roles = iff(array_length(RoleList) > 0, strcat_array(RoleList, ", "), tostring(RoleList)),
+      Url = case(isempty(RawUrl), "", RawUrl matches regex @"(?i)^https?://", RawUrl, strcat("https://", RawUrl)),
       AssetKey = case(
         isnotempty(AccountId), strcat(Platform, ":", AccountId),
         isnotempty(EmployeeId), strcat("employee:", EmployeeId),
@@ -73,8 +80,9 @@ query: |
       iff(isnotempty(Device), strcat(" Device: ", Device, "."), ""),
       iff(isnotempty(Location), strcat(" Location: ", Location, "."), ""),
       iff(isnotempty(NewValue), strcat(" New value: ", NewValue, "."), ""),
+      iff(isnotempty(Url), strcat(" Link: ", Url, "."), ""),
       iff(isnotempty(UserEmail) and UserEmail != EmployeeEmail, strcat(" User in the alert: ", UserEmail, "."), ""))
-  | project TimeGenerated, AlertTime, AlertId, AlertType, Category, Severity, Platform, AccountId, AssetName, AssetFullName, AssetOwner, AssetKey, WorkspaceName, EmployeeEmail, EmployeeUpnName, EmployeeUpnSuffix, UserEmail, UserUpnName, UserUpnSuffix, SourceIp, Device, Location, NewValue, TwoFactorMethod, Roles, InitiatedBy, Target, AlertSummary
+  | project TimeGenerated, AlertTime, AlertId, AlertType, Category, Severity, Platform, AccountId, AssetName, AssetFullName, AssetOwner, AssetKey, WorkspaceName, EmployeeEmail, EmployeeUpnName, EmployeeUpnSuffix, UserEmail, UserUpnName, UserUpnSuffix, SourceIp, Device, Location, NewValue, TwoFactorMethod, Roles, Url, InitiatedBy, Target, AlertSummary
 entityMappings:
   - entityType: Account
     fieldMappings:
@@ -108,6 +116,10 @@ entityMappings:
     fieldMappings:
       - identifier: Address
         columnName: SourceIp
+  - entityType: URL
+    fieldMappings:
+      - identifier: Url
+        columnName: Url
 customDetails:
   SpikerzAlertId: AlertId
   AlertType: AlertType
@@ -122,6 +134,7 @@ customDetails:
   NewValue: NewValue
   TwoFactorMethod: TwoFactorMethod
   Roles: Roles
+  Url: Url
   InitiatedBy: InitiatedBy
 alertDetailsOverride:
   alertDisplayNameFormat: Spikerz - {{AlertType}} on {{Target}}

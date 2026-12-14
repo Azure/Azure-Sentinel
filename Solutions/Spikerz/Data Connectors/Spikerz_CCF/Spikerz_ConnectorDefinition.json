@@ -9,36 +9,49 @@
             "id": "SpikerzPush",
             "title": "Spikerz (Push)",
             "publisher": "Spikerz",
-            "descriptionMarkdown": "The [Spikerz](https://www.spikerz.com/) connector pushes Spikerz social media security alerts and security activity logs to Microsoft Sentinel in near real time, using the Codeless Connector Framework (CCF) Push pattern and the Azure Monitor Logs Ingestion API. Spikerz protects the social media accounts of a brand and its people against account takeover, risky access changes and credential exposure. Alerts, such as suspicious logins, account lockouts, compromised or unauthorized users, and changes to passwords, two-factor authentication, recovery emails and phone numbers, are written to the Spikerz_Alerts_CL table. Security activity logs, such as credential vault use, platform logins made through Spikerz, blocked phishing and answers to alerts, are written to the Spikerz_ActivityLogs_CL table. Only records in the Spikerz security category are sent.",
+            "descriptionMarkdown": "The [Spikerz](https://www.spikerz.com/) connector pushes Spikerz social media security alerts, security activity logs and workspace audit logs to Microsoft Sentinel in near real time, using the Codeless Connector Framework (CCF) Push pattern and the Azure Monitor Logs Ingestion API. Spikerz protects the social media accounts of a brand and its people against account takeover, risky access changes and credential exposure. Alerts, such as suspicious logins, account lockouts, compromised or unauthorized users, and changes to passwords, two-factor authentication, recovery emails, phone numbers and roles, are written to the Spikerz_Alerts_CL table. Security activity logs, such as credential vault use, platform logins and sessions made through Spikerz, blocked phishing and answers to alerts, are written to the Spikerz_ActivityLogs_CL table. Workspace audit logs, such as sign-ins to the Spikerz console, changes to SSO, SCIM, two-factor and access settings, and actions by Spikerz staff, are written to the Spikerz_AuditLogs_CL table. The connector supports the Azure commercial cloud only.",
             "graphQueriesTableName": "Spikerz_Alerts_CL",
             "graphQueries": [
                 {
                     "metricName": "Total alerts received",
                     "legend": "Spikerz_Alerts_CL",
-                    "baseQuery": "Spikerz_Alerts_CL\n| where IsTest == false"
+                    "baseQuery": "Spikerz_Alerts_CL\n| where coalesce(IsTest, false) == false"
                 },
                 {
-                    "metricName": "Total activity logs received",
+                    "metricName": "Total security activity logs received",
                     "legend": "Spikerz_ActivityLogs_CL",
-                    "baseQuery": "Spikerz_ActivityLogs_CL"
+                    "baseQuery": "Spikerz_ActivityLogs_CL\n| where coalesce(column_ifexists(\"IsTest\", false), false) == false"
+                },
+                {
+                    "metricName": "Total workspace audit logs received",
+                    "legend": "Spikerz_AuditLogs_CL",
+                    "baseQuery": "Spikerz_AuditLogs_CL\n| where coalesce(IsTest, false) == false"
                 }
             ],
             "sampleQueries": [
                 {
                     "description": "Latest Spikerz alerts",
-                    "query": "Spikerz_Alerts_CL\n| where IsTest == false\n| sort by TimeGenerated desc\n| take 100"
+                    "query": "Spikerz_Alerts_CL\n| where coalesce(IsTest, false) == false\n| sort by TimeGenerated desc\n| take 100"
                 },
                 {
                     "description": "High severity Spikerz alerts",
-                    "query": "Spikerz_Alerts_CL\n| where IsTest == false and Severity == \"High\"\n| sort by TimeGenerated desc"
+                    "query": "Spikerz_Alerts_CL\n| where coalesce(IsTest, false) == false and Severity == \"High\"\n| sort by TimeGenerated desc"
                 },
                 {
                     "description": "Spikerz alerts by type",
-                    "query": "Spikerz_Alerts_CL\n| where IsTest == false\n| summarize Count = count() by AlertType\n| sort by Count desc"
+                    "query": "Spikerz_Alerts_CL\n| where coalesce(IsTest, false) == false\n| summarize Count = count() by AlertType\n| sort by Count desc"
                 },
                 {
-                    "description": "Latest Spikerz activity logs",
-                    "query": "Spikerz_ActivityLogs_CL\n| sort by TimeGenerated desc\n| take 100"
+                    "description": "Latest Spikerz security activity logs",
+                    "query": "Spikerz_ActivityLogs_CL\n| where coalesce(column_ifexists(\"IsTest\", false), false) == false\n| sort by TimeGenerated desc\n| take 100"
+                },
+                {
+                    "description": "Latest Spikerz workspace audit logs",
+                    "query": "Spikerz_AuditLogs_CL\n| where coalesce(IsTest, false) == false\n| sort by TimeGenerated desc\n| take 100"
+                },
+                {
+                    "description": "Actions by Spikerz staff in the workspace",
+                    "query": "Spikerz_AuditLogs_CL\n| where coalesce(IsTest, false) == false and isnotempty(ActingAdminEmail)\n| sort by TimeGenerated desc"
                 }
             ],
             "dataTypes": [
@@ -49,6 +62,10 @@
                 {
                     "name": "Spikerz_ActivityLogs_CL",
                     "lastDataReceivedQuery": "Spikerz_ActivityLogs_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+                },
+                {
+                    "name": "Spikerz_AuditLogs_CL",
+                    "lastDataReceivedQuery": "Spikerz_AuditLogs_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
                 }
             ],
             "connectivityCriteria": [
@@ -95,12 +112,12 @@
             "instructionSteps": [
                 {
                     "title": "1. Create the Azure resources and grant the required permissions",
-                    "description": "This connector lets Spikerz push security alerts and security activity logs directly to Microsoft Sentinel through the Azure Monitor Logs Ingestion API.",
+                    "description": "This connector lets Spikerz push security alerts, security activity logs and workspace audit logs directly to Microsoft Sentinel through the Azure Monitor Logs Ingestion API. It supports the Azure commercial cloud only.",
                     "instructions": [
                         {
                             "type": "Markdown",
                             "parameters": {
-                                "content": "#### Automated configuration and secure data ingestion with a Microsoft Entra application\nSelecting **Deploy** creates the Spikerz_Alerts_CL and Spikerz_ActivityLogs_CL tables, a data collection rule (DCR) and a data collection endpoint (DCE). It then creates a Microsoft Entra application, grants it the Monitoring Metrics Publisher role on the DCR, and creates a client secret, so that Spikerz can send data securely with a Microsoft Entra token."
+                                "content": "#### Automated configuration and secure data ingestion with a Microsoft Entra application\nSelecting **Deploy Spikerz connector resources** creates the Spikerz_Alerts_CL, Spikerz_ActivityLogs_CL and Spikerz_AuditLogs_CL tables, a data collection rule (DCR) and a data collection endpoint (DCE). It then creates a Microsoft Entra application, grants it the Monitoring Metrics Publisher role on the DCR, and creates a client secret, so that Spikerz can send data securely with a Microsoft Entra token."
                             }
                         },
                         {
@@ -181,7 +198,7 @@
                         {
                             "type": "Markdown",
                             "parameters": {
-                                "content": "#### Test and save\nSelect **Test SIEM alerts** in Spikerz, then save. Spikerz sends a connection test alert every hour, which keeps this connector shown as connected. Analytics rules in this solution ignore test alerts."
+                                "content": "#### Test and connect\nIn Spikerz, select **Test SIEM alerts**, then select **Connect** (or **Save** when editing). Spikerz then sends a connection test record every hour, which keeps this connector shown as connected. The analytics rules, hunting queries and workbook in this solution ignore test records."
                             }
                         }
                     ]

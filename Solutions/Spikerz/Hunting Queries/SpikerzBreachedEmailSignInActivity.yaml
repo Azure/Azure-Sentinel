@@ -1,7 +1,7 @@
 id: d25d55bb-5eda-4472-9773-b74b6f803507
-name: Spikerz - Breached emails and their Microsoft Entra ID sign-in activity
+name: Spikerz - Sign-ins of breached email addresses
 description: |
-  Finds Microsoft Entra ID users whose email Spikerz found in a data breach in the 30 days before the hunt, and who then had wrong-password failures, smart lockouts, single-factor successes or risky successful sign-ins.
+  Finds Microsoft Entra ID users whose email address Spikerz found in a data breach and who then had wrong-password failures, smart lockouts, single-factor or risky successful sign-ins, a sign of credential stuffing or password reuse.
 requiredDataConnectors:
   - connectorId: SpikerzPush
     dataTypes:
@@ -18,7 +18,7 @@ relevantTechniques:
 query: |
   let starttime = todatetime('{{StartTimeISO}}');
   let endtime = todatetime('{{EndTimeISO}}');
-  let BreachLookback = 30d;
+  let BreachLookback = 14d;
   let Breached = materialize(Spikerz_Alerts_CL
     | where TimeGenerated between ((starttime - BreachLookback) .. endtime)
     | where AlertType in ("emailDataBreachesDetected", "employeeEmailDataBreachesDetected")
@@ -37,8 +37,10 @@ query: |
   let BreachedEmails = Breached | project BreachedEmail;
   SigninLogs
   | where TimeGenerated between (starttime .. endtime)
+  | where UserPrincipalName in~ (BreachedEmails)
   | extend Upn = tolower(UserPrincipalName)
-  | where Upn in (BreachedEmails)
+  | join kind=inner Breached on $left.Upn == $right.BreachedEmail
+  | where TimeGenerated > FirstBreachAlert
   | extend Country = tostring(LocationDetails.countryOrRegion)
   | summarize
       StartTime = min(TimeGenerated),
@@ -50,10 +52,10 @@ query: |
       RiskySuccess = countif(ResultType == "0" and RiskLevelDuringSignIn in~ ("medium", "high")),
       Countries = make_set_if(Country, isnotempty(Country), 20),
       IPAddresses = make_set(IPAddress, 50),
+      BreachedSites = take_any(BreachedSites),
       arg_max(TimeGenerated, IPAddress)
-      by Upn, UserId
+      by Upn, UserId, FirstBreachAlert, SpikerzWorkspace
   | where InvalidPassword > 0 or SmartLockout > 0 or SingleFactorSuccess > 0 or RiskySuccess > 0
-  | join kind=inner Breached on $left.Upn == $right.BreachedEmail
   | extend UpnName = tostring(split(Upn, "@")[0]), UpnSuffix = tostring(split(Upn, "@")[1])
   | project StartTime, EndTime, Upn, UpnName, UpnSuffix, UserId, IPAddress, RiskySuccess, SmartLockout, InvalidPassword, SingleFactorSuccess, Successes, Countries, IPAddresses, FirstBreachAlert, BreachedSites, SpikerzWorkspace
   | order by RiskySuccess desc, SmartLockout desc, InvalidPassword desc

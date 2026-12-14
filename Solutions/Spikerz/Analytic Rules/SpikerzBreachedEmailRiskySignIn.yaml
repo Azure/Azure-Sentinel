@@ -27,7 +27,7 @@ query: |
   let RunInterval = 1h;
   let IngestionDelay = 1h;
   let BreachLookback = 7d;
-  let BreachedEmails = Spikerz_Alerts_CL
+  let BreachedEmails = materialize(Spikerz_Alerts_CL
     | where TimeGenerated > ago(BreachLookback)
     | where AlertType in ("emailDataBreachesDetected", "employeeEmailDataBreachesDetected")
     | where coalesce(IsTest, false) == false
@@ -42,13 +42,15 @@ query: |
         BreachAlertIds = make_set(AlertId, 10),
         BreachTypes = make_set(AlertType, 2),
         SpikerzWorkspace = take_anyif(WorkspaceName, isnotempty(WorkspaceName)),
-        LastBreachAlert = max(AlertTime)
-        by BreachedEmail;
+        LastBreachAlert = max(coalesce(AlertTime, TimeGenerated))
+        by BreachedEmail);
+  let BreachedList = BreachedEmails | project BreachedEmail;
   SigninLogs
   | where TimeGenerated > ago(RunInterval + IngestionDelay)
   | where ingestion_time() > ago(RunInterval)
   | where ResultType == "0"
-  | where RiskLevelDuringSignIn in~ ("medium", "high") or RiskState in~ ("atRisk", "confirmedCompromised")
+  | where RiskLevelDuringSignIn in~ ("medium", "high")
+  | where UserPrincipalName in~ (BreachedList)
   | extend Upn = tolower(UserPrincipalName), Country = tostring(LocationDetails.countryOrRegion)
   | summarize
       FirstSignIn = min(TimeGenerated),
