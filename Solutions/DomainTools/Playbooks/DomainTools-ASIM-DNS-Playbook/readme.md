@@ -14,7 +14,7 @@
 
 ## Overview
 This playbook uses the DomainTools Iris Enrich API. It is able to get domain infrastructure information for a domain or set of domains associated with an alert. If your account is provisioned for Iris Enrich, use the Iris Enrich endpoint to return Whois, mailserver, DNS, SSL and related indicators from Iris Enrich for a given domain or set of domains. The enrichment data is saved in the custom table for further analysis.
- 
+
 Visit https://www.domaintools.com/integrations to request a Api key.
 
 When a new Azure Sentinel Incident is created, and this playbook is triggered, it performs these actions:
@@ -65,3 +65,6 @@ The playbook saves the Iris Enrich results through the DomainTools Function App,
 #### b. Configurations in Sentinel:
 - In Azure Sentinel, analytical rules should be configured to trigger an alert with newly found Domain indicators.
 - Configure the automation rules to trigger the playbook.
+
+#### c. Enable the playbook:
+- The playbook is deployed **disabled**. Enable it (Logic App → Overview → **Enable**) after the steps above are done and the credentials and permissions are in place, then run a test alert and check the run history and the `DomainToolsDomainEnrichment_CL` table.
