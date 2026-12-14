@@ -4,7 +4,7 @@
 - **Version:** `3.2.3` (Previous: `3.0.1`)
 - **Qualification Mode:** Migration + Qualification
 - **Detected Content Types:** `solution-package`, `analytic-rules`, `xdr-detections`, `workbooks`, `xdr-workbooks`, `data-connectors`, `logos`, `sample-data`
-- **Generated (UTC):** `2026-12-13T10:37:46Z`
+- **Generated (UTC):** `2026-12-14T09:22:40Z`
 - **Interactive Full Report:** [qualification-report.html](qualification-report.html)
 
 ## Executive Rollup Status
