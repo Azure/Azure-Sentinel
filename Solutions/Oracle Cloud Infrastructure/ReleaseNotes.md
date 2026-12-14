@@ -1,6 +1,6 @@
 | **Version** | **Date Modified (DD-MM-YYYY)** | **Change History**                                                          |
 |-------------|--------------------------------|-----------------------------------------------------------------------------|
-| 3.2.3       | 09-12-2026                     | Fixed OCI CCF mappings, added CCF dependencies to all rules and hunting queries, and updated parser and XDR detection compatibility. |
+| 3.2.3       | 14-12-2026                     | Fixed OCI CCF DCR mappings (SrcIpAddr, oci-original-url) and stopped ingesting Authorization, opc-obo-token and Cookie header values; added the CCF connector to all analytic rules, hunting queries and XDR content; OCILogs parser now supports legacy-only, CCF-only and combined workspaces. |
 | 3.2.2       | 22-10-2026                     | Added Defender XDR custom detections and Defender XDR workbook support. |
 | 3.0.11       | 21-08-2026                     | Prevent identity credential ingestion. |
 | 3.0.10      | 26-05-2026                     | Updated OCI connector UI to include IAM permissions guidance and removed the "Important -" label. |
