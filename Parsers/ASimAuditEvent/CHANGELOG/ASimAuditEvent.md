@@ -1,5 +1,10 @@
 # Changelog for ASimAuditEvent.yaml
 
+## Version 0.1.15
+
+- (2026-12-03) Honor exact workspace watchlist keys and forward raw-event cutoffs without converting built-in identities. - [PR #15874](https://github.com/Azure/Azure-Sentinel/pull/15874)
+- Set the declared schema version to `1.0.0`.
+
 ## Version 0.1.14
 
 - (2026-10-30) Add Salesforce Real-Time Event Monitoring AuditEvent parser. - [PR #15514](https://github.com/Azure/Azure-Sentinel/pull/15514)
