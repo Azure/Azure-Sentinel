@@ -1,12 +1,15 @@
 # Changelog for vimAlertEventCrowdStrikeFalcon.yaml
 
+## Version 0.1.6
+
+- (2026-12-14) Add optional cutofftime filtering on raw TimeGenerated before parsing while retaining CreatedTimestamp-based time bounds and applying normalized AttackTechniques matching early. - [PR #15874](https://github.com/Azure/Azure-Sentinel/pull/15874)
+- Preserve existing arguments, output normalization, and combined technique name and ID matching.
+
 ## Version 0.1.5
 
-- (2026-12-09) Replace the premature raw-field attack-technique filter with an early normalized AttackTechniques filter, supporting combined technique names and IDs and removing the duplicate later filter. - [PR #15874](https://github.com/Azure/Azure-Sentinel/pull/15874)
-
-## Version 0.1.4
-
-- (2026-12-01) Add optional cutofftime filtering on raw TimeGenerated before parsing; preserve existing arguments and output. - [PR #15874](https://github.com/Azure/Azure-Sentinel/pull/15874)
+- (2026-12-14) Filter attacktechniques_has_any on normalized AttackTechniques without prematurely rejecting combined technique names and IDs - [PR #15960](https://github.com/Azure/Azure-Sentinel/pull/15960)
+- Preserve term matching, empty-array defaults, and CrowdStrike pseudo-technique normalization.
+- Preserve the existing CreatedTimestamp-based time filters and normalization into EventStartTime and EventEndTime.
 
 ## Version 0.1.3
 
