@@ -1,0 +1,73 @@
+id: d25d55bb-5eda-4472-9773-b74b6f803507
+name: Spikerz - Breached emails and their Microsoft Entra ID sign-in activity
+description: |
+  Finds Microsoft Entra ID users whose email Spikerz found in a data breach in the 30 days before the hunt, and who then had wrong-password failures, smart lockouts, single-factor successes or risky successful sign-ins.
+requiredDataConnectors:
+  - connectorId: SpikerzPush
+    dataTypes:
+      - Spikerz_Alerts_CL
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - SigninLogs
+tactics:
+  - CredentialAccess
+  - InitialAccess
+relevantTechniques:
+  - T1110.004
+  - T1078.004
+query: |
+  let starttime = todatetime('{{StartTimeISO}}');
+  let endtime = todatetime('{{EndTimeISO}}');
+  let BreachLookback = 30d;
+  let Breached = materialize(Spikerz_Alerts_CL
+    | where TimeGenerated between ((starttime - BreachLookback) .. endtime)
+    | where AlertType in ("emailDataBreachesDetected", "employeeEmailDataBreachesDetected")
+    | where coalesce(IsTest, false) == false
+    | where not(AccountId startswith "test_account_") and not(WorkspaceName startswith "test_workspace")
+    | extend BreachedEmail = tolower(coalesce(tostring(Metadata.email), EmployeeEmail))
+    | where isnotempty(BreachedEmail)
+    | extend Sites = iff(array_length(Metadata.sites) > 0, Metadata.sites, bag_keys(EnrichedContext.sites))
+    | extend Sites = iff(array_length(Sites) > 0, Sites, dynamic([""]))
+    | mv-expand Site = Sites to typeof(string)
+    | summarize
+        FirstBreachAlert = min(coalesce(AlertTime, TimeGenerated)),
+        BreachedSites = make_set_if(Site, isnotempty(Site), 20),
+        SpikerzWorkspace = take_anyif(WorkspaceName, isnotempty(WorkspaceName))
+        by BreachedEmail);
+  let BreachedEmails = Breached | project BreachedEmail;
+  SigninLogs
+  | where TimeGenerated between (starttime .. endtime)
+  | extend Upn = tolower(UserPrincipalName)
+  | where Upn in (BreachedEmails)
+  | extend Country = tostring(LocationDetails.countryOrRegion)
+  | summarize
+      StartTime = min(TimeGenerated),
+      EndTime = max(TimeGenerated),
+      Successes = countif(ResultType == "0"),
+      InvalidPassword = countif(ResultType == "50126"),
+      SmartLockout = countif(ResultType == "50053"),
+      SingleFactorSuccess = countif(ResultType == "0" and AuthenticationRequirement == "singleFactorAuthentication"),
+      RiskySuccess = countif(ResultType == "0" and RiskLevelDuringSignIn in~ ("medium", "high")),
+      Countries = make_set_if(Country, isnotempty(Country), 20),
+      IPAddresses = make_set(IPAddress, 50),
+      arg_max(TimeGenerated, IPAddress)
+      by Upn, UserId
+  | where InvalidPassword > 0 or SmartLockout > 0 or SingleFactorSuccess > 0 or RiskySuccess > 0
+  | join kind=inner Breached on $left.Upn == $right.BreachedEmail
+  | extend UpnName = tostring(split(Upn, "@")[0]), UpnSuffix = tostring(split(Upn, "@")[1])
+  | project StartTime, EndTime, Upn, UpnName, UpnSuffix, UserId, IPAddress, RiskySuccess, SmartLockout, InvalidPassword, SingleFactorSuccess, Successes, Countries, IPAddresses, FirstBreachAlert, BreachedSites, SpikerzWorkspace
+  | order by RiskySuccess desc, SmartLockout desc, InvalidPassword desc
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: UpnName
+      - identifier: UPNSuffix
+        columnName: UpnSuffix
+      - identifier: AadUserId
+        columnName: UserId
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPAddress
+version: 1.0.0

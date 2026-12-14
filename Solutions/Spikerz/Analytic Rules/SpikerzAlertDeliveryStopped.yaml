@@ -1,0 +1,84 @@
+id: 02d96b5e-625e-4183-81bb-dc4d717127be
+name: Spikerz - Alert delivery to Microsoft Sentinel stopped
+description: |
+  Identifies a Spikerz workspace whose hourly heartbeat (the testAlert record) has not arrived for more than 3 hours, after at least 3 heartbeats arrived in the last 2 days.
+  Spikerz pushes its security alerts to the workspace, so if delivery stops because of an expired client secret, a changed data collection rule or an outage, the tables go quiet and silence looks like safety.
+  The rule fires once when the silence crosses 3 hours. Workspaces that never sent a heartbeat are ignored.
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: SpikerzPush
+    dataTypes:
+      - Spikerz_Alerts_CL
+      - Spikerz_ActivityLogs_CL
+queryFrequency: 1h
+queryPeriod: 2d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - DefenseEvasion
+relevantTechniques:
+  - T1562.008
+query: |
+  let RunInterval = 1h;
+  let Silence = 3h;
+  let SchedulingSlack = 15m;
+  let MinHeartbeats = 3;
+  let Lookback = 2d;
+  let WorkspaceNames = union isfuzzy=true
+      (Spikerz_Alerts_CL
+        | where TimeGenerated > ago(Lookback)
+        | where coalesce(IsTest, false) == false
+        | project TimeGenerated, WorkspaceId, WorkspaceName),
+      (Spikerz_ActivityLogs_CL
+        | where TimeGenerated > ago(Lookback)
+        | project TimeGenerated, WorkspaceId, WorkspaceName)
+    | where isnotempty(WorkspaceId) and isnotempty(WorkspaceName)
+    | where not(WorkspaceName startswith "test_workspace")
+    | summarize arg_max(TimeGenerated, WorkspaceName) by WorkspaceId
+    | project WorkspaceId, KnownName = WorkspaceName;
+  Spikerz_Alerts_CL
+  | where TimeGenerated > ago(Lookback)
+  | where IsTest == true and AlertType == "testAlert"
+  | where isnotempty(WorkspaceId)
+  | summarize LastHeartbeat = max(TimeGenerated), Heartbeats = count() by WorkspaceId
+  | where Heartbeats >= MinHeartbeats
+  | where LastHeartbeat between (ago(Silence + RunInterval + SchedulingSlack) .. ago(Silence))
+  | join kind=leftouter WorkspaceNames on WorkspaceId
+  | extend
+      SpikerzWorkspace = coalesce(KnownName, WorkspaceId),
+      HoursSilent = datetime_diff("hour", now(), LastHeartbeat),
+      AppName = "Spikerz"
+  | extend HealthSummary = strcat(
+      "No Spikerz heartbeat has arrived from Spikerz workspace ", SpikerzWorkspace, " for ", HoursSilent, " hours. The last one arrived at ",
+      format_datetime(LastHeartbeat, "yyyy-MM-dd HH:mm"), " UTC. Check the Spikerz connector page in Microsoft Sentinel and the SIEM integration settings in Spikerz.")
+  | project LastHeartbeat, WorkspaceId, SpikerzWorkspace, Heartbeats, HoursSilent, AppName, HealthSummary
+entityMappings:
+  - entityType: CloudApplication
+    fieldMappings:
+      - identifier: Name
+        columnName: AppName
+      - identifier: InstanceName
+        columnName: SpikerzWorkspace
+customDetails:
+  SpikerzWorkspaceId: WorkspaceId
+  SpikerzWorkspace: SpikerzWorkspace
+  LastHeartbeat: LastHeartbeat
+  HoursSilent: HoursSilent
+  Heartbeats: Heartbeats
+alertDetailsOverride:
+  alertDisplayNameFormat: Spikerz - Alert delivery stopped for {{SpikerzWorkspace}}
+  alertDescriptionFormat: '{{HealthSummary}}'
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: P1D
+    matchingMethod: Selected
+    groupByCustomDetails:
+      - SpikerzWorkspaceId
+version: 1.0.0
+kind: Scheduled

@@ -1,0 +1,58 @@
+id: bb088725-26f3-498c-b775-a82563122595
+name: Spikerz - Protected accounts ranked by alert risk
+description: |
+  Ranks protected social media accounts by a weighted score of their Spikerz security alerts (High 10, Medium 4, Low 1), including Low and Informational alerts that the analytics rules do not raise. Returns the top 50.
+requiredDataConnectors:
+  - connectorId: SpikerzPush
+    dataTypes:
+      - Spikerz_Alerts_CL
+tactics:
+  - InitialAccess
+  - Persistence
+relevantTechniques:
+  - T1078.004
+  - T1098
+query: |
+  let starttime = todatetime('{{StartTimeISO}}');
+  let endtime = todatetime('{{EndTimeISO}}');
+  Spikerz_Alerts_CL
+  | where TimeGenerated between (starttime .. endtime)
+  | where coalesce(IsTest, false) == false
+  | where not(AccountId startswith "test_account_") and not(WorkspaceName startswith "test_workspace")
+  | where isnotempty(AccountId)
+  | extend
+      Weight = case(Severity == "High", 10, Severity == "Medium", 4, Severity == "Low", 1, 0),
+      EventTime = coalesce(AlertTime, TimeGenerated)
+  | summarize
+      RiskScore = sum(Weight),
+      Alerts = count(),
+      HighAlerts = countif(Severity == "High"),
+      MediumAlerts = countif(Severity == "Medium"),
+      AlertTypes = make_set(AlertType, 20),
+      Devices = make_set_if(Device, isnotempty(Device), 10),
+      Locations = make_set_if(Location, isnotempty(Location), 10),
+      AssetUsername = take_anyif(AssetUsername, isnotempty(AssetUsername)),
+      AssetFullName = take_anyif(AssetFullName, isnotempty(AssetFullName)),
+      AssetOwner = take_anyif(AssetOwner, isnotempty(AssetOwner)),
+      WorkspaceName = take_anyif(WorkspaceName, isnotempty(WorkspaceName)),
+      StartTime = min(EventTime),
+      EndTime = max(EventTime)
+      by Platform, AccountId
+  | sort by RiskScore desc, HighAlerts desc
+  | take 50
+  | extend AssetName = coalesce(AssetUsername, AccountId)
+  | project StartTime, EndTime, RiskScore, Alerts, HighAlerts, MediumAlerts, Platform, AccountId, AssetName, AssetFullName, AssetOwner, WorkspaceName, AlertTypes, Devices, Locations
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AssetName
+      - identifier: DisplayName
+        columnName: AssetFullName
+      - identifier: CloudAppAccountId
+        columnName: AccountId
+  - entityType: CloudApplication
+    fieldMappings:
+      - identifier: Name
+        columnName: Platform
+version: 1.0.0
