@@ -1,5 +1,9 @@
 # Changelog for vimAlertEventAWSGuardDuty.yaml
 
+## Version 0.1.3
+
+- (2026-12-14) Add optional cutofftime filtering on raw TimeGenerated before parsing while retaining normalized threat-category term matching and existing arguments and output. - [PR #15982](https://github.com/Azure/Azure-Sentinel/pull/15982)
+
 ## Version 0.1.2
 
 - (2026-12-11) Use term-based has_any matching for threatcategory_has_any on the normalized ThreatCategory - [PR #15960](https://github.com/Azure/Azure-Sentinel/pull/15960)
