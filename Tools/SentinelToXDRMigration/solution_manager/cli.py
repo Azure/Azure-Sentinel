@@ -17,6 +17,11 @@ from solution_manager.migration.converter import (
 )
 from solution_manager.core.artifacts import migrate_reports, select_run, reset_run_selection, list_runs, existing_artifact_path
 from solution_manager.reporting.evidence import export_evidence
+from solution_manager.reporting.issue_context import (
+    collect_issue_context,
+    resolve_local_logs_directory,
+    scan_public_markdown,
+)
 from solution_manager.authoring.dependencies import plan_solution_dependencies
 from solution_manager.core.budget import (
     DEFAULT_POLICY,
@@ -26,7 +31,13 @@ from solution_manager.core.budget import (
     reconcile_pending_operation,
     set_observation_deadline,
 )
-from solution_manager.core.onboarding import configure_workspace, doctor, setup
+from solution_manager.core.onboarding import (
+    DEFAULT_VERSION_BRANCH,
+    check_agent_version,
+    configure_workspace,
+    doctor,
+    setup,
+)
 from solution_manager.qualification.deployment import deploy_solution, setup_deployment_authentication
 from solution_manager.qualification.deployment_planning import persist_deployment_plan, record_planning_consent
 from solution_manager.qualification.graph_readiness import preflight_deployment
@@ -314,6 +325,36 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Include the selected run's validated, immutable YOLO contract projection.",
     )
+    issue_ctx = subparsers.add_parser(
+        "issue-context",
+        help="Collect read-only, public-safe sanitized context for a GitHub bug report.",
+    )
+    issue_ctx.add_argument("--solution", help="Optional solution path to inspect.")
+    issue_ctx.add_argument(
+        "--log-lines",
+        type=int,
+        default=30,
+        help="Maximum sanitized log lines to include (0-100, default 30).",
+    )
+    issue_ctx.add_argument(
+        "--no-doctor",
+        action="store_true",
+        help="Skip running doctor readiness checks.",
+    )
+    issue_scan = subparsers.add_parser(
+        "issue-scan",
+        help="Scan a drafted Markdown issue title and body for residual PII or secrets.",
+    )
+    issue_scan.add_argument(
+        "--body-file",
+        required=True,
+        help="Path to the drafted Markdown issue body file.",
+    )
+    issue_scan.add_argument(
+        "--title",
+        default="",
+        help="Optional drafted issue title to scan alongside the body.",
+    )
     for command in (
         "inspect",
         "convert",
@@ -387,6 +428,45 @@ def main(argv: list[str] | None = None) -> int:
     doctor_parser.add_argument(
         "--solution",
         help="Also inspect this solution's local .env Qualification target.",
+    )
+    doctor_parser.add_argument(
+        "--skip-version-check",
+        action="store_true",
+        help="Skip comparing the local XDR Solution Manager version against Azure/Azure-Sentinel.",
+    )
+    doctor_parser.add_argument(
+        "--version-remote",
+        default=None,
+        help="Override git remote for version checks (default: auto-detect Azure/Azure-Sentinel).",
+    )
+    doctor_parser.add_argument(
+        "--version-branch",
+        default=DEFAULT_VERSION_BRANCH,
+        help=f"Git branch to check for newer versions (default: {DEFAULT_VERSION_BRANCH}).",
+    )
+    doctor_parser.add_argument(
+        "--no-fetch",
+        action="store_true",
+        help="Compare against the local remote-tracking ref without running git fetch.",
+    )
+    version_parser = subparsers.add_parser(
+        "check-version",
+        help="Check whether XDR Solution Manager is up to date with Azure/Azure-Sentinel.",
+    )
+    version_parser.add_argument(
+        "--remote",
+        default=None,
+        help="Override git remote to check (default: auto-detect Azure/Azure-Sentinel).",
+    )
+    version_parser.add_argument(
+        "--branch",
+        default=DEFAULT_VERSION_BRANCH,
+        help=f"Git branch to check (default: {DEFAULT_VERSION_BRANCH}).",
+    )
+    version_parser.add_argument(
+        "--no-fetch",
+        action="store_true",
+        help="Compare against the local remote-tracking ref without running git fetch.",
     )
     workspace_config = subparsers.add_parser(
         "configure-workspace",
@@ -1473,7 +1553,7 @@ def main(argv: list[str] | None = None) -> int:
         if getattr(args, "solution", None) and args.command not in isolated_permission_commands:
             selection = select_run(args.solution, args.run_id)
         # Read-only status and migration planning must not initialize or change artifacts.
-        if args.command not in {"migrate-reports", "workflow-status", "workflow-status-reminder", "workflow-execution-owner", "workflow-forward-approval", "workflow-next", "workflow-init", "workflow-runs", "workflow-verify-same-version-content-rebuild", "export-evidence", "preflight-deployment", "plan-deployment", "review-deployment-plan", "plan-runtime-query-consent", "confirm-primary-lab-setting", "review-runtime-query-consent", "revoke-lab-runtime-query-consent", "check-runtime-query-consent", "coordinator-enroll", "coordinator-status", "coordinator-reconcile", "coordinator-event", "coordinator-claim", "coordinator-heartbeat", "coordinator-ack", "review-packet", "consolidated-review-plan", "verify-data-connectors-ui", *isolated_permission_commands} and not (
+        if args.command not in {"migrate-reports", "workflow-status", "workflow-status-reminder", "workflow-execution-owner", "workflow-forward-approval", "workflow-next", "workflow-init", "workflow-runs", "workflow-verify-same-version-content-rebuild", "export-evidence", "issue-context", "issue-scan", "preflight-deployment", "plan-deployment", "review-deployment-plan", "plan-runtime-query-consent", "confirm-primary-lab-setting", "review-runtime-query-consent", "revoke-lab-runtime-query-consent", "check-runtime-query-consent", "coordinator-enroll", "coordinator-status", "coordinator-reconcile", "coordinator-event", "coordinator-claim", "coordinator-heartbeat", "coordinator-ack", "review-packet", "consolidated-review-plan", "verify-data-connectors-ui", *isolated_permission_commands} and not (
             args.command == "convert" and args.rule_id
         ):
             configure_logging(getattr(args, "solution", None))
@@ -1690,6 +1770,25 @@ def main(argv: list[str] | None = None) -> int:
                 args.solution,
                 authoring_contract=authoring_contract,
             )
+        elif args.command == "issue-context":
+            result = collect_issue_context(
+                args.solution,
+                run_id=args.run_id,
+                log_lines=args.log_lines,
+                include_doctor=not args.no_doctor,
+            )
+            local_logs_dir = resolve_local_logs_directory(args.solution, run_id=args.run_id)
+            if local_logs_dir:
+                print(
+                    f"Local logs directory (private only - do NOT paste into public GitHub issues): {local_logs_dir}",
+                    file=sys.stderr,
+                )
+        elif args.command == "issue-scan":
+            body_path = Path(args.body_file).expanduser().resolve()
+            if not body_path.is_file():
+                raise ValueError(f"issue body file does not exist: {body_path}")
+            combined = f"{args.title}\n{body_path.read_text(encoding='utf-8')}"
+            result = scan_public_markdown(combined)
         elif args.command == "migrate-reports":
             result = migrate_reports(args.solution, apply=args.apply)
         elif args.command == "setup":
@@ -1704,7 +1803,19 @@ def main(argv: list[str] | None = None) -> int:
                 azure_config_dir=args.azure_config_dir,
             )
         elif args.command == "doctor":
-            result = doctor(solution=args.solution)
+            result = doctor(
+                solution=args.solution,
+                check_version=not args.skip_version_check,
+                version_remote=args.version_remote,
+                version_branch=args.version_branch,
+                fetch_version=not args.no_fetch,
+            )
+        elif args.command == "check-version":
+            result = check_agent_version(
+                remote=args.remote,
+                branch=args.branch,
+                fetch=not args.no_fetch,
+            )
         elif args.command == "configure-workspace":
             result = configure_workspace(
                 args.workspace_resource_id,
@@ -2538,6 +2649,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "native-workbook-plan" and any(q["blockers"] for q in result["queries"]):
         return 1
     if args.command == "workbook-qualify" and result.get("accepted") is not True:
+        return 1
+    if args.command == "issue-scan" and not result.get("safe", False):
         return 1
     return 0
 

@@ -667,7 +667,7 @@ class SampleSchemaInferenceTests(unittest.TestCase):
             node for node in tree.body
             if (
                 isinstance(node, ast.FunctionDef)
-                and node.name == "infer_schema_from_data"
+                and node.name in {"infer_schema_from_data", "convert_schema_csv_to_json"}
             ) or (
                 isinstance(node, ast.Assign)
                 and any(
@@ -676,7 +676,7 @@ class SampleSchemaInferenceTests(unittest.TestCase):
                 )
             )
         ]
-        namespace = {}
+        namespace = {"csv": csv}
         exec(
             compile(
                 ast.Module(body=nodes, type_ignores=[]),
@@ -686,6 +686,37 @@ class SampleSchemaInferenceTests(unittest.TestCase):
             namespace,
         )
         self.infer_schema = namespace["infer_schema_from_data"]
+        self.convert_schema = namespace["convert_schema_csv_to_json"]
+
+    def test_inferred_schema_preserves_source_id_and_excludes_platform_columns(self):
+        self.assertEqual(
+            [
+                {"name": "id", "type": "string"},
+                {"name": "TimeGenerated", "type": "datetime"},
+            ],
+            self.infer_schema([{
+                "id": "synthetic-source-id",
+                "Type": "Synthetic_CL",
+                "TenantId": "synthetic-tenant",
+            }], []),
+        )
+
+    def test_declared_schema_preserves_source_id_and_excludes_platform_columns(self):
+        with tempfile.TemporaryDirectory() as directory:
+            schema_path = Path(directory) / "Synthetic_CL_Schema.csv"
+            schema_path.write_text(
+                "ColumnName,ColumnType\nid,string\nType,string\nTenantId,string\nTimeGenerated,datetime\n",
+                encoding="utf-8",
+            )
+            with patch("sys.stdout", io.StringIO()):
+                schema = self.convert_schema(schema_path)
+        self.assertEqual(
+            [
+                {"name": "id", "type": "string"},
+                {"name": "TimeGenerated", "type": "datetime"},
+            ],
+            schema,
+        )
 
     def test_plain_time_generated_header_is_datetime(self):
         rows = [{"TimeGenerated": "2026-01-01T00:00:00Z", "Message": "sample"}]
@@ -1386,6 +1417,94 @@ class SourceControlParameterTests(unittest.TestCase):
                 result = self.validate([{"Name": "starttime"}, *declarations])
                 self.assertIn("cutofftime must be declared once as datetime", result[0])
                 self.assertIn("Fail", result[-1])
+
+
+class CutoffFilteringTests(unittest.TestCase):
+    cutoff = {"Name": "cutofftime", "Type": "datetime", "Default": "datetime(null)"}
+
+    def test_cutoff_dispatch_preserves_schema_parameters_and_rejects_unknown_parameters(self):
+        for parameter, valid in ((self.cutoff, True), ({"Name": "unknown"}, False)):
+            with self.subTest(parameter=parameter):
+                parser = {
+                    "ParserParams": [{"Name": "disabled", "Type": "bool", "Default": False}, parameter],
+                    "ParserQuery": "Synthetic_CL",
+                    "Normalization": {"Schema": "Dns"},
+                }
+                case = FILTERING_VALIDATOR.FilteringTest(parser_file_path="synthetic.yaml")
+                with (
+                    patch.object(FILTERING_VALIDATOR.os.path, "exists", return_value=True),
+                    patch.object(FILTERING_VALIDATOR, "get_parser", return_value=parser),
+                    patch.object(FILTERING_VALIDATOR, "create_query_definition_string", return_value="definition"),
+                    patch.object(case, "check_data_in_workspace"),
+                    patch.object(case, "get_columns_of_parser_answer", return_value={"TimeGenerated"}),
+                    patch.object(case, "send_param_to_test") as schema_test,
+                    patch.object(case, "cutofftime_test") as cutoff_test,
+                    patch.object(case, "legacy_eventtype_compatibility_test"),
+                ):
+                    if valid:
+                        case.tests_main_func()
+                        cutoff_test.assert_called_once_with(self.cutoff, "definition")
+                    else:
+                        with self.assertRaisesRegex(AssertionError, "No such parameter"):
+                            case.tests_main_func()
+                        cutoff_test.assert_not_called()
+                    self.assertEqual("disabled", schema_test.call_args.args[0]["Name"])
+                    schema_test.assert_called_once()
+
+    def test_cutoff_boundaries_accept_only_exact_historical_results(self):
+        good_rows = [
+            ["null", 3, 3, 0],
+            ["before_first", 0, 0, 0],
+            ["at_first", 0, 0, 0],
+            ["at_last", 2, 2, 0],
+            ["after_last", 3, 3, 0],
+            ["future", 3, 3, 0],
+        ]
+        for scenario, actual, expected, outside in (
+            (None, None, None, None),
+            ("null", 0, 3, 0),
+            ("null", 0, 0, 0),
+            ("at_first", 1, 0, 1),
+            ("at_last", 0, 2, 0),
+            ("at_last", 2, 2, 1),
+            ("future", 0, 3, 0),
+        ):
+            with self.subTest(scenario=scenario, actual=actual, outside=outside):
+                rows = [
+                    row if row[0] != scenario else [scenario, actual, expected, outside]
+                    for row in good_rows
+                ]
+                case = FILTERING_VALIDATOR.FilteringTest()
+                with patch.object(case, "send_query", return_value=SimpleNamespace(
+                    tables=[SimpleNamespace(rows=rows)]
+                )) as send:
+                    if scenario is None:
+                        case.cutofftime_test(self.cutoff, "definition\n")
+                    else:
+                        with self.assertRaises(AssertionError):
+                            case.cutofftime_test(self.cutoff, "definition\n")
+                query = send.call_args.args[0]
+                self.assertIn("materialize(query())", query)
+                self.assertIn("query(cutofftime=(datetime(null)))", query)
+                self.assertIn("TimeGenerated < (first_timestamp)", query)
+                self.assertIn("TimeGenerated >= (last_timestamp)", query)
+                self.assertIn("first_timestamp - 1ms", query)
+                self.assertIn("last_timestamp + 1ms", query)
+                self.assertIn("query(cutofftime=(now() + 1h))", query)
+                send.assert_called_once()
+
+    def test_cutoff_contract_is_checked_before_querying(self):
+        for declaration in (
+            self.cutoff | {"Type": "string"},
+            self.cutoff | {"Default": "now()"},
+        ):
+            with self.subTest(declaration=declaration):
+                case = FILTERING_VALIDATOR.FilteringTest()
+                with patch.object(case, "send_query") as send:
+                    with self.assertRaises(AssertionError):
+                        case.cutofftime_test(declaration, "definition\n")
+                send.assert_not_called()
+
 
 class SampleFixtureSelectionTests(unittest.TestCase):
     def setUp(self):

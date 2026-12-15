@@ -1,12 +1,12 @@
 Parser:
   Title: Authentication ASIM parser
-  Version: '0.2.30'
-  LastUpdated: Oct 27, 2026
+  Version: '0.2.31'
+  LastUpdated: Dec 03, 2026
 Product:
   Name: Source agnostic
 Normalization:
   Schema: Authentication
-  Version: '0.1.4'
+  Version: '1.0.0'
 References:
 - Title: ASIM Authentication Schema
   Link: https://aka.ms/ASimAuthenticationDoc
@@ -21,14 +21,22 @@ ParserParams:
     Type: bool
     Default: false
 ParserQuery: |
-  let DisabledParsers=materialize(_GetWatchlist('ASimDisabledParsers') | where SearchKey in ('Any', 'ExcludeASimAuthentication') | extend SourceSpecificParser=column_ifexists('SourceSpecificParser','') | distinct SourceSpecificParser);
+  let ParserExclusions=materialize(_GetWatchlist('ASimDisabledParsers')
+    | where SearchKey in ('Any', 'ExcludeASimAuthentication')
+    | extend SourceSpecificParser=tostring(column_ifexists('SourceSpecificParser','')),
+        CutoffTimeUtc=todatetime(tostring(column_ifexists('CutoffTimeUtc','')))
+    | extend IsCutoff=isnotnull(CutoffTimeUtc) and SourceSpecificParser in ('ExcludeASimAuthenticationAWSCloudTrail', 'ExcludeASimAuthenticationCrowdStrikeFalconDataReplicator', 'ExcludeASimAuthenticationFortinetFortigate', 'ExcludeASimAuthenticationOktaV2', 'ExcludeASimAuthenticationSalesforceRealTimeEventMonitoring'));
+  let DisabledParsers=materialize(ParserExclusions | where not(IsCutoff) | distinct SourceSpecificParser);
+  let GetParserCutoff = (source: string) {
+    toscalar(ParserExclusions | where IsCutoff and SourceSpecificParser == source | summarize min(CutoffTimeUtc))
+  };
   let ASimAuthenticationDisabled=toscalar('ExcludeASimAuthentication' in (DisabledParsers) or 'Any' in (DisabledParsers));
   union isfuzzy=true
     vimAuthenticationEmpty,
     ASimAuthenticationAADManagedIdentitySignInLogs    (ASimAuthenticationDisabled or ('ExcludeASimAuthenticationAADManagedIdentitySignInLogs'  in (DisabledParsers) )),
     ASimAuthenticationAADNonInteractiveUserSignInLogs (ASimAuthenticationDisabled or ('ExcludeASimAuthenticationAADNonInteractiveUserSignInLogs'      in (DisabledParsers) )),
     ASimAuthenticationAADServicePrincipalSignInLogs   (ASimAuthenticationDisabled or ('ExcludeASimAuthenticationAADServicePrincipalSignInLogs'      in (DisabledParsers) )),
-    ASimAuthenticationAWSCloudTrail (ASimAuthenticationDisabled or ('ExcludeASimAuthenticationAWSCloudTrail'      in (DisabledParsers) )),
+    ASimAuthenticationAWSCloudTrail (ASimAuthenticationDisabled or ('ExcludeASimAuthenticationAWSCloudTrail'      in (DisabledParsers) ), cutofftime=GetParserCutoff('ExcludeASimAuthenticationAWSCloudTrail')),
     ASimAuthenticationBarracudaWAF  (ASimAuthenticationDisabled or ('ExcludeASimAuthenticationBarracudaWAF' in (DisabledParsers) )),
     ASimAuthenticationCiscoASA      (ASimAuthenticationDisabled or ('ExcludeASimAuthenticationCiscoASA' in (DisabledParsers) )),
     ASimAuthenticationCiscoDNAC      (ASimAuthenticationDisabled or ('ExcludeASimAuthenticationCiscoDNAC' in (DisabledParsers) )),
@@ -38,12 +46,12 @@ ParserQuery: |
     ASimAuthenticationCiscoISEAdministrator  (ASimAuthenticationDisabled or ('ExcludeASimAuthenticationCiscoISEAdministrator' in (DisabledParsers) ),pack=pack),
     ASimAuthenticationCiscoMeraki  (ASimAuthenticationDisabled or ('ExcludeASimAuthenticationCiscoMeraki' in (DisabledParsers) )),
     ASimAuthenticationCiscoMerakiSyslog  (ASimAuthenticationDisabled or ('ExcludeASimAuthenticationCiscoMerakiSyslog' in (DisabledParsers) )),
-    ASimAuthenticationFortinetFortigate  (ASimAuthenticationDisabled or ('ExcludeASimAuthenticationFortinetFortigate' in (DisabledParsers) )),
+    ASimAuthenticationFortinetFortigate  (ASimAuthenticationDisabled or ('ExcludeASimAuthenticationFortinetFortigate' in (DisabledParsers) ), cutofftime=GetParserCutoff('ExcludeASimAuthenticationFortinetFortigate')),
     ASimAuthenticationM365Defender  (ASimAuthenticationDisabled or ('ExcludeASimAuthenticationM365Defender'      in (DisabledParsers) )),
     ASimAuthenticationMD4IoT  (ASimAuthenticationDisabled or ('ExcludeASimAuthenticationMD4IoT'  in (DisabledParsers) )),
     ASimAuthenticationMicrosoftWindowsEvent     (ASimAuthenticationDisabled or ('ExcludeASimAuthenticationMicrosoftWindowsEvent'      in (DisabledParsers) )),
     ASimAuthenticationOktaSSO (ASimAuthenticationDisabled or ('ExcludeASimAuthenticationOktaSSO'      in (DisabledParsers) )),
-    ASimAuthenticationOktaV2(ASimAuthenticationDisabled or ('ExcludeASimAuthenticationOktaV2'      in (DisabledParsers) )),
+    ASimAuthenticationOktaV2(ASimAuthenticationDisabled or ('ExcludeASimAuthenticationOktaV2'      in (DisabledParsers) ), cutofftime=GetParserCutoff('ExcludeASimAuthenticationOktaV2')),
     ASimAuthenticationOktaSystemLogs(ASimAuthenticationDisabled or ('ExcludeASimAuthenticationOktaSystemLogs'      in (DisabledParsers) )),
     ASimAuthenticationPostgreSQL  (ASimAuthenticationDisabled or ('ExcludeASimAuthenticationPostgreSQL'  in (DisabledParsers) )),
     ASimAuthenticationSigninLogs    (ASimAuthenticationDisabled or ('ExcludeASimAuthenticationSigninLogs' in (DisabledParsers) )),
@@ -52,7 +60,7 @@ ParserQuery: |
     ASimAuthenticationSudo (ASimAuthenticationDisabled or ('ExcludeASimAuthenticationSudo' in (DisabledParsers) )),
     ASimAuthenticationSalesforceSC  (ASimAuthenticationDisabled or ('ExcludeASimAuthenticationSalesforceSC'  in (DisabledParsers) ), pack=pack),
     ASimAuthenticationSalesforceLoginHistory  (ASimAuthenticationDisabled or ('ExcludeASimAuthenticationSalesforceLoginHistory' in (DisabledParsers) ), pack=pack),
-    ASimAuthenticationSalesforceRealTimeEventMonitoring  (ASimAuthenticationDisabled or ('ExcludeASimAuthenticationSalesforceRealTimeEventMonitoring' in (DisabledParsers) ), pack=pack),
+    ASimAuthenticationSalesforceRealTimeEventMonitoring  (ASimAuthenticationDisabled or ('ExcludeASimAuthenticationSalesforceRealTimeEventMonitoring' in (DisabledParsers) ), pack=pack, cutofftime=GetParserCutoff('ExcludeASimAuthenticationSalesforceRealTimeEventMonitoring')),
     ASimAuthenticationVectraXDRAudit  (ASimAuthenticationDisabled or ('ExcludeASimAuthenticationVectraXDRAudit' in (DisabledParsers) )),
     ASimAuthenticationSentinelOne  (ASimAuthenticationDisabled or ('ExcludeASimAuthenticationSentinelOne' in (DisabledParsers) )),
     ASimAuthenticationGoogleWorkspace (ASimAuthenticationDisabled or ('ExcludeASimAuthenticationGoogleWorkspace' in (DisabledParsers) )),
@@ -61,7 +69,7 @@ ParserQuery: |
     ASimAuthenticationVMwareCarbonBlackCloud  (ASimAuthenticationDisabled or ('ExcludeASimAuthenticationVMwareCarbonBlackCloud' in (DisabledParsers) )),
     ASimAuthenticationVMwareVCenter  (ASimAuthenticationDisabled or ('ExcludeASimAuthenticationVMwareVCenter' in (DisabledParsers) ), pack=pack),
     ASimAuthenticationCrowdStrikeFalconHost  (ASimAuthenticationDisabled or ('ExcludeASimAuthenticationCrowdStrikeFalconHost' in (DisabledParsers) )),
-    ASimAuthenticationCrowdStrikeFalconDataReplicator  (disabled=(ASimAuthenticationDisabled or ('ExcludeASimAuthenticationCrowdStrikeFalconDataReplicator' in (DisabledParsers))), pack=pack),
+    ASimAuthenticationCrowdStrikeFalconDataReplicator  (disabled=(ASimAuthenticationDisabled or ('ExcludeASimAuthenticationCrowdStrikeFalconDataReplicator' in (DisabledParsers))), pack=pack, cutofftime=GetParserCutoff('ExcludeASimAuthenticationCrowdStrikeFalconDataReplicator')),
     ASimAuthenticationIllumioSaaSCore  (ASimAuthenticationDisabled or ('ExcludeASimAuthenticationIllumioSaaSCore' in (DisabledParsers) )),
     ASimAuthenticationNative  (ASimAuthenticationDisabled or ('ExcludeASimAuthenticationNative' in (DisabledParsers) )),
     ASimAuthenticationPaloAltoPanOS  (ASimAuthenticationDisabled or ('ExcludeASimAuthenticationPaloAltoPanOS' in (DisabledParsers) ), pack=pack),

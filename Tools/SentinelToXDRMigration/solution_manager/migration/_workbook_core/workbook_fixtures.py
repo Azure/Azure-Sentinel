@@ -59,8 +59,8 @@ def harness_files(manifest: dict, source: dict, converted: dict) -> dict[str, st
     clock = manifest["clock"]
     if manifest.get("seed") is None:
         raise ValueError("Manifest must pin a seed (rows are explicit; no random generation).")
-    source_queries = {s["path"]: s["node"]["query"] for s in workbook.query_surfaces(source)}
-    converted_queries = {s["path"]: s["node"]["query"] for s in workbook.query_surfaces(converted)}
+    source_queries = {s["path"]: workbook.surface_query_value(s) for s in workbook.query_surfaces(source)}
+    converted_queries = {s["path"]: workbook.surface_query_value(s) for s in workbook.query_surfaces(converted)}
     files = {}
     for case in manifest["cases"]:
         case_id = case["id"]
