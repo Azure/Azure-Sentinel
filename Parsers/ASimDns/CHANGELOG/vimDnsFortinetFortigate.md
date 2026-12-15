@@ -1,5 +1,10 @@
 # Changelog for vimDnsFortinetFortigate.yaml
 
+## Version 0.1.4
+
+- (2026-12-01) Add optional cutofftime filtering on raw TimeGenerated before parsing; preserve existing arguments and output. - [PR #15874](https://github.com/Azure/Azure-Sentinel/pull/15874)
+- Set the declared and emitted schema versions to `1.0.0`.
+
 ## Version 0.1.3
 
 - (2026-08-20) Accept legacy `lookup` as an alias for the `Query` event type used by the DNS unifying parser - [PR #14958](https://github.com/Azure/Azure-Sentinel/pull/14958)
