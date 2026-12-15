@@ -39,6 +39,7 @@ from io import StringIO
 from typing import Dict, List, Optional, Tuple, Set
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 # Try to import requests for web URL support
 try:
@@ -56,10 +57,10 @@ except ImportError:
 
 # Default documentation URLs (using learn.microsoft.com directly)
 AZURE_MONITOR_TABLES_CATEGORY = 'https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables-category'
-AZURE_MONITOR_TABLES_CATEGORY_RAW = 'https://raw.githubusercontent.com/MicrosoftDocs/azure-monitor-docs/main/articles/azure-monitor/reference/tables-category.md'
+AZURE_MONITOR_TABLES_CATEGORY_RAW = f'{AZURE_MONITOR_TABLES_CATEGORY}?accept=text/markdown'
 
 DEFENDER_XDR_SCHEMA = 'https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-schema-tables'
-DEFENDER_XDR_SCHEMA_RAW = 'https://raw.githubusercontent.com/MicrosoftDocs/defender-docs/main/defender-xdr/advanced-hunting-schema-tables.md'
+DEFENDER_XDR_SCHEMA_RAW = f'{DEFENDER_XDR_SCHEMA}?accept=text/markdown'
 
 # Consolidated Azure Monitor Logs table feature reference.
 # This single page replaced the previously separate reference articles for
@@ -69,17 +70,14 @@ DEFENDER_XDR_SCHEMA_RAW = 'https://raw.githubusercontent.com/MicrosoftDocs/defen
 # article. It lists every Azure Monitor Logs table with columns for Basic,
 # Auxiliary / Lake, DCR workspace transformation, and Logs Ingestion API support.
 TABLES_FEATURES = 'https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables-features'
-TABLES_FEATURES_RAW = 'https://raw.githubusercontent.com/MicrosoftDocs/azure-monitor-docs/main/articles/azure-monitor/reference/tables-features.md'
+TABLES_FEATURES_RAW = f'{TABLES_FEATURES}?accept=text/markdown'
 
 # Azure Monitor table reference base URL
 AZURE_MONITOR_TABLE_REF_BASE = 'https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/'
-AZURE_MONITOR_TABLE_REF_RAW_BASE = 'https://raw.githubusercontent.com/MicrosoftDocs/azure-monitor-docs/main/articles/azure-monitor/reference/tables/'
 
 # Sentinel tables and connectors reference (includes lake-only support info)
-# The Microsoft Sentinel docs source moved from MicrosoftDocs/azure-docs
-# (articles/sentinel on main) to MicrosoftDocs/defender-docs (sentinel/ on the
-# public branch). The old raw URL now returns 404.
-SENTINEL_TABLES_CONNECTORS_RAW = 'https://raw.githubusercontent.com/MicrosoftDocs/defender-docs/public/sentinel/includes/sentinel-tables-connectors.md'
+# Published Markdown includes the matrix without depending on GitHub source access.
+SENTINEL_TABLES_CONNECTORS_RAW = 'https://learn.microsoft.com/en-us/azure/sentinel/sentinel-tables-connectors-reference?accept=text/markdown'
 
 # Cache configuration
 DEFAULT_CACHE_DIR = Path('.cache')
@@ -335,6 +333,10 @@ def fetch_content(url: str, verbose: bool = False, headers: Optional[Dict[str, s
     
     response = requests.get(url, timeout=30, headers=headers)
     response.raise_for_status()
+    if 'accept=text/markdown' in url:
+        content_type = response.headers.get('Content-Type', '').split(';')[0].strip().lower()
+        if content_type != 'text/markdown':
+            raise ValueError(f"Expected Markdown from {url}, received {content_type!r}")
     content = response.text
     
     # Remove BOM if present
@@ -416,8 +418,23 @@ def extract_table_links_from_markdown(content: str) -> Dict[str, str]:
     return table_links
 
 
+def normalize_azure_monitor_table_link(link: str) -> Optional[Tuple[str, str]]:
+    """Return the table slug and canonical display URL from a Markdown link."""
+    target = link.strip()
+    target_path = urlsplit(target).path.rstrip('/')
+    table_match = re.search(r'(?:^|/)tables/([^/]+?)(?:\.md)?$', target_path)
+    if not table_match:
+        return None
+
+    resolved = urljoin(AZURE_MONITOR_TABLES_CATEGORY, target)
+    parsed = urlsplit(resolved)
+    resolved_path = re.sub(r'\.md$', '', parsed.path.rstrip('/'), flags=re.IGNORECASE)
+    display_url = urlunsplit((parsed.scheme, parsed.netloc, resolved_path, '', ''))
+    return table_match.group(1), display_url
+
+
 def parse_azure_monitor_tables_category(content: str, verbose: bool = False) -> Dict[str, TableInfo]:
-    """Parse the Azure Monitor tables-category page (from raw markdown)."""
+    """Parse the Azure Monitor tables-category page from published Markdown."""
     tables = {}
     
     current_category = ""
@@ -435,36 +452,28 @@ def parse_azure_monitor_tables_category(content: str, verbose: bool = False) -> 
                 current_category = potential_category
             continue
         
-        # Find table links in markdown format
-        # Format: - [TableName](./tables/tablename.md) or [TableName](tables/tablename.md)
-        table_pattern = r'\[([A-Za-z0-9_]+)\]\(\./tables/([^)]+)\.md\)'
-        for match in re.finditer(table_pattern, line):
+        for match in re.finditer(r'\[([A-Za-z0-9_]+)\]\(([^)]+)\)', line):
             table_name = match.group(1)
-            table_file = match.group(2)
-            
+            normalized = normalize_azure_monitor_table_link(match.group(2))
+            if not normalized:
+                continue
+            _, doc_link = normalized
+
             if table_name not in tables:
                 tables[table_name] = TableInfo(
                     table_name=table_name,
                     category=current_category,
                     source_azure_monitor=True,
-                    azure_monitor_doc_link=f"{AZURE_MONITOR_TABLE_REF_BASE}{table_file}"
+                    azure_monitor_doc_link=doc_link
                 )
-            elif current_category and not tables[table_name].category:
-                tables[table_name].category = current_category
-        
-        # Also try format without ./
-        table_pattern2 = r'\[([A-Za-z0-9_]+)\]\(tables/([^)]+)\.md\)'
-        for match in re.finditer(table_pattern2, line):
-            table_name = match.group(1)
-            table_file = match.group(2)
-            
-            if table_name not in tables:
-                tables[table_name] = TableInfo(
-                    table_name=table_name,
-                    category=current_category,
-                    source_azure_monitor=True,
-                    azure_monitor_doc_link=f"{AZURE_MONITOR_TABLE_REF_BASE}{table_file}"
-                )
+            elif current_category:
+                existing_categories = {
+                    category.strip()
+                    for category in tables[table_name].category.split(',')
+                    if category.strip()
+                }
+                existing_categories.add(current_category)
+                tables[table_name].category = ', '.join(sorted(existing_categories))
     
     if verbose:
         print(f"  Found {len(tables)} tables from Azure Monitor reference")
@@ -634,12 +643,11 @@ def parse_sentinel_tables_connectors(content: str, verbose: bool = False) -> Dic
             continue
         
         # Parse table row: |Table|Connectors|Supports DCR|Lake-only|
-        parts = [p.strip() for p in line.split('|')]
-        parts = [p for p in parts if p != '']  # Remove empty parts from split
+        parts = [p.strip() for p in line.strip().strip('|').split('|')]
         
         if len(parts) >= 4:
             # Extract table name from first column (may be markdown link)
-            table_col = parts[0]
+            table_col = parts[0].replace(r'\_', '_').strip('`')
             
             # Skip header row
             if table_col.lower() in ['table', 'table name', '']:
@@ -654,7 +662,7 @@ def parse_sentinel_tables_connectors(content: str, verbose: bool = False) -> Dic
                 table_name = table_col.strip()
             
             # Skip non-table entries (like union queries)
-            if not table_name or table_name.startswith('union') or '(' in table_name:
+            if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', table_name):
                 continue
             
             # Get supports_transformations (column 3) and lake_only (column 4)
@@ -693,7 +701,7 @@ def fetch_table_details(table_name: str, verbose: bool = False) -> Dict:
     
     # Construct URL for table reference
     table_file = table_name.lower()
-    url = f"{AZURE_MONITOR_TABLE_REF_RAW_BASE}{table_file}.md"
+    url = f"{AZURE_MONITOR_TABLE_REF_BASE}{table_file}?accept=text/markdown"
     
     try:
         content = fetch_content(url, verbose=False)
@@ -718,8 +726,8 @@ def fetch_table_details(table_name: str, verbose: bool = False) -> Dict:
         (r'\|\s*\*?\*?Resource types\*?\*?\s*\|\s*([^|]+)\|', 'resource_types'),
         (r'\|\s*\*?\*?Categories\*?\*?\s*\|\s*([^|]+)\|', 'categories'),
         (r'\|\s*\*?\*?Solutions\*?\*?\s*\|\s*([^|]+)\|', 'solutions'),
-        (r'\|\s*\*?\*?Basic log\*?\*?\s*\|\s*([^|]+)\|', 'basic_log'),
-        (r'\|\s*\*?\*?Ingestion-time transformation\*?\*?\s*\|\s*([^|]+)\|', 'ingestion_transformation'),
+        (r'\|\s*\*?\*?(?:Basic log|Basic\*\* table support)\*?\*?\s*\|\s*([^|]+)\|', 'basic_log'),
+        (r'\|\s*\*?\*?(?:Ingestion-time transformation|DCR workspace transformation\*\* support)\*?\*?\s*\|\s*([^|]+)\|', 'ingestion_transformation'),
         (r'\|\s*\*?\*?Table type\*?\*?\s*\|\s*([^|]+)\|', 'table_type'),
     ]
     
@@ -752,6 +760,94 @@ def fetch_table_details(table_name: str, verbose: bool = False) -> Dict:
     return details
 
 
+def split_markdown_row(line: str) -> List[str]:
+    """Split a Markdown table row without treating escaped pipes as separators."""
+    cells = []
+    current = []
+    escaped = False
+
+    for char in line.strip().strip('|'):
+        if escaped:
+            current.append(char)
+            escaped = False
+        elif char == '\\':
+            current.append(char)
+            escaped = True
+        elif char == '|':
+            cells.append(''.join(current).strip())
+            current = []
+        else:
+            current.append(char)
+
+    cells.append(''.join(current).strip())
+    return cells
+
+
+def clean_markdown_cell(value: str) -> str:
+    """Remove Markdown presentation syntax from a table cell's text."""
+    cleaned = re.sub(r'!\[([^\]]*)\]\([^)]+\)', r'\1', value)
+    cleaned = re.sub(r'\[([^\]]+)\]\([^)]+\)', r'\1', cleaned)
+    cleaned = re.sub(r'<br\s*/?>', ' ', cleaned, flags=re.IGNORECASE)
+    cleaned = cleaned.replace(r'\_', '_').replace(r'\|', '|')
+    cleaned = re.sub(r'^`(.*)`$', r'\1', cleaned)
+    cleaned = re.sub(r'^\*{1,2}(.*)\*{1,2}$', r'\1', cleaned)
+    return re.sub(r'\s+', ' ', cleaned).strip()
+
+
+def parse_table_columns_markdown(content: str) -> List[Dict[str, str]]:
+    """Parse a Learn-published table schema from resolved Markdown."""
+    columns: List[Dict[str, str]] = []
+    schema_indexes: Optional[Tuple[int, int, Optional[int]]] = None
+
+    for line in content.splitlines():
+        if not line.lstrip().startswith('|'):
+            if line.strip() and schema_indexes and columns:
+                break
+            continue
+
+        cells = split_markdown_row(line)
+        normalized_headers = [clean_markdown_cell(cell).lower() for cell in cells]
+        if 'column' in normalized_headers or 'column name' in normalized_headers:
+            try:
+                col_idx = normalized_headers.index('column')
+            except ValueError:
+                col_idx = normalized_headers.index('column name')
+            type_names = ('type', 'data type')
+            type_idx = next(
+                (index for index, header in enumerate(normalized_headers) if header in type_names),
+                -1,
+            )
+            if type_idx < 0:
+                continue
+            desc_idx = normalized_headers.index('description') if 'description' in normalized_headers else None
+            schema_indexes = (col_idx, type_idx, desc_idx)
+            continue
+
+        if schema_indexes is None or all(re.fullmatch(r'-+', cell.replace(':', '').strip()) for cell in cells):
+            continue
+
+        col_idx, type_idx, desc_idx = schema_indexes
+        if len(cells) <= max(col_idx, type_idx):
+            continue
+
+        column_name = clean_markdown_cell(cells[col_idx])
+        column_type = clean_markdown_cell(cells[type_idx])
+        description = (
+            clean_markdown_cell(cells[desc_idx])
+            if desc_idx is not None and desc_idx < len(cells)
+            else ''
+        )
+        if not column_name or not column_type:
+            continue
+        columns.append({
+            'column_name': column_name,
+            'column_type': column_type,
+            'description': description,
+        })
+
+    return columns
+
+
 def fetch_table_columns(table_name: str, doc_url: str, verbose: bool = False) -> List[Dict[str, str]]:
     """
     Fetch column schema for a table from its rendered documentation page.
@@ -770,13 +866,22 @@ def fetch_table_columns(table_name: str, doc_url: str, verbose: bool = False) ->
     """
     columns: List[Dict[str, str]] = []
     
+    fetch_url = doc_url
+    parsed_url = urlsplit(doc_url)
+    is_learn_page = parsed_url.netloc.lower().endswith('learn.microsoft.com')
+    if is_learn_page:
+        fetch_url = f"{doc_url}{'&' if parsed_url.query else '?'}accept=text/markdown"
+
     try:
-        content = fetch_content(doc_url, verbose=False)
+        content = fetch_content(fetch_url, verbose=False)
     except Exception as e:
         if verbose:
             print(f"    Could not fetch columns for {table_name}: {e}")
         return columns
-    
+
+    if is_learn_page:
+        return parse_table_columns_markdown(content)
+
     if not HAS_BS4:
         # Fall back to regex-based parsing of HTML
         # Look for table rows with column/type/description pattern
@@ -1172,9 +1277,10 @@ Examples:
     try:
         content = fetch_content(AZURE_MONITOR_TABLES_CATEGORY_RAW, verbose)
         azure_monitor_tables = parse_azure_monitor_tables_category(content, verbose)
+        if not azure_monitor_tables:
+            raise ValueError("the published category catalog contained no table links")
     except Exception as e:
-        print(f"   Error: {e}")
-        azure_monitor_tables = {}
+        raise RuntimeError(f"Could not load the Azure Monitor table category catalog: {e}") from e
 
     # 2. Fetch Defender XDR schema
     if verbose:
@@ -1182,9 +1288,10 @@ Examples:
     try:
         content = fetch_content(DEFENDER_XDR_SCHEMA_RAW, verbose)
         defender_tables = parse_defender_xdr_schema(content, verbose)
+        if not defender_tables:
+            raise ValueError("the published schema catalog contained no table links")
     except Exception as e:
-        print(f"   Error: {e}")
-        defender_tables = {}
+        raise RuntimeError(f"Could not load the Defender XDR schema catalog: {e}") from e
     
     # 3. Fetch consolidated table feature support (Basic, Auxiliary/Lake, DCR transformations, Ingestion API)
     if verbose:
@@ -1192,9 +1299,18 @@ Examples:
     try:
         content = fetch_content(TABLES_FEATURES_RAW, verbose)
         feature_info = parse_tables_features(content, verbose)
+        if not feature_info:
+            raise ValueError("the published feature catalog contained no table rows")
     except Exception as e:
-        print(f"   Error: {e}")
-        feature_info = {}
+        raise RuntimeError(f"Could not load the Azure Monitor table feature catalog: {e}") from e
+
+    missing_feature_rows = set(azure_monitor_tables) - set(feature_info)
+    if missing_feature_rows:
+        preview = ', '.join(sorted(missing_feature_rows)[:10])
+        raise RuntimeError(
+            f"Azure Monitor feature catalog is incomplete: {len(missing_feature_rows)} "
+            f"categorized table(s) are absent (examples: {preview})"
+        )
     
     # 4. Derive Logs Ingestion API supported tables from the consolidated reference.
     #    The standalone supported-tables list was removed from the
@@ -1212,9 +1328,10 @@ Examples:
     try:
         content = fetch_content(SENTINEL_TABLES_CONNECTORS_RAW, verbose)
         sentinel_tables_info = parse_sentinel_tables_connectors(content, verbose)
+        if not sentinel_tables_info:
+            raise ValueError("the published Sentinel table catalog contained no table rows")
     except Exception as e:
-        print(f"   Error: {e}")
-        sentinel_tables_info = {}
+        raise RuntimeError(f"Could not load the Sentinel tables/connectors catalog: {e}") from e
     
     # Merge all information
     if verbose:
@@ -1314,9 +1431,10 @@ Examples:
         
         # Fetch column schemas from rendered documentation pages
         if verbose:
-            print(f"\n8. Fetching column schemas from rendered documentation pages for {len(tables_to_fetch)} tables...")
+            print(f"\n8. Fetching column schemas from published documentation pages for {len(tables_to_fetch)} tables...")
         
         columns_fetched = 0
+        schema_failures = []
         for i, (table_name, info) in enumerate(tables_to_fetch):
             # Use Azure Monitor doc URL if available, fall back to XDR
             doc_url = info.azure_monitor_doc_link or info.defender_xdr_doc_link
@@ -1328,7 +1446,10 @@ Examples:
                 if cols:
                     all_table_columns[table_name] = cols
                     columns_fetched += 1
+                else:
+                    schema_failures.append(table_name)
             except Exception as e:
+                schema_failures.append(table_name)
                 if verbose:
                     print(f"   Error fetching columns for {table_name}: {e}")
             
@@ -1338,6 +1459,13 @@ Examples:
         if verbose:
             total_cols = sum(len(cols) for cols in all_table_columns.values())
             print(f"   Successfully fetched {total_cols} columns across {columns_fetched} tables")
+
+        if schema_failures:
+            preview = ', '.join(schema_failures[:10])
+            raise RuntimeError(
+                f"Could not recover documented schemas for {len(schema_failures)} table(s) "
+                f"(examples: {preview}); refusing to write an incomplete table catalog"
+            )
     
     # Apply overrides
     overrides = load_overrides(args.overrides_csv)
