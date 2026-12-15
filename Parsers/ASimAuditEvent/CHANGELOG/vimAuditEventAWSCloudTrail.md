@@ -2,7 +2,7 @@
 
 ## Version 0.2.1
 
-- (2026-12-03) Honor exact workspace watchlist keys and forward raw-event cutoffs without converting built-in identities. - [PR #15981](https://github.com/Azure/Azure-Sentinel/pull/15981)
+- (2026-12-03) Honor exact workspace watchlist keys and forward raw-event cutoffs without converting built-in identities. - [PR #15985](https://github.com/Azure/Azure-Sentinel/pull/15985)
 
 ## Version 0.2.0
 
