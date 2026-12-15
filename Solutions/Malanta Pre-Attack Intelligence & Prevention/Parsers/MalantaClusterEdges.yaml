@@ -1,0 +1,54 @@
+id: 8d4f1a63-2c7e-4b95-a0d8-6e3b9c1f5a27
+Function:
+  Title: Domain-to-cluster edges around a domain, for graphs
+  Version: '1.1.0'
+  LastUpdated: '2026-11-29'
+Category: Microsoft Sentinel Parser
+FunctionName: MalantaClusterEdges
+FunctionAlias: MalantaClusterEdges
+FunctionParams:
+  - Name: domain
+    Type: string
+    Default: ''
+  - Name: lookback
+    Type: timespan
+    Default: 180d
+FunctionQuery: |
+  // One row per (domain, cluster) link for the clusters the given domain belongs to, ready for "Visualize as graph"
+  // (nodes: Domain and Cluster; edge: Domain to Cluster). Links come from two sources:
+  // - the relationships Malanta delivers (indicator -> indicates -> cluster), all members in the workspace;
+  // - the enrichment playbook's audit rows: the clusters it looked up and the members it listed (up to MaxClusterMembers).
+  // Cluster is a readable, unique node label: the cluster type (when the enrichment knows it) and the id's first block.
+  let center = tolower(trim_end(@"\.", trim(@"\s", domain)));
+  let feed = MalantaClusterMembership(lookback)
+      | where MembershipActive
+      | join kind=inner (MalantaIndicators(lookback) | project IndicatorStixId = StixId, Domain = NormalizedObservable, Classification) on IndicatorStixId
+      | project Domain, Classification, ClusterId = toupper(ClusterId), FeedName = ClusterName, Source = "feed";
+  let enrich = union isfuzzy=true
+          (MalantaPlaybookAudit_CL | where TimeGenerated > ago(lookback) | where Action == "enrich"),
+          (datatable(TimeGenerated:datetime, Action:string, Entity:string, Detail:dynamic)[])
+      | mv-expand c = Detail.clusters
+      | extend ClusterId = toupper(tostring(c.id)), ClusterType = tostring(c.type), Looked = tolower(tostring(Detail.lookupName))
+      | where isnotempty(ClusterId);
+  let enrichEdges = union
+      (enrich | project TimeGenerated, Domain = Looked, Classification = strcat_array(Detail.labels, "+"), ClusterId, ClusterType),
+      (enrich | mv-expand m = c.membersShown
+          | project TimeGenerated, Domain = tolower(tostring(m.value)), Classification = strcat_array(m.labels, "+"), ClusterId, ClusterType)
+      | where isnotempty(Domain)
+      | summarize arg_max(TimeGenerated, Classification, ClusterType) by Domain, ClusterId
+      | extend Source = "enrichment";
+  // the latest known type: a later lookup that didn't return the type doesn't erase it
+  let types = enrich | where isnotempty(ClusterType) | summarize arg_max(TimeGenerated, ClusterType) by ClusterId;
+  let edges = union (feed | project Domain, Classification, ClusterId, FeedName, Source),
+                    (enrichEdges | project Domain, Classification, ClusterId, Source);
+  let mine = edges | where Domain == center | distinct ClusterId;
+  edges
+  | where ClusterId in (mine)
+  | summarize Classification = take_anyif(Classification, isnotempty(Classification)), FeedName = take_anyif(FeedName, isnotempty(FeedName)),
+      Sources = make_set(Source) by Domain, ClusterId
+  | join kind=leftouter types on ClusterId
+  | project Domain, Classification = coalesce(Classification, "-"),
+      Cluster = strcat(coalesce(ClusterType, "Malanta cluster"), " ", tostring(split(ClusterId, "-")[0])),
+      ClusterId, ClusterType = coalesce(ClusterType, "-"), FeedClusterName = coalesce(FeedName, "-"), Sources,
+      IsSelected = Domain == center
+  | order by Cluster asc, IsSelected desc, Domain asc

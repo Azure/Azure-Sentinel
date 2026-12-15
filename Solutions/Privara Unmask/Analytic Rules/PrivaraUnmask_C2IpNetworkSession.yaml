@@ -1,0 +1,109 @@
+id: ea1a48ca-9d80-46f8-abd4-e696d3d02a70
+name: Privara Unmask - Network connection to a recovered Android C2 IP address (ASIM Network Session)
+description: |
+  'Detects network sessions to an IP address that Privara Unmask recovered as the command-and-control (C2) server of an Android malware sample analysed by your organization in the last 14 days. When the C2 has a port, the session must use that port.
+  C2 servers that the liveness check found unreachable are only matched for 7 days after the analysis, because their address may since have been handed to someone else. A C2 that was live at the check raises a High severity alert; any other matching C2 raises a Medium severity alert.
+  This rule uses [ASIM](https://aka.ms/AboutASIM) and supports any built-in or custom source that supports the ASIM Network Session schema. Without ASIM, replace _Im_NetworkSession with a source table such as DeviceNetworkEvents (RemoteIP, RemotePort) or CommonSecurityLog (DestinationIP, DestinationPort).'
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: PrivaraUnmaskCCFDefinition
+    dataTypes:
+      - PrivaraUnmaskIndicators_CL
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceNetworkEvents
+  - connectorId: AzureFirewall
+    dataTypes:
+      - AzureDiagnostics
+  - connectorId: AzureNSG
+    dataTypes:
+      - AzureDiagnostics
+  - connectorId: Zscaler
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: PaloAltoNetworks
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: Fortinet
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: CheckPoint
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: CiscoASA
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: AWSS3
+    dataTypes:
+      - AWSVPCFlow
+queryFrequency: 1h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - CommandAndControl
+relevantTechniques:
+  - T1071
+  - T1571
+query: |
+  let ioc_lookBack = 14d;
+  let unreachable_lookBack = 7d;
+  let dt_lookBack = 1h;
+  let UnmaskC2 = PrivaraUnmaskIndicators_CL
+      | where TimeGenerated > ago(ioc_lookBack)
+      | summarize arg_max(TimeGenerated, *) by IndicatorId
+      | where HostType in ("ipv4", "ipv6")
+      | where LivenessState != "unreachable" or TimeGenerated > ago(unreachable_lookBack)
+      | extend C2Ip = tolower(Host)
+      | project RecoveredAt = TimeGenerated, C2Ip, C2Port = Port, Defanged, Kind, IsLive, LivenessState, Confidence, Family, SampleSHA256, FileName, JobId, WebUrl;
+  let C2IpList = toscalar(UnmaskC2 | summarize make_set(C2Ip, 10000));
+  _Im_NetworkSession(starttime = ago(dt_lookBack), dstipaddr_has_any_prefix = C2IpList)
+  | where isnotempty(DstIpAddr)
+  | extend C2Ip = tolower(DstIpAddr)
+  | summarize EventStartTime = min(TimeGenerated), EventEndTime = max(TimeGenerated), SessionCount = count() by SrcIpAddr, SrcHostname, C2Ip, DstPortNumber, Dvc, EventVendor, EventProduct
+  | join kind=inner UnmaskC2 on C2Ip
+  | where isnull(C2Port) or DstPortNumber == C2Port
+  | summarize arg_max(RecoveredAt, *) by SrcIpAddr, SrcHostname, C2Ip, DstPortNumber
+  | extend AlertSeverity = iff(IsLive, "High", "Medium")
+  | extend FamilyText = iff(isempty(Family), "an unidentified family", Family)
+  | project EventStartTime, EventEndTime, SessionCount, SrcIpAddr, SrcHostname, C2Ip, DstPortNumber, Defanged, Kind, LivenessState, Confidence, Family, FamilyText, SampleSHA256, FileName, JobId, WebUrl, RecoveredAt, Dvc, EventVendor, EventProduct, AlertSeverity
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: C2Ip
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: SrcIpAddr
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: SrcHostname
+customDetails:
+  C2Defanged: Defanged
+  C2Kind: Kind
+  C2Liveness: LivenessState
+  C2Confidence: Confidence
+  MalwareFamily: Family
+  SampleSHA256: SampleSHA256
+  SampleFileName: FileName
+  UnmaskJobId: JobId
+  UnmaskAnalysis: WebUrl
+  DestinationPort: DstPortNumber
+  SessionCount: SessionCount
+  EventStartTime: EventStartTime
+  EventEndTime: EventEndTime
+alertDetailsOverride:
+  alertDisplayNameFormat: Connection from {{SrcIpAddr}} to Android malware C2 {{Defanged}}
+  alertDescriptionFormat: |
+    {{SrcIpAddr}} opened network sessions to {{Defanged}}, which Privara Unmask recovered as the C2 server of an Android malware sample ({{FamilyText}}). Open the analysis from the UnmaskAnalysis custom detail (sign-in required) to see the evidence and liveness check.
+  alertSeverityColumnName: AlertSeverity
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+tags:
+  - Schema: ASIMNetworkSession
+    SchemaVersion: 0.2.7
+version: 1.0.0
+kind: Scheduled

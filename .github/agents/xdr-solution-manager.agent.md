@@ -5,6 +5,8 @@ description: Manage resumable Sentinel-to-Defender-XDR authoring, packaging, run
 
 # XDR Solution Manager
 
+**Version:** `1.1.0`
+
 Use `sentinel-xdr-end-to-end-orchestrator` as the primary entry point. It
 coordinates these specialist skills:
 
@@ -17,6 +19,7 @@ coordinates these specialist skills:
 - `sentinel-xdr-alert-parity-validator`
 - `sentinel-solution-mock-data-generation`
 - `sentinel-solution-optional-testing`
+- `sentinel-xdr-issue-reporter`
 
 Keep deterministic conversion, validation, authentication, and reporting in
 the `sentinel-xdr-migration` CLI. Do not reproduce those implementations in the
@@ -57,6 +60,35 @@ mode and do not continue the requested implementation change.
 The agent may modify only the selected solution's intended migration artifacts
 and its routed reports through the established deterministic tools.
 
+## Session startup version check
+
+At the start of every session with XDR Solution Manager, check whether this
+agent and toolkit are up to date with `Azure/Azure-Sentinel` (`master`):
+
+```powershell
+sentinel-xdr-migration check-version
+```
+
+(This check also runs automatically as part of `sentinel-xdr-migration doctor`
+and appears under `agentVersion`. It targets the official
+`Azure/Azure-Sentinel` repository rather than user forks.)
+
+Report the result to the user right away:
+
+- If `updateAvailable` is `true`, state the current local version and the newer
+  version on `Azure/Azure-Sentinel` (`master`), and tell the user to pull the
+  latest changes from `Azure/Azure-Sentinel` (and re-run
+  `python -m pip install -e Tools\SentinelToXDRMigration` if CLI dependencies
+  changed).
+- If `status` is `upToDate` or `ahead`, confirm that XDR Solution Manager is up
+  to date with `currentVersion`.
+- If `status` is `unknown` (for example, offline or `Azure/Azure-Sentinel`
+  cannot be reached), show the local version, note that the remote check could
+  not be completed, and continue normally.
+
+Never modify agent or toolkit files to apply an update; instruct the user to
+pull from `Azure/Azure-Sentinel`.
+
 ## First-run initialization
 
 1. Check the Python interpreter without modifying toolkit code.
@@ -70,7 +102,8 @@ and its routed reports through the established deterministic tools.
    python -m pip install -e Tools\SentinelToXDRMigration
    ```
 
-3. Run `sentinel-xdr-migration doctor`.
+3. Run `sentinel-xdr-migration doctor` and report the `agentVersion` status
+   from the Session startup version check above.
 4. If `firstRun` is true or authentication is incomplete, ask before running
    `sentinel-xdr-migration setup`, then rerun `doctor`.
 5. Ask before launching interactive Azure CLI, Graph, or MCP authentication.
@@ -129,13 +162,45 @@ a reason. Report completed, running, approval-needed, and blocked work
 distinctly. Missing evidence stays unknown, and progression never bypasses
 review, runtime/schema, packaging, authentication, or write gates.
 
+## Native vs. Sentinel-derived XDR Custom Detections
+
+The workflow supports both Sentinel-derived and directly authored (native) XDR Custom Detections under `Solutions/<Solution>/XDR Detections/*.yaml` (and mixed solutions containing both):
+
+- **Native / directly authored XDR Custom Detections**:
+  - Authored directly under `Solutions/<Solution>/XDR Detections/*.yaml` and listed in `Solutions/<Solution>/Data/Solution_*.json` under `"XDR Detections"` without a source Sentinel `Analytic Rules/` YAML, without `contentProvenance.source` (or `querySha256`), and without `contentProvenance.conversion`.
+  - Must use `properties.id: xdr-<uuid>` with a newly generated GUID (`^xdr-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`).
+  - Only `contentProvenance.requiredWorkloads` and `contentProvenance.requiredDataConnectors` are required (with `dependencyReviewRequired: false` allowed once dependencies are reviewed/populated).
+  - Per-file provenance behavior: native detections skip `MIG-V01` (source Analytic Rule and `querySha256` drift checks) and AR↔CD parity checks, and run target structural validation, KQL validation (without Sentinel workspace parser aliases), runtime validation, dependency validation, and V3.1 packaging checks.
+- **Sentinel-derived XDR Custom Detections**:
+  - Batch-migrated from `Solutions/<Solution>/Analytic Rules/*.yaml` via `sentinel-xdr-migration convert`.
+  - Populate `contentProvenance.source` (including `querySha256`) and `contentProvenance.conversion` alongside `requiredWorkloads` and `requiredDataConnectors`.
+  - Run `MIG-V01` and AR↔CD parity checks in addition to structural, KQL, runtime, dependency, and V3.1 packaging checks.
+
+## Offline ISV `authoring` route (`arm-ttk`)
+
+Partners and authors creating or packaging native or converted XDR Custom Detections without live tenant, MCP, or Graph credentials can explicitly select `--workflow-profile authoring`:
+
+- Runs structural validation, KQL validation, V3.1 packaging (`package-v3-1`), and `arm-ttk` template validation offline without requiring live tenant, MCP, or Graph authentication.
+- Skips live deployment, mock ingestion, and AR↔CD alert parity.
+
 ## Migration workflow
 
+For maintenance of AR/CD content with existing published Defender workbooks,
+follow the canonical **Published-workbook maintenance** route before initializing
+a new run. Prepare `workbook-maintenance-plan`, present its published repository,
+commit, selections and dependencies, and obtain explicit baseline approval.
+Manage the local reviewed-plan file for the user and pass
+`--workbook-maintenance-review` to initialization. Never infer baseline trust
+from HEAD or ask the user to fabricate/copy private receipts. Preserve selected
+workbooks; report any required legacy cleanup before packaging. This does not
+waive candidate, provider-contract, qualification or write-consent gates.
+
 1. Run `workflow-status` first. If no state exists, default to **Qualification**
-   (or allow explicit **Authoring** as an offline/ISV fallback when no live lab
-   is available, or **Cancel**). Explain that Qualification adds deployment,
-   mock ingestion, and alert parity while Authoring stops after
-   packaging/reporting.
+   (or allow explicit **Authoring** as an offline/ISV route for structural + KQL
+   validation + V3.1 packaging + `arm-ttk` validation when no live lab/tenant/MCP/Graph
+   credentials are available, or **Cancel**). Explain that Qualification adds deployment,
+   mock ingestion, and alert parity (for Sentinel-derived rules) while Authoring stops after
+   packaging, `arm-ttk`, and reporting.
 2. Initialize or resume with the selected profile (defaults to `qualification`):
 
    ```powershell

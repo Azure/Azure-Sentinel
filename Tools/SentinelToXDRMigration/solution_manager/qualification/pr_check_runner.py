@@ -13,8 +13,29 @@ import uuid
 
 import yaml
 
+from solution_manager.core.content_paths import (
+    _bump_patch_version,
+    _git_head_tracked_files,
+    _load_git_head_yaml,
+    _version_tuple,
+    _without_version,
+    scan_solution_urls,
+    strip_microsoft_url_locale,
+)
 from solution_manager.qualification.pr_applicability import (
+    classify_xdr_detection_files,
     determine_pr_applicability,
+    is_migrated_xdr_detection_doc,
+)
+from solution_manager.qualification.table_schema_readiness import (
+    discover_solution_tables,
+    evaluate_qual_tbl_01,
+    evaluate_qual_tbl_02,
+    evaluate_qual_tbl_03,
+    evaluate_val_tbl_01,
+    evaluate_val_tbl_02,
+    evaluate_val_tbl_03,
+    resolve_table_schema_blocking_mode,
 )
 from solution_manager.reporting.decision_manifest import (
     sanitize_decision_text,
@@ -39,44 +60,7 @@ VALID_SEVERITIES: frozenset[str] = frozenset(
 )
 
 _SEMVER_RE = re.compile(r"\b(\d+)\.(\d+)\.(\d+)\b")
-_URL_RE = re.compile(r"https?://[^\s\"'<>)\]]+", re.IGNORECASE)
 _MITRE_TECHNIQUE_RE = re.compile(r"^T\d{4}(?:\.\d{3})?$", re.IGNORECASE)
-DOCUMENTS_LINK_LOCALE_RE = re.compile(
-    r"(https://docs\.microsoft\.com|https://azure\.microsoft\.com)(/[a-z]{2}-[a-z]{2})",
-    re.IGNORECASE,
-)
-_MICROSOFT_LOCALE_URL_RE = re.compile(
-    r"^(https://(?:docs|azure|learn|support)\.microsoft\.com)/[a-z]{2}-[a-z]{2}(?=/|$|[?#])",
-    re.IGNORECASE,
-)
-_URL_SCAN_SKIP_SUFFIXES: frozenset[str] = frozenset(
-    {
-        ".zip",
-        ".png",
-        ".jpg",
-        ".jpeg",
-        ".gif",
-        ".ico",
-        ".webp",
-        ".pdf",
-        ".woff",
-        ".woff2",
-        ".ttf",
-        ".eot",
-        ".dll",
-        ".exe",
-        ".bin",
-    }
-)
-
-
-def strip_microsoft_url_locale(url: str) -> str:
-    """Strip locale segment (e.g. /en-us) from Microsoft documentation and redirect URLs."""
-    cleaned = str(url or "").strip()
-    if not cleaned:
-        return cleaned
-    cleaned = _MICROSOFT_LOCALE_URL_RE.sub(r"\1", cleaned)
-    return DOCUMENTS_LINK_LOCALE_RE.sub(r"\1", cleaned)
 
 
 def _url_entry_failed(item: Mapping[str, Any]) -> bool:
@@ -212,145 +196,6 @@ def normalize_solution_url_verification_files(solution_root: str | Path) -> list
             fpath.write_text(json.dumps(normalized, indent=2) + "\n", encoding="utf-8")
             updated.append(rel)
     return updated
-
-
-def _collect_solution_text_files_for_url_scan(
-    solution_root: Path,
-    files_by_type: Mapping[str, list[str]] | None = None,
-    changed_files: list[str] | None = None,
-) -> list[str]:
-    seen: set[str] = set()
-    ordered: list[str] = []
-
-    def _add(rel_path: str) -> None:
-        norm = str(rel_path or "").replace("\\", "/").strip("/")
-        if not norm or norm in seen:
-            return
-        low = norm.lower()
-        if low.startswith("logs/") or low.startswith("evidence/pr-qualification/"):
-            return
-        if Path(norm).name.lower() == ".env":
-            return
-        fpath = solution_root / norm
-        if not fpath.is_file() or fpath.is_symlink():
-            return
-        try:
-            rel_parts = fpath.relative_to(solution_root).parts
-        except ValueError:
-            return
-        cur = solution_root
-        for part in rel_parts[:-1]:
-            cur = cur / part
-            if cur.is_symlink():
-                return
-        if fpath.suffix.lower() in _URL_SCAN_SKIP_SUFFIXES:
-            return
-        seen.add(norm)
-        ordered.append(norm)
-
-    if isinstance(files_by_type, Mapping):
-        for rel_list in files_by_type.values():
-            if isinstance(rel_list, list):
-                for rel in rel_list:
-                    _add(rel)
-
-    if changed_files:
-        for rel in changed_files:
-            _add(rel)
-        ev_dir = solution_root / "Evidence"
-        if ev_dir.is_dir() and not ev_dir.is_symlink():
-            for fpath in sorted(ev_dir.rglob("*")):
-                if fpath.is_file():
-                    try:
-                        _add(fpath.relative_to(solution_root).as_posix())
-                    except ValueError:
-                        continue
-    elif solution_root.is_dir() and not solution_root.is_symlink():
-        for fpath in sorted(solution_root.rglob("*")):
-            if fpath.is_file():
-                try:
-                    _add(fpath.relative_to(solution_root).as_posix())
-                except ValueError:
-                    continue
-
-    return ordered
-
-
-def scan_solution_urls(
-    solution_root: str | Path,
-    *,
-    files_by_type: Mapping[str, list[str]] | None = None,
-    changed_files: list[str] | None = None,
-) -> dict[str, Any]:
-    """Scan solution text files for insecure HTTP URLs and CI DocumentsLinkValidation locale URLs."""
-    root = Path(solution_root).expanduser().resolve()
-    rel_files = _collect_solution_text_files_for_url_scan(
-        root,
-        files_by_type=files_by_type,
-        changed_files=changed_files,
-    )
-    urls_found: list[str] = []
-    bad_urls: list[str] = []
-    insecure_urls: list[dict[str, str]] = []
-    locale_issues: list[dict[str, str]] = []
-    checked_files: list[str] = []
-    aka_ms_count = 0
-
-    for rel in rel_files:
-        fpath = root / rel
-        try:
-            txt = fpath.read_text(encoding="utf-8-sig")
-        except Exception:
-            continue
-        checked_files.append(rel)
-        rel_low = rel.lower()
-        is_rule_or_query_yaml = fpath.suffix.lower() in {".yaml", ".yml"} and any(
-            seg in rel_low
-            for seg in ("analytic rules/", "xdr detections/", "hunting queries/", "parsers/")
-        )
-        is_exempt_from_insecure_http = (
-            is_rule_or_query_yaml
-            or "sample data/" in f"/{rel_low}"
-            or fpath.name.lower() == "mock.json"
-            or fpath.suffix.lower() == ".csv"
-        )
-        for m in _URL_RE.finditer(txt):
-            u = m.group(0).rstrip(".,;\"'\\")
-            urls_found.append(u)
-            if "aka.ms/" in u.lower():
-                aka_ms_count += 1
-            if (
-                not is_exempt_from_insecure_http
-                and u.lower().startswith("http://")
-                and not u.lower().startswith("http://schemas.")
-            ):
-                msg = f"{rel}: insecure HTTP URL {u}"
-                insecure_urls.append({"file": rel, "url": u, "message": msg})
-                bad_urls.append(msg)
-            if DOCUMENTS_LINK_LOCALE_RE.search(u):
-                recommended = strip_microsoft_url_locale(u)
-                msg = (
-                    f"{rel}: locale URL {u} fails CI DocumentsLinkValidation "
-                    f"(recommended fix: {recommended})"
-                )
-                locale_issues.append(
-                    {
-                        "file": rel,
-                        "url": u,
-                        "recommendedUrl": recommended,
-                        "message": msg,
-                    }
-                )
-                bad_urls.append(msg)
-
-    return {
-        "checkedFiles": checked_files,
-        "urlsFound": urls_found,
-        "akaMsCount": aka_ms_count,
-        "badUrls": bad_urls,
-        "insecureUrls": insecure_urls,
-        "localeIssues": locale_issues,
-    }
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -819,13 +664,19 @@ def _extract_xdr_detection_fields(doc: Mapping[str, Any]) -> dict[str, Any]:
         or ""
     ).strip()
 
+    is_migrated = is_migrated_xdr_detection_doc(doc)
+
     raw_src_kind = str(
         top_conv.get("sourceKind")
         or prov.get("sourceKind")
         or prov_conv.get("sourceKind")
         or prov_source.get("ruleKind")
         or (prov_source.get("kind") if str(prov_source.get("kind") or "") not in {"AnalyticsRule", "CustomDetection"} else "")
-        or (doc.get("kind") if str(doc.get("kind") or "") != "CustomDetection" else "")
+        or (
+            doc.get("kind")
+            if is_migrated and str(doc.get("kind") or "") != "CustomDetection"
+            else ""
+        )
         or "Scheduled"
     ).strip()
 
@@ -849,6 +700,7 @@ def _extract_xdr_detection_fields(doc: Mapping[str, Any]) -> dict[str, Any]:
         "frequency": frequency,
         "entities": entities,
         "customDetails": custom_details,
+        "isMigrated": is_migrated,
         "sourceRuleId": source_rule_id,
         "sourceRulePath": source_rule_path,
         "sourceRuleSha256": source_rule_sha256,
@@ -1000,6 +852,10 @@ def _check_direct_override(
     simulated_flag: bool = False,
 ) -> Mapping[str, Any] | None:
     """Return per-check evidence override if caller supplied valid live qualification evidence."""
+    # Never allow summary check overrides to bypass live receipt evaluators or static
+    # VAL-TBL-01..03 prerequisites for QUAL-TBL-01..03.
+    if check_id in {"QUAL-TBL-01", "QUAL-TBL-02", "QUAL-TBL-03"}:
+        return None
     if check_def is not None:
         checklist = str(check_def.get("checklist") or "").strip().lower()
         category = str(check_def.get("category") or "").strip().lower()
@@ -1049,6 +905,50 @@ def _check_direct_override(
             return None
 
     return candidate
+
+
+SUBSTITUTABLE_MANUAL_CHECK_MAP: dict[str, dict[str, str]] = {
+    "QUAL-TBL-01": {
+        "manualCheckId": "MANUAL-TBL-01",
+        "manualCheckName": "Manual Azure Portal / ARM custom table schema & description inspection",
+        "scope": "Replaces duplicate manual inspection of deployed custom table and column descriptions in Log Analytics when live ARM readback receipt passes.",
+    },
+    "QUAL-TBL-02": {
+        "manualCheckId": "MANUAL-TBL-02",
+        "manualCheckName": "Manual Defender XDR Advanced Hunting schema tree table & column description check",
+        "scope": "Replaces duplicate manual inspection of the Defender XDR Advanced Hunting schema explorer when live Graph beta getHuntingSchemaTables(workspaceId=...) receipt passes.",
+    },
+    "QUAL-TBL-03": {
+        "manualCheckId": "MANUAL-TBL-03",
+        "manualCheckName": "Manual Defender XDR Advanced Hunting custom table query execution check",
+        "scope": "Replaces duplicate manual ad-hoc Advanced Hunting query check against custom tables when live Graph beta getRunHuntingQuery(workspaceId=...) receipt passes.",
+    },
+    "QUAL-DEP-01": {
+        "manualCheckId": "MANUAL-DEP-01",
+        "manualCheckName": "Manual non-production solution template deployment check",
+        "scope": "Replaces duplicate manual ARM template deployment verification when live deployment receipt passes.",
+    },
+    "QUAL-ING-01": {
+        "manualCheckId": "MANUAL-ING-01",
+        "manualCheckName": "Manual mock data ingestion & row arrival check",
+        "scope": "Replaces duplicate manual DCR ingestion and KQL row-count check when live ingestion receipt passes.",
+    },
+    "QUAL-ACT-02": {
+        "manualCheckId": "MANUAL-ACT-02",
+        "manualCheckName": "Manual Analytic Rule & XDR Custom Detection query execution check",
+        "scope": "Replaces duplicate manual rule KQL execution check when live runtime query verification receipt passes.",
+    },
+    "QUAL-WB-01": {
+        "manualCheckId": "MANUAL-WB-01",
+        "manualCheckName": "Manual Workbook KQL panel query execution check",
+        "scope": "Replaces duplicate manual workbook panel KQL execution check when live workbook query receipt passes.",
+    },
+    "QUAL-URL-01": {
+        "manualCheckId": "MANUAL-URL-01",
+        "manualCheckName": "Manual documentation & asset URL reachability check",
+        "scope": "Replaces duplicate manual clicking of embedded URLs and image assets when automated URL verification receipt passes.",
+    },
+}
 
 
 def _build_check_result(
@@ -1142,6 +1042,22 @@ def _build_check_result(
         elif sup_path.strip():
             author_exception["supportingEvidenceRef"] = sanitize_decision_text(sup_path)
 
+    manual_sub_spec = SUBSTITUTABLE_MANUAL_CHECK_MAP.get(cid)
+    manual_review_substitution: dict[str, Any] | None = None
+    if manual_sub_spec is not None:
+        has_non_empty_refs = bool(sanitized_refs)
+        can_substitute = bool(applicable and eff_status == "PASS" and has_non_empty_refs)
+        manual_review_substitution = {
+            "checkId": cid,
+            "manualCheckId": manual_sub_spec["manualCheckId"],
+            "manualCheckName": manual_sub_spec["manualCheckName"],
+            "scope": manual_sub_spec["scope"],
+            "substituted": False,
+            "eligibleForPerCheckSubstitution": can_substitute,
+            "blanketHumanReviewWaiver": False,
+            "policyStatus": "keep_existing_manual_checks_until_agreed",
+        }
+
     return {
         "id": cid,
         "checklist": str(check_def["checklist"]),
@@ -1160,6 +1076,7 @@ def _build_check_result(
         "authorException": author_exception,
         "reviewerActionRequired": eff_reviewer_action,
         "reviewerActionPrompt": sanitize_decision_text(eff_reviewer_prompt) if eff_reviewer_prompt else None,
+        "manualReviewSubstitution": manual_review_substitution,
     }
 
 
@@ -1203,6 +1120,12 @@ def _evaluate_validation_checks(
     files_by_type: Mapping[str, list[str]] = applicability["filesByContentType"]
     present_by_type: Mapping[str, list[str]] = applicability["presentFilesByContentType"]
     quartet = _extract_version_quartet(solution_root, target_version=target_version)
+    table_inventory = discover_solution_tables(solution_root)
+    enforce_tbl_blocking = resolve_table_schema_blocking_mode(
+        dict(qualification_evidence) if isinstance(qualification_evidence, Mapping) else None,
+        dict(workflow_state) if isinstance(workflow_state, Mapping) else None,
+        default_blocking=True,
+    )
     results: list[dict[str, Any]] = []
 
     validation_defs = [c for c in applicability["checks"] if c["checklist"] == "validation"]
@@ -1701,6 +1624,7 @@ def _evaluate_validation_checks(
             issues: list[str] = []
             refs = []
             checked_count = 0
+            repo_root, tracked_head_files = _git_head_tracked_files(solution_root)
 
             for rel in ar_files:
                 checked_count += 1
@@ -1724,6 +1648,18 @@ def _evaluate_validation_checks(
                 for tech in doc.get("relevantTechniques") or []:
                     if not _MITRE_TECHNIQUE_RE.match(str(tech).strip()):
                         issues.append(f"{rel}: invalid MITRE technique '{tech}'")
+                if tracked_head_files:
+                    head_doc = _load_git_head_yaml(solution_root / rel, repo_root, tracked_head_files)
+                    if isinstance(head_doc, Mapping) and head_doc.get("version") is not None:
+                        if _without_version(doc) != _without_version(head_doc):
+                            cur_ver = str(doc.get("version") or "").strip()
+                            head_ver = str(head_doc.get("version") or "").strip()
+                            if _version_tuple(cur_ver) <= _version_tuple(head_ver):
+                                expected_ver = _bump_patch_version(head_ver)
+                                issues.append(
+                                    f"{rel}: modified Analytic Rule must bump patch version from "
+                                    f"'{head_ver}' to '{expected_ver}' (found '{cur_ver}')"
+                                )
 
             for rel in xdr_files:
                 checked_count += 1
@@ -1744,6 +1680,18 @@ def _evaluate_validation_checks(
                 for tech in xdr_fields["techniques"]:
                     if not _MITRE_TECHNIQUE_RE.match(tech):
                         issues.append(f"{rel}: invalid MITRE technique '{tech}'")
+                if tracked_head_files:
+                    head_doc = _load_git_head_yaml(solution_root / rel, repo_root, tracked_head_files)
+                    if isinstance(head_doc, Mapping) and head_doc.get("version") is not None:
+                        if _without_version(doc) != _without_version(head_doc):
+                            cur_ver = str(doc.get("version") or "").strip()
+                            head_ver = str(head_doc.get("version") or "").strip()
+                            if _version_tuple(cur_ver) <= _version_tuple(head_ver):
+                                expected_ver = _bump_patch_version(head_ver)
+                                issues.append(
+                                    f"{rel}: modified XDR Detection must bump patch version from "
+                                    f"'{head_ver}' to '{expected_ver}' (found '{cur_ver}')"
+                                )
 
             if issues:
                 results.append(
@@ -2134,6 +2082,66 @@ def _evaluate_validation_checks(
                     )
                 )
 
+        # ---------------------------------------------------------------------
+        # VAL-TBL-01..03: AI-Ready Custom Table & Column Descriptions
+        # ---------------------------------------------------------------------
+        elif cid in {"VAL-TBL-01", "VAL-TBL-02", "VAL-TBL-03"}:
+            tbl_refs: list[dict[str, Any]] = []
+            seen_ref_paths: set[str] = set()
+            for rec in table_inventory.source_tables + table_inventory.packaged_tables:
+                if rec.file_rel_path not in seen_ref_paths:
+                    seen_ref_paths.add(rec.file_rel_path)
+                    tbl_refs.append(_make_evidence_ref(f"Custom table ({rec.table_name})", rec.file_rel_path))
+            if not tbl_refs:
+                for dc_rel in files_by_type.get("data-connectors", [])[:3]:
+                    tbl_refs.append(_make_evidence_ref("Data Connector JSON", dc_rel))
+
+            if cid == "VAL-TBL-01":
+                tbl_status, tbl_obs = evaluate_val_tbl_01(table_inventory, enforce_blocking=enforce_tbl_blocking)
+                checked_msg = (
+                    "Inspected all custom Microsoft.OperationalInsights/workspaces/tables resources for "
+                    "a non-empty, meaningful properties.schema.description."
+                )
+                why_msg = (
+                    "All custom tables satisfy AI-ready table description requirements."
+                    if tbl_status == "PASS"
+                    else f"Custom table schema description validation failed: {tbl_obs}"
+                )
+            elif cid == "VAL-TBL-02":
+                tbl_status, tbl_obs = evaluate_val_tbl_02(table_inventory, enforce_blocking=enforce_tbl_blocking)
+                checked_msg = (
+                    "Inspected all custom columns in Microsoft.OperationalInsights/workspaces/tables resources "
+                    "for 100% meaningful column description coverage (system columns exempted)."
+                )
+                why_msg = (
+                    "All custom table columns satisfy 100% description coverage."
+                    if tbl_status == "PASS"
+                    else f"Custom table column description validation failed: {tbl_obs}"
+                )
+            else:
+                tbl_status, tbl_obs = evaluate_val_tbl_03(table_inventory, enforce_blocking=enforce_tbl_blocking)
+                checked_msg = (
+                    "Compared source custom table and column descriptions against Package/mainTemplate.json "
+                    "to verify preservation without omission or truncation."
+                )
+                why_msg = (
+                    "Packaged mainTemplate.json preserves all custom table and column descriptions."
+                    if tbl_status == "PASS"
+                    else f"Packaged custom table description preservation failed: {tbl_obs}"
+                )
+
+            results.append(
+                _build_check_result(
+                    cdef,
+                    status=tbl_status,
+                    what_we_checked=checked_msg,
+                    what_we_observed=tbl_obs,
+                    why_passed_or_failed=why_msg,
+                    evidence_refs=tbl_refs,
+                    author_exceptions_by_id=author_exceptions_by_id,
+                )
+            )
+
         else:
             results.append(
                 _build_check_result(
@@ -2174,32 +2182,70 @@ def _has_simulated_or_dry_run_evidence(
     """Detect whether any simulated, dry-run, or stubbed fallback was used."""
     reasons: list[str] = []
 
+    def _scan_sim_mapping(prefix: str, obj: Any) -> None:
+        if not isinstance(obj, Mapping):
+            return
+        if obj.get("simulated") is True or obj.get("isSimulated") is True:
+            reasons.append(f"{prefix}.simulated=True")
+        if obj.get("dryRun") is True or obj.get("dry_run") is True or obj.get("mock") is True:
+            reasons.append(f"{prefix}.dryRun=True")
+        if obj.get("useSimulatedFallback") is True or obj.get("fallbackUsed") is True:
+            reasons.append(f"{prefix}.useSimulatedFallback=True")
+        mode_val = str(obj.get("providerMode") or obj.get("executionMode") or obj.get("mode") or "").lower()
+        if mode_val in {"simulated", "dry-run", "dry_run", "stub", "mock", "mock-stub", "offline-fallback"}:
+            reasons.append(f"{prefix}.mode='{mode_val}'")
+        if str(obj.get("status") or "").strip().lower() == "simulated":
+            reasons.append(f"{prefix}.status='simulated'")
+
     for label, mapping in (("qualification_evidence", qualification_evidence), ("workflow_state", workflow_state)):
         if not isinstance(mapping, Mapping):
             continue
-        if mapping.get("simulated") is True:
-            reasons.append(f"{label}.simulated=True")
-        if mapping.get("dryRun") is True or mapping.get("dry_run") is True:
-            reasons.append(f"{label}.dryRun=True")
-        if mapping.get("useSimulatedFallback") is True or mapping.get("fallbackUsed") is True:
-            reasons.append(f"{label}.useSimulatedFallback=True")
-        mode = str(mapping.get("providerMode") or mapping.get("executionMode") or mapping.get("mode") or "").lower()
-        if mode in {"simulated", "dry-run", "dry_run", "stub", "mock-stub", "offline-fallback"}:
-            reasons.append(f"{label}.mode='{mode}'")
+        _scan_sim_mapping(label, mapping)
+
+        ts_root = mapping.get("tableSchemaReadiness")
+        if isinstance(ts_root, Mapping):
+            _scan_sim_mapping(f"{label}.tableSchemaReadiness", ts_root)
+            for sub_name in (
+                "armTableReadback",
+                "armTables",
+                "huntingSchema",
+                "graphHuntingSchema",
+                "huntingSchemaTables",
+                "workspaceHuntingQuery",
+                "graphRunHuntingQuery",
+                "huntingQuery",
+            ):
+                if isinstance(ts_root.get(sub_name), Mapping):
+                    _scan_sim_mapping(f"{label}.tableSchemaReadiness.{sub_name}", ts_root[sub_name])
+
+        stages_map = mapping.get("stages")
+        if isinstance(stages_map, Mapping):
+            for st_key in ("table_schema_readiness", "tableSchemaReadiness"):
+                if isinstance(stages_map.get(st_key), Mapping):
+                    _scan_sim_mapping(f"{label}.stages.{st_key}", stages_map[st_key])
+
+        for direct_sub_name in (
+            "armTableReadback",
+            "armTables",
+            "huntingSchema",
+            "graphHuntingSchema",
+            "huntingSchemaTables",
+            "workspaceHuntingQuery",
+            "graphRunHuntingQuery",
+            "huntingQuery",
+        ):
+            if isinstance(mapping.get(direct_sub_name), Mapping):
+                _scan_sim_mapping(f"{label}.{direct_sub_name}", mapping[direct_sub_name])
 
         receipts = mapping.get("providerReceipts") or mapping.get("liveReceipts")
         if isinstance(receipts, list):
             for idx, r in enumerate(receipts):
                 if isinstance(r, Mapping):
-                    rmode = str(r.get("mode") or r.get("providerMode") or "").lower()
-                    if r.get("simulated") is True or r.get("dryRun") is True or rmode in {"simulated", "dry-run", "stub"}:
-                        reasons.append(f"{label}.providerReceipts[{idx}] is simulated/dry-run")
+                    _scan_sim_mapping(f"{label}.providerReceipts[{idx}]", r)
         elif isinstance(receipts, Mapping):
             for k, r in receipts.items():
                 if isinstance(r, Mapping):
-                    rmode = str(r.get("mode") or r.get("providerMode") or "").lower()
-                    if r.get("simulated") is True or r.get("dryRun") is True or rmode in {"simulated", "dry-run", "stub"}:
-                        reasons.append(f"{label}.providerReceipts.{k} is simulated/dry-run")
+                    _scan_sim_mapping(f"{label}.providerReceipts.{k}", r)
 
     return len(reasons) > 0, reasons
 
@@ -2222,6 +2268,12 @@ def _evaluate_qualification_checks(
     qual_stages = workflow_state.get("qualificationStages") if isinstance(workflow_state.get("qualificationStages"), Mapping) else {}
     wf_stages = workflow_state.get("stages") if isinstance(workflow_state.get("stages"), Mapping) else {}
     simulated_flag, sim_reasons = _has_simulated_or_dry_run_evidence(qualification_evidence, workflow_state)
+    table_inventory = discover_solution_tables(solution_root)
+    enforce_tbl_blocking = resolve_table_schema_blocking_mode(
+        dict(qualification_evidence) if isinstance(qualification_evidence, Mapping) else None,
+        dict(workflow_state) if isinstance(workflow_state, Mapping) else None,
+        default_blocking=True,
+    )
 
     results: list[dict[str, Any]] = []
 
@@ -2973,6 +3025,187 @@ def _evaluate_qualification_checks(
                     )
                 )
 
+        # ---------------------------------------------------------------------
+        # QUAL-TBL-01..03: Live ARM Table Readback & Graph Beta Hunting Schema
+        # ---------------------------------------------------------------------
+        elif cid in {"QUAL-TBL-01", "QUAL-TBL-02", "QUAL-TBL-03"}:
+            tbl_qual_root = (
+                qualification_evidence.get("tableSchemaReadiness")
+                if isinstance(qualification_evidence.get("tableSchemaReadiness"), Mapping)
+                else (
+                    qual_stages.get("table_schema_readiness")
+                    if isinstance(qual_stages.get("table_schema_readiness"), Mapping)
+                    else (
+                        wf_stages.get("tableSchemaReadiness")
+                        if isinstance(wf_stages.get("tableSchemaReadiness"), Mapping)
+                        else {}
+                    )
+                )
+            )
+            sub_keys = {
+                "QUAL-TBL-01": ("armTableReadback", "armTables"),
+                "QUAL-TBL-02": ("huntingSchema", "graphHuntingSchema", "huntingSchemaTables"),
+                "QUAL-TBL-03": ("workspaceHuntingQuery", "graphRunHuntingQuery", "huntingQuery"),
+            }[cid]
+            sub_key = sub_keys[0]
+            sub_ev: Mapping[str, Any] | None = None
+            if isinstance(tbl_qual_root, Mapping):
+                for candidate_key in sub_keys:
+                    candidate_val = tbl_qual_root.get(candidate_key)
+                    if isinstance(candidate_val, Mapping):
+                        sub_ev = candidate_val
+                        sub_key = candidate_key
+                        break
+            if not isinstance(sub_ev, Mapping):
+                for candidate_key in sub_keys:
+                    direct_sub = qualification_evidence.get(candidate_key)
+                    if isinstance(direct_sub, Mapping):
+                        sub_ev = direct_sub
+                        sub_key = candidate_key
+                        break
+
+            has_live_qual_context = bool(
+                qualification_evidence.get("providerReceipts")
+                or qualification_evidence.get("liveReceipts")
+                or qual_stages
+                or qualification_evidence.get("deployment")
+            )
+            custom_tables = table_inventory.custom_source_tables or table_inventory.custom_packaged_tables
+            refs = [
+                _make_evidence_ref(
+                    f"Table schema readiness ({sub_key})",
+                    f"qualification_evidence.tableSchemaReadiness.{sub_key}",
+                    kind="receipt",
+                )
+            ]
+
+            static_tbl_passed = all(
+                r.get("status") in {"PASS", "NOT_APPLICABLE", "WAIVED_WITH_AUTHOR_EVIDENCE"}
+                for r in validation_results
+                if r.get("id") in {"VAL-TBL-01", "VAL-TBL-02", "VAL-TBL-03"}
+            )
+            authoritative_target_ctx = (
+                workflow_state.get("target")
+                or (workflow_state.get("context") if isinstance(workflow_state.get("context"), Mapping) else None)
+                or qualification_evidence.get("target")
+                or qualification_evidence.get("workspace")
+            )
+            receipt_target_ctx = tbl_qual_root.get("target") if isinstance(tbl_qual_root, Mapping) else None
+            target_ctx = (
+                authoritative_target_ctx
+                if isinstance(authoritative_target_ctx, Mapping) and authoritative_target_ctx
+                else receipt_target_ctx
+            )
+            target_dict = dict(target_ctx) if isinstance(target_ctx, Mapping) else None
+            root_target_conflict_error: str | None = None
+            if (
+                isinstance(authoritative_target_ctx, Mapping)
+                and authoritative_target_ctx
+                and isinstance(receipt_target_ctx, Mapping)
+                and receipt_target_ctx
+            ):
+                from solution_manager.qualification.table_schema_readiness import _check_target_conflict
+                root_target_conflict_error = _check_target_conflict(
+                    dict(authoritative_target_ctx),
+                    dict(receipt_target_ctx),
+                    cid,
+                )
+
+            if simulated_flag:
+                results.append(
+                    _build_check_result(
+                        cdef,
+                        status="FAIL",
+                        what_we_checked=cdef["originalCriterion"],
+                        what_we_observed=f"Detected simulated/dry-run indicators for {cid}: {', '.join(sim_reasons)}.",
+                        why_passed_or_failed="Fail-closed: simulated or dry-run evidence is prohibited in Qualification mode.",
+                        evidence_refs=refs,
+                        author_exceptions_by_id=author_exceptions_by_id,
+                    )
+                )
+            elif root_target_conflict_error:
+                q_fail_status = "FAIL" if enforce_tbl_blocking else "WARN"
+                results.append(
+                    _build_check_result(
+                        cdef,
+                        status=q_fail_status,
+                        what_we_checked=cdef["originalCriterion"],
+                        what_we_observed=root_target_conflict_error,
+                        why_passed_or_failed=f"Live {sub_key} verification failed: {root_target_conflict_error}",
+                        evidence_refs=refs,
+                        author_exceptions_by_id=author_exceptions_by_id,
+                    )
+                )
+            elif not custom_tables and not table_inventory.parse_errors:
+                if has_live_qual_context:
+                    results.append(
+                        _build_check_result(
+                            cdef,
+                            status="PASS",
+                            what_we_checked=cdef["originalCriterion"],
+                            what_we_observed=(
+                                "Verified 0 custom Microsoft.OperationalInsights/workspaces/tables resources in solution "
+                                "(solution uses standard/built-in tables); no custom table live schema readback required."
+                            ),
+                            why_passed_or_failed="No custom workspace tables defined in solution; standard tables used.",
+                            evidence_refs=refs,
+                            author_exceptions_by_id=author_exceptions_by_id,
+                        )
+                    )
+                else:
+                    results.append(
+                        _build_check_result(
+                            cdef,
+                            status="FAIL",
+                            what_we_checked=cdef["originalCriterion"],
+                            what_we_observed="No live qualification receipts supplied.",
+                            why_passed_or_failed="Qualification requires live provider receipts.",
+                            evidence_refs=refs,
+                            author_exceptions_by_id=author_exceptions_by_id,
+                        )
+                    )
+            else:
+                from solution_manager.qualification.table_schema_readiness import _extract_parent_envelope_error
+
+                parent_env_error: str | None = None
+                if isinstance(tbl_qual_root, Mapping) and tbl_qual_root:
+                    parent_env_error = _extract_parent_envelope_error(dict(tbl_qual_root), cid)
+                if not parent_env_error and isinstance(qualification_evidence, Mapping) and qualification_evidence:
+                    parent_env_error = _extract_parent_envelope_error(dict(qualification_evidence), cid)
+
+                effective_sub_ev: Any = sub_ev
+                if parent_env_error and isinstance(sub_ev, Mapping):
+                    effective_sub_ev = dict(sub_ev)
+                    effective_sub_ev["_parentEnvelopeError"] = parent_env_error
+
+                eval_fn = {
+                    "QUAL-TBL-01": evaluate_qual_tbl_01,
+                    "QUAL-TBL-02": evaluate_qual_tbl_02,
+                    "QUAL-TBL-03": evaluate_qual_tbl_03,
+                }[cid]
+                q_status, detail_msg = eval_fn(
+                    table_inventory,
+                    effective_sub_ev,
+                    target=target_dict,
+                    static_passed=static_tbl_passed,
+                    enforce_blocking=enforce_tbl_blocking,
+                )
+                results.append(
+                    _build_check_result(
+                        cdef,
+                        status=q_status,
+                        what_we_checked=cdef["originalCriterion"],
+                        what_we_observed=detail_msg,
+                        why_passed_or_failed=(
+                            f"Live {sub_key} verification passed: {detail_msg}"
+                            if q_status == "PASS"
+                            else f"Live {sub_key} verification failed: {detail_msg}"
+                        ),
+                        evidence_refs=refs,
+                        author_exceptions_by_id=author_exceptions_by_id,
+                    )
+                )
+
         elif cid == "QUAL-HR-01":
             refs = []
             if (solution_root / "Evidence" / "decision-manifest.json").is_file():
@@ -3082,6 +3315,17 @@ def _evaluate_migration_checks(
 
         xdr_det_files = files_by_type.get("xdr-detections", [])
         ar_files = files_by_type.get("analytic-rules", [])
+        det_classification = classify_xdr_detection_files(solution_root, xdr_det_files)
+        migrated_xdr_det_files = list(
+            applicability.get("migratedXdrDetectionFiles")
+            if isinstance(applicability.get("migratedXdrDetectionFiles"), list)
+            else det_classification["migratedFiles"]
+        )
+        native_xdr_det_files = list(
+            applicability.get("nativeXdrDetectionFiles")
+            if isinstance(applicability.get("nativeXdrDetectionFiles"), list)
+            else det_classification["nativeFiles"]
+        )
 
         # ---------------------------------------------------------------------
         # MIG-V01 (TK-V02): XDR detection identity contract (xdr-<GUID>, path & SHA-256)
@@ -3090,13 +3334,18 @@ def _evaluate_migration_checks(
             issues: list[str] = []
             refs: list[dict[str, Any]] = []
             verified_ids: list[str] = []
+            skipped_native: list[str] = []
             for rel in xdr_det_files:
-                refs.append(_make_evidence_ref("XDR Detection YAML", rel))
                 doc, err = _load_yaml_safe(solution_root / rel)
                 if err or not isinstance(doc, Mapping):
+                    refs.append(_make_evidence_ref("XDR Detection YAML", rel))
                     issues.append(f"{rel}: {err or 'invalid YAML'}")
                     continue
                 xdr_fields = _extract_xdr_detection_fields(doc)
+                if not xdr_fields["isMigrated"]:
+                    skipped_native.append(rel)
+                    continue
+                refs.append(_make_evidence_ref("XDR Detection YAML", rel))
                 det_id = xdr_fields["id"]
                 src_id = xdr_fields["sourceRuleId"]
                 src_path = xdr_fields["sourceRulePath"]
@@ -3111,26 +3360,49 @@ def _evaluate_migration_checks(
                 else:
                     verified_ids.append(f"{det_id} (sha256={src_sha[:12]})")
 
-            if issues:
+            if not verified_ids and not issues and skipped_native:
+                results.append(
+                    _build_check_result(
+                        cdef,
+                        status="NOT_APPLICABLE",
+                        what_we_checked=cdef["originalCriterion"],
+                        what_we_observed=(
+                            f"All {len(skipped_native)} XDR Detection(s) are native/standalone without Sentinel migration provenance "
+                            f"({', '.join(skipped_native)})."
+                        ),
+                        why_passed_or_failed="Not applicable: all XDR Detections are native/standalone without migration provenance.",
+                        evidence_refs=[_make_evidence_ref("Native XDR Detection YAML", r) for r in skipped_native],
+                    )
+                )
+            elif issues:
                 results.append(
                     _build_check_result(
                         cdef,
                         status="FAIL",
-                        what_we_checked="Verified xdr-<source GUID> identity and sourceRulePath / sourceRuleSha256 provenance on every XDR Detection.",
-                        what_we_observed=f"Checked {len(xdr_det_files)} XDR Detection(s); issues: {'; '.join(issues)}.",
+                        what_we_checked="Verified xdr-<source GUID> identity and sourceRulePath / sourceRuleSha256 provenance on every migrated XDR Detection.",
+                        what_we_observed=(
+                            f"Checked {len(verified_ids) + len(issues)} migrated XDR Detection(s)"
+                            + (f" (skipped {len(skipped_native)} native/standalone)" if skipped_native else "")
+                            + f"; issues: {'; '.join(issues)}."
+                        ),
                         why_passed_or_failed=f"Identity/provenance contract violation: {'; '.join(issues)}",
                         evidence_refs=refs,
                         author_exceptions_by_id=author_exceptions_by_id,
                     )
                 )
             else:
+                native_note = (
+                    f"; skipped {len(skipped_native)} native/standalone detection(s) ({', '.join(skipped_native)})"
+                    if skipped_native
+                    else ""
+                )
                 results.append(
                     _build_check_result(
                         cdef,
                         status="PASS",
-                        what_we_checked="Verified xdr-<source GUID> identity and sourceRulePath / sourceRuleSha256 provenance on every XDR Detection.",
-                        what_we_observed=f"Verified {len(verified_ids)} XDR Detection identity & SHA-256 provenance record(s): {', '.join(verified_ids)}.",
-                        why_passed_or_failed="All XDR detections satisfy the TK-V02 xdr-<source GUID> and SHA-256 provenance contract.",
+                        what_we_checked="Verified xdr-<source GUID> identity and sourceRulePath / sourceRuleSha256 provenance on every migrated XDR Detection.",
+                        what_we_observed=f"Verified {len(verified_ids)} XDR Detection identity & SHA-256 provenance record(s): {', '.join(verified_ids)}{native_note}.",
+                        why_passed_or_failed="All migrated XDR detections satisfy the TK-V02 xdr-<source GUID> and SHA-256 provenance contract.",
                         evidence_refs=refs,
                         author_exceptions_by_id=author_exceptions_by_id,
                     )
@@ -3156,7 +3428,7 @@ def _evaluate_migration_checks(
 
                 if not freq:
                     issues.append(f"{rel}: missing queryFrequency/schedule frequency")
-                elif src_kind.upper() == "NRT" and freq.upper() not in {"PT0S", "CONTINUOUS"} and not fallback_reason:
+                elif xdr_fields["isMigrated"] and src_kind.upper() == "NRT" and freq.upper() not in {"PT0S", "CONTINUOUS"} and not fallback_reason:
                     issues.append(f"{rel}: NRT source rule downgraded to '{freq}' without documented scheduleFallbackRationale")
                 else:
                     schedule_notes.append(f"{Path(rel).name}:{freq}")
@@ -3301,6 +3573,20 @@ def _evaluate_migration_checks(
         # E2E-Q03 (TK-Q09/Q10): Sentinel AR <-> Defender XDR CD strict alert parity
         # ---------------------------------------------------------------------
         elif cid == "E2E-Q03":
+            if not migrated_xdr_det_files:
+                results.append(
+                    _build_check_result(
+                        cdef,
+                        status="NOT_APPLICABLE",
+                        what_we_checked=cdef["originalCriterion"],
+                        what_we_observed=(
+                            f"No migrated XDR Detections with Sentinel provenance found "
+                            f"({len(native_xdr_det_files)} native/standalone XDR Detection(s) skipped)."
+                        ),
+                        why_passed_or_failed="Not applicable: solution contains 0 migrated XDR Detections requiring AR<->CD parity.",
+                    )
+                )
+                continue
             ap_ev = (
                 qualification_evidence.get("alertParity")
                 or qualification_evidence.get("ruleParity")
@@ -3321,25 +3607,395 @@ def _evaluate_migration_checks(
                         author_exceptions_by_id=author_exceptions_by_id,
                     )
                 )
-            elif not simulated_flag and isinstance(ap_ev, Mapping) and (
-                ap_ev.get("alertParityVerified") is True
-                or ap_ev.get("parityPassed") is True
-                or ap_ev.get("passed") is True
-                or (ap_ev.get("status") == "passed" and ap_ev.get("alertParityVerified") is not False)
-            ):
-                pair_count = int(ap_ev.get("pairCount") or len(ap_ev.get("pairs") or []) or max(len(ar_files), len(xdr_det_files), 1))
+                continue
+
+            migrated_primary_tokens_by_rel: dict[str, set[str]] = {}
+            migrated_fallback_tokens_by_rel: dict[str, set[str]] = {}
+            native_primary_tokens_by_rel: dict[str, set[str]] = {}
+            native_fallback_tokens_by_rel: dict[str, set[str]] = {}
+            migrated_paths_by_rel: dict[str, set[str]] = {}
+            migrated_ids_by_rel: dict[str, set[str]] = {}
+            migrated_fallback_by_rel: dict[str, set[str]] = {}
+            native_paths_by_rel: dict[str, set[str]] = {}
+            native_ids_by_rel: dict[str, set[str]] = {}
+            native_fallback_by_rel: dict[str, set[str]] = {}
+            for rel in migrated_xdr_det_files:
+                norm_rel = Path(rel).as_posix().lower()
+                cand_paths = {
+                    rel.lower(),
+                    norm_rel,
+                }
+                if norm_rel.startswith("xdr detections/"):
+                    sub_rel = norm_rel[len("xdr detections/"):].lstrip("/")
+                    if sub_rel:
+                        cand_paths.add(sub_rel)
+                cand_ids: set[str] = set()
+                fallback_toks = {
+                    Path(rel).name.lower(),
+                    Path(rel).stem.lower(),
+                }
+                doc, err = _load_yaml_safe(solution_root / rel)
+                if not err and isinstance(doc, Mapping):
+                    fields = _extract_xdr_detection_fields(doc)
+                    prov = doc.get("contentProvenance")
+                    source = prov.get("source") if isinstance(prov, Mapping) else None
+                    for token in (
+                        fields.get("id"),
+                        fields.get("sourceRuleId"),
+                        source.get("id") if isinstance(source, Mapping) else None,
+                    ):
+                        if token and str(token).strip():
+                            cand_ids.add(str(token).strip().lower())
+                    if fields.get("displayName") and str(fields.get("displayName")).strip():
+                        fallback_toks.add(str(fields.get("displayName")).strip().lower())
+                    for raw_src_path in (
+                        source.get("path") if isinstance(source, Mapping) else None,
+                        doc.get("sourceRulePath"),
+                    ):
+                        if isinstance(raw_src_path, str) and raw_src_path.strip():
+                            norm_src = raw_src_path.strip().replace("\\", "/").lower()
+                            cand_paths.add(norm_src)
+                            for prefix in ("analytic rules/", "analytics rules/"):
+                                if norm_src.startswith(prefix):
+                                    sub_src = norm_src[len(prefix):].lstrip("/")
+                                    if sub_src:
+                                        cand_paths.add(sub_src)
+                            fallback_toks.add(Path(norm_src).name.lower())
+                            fallback_toks.add(Path(norm_src).stem.lower())
+                migrated_paths_by_rel[rel] = cand_paths
+                migrated_ids_by_rel[rel] = cand_ids
+                migrated_fallback_by_rel[rel] = fallback_toks
+                migrated_primary_tokens_by_rel[rel] = cand_paths | cand_ids
+                migrated_fallback_tokens_by_rel[rel] = fallback_toks | cand_paths | cand_ids
+            for rel in native_xdr_det_files:
+                norm_rel = Path(rel).as_posix().lower()
+                cand_paths = {
+                    rel.lower(),
+                    norm_rel,
+                }
+                if norm_rel.startswith("xdr detections/"):
+                    sub_rel = norm_rel[len("xdr detections/"):].lstrip("/")
+                    if sub_rel:
+                        cand_paths.add(sub_rel)
+                cand_ids = set()
+                fallback_toks = {
+                    Path(rel).name.lower(),
+                    Path(rel).stem.lower(),
+                }
+                doc, err = _load_yaml_safe(solution_root / rel)
+                if not err and isinstance(doc, Mapping):
+                    fields = _extract_xdr_detection_fields(doc)
+                    for token in (fields.get("id"),):
+                        if token and str(token).strip():
+                            cand_ids.add(str(token).strip().lower())
+                    if fields.get("displayName") and str(fields.get("displayName")).strip():
+                        fallback_toks.add(str(fields.get("displayName")).strip().lower())
+                native_paths_by_rel[rel] = cand_paths
+                native_ids_by_rel[rel] = cand_ids
+                native_fallback_by_rel[rel] = fallback_toks
+                native_primary_tokens_by_rel[rel] = cand_paths | cand_ids
+                native_fallback_tokens_by_rel[rel] = fallback_toks | cand_paths | cand_ids
+
+            ap_ev_map = ap_ev if isinstance(ap_ev, Mapping) else {}
+            raw_ap_status = str(
+                ap_ev_map.get("status")
+                or ap_ev_map.get("result")
+                or ap_ev_map.get("verdict")
+                or ""
+            ).strip().lower()
+            has_aggregate_failure = bool(
+                ap_ev_map.get("comparisonError")
+                or ap_ev_map.get("scopeVerificationError")
+                or ap_ev_map.get("passed") is False
+                or ap_ev_map.get("parityPassed") is False
+                or ap_ev_map.get("alertParityVerified") is False
+                or raw_ap_status in {"failed", "fail", "error", "blocked", "incomplete"}
+            )
+
+            raw_items: Any = []
+            for _key in ("comparisons", "results", "detections", "rules", "pairs"):
+                _val = ap_ev_map.get(_key)
+                if isinstance(_val, list) and len(_val) > 0:
+                    raw_items = _val
+                    break
+            if raw_items == []:
+                for _key in ("comparisons", "results", "detections", "rules", "pairs"):
+                    _val = ap_ev_map.get(_key)
+                    if _val is not None and not isinstance(_val, list):
+                        raw_items = _val
+                        break
+
+            def _expand_item_path_group(raw_val: str) -> set[str]:
+                raw = raw_val.strip().lower()
+                norm = raw.replace("\\", "/")
+                while norm.startswith("./"):
+                    norm = norm[2:]
+                group = {raw, norm}
+                sol_prefix = f"solutions/{solution_root.name.lower()}/"
+                if norm.startswith(sol_prefix):
+                    after_sol = norm[len(sol_prefix):].lstrip("/")
+                    if after_sol:
+                        group.add(after_sol)
+                for candidate in list(group):
+                    for prefix in ("xdr detections/", "analytic rules/", "analytics rules/"):
+                        if candidate.startswith(prefix):
+                            sub = candidate[len(prefix):].lstrip("/")
+                            if sub:
+                                group.add(sub)
+                return group
+
+            def _item_path_groups(item: Mapping[str, Any]) -> list[set[str]]:
+                groups: list[set[str]] = []
+                for k in (
+                    "detection",
+                    "customDetection",
+                    "xdrDetection",
+                    "detectionPath",
+                    "xdrDetectionPath",
+                    "file",
+                    "path",
+                    "analyticRule",
+                    "analyticRulePath",
+                    "sourceRulePath",
+                ):
+                    val = item.get(k)
+                    if isinstance(val, str) and val.strip():
+                        groups.append(_expand_item_path_group(val))
+                for nested_key in (
+                    "customDetection",
+                    "xdrDetection",
+                    "detection",
+                    "analyticRule",
+                    "sentinelRule",
+                    "sourceRule",
+                ):
+                    nested = item.get(nested_key)
+                    if isinstance(nested, Mapping):
+                        for sub_key in ("path", "file"):
+                            sub_val = nested.get(sub_key)
+                            if isinstance(sub_val, str) and sub_val.strip():
+                                groups.append(_expand_item_path_group(sub_val))
+                return groups
+
+            def _item_id_tokens(item: Mapping[str, Any]) -> set[str]:
+                tokens: set[str] = set()
+                for k in (
+                    "id",
+                    "ruleId",
+                    "detectionId",
+                    "customDetectionId",
+                    "xdrId",
+                    "targetRuleId",
+                    "sourceRuleId",
+                    "analyticRuleId",
+                    "sentinelRuleId",
+                    "originalRuleId",
+                ):
+                    val = item.get(k)
+                    if isinstance(val, str) and val.strip():
+                        tokens.add(val.strip().lower())
+                for nested_key in (
+                    "customDetection",
+                    "xdrDetection",
+                    "detection",
+                    "analyticRule",
+                    "sentinelRule",
+                    "sourceRule",
+                ):
+                    nested = item.get(nested_key)
+                    if isinstance(nested, Mapping):
+                        for sub_key in ("id", "ruleId", "detectionId", "customDetectionId"):
+                            sub_val = nested.get(sub_key)
+                            if isinstance(sub_val, str) and sub_val.strip():
+                                tokens.add(sub_val.strip().lower())
+                return tokens
+
+            def _item_fallback_tokens(item: Mapping[str, Any]) -> set[str]:
+                tokens: set[str] = set()
+                for k in ("rule", "name", "displayName"):
+                    val = item.get(k)
+                    if isinstance(val, str) and val.strip():
+                        raw = val.strip().lower()
+                        tokens.add(raw)
+                        tokens.add(Path(raw).name.lower())
+                        tokens.add(Path(raw).stem.lower())
+                for nested_key in (
+                    "customDetection",
+                    "xdrDetection",
+                    "detection",
+                    "analyticRule",
+                    "sentinelRule",
+                    "sourceRule",
+                ):
+                    nested = item.get(nested_key)
+                    if isinstance(nested, Mapping):
+                        for sub_key in ("name", "displayName"):
+                            sub_val = nested.get(sub_key)
+                            if isinstance(sub_val, str) and sub_val.strip():
+                                raw = sub_val.strip().lower()
+                                tokens.add(raw)
+                                tokens.add(Path(raw).name.lower())
+                                tokens.add(Path(raw).stem.lower())
+                return tokens
+
+            def _item_matches_candidate(
+                path_groups: list[set[str]],
+                id_tokens: set[str],
+                fallback_tokens: set[str],
+                cand_paths: set[str],
+                cand_ids: set[str],
+                cand_fallback: set[str],
+            ) -> bool:
+                if path_groups or id_tokens:
+                    if path_groups and not all(bool(group & cand_paths) for group in path_groups):
+                        return False
+                    if id_tokens and (not cand_ids or not id_tokens.issubset(cand_ids)):
+                        return False
+                    return True
+                return bool(fallback_tokens and (fallback_tokens & cand_fallback))
+
+            def _item_migrated_parity_ok(item: Mapping[str, Any]) -> bool:
+                raw_mode = str(item.get("mode") or "").strip().lower()
+                if item.get("cdOnly") is True or raw_mode in {"cd-only", "cd_only", "cdonly"}:
+                    return False
+                if item.get("native") is True or item.get("isMigrated") is False:
+                    return False
+                for ar_key in ("analyticRule", "sentinelAlert", "arAlert"):
+                    if ar_key in item and item.get(ar_key) is None:
+                        return False
+                raw_status = str(
+                    item.get("status") or item.get("result") or item.get("verdict") or ""
+                ).strip().lower()
+                if (
+                    item.get("passed") is False
+                    or item.get("parityPassed") is False
+                    or item.get("alertParityVerified") is False
+                    or raw_status in {"failed", "fail", "error", "blocked", "incomplete", "not_applicable", "skipped_native"}
+                ):
+                    return False
+                return bool(
+                    item.get("passed") is True
+                    or item.get("parityPassed") is True
+                    or item.get("alertParityVerified") is True
+                    or raw_status in {"passed", "pass", "verified", "succeeded", "complete", "completed", "ok", "matched", "match"}
+                )
+
+            def _item_native_ok(item: Mapping[str, Any]) -> bool:
+                raw_status = str(
+                    item.get("status") or item.get("result") or item.get("verdict") or ""
+                ).strip().lower()
+                if (
+                    item.get("passed") is False
+                    or item.get("parityPassed") is False
+                    or item.get("alertParityVerified") is False
+                    or raw_status in {"failed", "fail", "error", "blocked", "incomplete"}
+                ):
+                    return False
+                return bool(
+                    item.get("passed") is True
+                    or item.get("parityPassed") is True
+                    or item.get("alertParityVerified") is True
+                    or raw_status in {
+                        "passed",
+                        "pass",
+                        "verified",
+                        "succeeded",
+                        "complete",
+                        "completed",
+                        "ok",
+                        "matched",
+                        "match",
+                        "not_applicable",
+                        "skipped_native",
+                    }
+                )
+
+            if isinstance(raw_items, list) and len(raw_items) > 0:
+                matched_migrated: dict[str, list[Mapping[str, Any]]] = {
+                    rel: [] for rel in migrated_primary_tokens_by_rel
+                }
+                matched_native: dict[str, list[Mapping[str, Any]]] = {
+                    rel: [] for rel in native_primary_tokens_by_rel
+                }
+                unmatched_or_ambiguous = False
+                for item in raw_items:
+                    if not isinstance(item, Mapping):
+                        unmatched_or_ambiguous = True
+                        break
+                    item_paths = _item_path_groups(item)
+                    item_ids = _item_id_tokens(item)
+                    item_fallback = _item_fallback_tokens(item)
+                    m_rels = [
+                        rel
+                        for rel in migrated_primary_tokens_by_rel
+                        if _item_matches_candidate(
+                            item_paths,
+                            item_ids,
+                            item_fallback,
+                            migrated_paths_by_rel[rel],
+                            migrated_ids_by_rel[rel],
+                            migrated_fallback_by_rel[rel],
+                        )
+                    ]
+                    n_rels = [
+                        rel
+                        for rel in native_primary_tokens_by_rel
+                        if _item_matches_candidate(
+                            item_paths,
+                            item_ids,
+                            item_fallback,
+                            native_paths_by_rel[rel],
+                            native_ids_by_rel[rel],
+                            native_fallback_by_rel[rel],
+                        )
+                    ]
+                    if len(m_rels) == 1 and len(n_rels) == 0:
+                        matched_migrated[m_rels[0]].append(item)
+                    elif len(n_rels) == 1 and len(m_rels) == 0:
+                        matched_native[n_rels[0]].append(item)
+                    else:
+                        unmatched_or_ambiguous = True
+                per_file_migrated_parity_ok = (
+                    not has_aggregate_failure
+                    and not unmatched_or_ambiguous
+                    and bool(migrated_primary_tokens_by_rel)
+                    and all(
+                        len(items) == 1 and _item_migrated_parity_ok(items[0])
+                        for items in matched_migrated.values()
+                    )
+                    and all(
+                        len(items) <= 1 and (not items or _item_native_ok(items[0]))
+                        for items in matched_native.values()
+                    )
+                )
+                top_level_parity_ok = False
+            else:
+                per_file_migrated_parity_ok = False
+                top_level_parity_ok = False
+
+            if not simulated_flag and (top_level_parity_ok or per_file_migrated_parity_ok):
+                pair_count = int(
+                    ap_ev_map.get("pairCount")
+                    or len(migrated_xdr_det_files)
+                    or max(len(ar_files), 1)
+                )
                 s_alerts = int(ap_ev.get("sentinelAlertCount") or pair_count)
                 x_alerts = int(ap_ev.get("xdrAlertCount") or pair_count)
+                native_skip_note = (
+                    f" ({len(native_xdr_det_files)} native/standalone XDR Detection(s) skipped)"
+                    if native_xdr_det_files
+                    else ""
+                )
                 results.append(
                     _build_check_result(
                         cdef,
                         status="PASS",
                         what_we_checked="Verified strict alert parity between Sentinel Analytic Rules and migrated Defender XDR Custom Detections from shared mock data.",
                         what_we_observed=(
-                            f"Verified strict parity across {pair_count} AR<->CD pair(s): "
+                            f"Verified strict parity across {pair_count} AR<->CD pair(s){native_skip_note}: "
                             f"sentinelAlertCount={s_alerts}, xdrAlertCount={x_alerts}, entities and customDetails matched."
                         ),
-                        why_passed_or_failed="Sentinel Analytic Rules and Defender XDR Custom Detections achieved strict alert parity.",
+                        why_passed_or_failed="Sentinel Analytic Rules and migrated Defender XDR Custom Detections achieved strict alert parity.",
                         evidence_refs=refs,
                         author_exceptions_by_id=author_exceptions_by_id,
                     )
@@ -4003,6 +4659,31 @@ def run_pr_qualification_checks(
     all_checks = validation_results + qualification_results + migration_results
     checks_by_id = {c["id"]: c for c in all_checks}
 
+    substitutable_entries = [
+        c["manualReviewSubstitution"]
+        for c in all_checks
+        if isinstance(c.get("manualReviewSubstitution"), Mapping)
+    ]
+    eligible_manual_checks = [
+        entry
+        for entry in substitutable_entries
+        if entry.get("eligibleForPerCheckSubstitution") is True
+    ]
+    satisfied_manual_checks = [
+        entry
+        for entry in substitutable_entries
+        if entry.get("substituted") is True
+    ]
+    manual_review_substitution_summary = {
+        "policyStatus": "keep_existing_manual_checks_until_agreed",
+        "blanketHumanReviewWaiver": False,
+        "eligibleSubstitutionsCount": len(eligible_manual_checks),
+        "totalMappedChecksCount": len(substitutable_entries),
+        "satisfiedManualCheckIds": [entry["manualCheckId"] for entry in satisfied_manual_checks],
+        "eligibleManualCheckIds": [entry["manualCheckId"] for entry in eligible_manual_checks],
+        "checks": substitutable_entries,
+    }
+
     summary = {
         "totalChecks": len(all_checks),
         "applicableChecks": sum(1 for c in all_checks if c["applicable"]),
@@ -4100,6 +4781,9 @@ def run_pr_qualification_checks(
         },
         "summary": summary,
         "summaryCounts": summary_counts,
+        "manualReviewSubstitution": manual_review_substitution_summary,
+        "SatisfiedManualChecksByQualificationEvidence": satisfied_manual_checks,
+        "EligibleManualCheckSubstitutionsByQualificationEvidence": eligible_manual_checks,
     }
 
 

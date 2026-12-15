@@ -1,0 +1,75 @@
+id: a5fd575d-ff81-4a3f-92dc-486d382a8829
+Function:
+  Title: Parser for Malanta indicators in ThreatIntelIndicators
+  Version: '2.0.0'
+  LastUpdated: '2026-11-26'
+Category: Microsoft Sentinel Parser
+FunctionName: MalantaIndicators
+FunctionAlias: MalantaIndicators
+FunctionParams:
+  - Name: lookback
+    Type: timespan
+    Default: 180d
+  - Name: freshDays
+    Type: int
+    Default: 30
+  - Name: maxAgeDays
+    Type: int
+    Default: 180
+FunctionQuery: |
+  // Latest version of each Malanta indicator, then lifecycle, freshness and Malanta semantics.
+  // Malanta's rows are recognized by Malanta's STIX identity (created_by_ref), not by SourceSystem, which is whatever
+  // name the TAXII connector was given. Every version is a row: the connector's, the threat intelligence database's 7-10-day re-copies
+  // and deletions. The latest row of each copy (Id: one per source) is that copy's state; then the newest live copy of
+  // each STIX object wins, so the same object from two sources counts once and deleting one source's copy doesn't
+  // switch off another's.
+  // Freshness is measured on Modified, which Malanta sets to the time the domain was last observed.
+  let MalantaIdentity = "identity--8c3c7b63-3f48-4a4a-8f11-2f3f7de9b0a1";
+  ThreatIntelIndicators
+  | where TimeGenerated > ago(lookback)
+  | where tostring(Data.created_by_ref) == MalantaIdentity
+  | summarize arg_max(TimeGenerated, *) by Id
+  | extend IsDeleted = coalesce(IsDeleted, false), StixId = tostring(Data.id)
+  // live copies outrank deletions; among equals the newest row wins
+  | extend CopyRank = iff(IsDeleted, 0.0, 1e10) + todouble(datetime_diff('second', TimeGenerated, datetime(2020-01-01)))
+  | summarize arg_max(CopyRank, *) by StixId
+  | project-away CopyRank
+  // The threat intelligence database leaves Revoked empty unless the object sets it
+  | extend Revoked = coalesce(Revoked, tobool(Data.revoked), false)
+  | extend Labels = todynamic(Data.labels)
+  | mv-apply Label = Labels to typeof(string) on (
+      summarize
+          ActorLabels = make_set_if(substring(Label, 4), Label startswith "apt:"),
+          SourceLabels = make_set_if(substring(Label, 7), Label startswith "source:"),
+          RedistributedBy = make_set_if(substring(Label, 17), Label startswith "redistributed-by:"),
+          IsIopa = countif(Label =~ "IOPA") > 0,
+          IsIoc = countif(Label =~ "IOC") > 0
+      )
+  | extend Classification = case(IsIopa and IsIoc, "IOPA+IOC", IsIopa, "IOPA", IsIoc, "IOC", "Unclassified")
+  | extend MaliciousScore = round(todouble(Confidence) / 100.0, 2)
+  | extend TLP = tostring(AdditionalFields.TLPLevel)
+  | extend FirstObserved = Created, LastObserved = Modified, LastClassified = ValidFrom
+  | extend SourceInactive = isnotnull(ValidUntil) and ValidUntil <= now()
+  | extend Active = not(Revoked) and not(IsDeleted) and not(SourceInactive)
+  | extend AgeDays = datetime_diff('day', now(), LastObserved)
+  | extend Freshness = case(AgeDays <= freshDays, "fresh", AgeDays <= maxAgeDays, "aging", "stale")
+  | extend LocalExpired = AgeDays > maxAgeDays
+  | extend ObservableType = case(
+      ObservableKey == "domain-name:value", "domain",
+      ObservableKey == "ipv4-addr:value", "ipv4",
+      ObservableKey == "ipv6-addr:value", "ipv6",
+      ObservableKey == "url:value", "url",
+      ObservableKey startswith "file:hashes", "file-hash",
+      isempty(ObservableKey), "complex-pattern",
+      "other")
+  | extend NormalizedObservable = case(
+      ObservableType == "domain", tolower(trim_end(@"\.", ObservableValue)),
+      ObservableType == "ipv6", tostring(parse_ipv6(ObservableValue)),
+      ObservableType == "file-hash", tolower(ObservableValue),
+      ObservableValue)
+  | extend InferredTechniques = iff(IsIopa, dynamic(["T1583.001"]), dynamic([])),
+           TechniqueSource = iff(IsIopa, "inferred:iopa-definition", "")
+  | project TimeGenerated, Id, StixId, ObservableType, ObservableKey, ObservableValue, NormalizedObservable, Pattern,
+            Classification, MaliciousScore, ActorLabels, SourceLabels, RedistributedBy, Labels, TLP,
+            Active, SourceInactive, Revoked, IsDeleted, Freshness, AgeDays, LocalExpired,
+            FirstObserved, LastObserved, LastClassified, ValidUntil, InferredTechniques, TechniqueSource, Data

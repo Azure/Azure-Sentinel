@@ -1,7 +1,7 @@
 Parser:
   Title: Alert Event ASIM filtering parser for AWS GuardDuty
-  Version: '0.1.0'
-  LastUpdated: Sep 09, 2026
+  Version: '0.1.3'
+  LastUpdated: Dec 14, 2026
 Product:
   Name: AWS GuardDuty
 Normalization:
@@ -56,6 +56,9 @@ ParserParams:
   - Name: pack
     Type: bool
     Default: false
+  - Name: cutofftime
+    Type: datetime
+    Default: datetime(null)
 ParserQuery: |
   let parser = (
     starttime: datetime = datetime(null),
@@ -73,6 +76,7 @@ ParserQuery: |
   )
   {
     AWSGuardDuty
+    | where isnull(cutofftime) or TimeGenerated < cutofftime
     | where not(disabled)
     | where isnull(starttime) or TimeGenerated >= starttime
     | where isnull(endtime) or TimeGenerated <= endtime
@@ -107,7 +111,7 @@ ParserQuery: |
           "Unknown"
         )
     | where array_length(attacktactics_has_any) == 0 or AttackTactics has_any (attacktactics_has_any)
-    | where array_length(threatcategory_has_any) == 0 or ThreatCategory in~ (threatcategory_has_any)
+    | where array_length(threatcategory_has_any) == 0 or ThreatCategory has_any (threatcategory_has_any)
     | extend
         DvcIpAddr = coalesce(
           tostring(ResourceDetails.instanceDetails.networkInterfaces[0].privateIpAddress),
@@ -160,7 +164,7 @@ ParserQuery: |
           tostring(ResourceDetails.kubernetesDetails.kubernetesUserDetails.uid)
         )
     | extend
-        EventCount = coalesce(toint(ServiceDetails.count), int(1)),
+        EventCount = coalesce(toint(ServiceDetails["count"]), int(1)),
         EventEndTime = TimeGenerated,
         EventType = "Alert",
         EventSubType = case(
