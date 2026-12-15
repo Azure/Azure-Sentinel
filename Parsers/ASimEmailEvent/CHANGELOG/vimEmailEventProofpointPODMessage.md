@@ -2,7 +2,7 @@
 
 ## Version 0.1.3
 
-- (2026-12-01) Add optional cutofftime filtering on raw TimeGenerated before parsing; preserve existing arguments and output. - [PR #15874](https://github.com/Azure/Azure-Sentinel/pull/15874)
+- (2026-12-01) Add optional cutofftime filtering on raw TimeGenerated before parsing; preserve existing arguments and output. - [PR #15983](https://github.com/Azure/Azure-Sentinel/pull/15983)
 
 ## Version 0.1.2
 
