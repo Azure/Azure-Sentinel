@@ -2,7 +2,7 @@
 
 ## Version 0.1.3
 
-- (2026-12-14) Add optional cutofftime filtering on raw TimeGenerated before parsing while retaining normalized threat-category term matching and existing arguments and output. - [PR #15874](https://github.com/Azure/Azure-Sentinel/pull/15874)
+- (2026-12-14) Add optional cutofftime filtering on raw TimeGenerated before parsing while retaining normalized threat-category term matching and existing arguments and output. - [PR #15982](https://github.com/Azure/Azure-Sentinel/pull/15982)
 
 ## Version 0.1.2
 
