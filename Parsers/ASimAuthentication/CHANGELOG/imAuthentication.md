@@ -1,5 +1,10 @@
 # Changelog for imAuthentication.yaml
 
+## Version 0.3.27
+
+- (2026-12-03) Honor exact workspace watchlist keys and forward raw-event cutoffs without converting built-in identities. - [PR #15874](https://github.com/Azure/Azure-Sentinel/pull/15874)
+- Set the declared schema version to `1.0.0`.
+
 ## Version 0.3.26
 
 - (2026-10-27) Add the Salesforce Real-Time Event Monitoring Authentication filtering parser. - [PR #15437](https://github.com/Azure/Azure-Sentinel/pull/15437)
