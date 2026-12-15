@@ -1,0 +1,1325 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "title": "Infoblox-IQ-for-TD-Insight-Status-Change",
+    "description": "This playbook synchronizes the status of a Microsoft Sentinel incident created from an Infoblox IQ for Threat Defense insight to Infoblox. It reads the insight ID (InfobloxInsightID) from the alert custom details of the incident, and from any tags that start with 'InfobloxInsightID:' when they are present, then maps the Microsoft Sentinel status and classification to an Infoblox insight status (Needs Review, In Progress, Resolved, Accepted Risk or False Positive), skips insights that are already in sync, updates the insight through the Infoblox IQ for Threat Defense API and, on success, retrieves the latest insight and ingests it into the custom InfobloxInsight table so the status change is visible in Microsoft Sentinel. If the Microsoft Sentinel status has no Infoblox equivalent (Closed with classification Undetermined), nothing is sent to Infoblox and a comment explaining why is added to the incident. It can be run manually from an incident or automatically from an automation rule.",
+    "prerequisites": [
+      "1. User must have a valid Infoblox IQ for Threat Defense API Key with permission to update insight status.",
+      "2. An existing Log Analytics Workspace where the InfobloxInsight custom table will be created or updated.",
+      "3. The incident must be created by one of the Infoblox IQ for Threat Defense analytic rules, which store the insight ID in the alert custom details (InfobloxInsightID). A tag that starts with 'InfobloxInsightID:' and is added by the Infoblox-IQ-for-TD-Get-Insight-Details-API playbook is also read when present, but it is not required."
+    ],
+    "postDeployment": [
+      "**a. No manual authorization needed for log ingestion**",
+      "This playbook uses Managed Identity for authentication with the Log Ingestion API. The deployment automatically:",
+      "1. Creates a Data Collection Endpoint (DCE) and Data Collection Rule (DCR)",
+      "2. Creates or updates the custom InfobloxInsight table in the Log Analytics Workspace",
+      "3. Assigns the Logic App's Managed Identity the 'Monitoring Metrics Publisher' role on the DCR",
+      "\n**b. Assign a role to comment on incidents**",
+      "1. Go to Log Analytics Workspace -> *select your workspace* -> Access Control -> Add",
+      "2. Add role assignment",
+      "3. Assignment type: Job function roles -> add 'Microsoft Sentinel Responder'",
+      "4. Members: select 'Managed identity', then add this Logic App",
+      "5. Click 'Review + assign'",
+      "\n**c. Configure playbook permissions (required for automation rules)**",
+      "1. Go to Microsoft Sentinel -> *select your workspace* -> Settings -> Playbook permissions -> Configure permissions",
+      "2. Select the resource group containing this playbook and click Apply",
+      "\n**d. Run the playbook automatically using an automation rule**",
+      "1. Go to Microsoft Sentinel -> *select your workspace* -> Automation -> Create -> Automation rule",
+      "2. Trigger: select 'When incident is updated'",
+      "3. Conditions: add 'Title' 'Contains' 'Infoblox - IQ for TD Insight' (both Infoblox analytic rules produce incidents with this title prefix) and 'Status' 'Changed' (the Status condition is required, otherwise unrelated incident updates will run the playbook)",
+      "4. Actions: select 'Run playbook' and choose this playbook",
+      "5. Save the automation rule",
+      "\n**e. Run the playbook manually on an incident**",
+      "1. Go to Microsoft Sentinel -> *select your workspace* -> Incidents",
+      "2. Select an Infoblox IQ for Threat Defense incident and set its Status (and Classification, if closing)",
+      "3. In the right pane, click on Actions, and from the dropdown select the 'Run Playbook' option",
+      "4. Click on the Run button beside this playbook. The playbook reads the current status, so always change the status before running it.",
+      "\n**f. Status mapping**",
+      "\n- New -> Needs Review",
+      "- Active -> In Progress",
+      "- Closed with classification True positive -> Resolved",
+      "- Closed with classification Benign positive -> Accepted Risk",
+      "- Closed with classification False positive -> False Positive",
+      "- Closed with classification Undetermined -> no Infoblox equivalent, so nothing is sent to Infoblox and a comment is added to the incident",
+      "\nTo change the mapping, edit the 'Initialize_Status_Map' action in the Logic App designer."
+    ],
+    "prerequisitesDeployTemplateFile": "",
+    "entities": [],
+    "tags": [
+      "Infoblox",
+      "IQ for Threat Defense",
+      "Insight",
+      "Status",
+      "Response"
+    ],
+    "lastUpdateTime": "2026-11-27T00:00:00.000Z",
+    "support": {
+      "tier": "Community",
+      "armtemplate": "Generated from https://github.com/Azure/Azure-Sentinel/tree/master/Tools/Playbook-ARM-Template-Generator"
+    },
+    "author": {
+      "name": "Infoblox"
+    }
+  },
+  "parameters": {
+    "PlaybookName": {
+      "defaultValue": "Infoblox-IQ-for-TD-Insight-Status-Change",
+      "minLength": 1,
+      "type": "string",
+      "metadata": {
+        "description": "Please do not keep 'Playbook Name' parameter empty, else you will receive validation failure"
+      }
+    },
+    "Infoblox API Key": {
+      "type": "securestring",
+      "metadata": {
+        "description": "Enter value for Infoblox IQ for Threat Defense API Key"
+      }
+    },
+    "Infoblox Base Url": {
+      "type": "string",
+      "defaultValue": "https://csp.infoblox.com",
+      "metadata": {
+        "description": "Enter Base URL for your Infoblox instance. (e.g. https://csp.infoblox.com)"
+      }
+    },
+    "WorkspaceName": {
+      "type": "string",
+      "minLength": 1,
+      "metadata": {
+        "description": "Name of the Log Analytics workspace where the Infoblox IQ for Threat Defense InfobloxInsight table will be created or updated."
+      }
+    }
+  },
+  "variables": {
+    "MicrosoftSentinelConnectionName": "[concat('MicrosoftSentinel-', parameters('PlaybookName'))]",
+    "suffix": "[concat('IB', uniqueString(resourceGroup().id, parameters('WorkspaceName')))]",
+    "TableName": "InfobloxInsight",
+    "DCEName": "[concat('infobloxstatus-dce-', variables('suffix'))]",
+    "DCRName": "[concat('infobloxstatus-dcr-', variables('suffix'))]",
+    "logWsResId": "[resourceId('Microsoft.OperationalInsights/workspaces', parameters('WorkspaceName'))]",
+    "StreamName": "Custom-InfobloxInsight",
+    "_MonitoringMetricsPublisherRole": "3913510d-42f4-4e42-8a64-420c390055eb",
+    "RoleAssignmentName": "[guid(resourceId('Microsoft.Insights/dataCollectionRules', variables('DCRName')), resourceId('Microsoft.Logic/workflows', parameters('PlaybookName')), '3913510d-42f4-4e42-8a64-420c390055eb')]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Web/connections",
+      "apiVersion": "2016-06-01",
+      "name": "[variables('MicrosoftSentinelConnectionName')]",
+      "location": "[resourceGroup().location]",
+      "kind": "V1",
+      "properties": {
+        "displayName": "[variables('MicrosoftSentinelConnectionName')]",
+        "customParameterValues": {},
+        "parameterValueType": "Alternative",
+        "api": {
+          "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/Azuresentinel')]"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Insights/dataCollectionEndpoints",
+      "apiVersion": "2022-06-01",
+      "name": "[variables('DCEName')]",
+      "location": "[resourceGroup().location]",
+      "kind": "Linux",
+      "properties": {
+        "description": "Data collection endpoint for Infoblox IQ for Threat Defense insight status change ingestion",
+        "networkAcls": {
+          "publicNetworkAccess": "Enabled"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/tables",
+      "apiVersion": "2022-10-01",
+      "name": "[concat(parameters('WorkspaceName'), '/', variables('TableName'), '_CL')]",
+      "properties": {
+        "plan": "Analytics",
+        "schema": {
+          "name": "[concat(variables('TableName'), '_CL')]",
+          "columns": [
+            {
+              "name": "total_events",
+              "type": "int"
+            },
+            {
+              "name": "total_assets",
+              "type": "int"
+            },
+            {
+              "name": "insight_id",
+              "type": "string"
+            },
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "description",
+              "type": "string"
+            },
+            {
+              "name": "severity",
+              "type": "string"
+            },
+            {
+              "name": "date_created",
+              "type": "string"
+            },
+            {
+              "name": "evaluation_start_date",
+              "type": "string"
+            },
+            {
+              "name": "evaluation_end_date",
+              "type": "string"
+            },
+            {
+              "name": "total_indicators",
+              "type": "int"
+            },
+            {
+              "name": "total_users",
+              "type": "int"
+            },
+            {
+              "name": "status",
+              "type": "string"
+            },
+            {
+              "name": "expiring_in_days",
+              "type": "int"
+            },
+            {
+              "name": "threat_properties",
+              "type": "dynamic"
+            },
+            {
+              "name": "time_saved_seconds",
+              "type": "int"
+            },
+            {
+              "name": "total_verified_assets",
+              "type": "int"
+            },
+            {
+              "name": "total_unverified_assets",
+              "type": "int"
+            },
+            {
+              "name": "top_indicators",
+              "type": "dynamic"
+            },
+            {
+              "name": "top_assets",
+              "type": "dynamic"
+            },
+            {
+              "name": "threat_actors",
+              "type": "dynamic"
+            },
+            {
+              "name": "overview",
+              "type": "dynamic"
+            },
+            {
+              "name": "key_recommendations",
+              "type": "dynamic"
+            },
+            {
+              "name": "InsightDetail",
+              "type": "boolean"
+            },
+            {
+              "name": "DataObservedVia",
+              "type": "string"
+            },
+            {
+              "name": "InfobloxInsightLogType",
+              "type": "string"
+            },
+            {
+              "name": "TimeGenerated",
+              "type": "datetime"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Insights/dataCollectionRules",
+      "apiVersion": "2022-06-01",
+      "name": "[variables('DCRName')]",
+      "location": "[resourceGroup().location]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Insights/dataCollectionEndpoints', variables('DCEName'))]",
+        "[concat(variables('logWsResId'), '/tables/', variables('TableName'), '_CL')]"
+      ],
+      "properties": {
+        "dataCollectionEndpointId": "[resourceId('Microsoft.Insights/dataCollectionEndpoints', variables('DCEName'))]",
+        "streamDeclarations": {
+          "Custom-InfobloxInsight": {
+            "columns": [
+              {
+                "name": "total_events",
+                "type": "int"
+              },
+              {
+                "name": "total_assets",
+                "type": "int"
+              },
+              {
+                "name": "insight_id",
+                "type": "string"
+              },
+              {
+                "name": "name",
+                "type": "string"
+              },
+              {
+                "name": "description",
+                "type": "string"
+              },
+              {
+                "name": "severity",
+                "type": "string"
+              },
+              {
+                "name": "date_created",
+                "type": "string"
+              },
+              {
+                "name": "evaluation_start_date",
+                "type": "string"
+              },
+              {
+                "name": "evaluation_end_date",
+                "type": "string"
+              },
+              {
+                "name": "total_indicators",
+                "type": "int"
+              },
+              {
+                "name": "total_users",
+                "type": "int"
+              },
+              {
+                "name": "status",
+                "type": "string"
+              },
+              {
+                "name": "expiring_in_days",
+                "type": "int"
+              },
+              {
+                "name": "threat_properties",
+                "type": "dynamic"
+              },
+              {
+                "name": "time_saved_seconds",
+                "type": "int"
+              },
+              {
+                "name": "total_verified_assets",
+                "type": "int"
+              },
+              {
+                "name": "total_unverified_assets",
+                "type": "int"
+              },
+              {
+                "name": "top_indicators",
+                "type": "dynamic"
+              },
+              {
+                "name": "top_assets",
+                "type": "dynamic"
+              },
+              {
+                "name": "threat_actors",
+                "type": "dynamic"
+              },
+              {
+                "name": "overview",
+                "type": "dynamic"
+              },
+              {
+                "name": "key_recommendations",
+                "type": "dynamic"
+              },
+              {
+                "name": "InsightDetail",
+                "type": "boolean"
+              },
+              {
+                "name": "DataObservedVia",
+                "type": "string"
+              },
+              {
+                "name": "InfobloxInsightLogType",
+                "type": "string"
+              },
+              {
+                "name": "TimeGenerated",
+                "type": "datetime"
+              }
+            ]
+          }
+        },
+        "destinations": {
+          "logAnalytics": [
+            {
+              "workspaceResourceId": "[variables('logWsResId')]",
+              "name": "[concat('InfobloxDest', variables('suffix'))]"
+            }
+          ]
+        },
+        "dataFlows": [
+          {
+            "streams": [
+              "[variables('StreamName')]"
+            ],
+            "destinations": [
+              "[concat('InfobloxDest', variables('suffix'))]"
+            ],
+            "transformKql": "source\n| extend TimeGenerated = todatetime(now())",
+            "outputStream": "[concat('Custom-', variables('TableName'), '_CL')]"
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "name": "[variables('RoleAssignmentName')]",
+      "scope": "[resourceId('Microsoft.Insights/dataCollectionRules', variables('DCRName'))]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Insights/dataCollectionRules', variables('DCRName'))]",
+        "[resourceId('Microsoft.Logic/workflows', parameters('PlaybookName'))]"
+      ],
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('_MonitoringMetricsPublisherRole'))]",
+        "principalId": "[reference(resourceId('Microsoft.Logic/workflows', parameters('PlaybookName')), '2019-05-01', 'Full').identity.principalId]",
+        "principalType": "ServicePrincipal"
+      }
+    },
+    {
+      "name": "[parameters('PlaybookName')]",
+      "type": "Microsoft.Logic/workflows",
+      "location": "[resourceGroup().location]",
+      "tags": {
+        "hidden-SentinelTemplateName": "Infoblox-IQ-for-TD-Insight-Status-Change",
+        "hidden-SentinelTemplateVersion": "1.0"
+      },
+      "identity": {
+        "type": "SystemAssigned"
+      },
+      "apiVersion": "2019-05-01",
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/connections', variables('MicrosoftSentinelConnectionName'))]",
+        "[resourceId('Microsoft.Insights/dataCollectionEndpoints', variables('DCEName'))]",
+        "[concat(variables('logWsResId'), '/tables/', variables('TableName'), '_CL')]",
+        "[resourceId('Microsoft.Insights/dataCollectionRules', variables('DCRName'))]"
+      ],
+      "properties": {
+        "state": "Enabled",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "Infoblox API Key": {
+              "defaultValue": "",
+              "type": "SecureString"
+            },
+            "BaseUrl": {
+              "type": "String",
+              "defaultValue": "[trim(parameters('Infoblox Base Url'))]"
+            },
+            "DCEIngestionEndpoint": {
+              "defaultValue": "[concat(reference(resourceId('Microsoft.Insights/dataCollectionEndpoints', variables('DCEName'))).logsIngestion.endpoint, '/dataCollectionRules/', reference(resourceId('Microsoft.Insights/dataCollectionRules', variables('DCRName'))).immutableId, '/streams/', variables('StreamName'), '?api-version=2023-01-01')]",
+              "type": "string"
+            }
+          },
+          "triggers": {
+            "Microsoft_Sentinel_incident": {
+              "type": "ApiConnectionWebhook",
+              "inputs": {
+                "body": {
+                  "callback_url": "@{listCallbackUrl()}"
+                },
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                  }
+                },
+                "path": "/incident-creation"
+              }
+            }
+          },
+          "actions": {
+            "Initialize_Infoblox_Base_Url": {
+              "runAfter": {},
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "base_url",
+                    "type": "string",
+                    "value": "@if(endsWith(parameters('BaseUrl'),'/'),substring(parameters('BaseUrl'),0,sub(length(parameters('BaseUrl')),1)),parameters('BaseUrl'))"
+                  }
+                ]
+              }
+            },
+            "Initialize_Status_Map": {
+              "runAfter": {
+                "Initialize_Infoblox_Base_Url": [
+                  "Succeeded"
+                ]
+              },
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "status_map",
+                    "type": "object",
+                    "value": {
+                      "New": "Needs Review",
+                      "Active": "In Progress",
+                      "ClosedTruePositive": "Resolved",
+                      "ClosedBenignPositive": "Accepted Risk",
+                      "ClosedFalsePositive": "False Positive"
+                    }
+                  }
+                ]
+              }
+            },
+            "Initialize_Target_Infoblox_Status": {
+              "runAfter": {
+                "Initialize_Status_Map": [
+                  "Succeeded"
+                ]
+              },
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "target_infoblox_status",
+                    "type": "string",
+                    "value": "@{coalesce(variables('status_map')?[concat(coalesce(triggerBody()?['object']?['properties']?['status'], ''), if(equals(triggerBody()?['object']?['properties']?['status'], 'Closed'), coalesce(triggerBody()?['object']?['properties']?['classification'], ''), ''))], '')}"
+                  }
+                ]
+              }
+            },
+            "Initialize_Status_Comment": {
+              "runAfter": {
+                "Initialize_Target_Infoblox_Status": [
+                  "Succeeded"
+                ]
+              },
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "status_comment",
+                    "type": "string",
+                    "value": "@concat('Status updated from Microsoft Sentinel incident #', string(triggerBody()?['object']?['properties']?['incidentNumber']), ' (', triggerBody()?['object']?['properties']?['title'], '). Sentinel status: ', triggerBody()?['object']?['properties']?['status'], if(empty(coalesce(triggerBody()?['object']?['properties']?['classification'],'')), '', concat(', classification: ', triggerBody()?['object']?['properties']?['classification'])), '.', if(empty(coalesce(triggerBody()?['object']?['properties']?['classificationComment'],'')), '', concat(' Analyst comment: ', triggerBody()?['object']?['properties']?['classificationComment'])))"
+                  }
+                ]
+              }
+            },
+            "Initialize_Insight_Ids": {
+              "runAfter": {
+                "Initialize_Status_Comment": [
+                  "Succeeded"
+                ]
+              },
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "insight_ids",
+                    "type": "array",
+                    "value": []
+                  }
+                ]
+              }
+            },
+            "Initialize_Results": {
+              "runAfter": {
+                "Initialize_Insight_Ids": [
+                  "Succeeded"
+                ]
+              },
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "results",
+                    "type": "array",
+                    "value": []
+                  }
+                ]
+              }
+            },
+            "Filter_InfobloxInsightID_Tags": {
+              "runAfter": {
+                "Initialize_Results": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Query",
+              "inputs": {
+                "from": "@coalesce(triggerBody()?['object']?['properties']?['labels'], json('[]'))",
+                "where": "@startsWith(coalesce(item()?['labelName'], ''), 'InfobloxInsightID:')"
+              }
+            },
+            "Select_Insight_Ids_From_Tags": {
+              "runAfter": {
+                "Filter_InfobloxInsightID_Tags": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Select",
+              "inputs": {
+                "from": "@body('Filter_InfobloxInsightID_Tags')",
+                "select": "@trim(replace(item()?['labelName'], 'InfobloxInsightID:', ''))"
+              }
+            },
+            "Select_Insight_Ids_From_Custom_Details": {
+              "runAfter": {
+                "Select_Insight_Ids_From_Tags": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Select",
+              "inputs": {
+                "from": "@coalesce(triggerBody()?['object']?['properties']?['alerts'], triggerBody()?['object']?['properties']?['Alerts'], json('[]'))",
+                "select": "@join(coalesce(json(if(empty(coalesce(item()?['properties']?['additionalData']?['Custom Details'], '')), '{}', string(item()?['properties']?['additionalData']?['Custom Details'])))?['InfobloxInsightID'], json('[]')), ',')"
+              }
+            },
+            "Compose_Candidate_Insight_Ids": {
+              "runAfter": {
+                "Select_Insight_Ids_From_Custom_Details": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Compose",
+              "inputs": "@split(join(union(body('Select_Insight_Ids_From_Custom_Details'), body('Select_Insight_Ids_From_Tags')), ','), ',')"
+            },
+            "Filter_Non_Empty_Insight_Ids": {
+              "runAfter": {
+                "Compose_Candidate_Insight_Ids": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Query",
+              "inputs": {
+                "from": "@outputs('Compose_Candidate_Insight_Ids')",
+                "where": "@not(empty(trim(item())))"
+              }
+            },
+            "Set_Insight_Ids": {
+              "runAfter": {
+                "Filter_Non_Empty_Insight_Ids": [
+                  "Succeeded"
+                ]
+              },
+              "type": "SetVariable",
+              "inputs": {
+                "name": "insight_ids",
+                "value": "@union(body('Filter_Non_Empty_Insight_Ids'), json('[]'))"
+              }
+            },
+            "Condition_To_Terminate_Execution_If_No_Insight_Id_Found": {
+              "runAfter": {
+                "Set_Insight_Ids": [
+                  "Succeeded"
+                ]
+              },
+              "type": "If",
+              "expression": {
+                "and": [
+                  {
+                    "equals": [
+                      "@length(variables('insight_ids'))",
+                      0
+                    ]
+                  }
+                ]
+              },
+              "actions": {
+                "Add_Comment_To_Incident_For_No_Insight_Id_Found": {
+                  "runAfter": {},
+                  "type": "ApiConnection",
+                  "inputs": {
+                    "body": {
+                      "incidentArmId": "@triggerBody()?['object']?['id']",
+                      "message": "<p><strong>Infoblox IQ for Threat Defense</strong> status sync skipped: no <em>InfobloxInsightID</em> was found in this incident's alert custom details or tags. This playbook only works for incidents created by the Infoblox IQ for Threat Defense analytic rules. No status was changed.</p>"
+                    },
+                    "host": {
+                      "connection": {
+                        "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                      }
+                    },
+                    "method": "post",
+                    "path": "/Incidents/Comment"
+                  }
+                },
+                "Terminate_Due_To_No_Insight_Id_Found": {
+                  "runAfter": {
+                    "Add_Comment_To_Incident_For_No_Insight_Id_Found": [
+                      "Succeeded"
+                    ]
+                  },
+                  "type": "Terminate",
+                  "inputs": {
+                    "runStatus": "Succeeded"
+                  }
+                },
+                "Terminate_Due_To_Comment_Failure_For_No_Insight_Id_Found": {
+                  "runAfter": {
+                    "Add_Comment_To_Incident_For_No_Insight_Id_Found": [
+                      "Failed",
+                      "TimedOut"
+                    ]
+                  },
+                  "type": "Terminate",
+                  "inputs": {
+                    "runStatus": "Failed",
+                    "runError": {
+                      "code": "InfobloxIncidentCommentFailed",
+                      "message": "No InfobloxInsightID was found on the incident and the explanatory comment could not be added to it. Check that the managed identity of the playbook has the Microsoft Sentinel Responder role on the workspace."
+                    }
+                  }
+                }
+              },
+              "else": {
+                "actions": {}
+              }
+            },
+            "Get_Infoblox_Customer_Id": {
+              "runAfter": {
+                "Condition_To_Terminate_Execution_If_No_Insight_Id_Found": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Http",
+              "inputs": {
+                "uri": "@{variables('base_url')}/api/atcfw/v1/account",
+                "method": "GET",
+                "headers": {
+                  "Authorization": "Token @{parameters('Infoblox API Key')}"
+                }
+              },
+              "runtimeConfiguration": {
+                "secureData": {
+                  "properties": [
+                    "inputs",
+                    "outputs"
+                  ]
+                }
+              }
+            },
+            "Condition_To_Terminate_Execution_If_Customer_Id_Not_Resolved": {
+              "runAfter": {
+                "Get_Infoblox_Customer_Id": [
+                  "Succeeded",
+                  "Failed",
+                  "TimedOut"
+                ]
+              },
+              "type": "If",
+              "expression": {
+                "and": [
+                  {
+                    "equals": [
+                      "@empty(coalesce(body('Get_Infoblox_Customer_Id')?['results']?['customer_id'], ''))",
+                      true
+                    ]
+                  }
+                ]
+              },
+              "actions": {
+                "Add_Comment_To_Incident_For_Customer_Id_Failure": {
+                  "runAfter": {},
+                  "type": "ApiConnection",
+                  "inputs": {
+                    "body": {
+                      "incidentArmId": "@triggerBody()?['object']?['id']",
+                      "message": "@concat('<p><strong>Infoblox IQ for Threat Defense</strong> status sync <span style=\"color:red\">failed</span>: the Infoblox customer ID could not be resolved (HTTP ', string(coalesce(outputs('Get_Infoblox_Customer_Id')?['statusCode'], 'N/A')), '). Check the API key and Base URL. No status was changed.</p>')"
+                    },
+                    "host": {
+                      "connection": {
+                        "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                      }
+                    },
+                    "method": "post",
+                    "path": "/Incidents/Comment"
+                  }
+                },
+                "Terminate_Due_To_Customer_Id_Not_Resolved": {
+                  "runAfter": {
+                    "Add_Comment_To_Incident_For_Customer_Id_Failure": [
+                      "Succeeded",
+                      "Failed",
+                      "TimedOut",
+                      "Skipped"
+                    ]
+                  },
+                  "type": "Terminate",
+                  "inputs": {
+                    "runStatus": "Failed",
+                    "runError": {
+                      "code": "InfobloxCustomerIdNotResolved",
+                      "message": "Could not resolve the Infoblox customer ID. Check the API key and Base URL."
+                    }
+                  }
+                }
+              },
+              "else": {
+                "actions": {}
+              }
+            },
+            "Initialize_Infoblox_Customer_Id": {
+              "runAfter": {
+                "Condition_To_Terminate_Execution_If_Customer_Id_Not_Resolved": [
+                  "Succeeded"
+                ]
+              },
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "InfobloxCustomerId",
+                    "type": "string",
+                    "value": "@{body('Get_Infoblox_Customer_Id')?['results']?['customer_id']}"
+                  }
+                ]
+              }
+            },
+            "For_each_Insight": {
+              "runAfter": {
+                "Initialize_Infoblox_Customer_Id": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Foreach",
+              "foreach": "@variables('insight_ids')",
+              "runtimeConfiguration": {
+                "concurrency": {
+                  "repetitions": 1
+                }
+              },
+              "actions": {
+                "Get_Current_Insight": {
+                  "runAfter": {},
+                  "type": "Http",
+                  "inputs": {
+                    "uri": "@{variables('base_url')}/api/v2/insights/@{encodeUriComponent(items('For_each_Insight'))}",
+                    "method": "GET",
+                    "headers": {
+                      "Authorization": "Token @{parameters('Infoblox API Key')}",
+                      "x-Infoblox-client": "AzureSentinel-InsightStatusChange",
+                      "x-Infoblox-customer": "@{variables('InfobloxCustomerId')}"
+                    }
+                  },
+                  "runtimeConfiguration": {
+                    "secureData": {
+                      "properties": [
+                        "inputs",
+                        "outputs"
+                      ]
+                    }
+                  }
+                },
+                "Append_Result_Lookup_Failed": {
+                  "runAfter": {
+                    "Get_Current_Insight": [
+                      "Failed",
+                      "TimedOut"
+                    ]
+                  },
+                  "type": "AppendToArrayVariable",
+                  "inputs": {
+                    "name": "results",
+                    "value": {
+                      "insight_id": "@items('For_each_Insight')",
+                      "outcome": "Failed",
+                      "infoblox_status": "",
+                      "detail": "@concat('Could not read the insight from Infoblox (HTTP ', string(coalesce(outputs('Get_Current_Insight')?['statusCode'], 'N/A')), '). Nothing was changed.')",
+                      "failed": true
+                    }
+                  }
+                },
+                "Compose_Current_Infoblox_Status": {
+                  "runAfter": {
+                    "Get_Current_Insight": [
+                      "Succeeded"
+                    ]
+                  },
+                  "type": "Compose",
+                  "inputs": "@coalesce(body('Get_Current_Insight')?['status'], '')"
+                },
+                "Compose_Decision": {
+                  "runAfter": {
+                    "Compose_Current_Infoblox_Status": [
+                      "Succeeded"
+                    ]
+                  },
+                  "type": "Compose",
+                  "inputs": "@if(empty(variables('target_infoblox_status')), 'Unmappable', if(equals(outputs('Compose_Current_Infoblox_Status'), variables('target_infoblox_status')), 'InSync', 'Update'))"
+                },
+                "Switch_On_Decision": {
+                  "runAfter": {
+                    "Compose_Decision": [
+                      "Succeeded"
+                    ]
+                  },
+                  "type": "Switch",
+                  "expression": "@outputs('Compose_Decision')",
+                  "cases": {
+                    "InSync": {
+                      "case": "InSync",
+                      "actions": {
+                        "Append_Result_Already_In_Sync": {
+                          "runAfter": {},
+                          "type": "AppendToArrayVariable",
+                          "inputs": {
+                            "name": "results",
+                            "value": {
+                              "insight_id": "@items('For_each_Insight')",
+                              "outcome": "Already in sync",
+                              "infoblox_status": "@outputs('Compose_Current_Infoblox_Status')",
+                              "detail": "@concat('Infoblox already reports \"', outputs('Compose_Current_Infoblox_Status'), '\". No update was sent.')",
+                              "failed": false
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "Unmappable": {
+                      "case": "Unmappable",
+                      "actions": {
+                        "Append_Result_Unmappable_Status": {
+                          "runAfter": {},
+                          "type": "AppendToArrayVariable",
+                          "inputs": {
+                            "name": "results",
+                            "value": {
+                              "insight_id": "@items('For_each_Insight')",
+                              "outcome": "Not synchronized",
+                              "infoblox_status": "@outputs('Compose_Current_Infoblox_Status')",
+                              "detail": "@concat('The Microsoft Sentinel status (', triggerBody()?['object']?['properties']?['status'], ', classification ', coalesce(triggerBody()?['object']?['properties']?['classification'], 'N/A'), ') has no equivalent Infoblox status. No update was sent.')",
+                              "failed": false
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "default": {
+                    "actions": {
+                      "Update_Insight_Status_In_Infoblox": {
+                        "runAfter": {},
+                        "type": "Http",
+                        "inputs": {
+                          "uri": "@{variables('base_url')}/api/v2/insights/status",
+                          "method": "PUT",
+                          "headers": {
+                            "Authorization": "Token @{parameters('Infoblox API Key')}",
+                            "x-Infoblox-client": "AzureSentinel-InsightStatusChange",
+                            "x-Infoblox-customer": "@{variables('InfobloxCustomerId')}",
+                            "Content-Type": "application/json"
+                          },
+                          "body": {
+                            "insight_id": "@items('For_each_Insight')",
+                            "status": "@variables('target_infoblox_status')",
+                            "comment": "@variables('status_comment')"
+                          },
+                          "retryPolicy": {
+                            "type": "exponential",
+                            "count": 3,
+                            "interval": "PT10S",
+                            "minimumInterval": "PT10S",
+                            "maximumInterval": "PT1H"
+                          }
+                        },
+                        "runtimeConfiguration": {
+                          "secureData": {
+                            "properties": [
+                              "inputs"
+                            ]
+                          }
+                        }
+                      },
+                      "Scope_Retrieve_And_Ingest_Updated_Insight": {
+                        "runAfter": {
+                          "Update_Insight_Status_In_Infoblox": [
+                            "Succeeded"
+                          ]
+                        },
+                        "type": "Scope",
+                        "actions": {
+                          "Get_Updated_Insight": {
+                            "runAfter": {},
+                            "type": "Http",
+                            "inputs": {
+                              "uri": "@{variables('base_url')}/api/v2/insights/@{encodeUriComponent(items('For_each_Insight'))}",
+                              "method": "GET",
+                              "headers": {
+                                "Authorization": "Token @{parameters('Infoblox API Key')}",
+                                "x-Infoblox-client": "AzureSentinel-InsightStatusChange",
+                                "x-Infoblox-customer": "@{variables('InfobloxCustomerId')}"
+                              }
+                            },
+                            "runtimeConfiguration": {
+                              "contentTransfer": {
+                                "transferMode": "Chunked"
+                              },
+                              "secureData": {
+                                "properties": [
+                                  "inputs",
+                                  "outputs"
+                                ]
+                              }
+                            }
+                          },
+                          "Parse_Updated_Insight_JSON": {
+                            "runAfter": {
+                              "Get_Updated_Insight": [
+                                "Succeeded"
+                              ]
+                            },
+                            "type": "ParseJson",
+                            "inputs": {
+                              "content": "@body('Get_Updated_Insight')",
+                              "schema": {
+                                "type": "object",
+                                "properties": {
+                                  "total_events": {
+                                    "type": "integer"
+                                  },
+                                  "total_assets": {
+                                    "type": "integer"
+                                  },
+                                  "insight_id": {
+                                    "type": "string"
+                                  },
+                                  "name": {
+                                    "type": "string"
+                                  },
+                                  "description": {
+                                    "type": "string"
+                                  },
+                                  "severity": {
+                                    "type": "string"
+                                  },
+                                  "date_created": {
+                                    "type": "string"
+                                  },
+                                  "evaluation_start_date": {
+                                    "type": "string"
+                                  },
+                                  "evaluation_end_date": {
+                                    "type": "string"
+                                  },
+                                  "total_indicators": {
+                                    "type": "integer"
+                                  },
+                                  "total_users": {
+                                    "type": "integer"
+                                  },
+                                  "status": {
+                                    "type": "string"
+                                  },
+                                  "expiring_in_days": {
+                                    "type": "integer"
+                                  },
+                                  "threat_properties": {
+                                    "type": "array"
+                                  },
+                                  "total_verified_assets": {
+                                    "type": "integer"
+                                  },
+                                  "total_unverified_assets": {
+                                    "type": "integer"
+                                  },
+                                  "top_indicators": {
+                                    "type": "array"
+                                  },
+                                  "top_assets": {
+                                    "type": "array"
+                                  },
+                                  "threat_actors": {
+                                    "type": "array"
+                                  },
+                                  "overview": {
+                                    "type": "array"
+                                  },
+                                  "key_recommendations": {
+                                    "type": "array"
+                                  },
+                                  "time_saved_seconds": {
+                                    "type": "integer"
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "Send_Updated_Insight_Data": {
+                            "runAfter": {
+                              "Parse_Updated_Insight_JSON": [
+                                "Succeeded"
+                              ]
+                            },
+                            "type": "Http",
+                            "inputs": {
+                              "method": "POST",
+                              "uri": "@parameters('DCEIngestionEndpoint')",
+                              "headers": {
+                                "Content-Type": "application/json",
+                                "User-Agent": "azure-sentinel-infoblox-iq-td-playbook/1.0.0"
+                              },
+                              "body": "@if(contains(coalesce(triggerBody()?['object']?['properties']?['description'], ''), 'Observed via CDC'), array(addProperty(addProperty(addProperty(body('Parse_Updated_Insight_JSON'), 'InfobloxInsightLogType', 'Insight'), 'DataObservedVia', 'CDC'), 'InsightDetail', true)), array(addProperty(addProperty(body('Parse_Updated_Insight_JSON'), 'InfobloxInsightLogType', 'Insight'), 'InsightDetail', true)))",
+                              "authentication": {
+                                "type": "ManagedServiceIdentity",
+                                "audience": "https://monitor.azure.com/"
+                              },
+                              "retryPolicy": {
+                                "type": "exponential",
+                                "count": 3,
+                                "interval": "PT10S",
+                                "minimumInterval": "PT10S",
+                                "maximumInterval": "PT1H"
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "Compose_Update_Error_Detail": {
+                        "runAfter": {
+                          "Update_Insight_Status_In_Infoblox": [
+                            "Failed",
+                            "TimedOut"
+                          ]
+                        },
+                        "type": "Compose",
+                        "inputs": "@replace(replace(string(coalesce(body('Update_Insight_Status_In_Infoblox'), '')), '<', '&lt;'), '>', '&gt;')"
+                      },
+                      "Append_Result_Update_Failed": {
+                        "runAfter": {
+                          "Compose_Update_Error_Detail": [
+                            "Succeeded"
+                          ]
+                        },
+                        "type": "AppendToArrayVariable",
+                        "inputs": {
+                          "name": "results",
+                          "value": {
+                            "insight_id": "@items('For_each_Insight')",
+                            "outcome": "Failed",
+                            "infoblox_status": "@outputs('Compose_Current_Infoblox_Status')",
+                            "detail": "@concat('Infoblox did not accept the update to \"', variables('target_infoblox_status'), '\" (HTTP ', string(coalesce(outputs('Update_Insight_Status_In_Infoblox')?['statusCode'], 'N/A')), '). Response: ', substring(outputs('Compose_Update_Error_Detail'), 0, min(300, length(outputs('Compose_Update_Error_Detail')))))",
+                            "failed": true
+                          }
+                        }
+                      },
+                      "Append_Result_Updated": {
+                        "runAfter": {
+                          "Scope_Retrieve_And_Ingest_Updated_Insight": [
+                            "Succeeded"
+                          ]
+                        },
+                        "type": "AppendToArrayVariable",
+                        "inputs": {
+                          "name": "results",
+                          "value": {
+                            "insight_id": "@items('For_each_Insight')",
+                            "outcome": "Updated",
+                            "infoblox_status": "@coalesce(body('Parse_Updated_Insight_JSON')?['status'], variables('target_infoblox_status'))",
+                            "detail": "@concat('Status updated to \"', variables('target_infoblox_status'), '\" and the latest insight was ingested into InfobloxInsight_CL.')",
+                            "failed": false
+                          }
+                        }
+                      },
+                      "Append_Result_Ingestion_Failed": {
+                        "runAfter": {
+                          "Scope_Retrieve_And_Ingest_Updated_Insight": [
+                            "Failed",
+                            "TimedOut"
+                          ]
+                        },
+                        "type": "AppendToArrayVariable",
+                        "inputs": {
+                          "name": "results",
+                          "value": {
+                            "insight_id": "@items('For_each_Insight')",
+                            "outcome": "Updated, ingestion failed",
+                            "infoblox_status": "@variables('target_infoblox_status')",
+                            "detail": "Status was updated in Infoblox, but retrieving or ingesting the latest insight failed. See the playbook run history.",
+                            "failed": true
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "Filter_Failed_Results": {
+              "runAfter": {
+                "For_each_Insight": [
+                  "Succeeded",
+                  "Failed",
+                  "TimedOut",
+                  "Skipped"
+                ]
+              },
+              "type": "Query",
+              "inputs": {
+                "from": "@variables('results')",
+                "where": "@equals(item()?['failed'], true)"
+              }
+            },
+            "Filter_Not_Synchronized_Results": {
+              "runAfter": {
+                "Filter_Failed_Results": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Query",
+              "inputs": {
+                "from": "@variables('results')",
+                "where": "@equals(item()?['outcome'], 'Not synchronized')"
+              }
+            },
+            "Create_Results_Table": {
+              "runAfter": {
+                "Filter_Not_Synchronized_Results": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Table",
+              "inputs": {
+                "from": "@variables('results')",
+                "format": "HTML",
+                "columns": [
+                  {
+                    "header": "Insight ID",
+                    "value": "@item()?['insight_id']"
+                  },
+                  {
+                    "header": "Result",
+                    "value": "@item()?['outcome']"
+                  },
+                  {
+                    "header": "Infoblox status",
+                    "value": "@item()?['infoblox_status']"
+                  },
+                  {
+                    "header": "Details",
+                    "value": "@item()?['detail']"
+                  }
+                ]
+              }
+            },
+            "Add_Comment_Sync_Summary": {
+              "runAfter": {
+                "Create_Results_Table": [
+                  "Succeeded"
+                ]
+              },
+              "type": "ApiConnection",
+              "inputs": {
+                "body": {
+                  "incidentArmId": "@triggerBody()?['object']?['id']",
+                  "message": "@concat(if(greater(length(body('Filter_Failed_Results')), 0), '<p><strong>Infoblox IQ for Threat Defense</strong> status sync finished with <span style=\"color:red\">errors</span>.</p>', if(greater(length(body('Filter_Not_Synchronized_Results')), 0), '<p><strong>Infoblox IQ for Threat Defense</strong> status was <strong>not</strong> synchronized.</p>', '<p><strong>Infoblox IQ for Threat Defense</strong> status sync completed.</p>')), '<p>Microsoft Sentinel status: <strong>', triggerBody()?['object']?['properties']?['status'], '</strong>', if(empty(coalesce(triggerBody()?['object']?['properties']?['classification'], '')), '', concat(' (', triggerBody()?['object']?['properties']?['classification'], ')')), ' &rarr; Infoblox status: <strong>', if(empty(variables('target_infoblox_status')), 'no equivalent', variables('target_infoblox_status')), '</strong></p>', body('Create_Results_Table'))"
+                },
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                  }
+                },
+                "method": "post",
+                "path": "/Incidents/Comment"
+              }
+            },
+            "Condition_To_Terminate_Execution_If_Any_Insight_Or_Comment_Failed": {
+              "runAfter": {
+                "Add_Comment_Sync_Summary": [
+                  "Succeeded",
+                  "Failed",
+                  "TimedOut",
+                  "Skipped"
+                ]
+              },
+              "type": "If",
+              "expression": {
+                "or": [
+                  {
+                    "greater": [
+                      "@length(body('Filter_Failed_Results'))",
+                      0
+                    ]
+                  },
+                  {
+                    "not": {
+                      "equals": [
+                        "@actions('Add_Comment_Sync_Summary')?['status']",
+                        "Succeeded"
+                      ]
+                    }
+                  }
+                ]
+              },
+              "actions": {
+                "Terminate_Due_To_Failed_Status_Sync_Or_Comment": {
+                  "runAfter": {},
+                  "type": "Terminate",
+                  "inputs": {
+                    "runStatus": "Failed",
+                    "runError": {
+                      "code": "InfobloxStatusSyncFailed",
+                      "message": "@concat(if(greater(length(body('Filter_Failed_Results')), 0), concat('Infoblox insight status sync failed for ', string(length(body('Filter_Failed_Results'))), ' insight(s). '), ''), if(equals(actions('Add_Comment_Sync_Summary')?['status'], 'Succeeded'), '', 'The summary comment could not be added to the incident. Check that the managed identity of the playbook has the Microsoft Sentinel Responder role on the workspace. '), 'See the playbook run history for details.')"
+                    }
+                  }
+                }
+              },
+              "else": {
+                "actions": {}
+              }
+            }
+          },
+          "outputs": {}
+        },
+        "parameters": {
+          "$connections": {
+            "value": {
+              "azuresentinel": {
+                "connectionId": "[resourceId('Microsoft.Web/connections', variables('MicrosoftSentinelConnectionName'))]",
+                "connectionName": "[variables('MicrosoftSentinelConnectionName')]",
+                "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/Azuresentinel')]",
+                "connectionProperties": {
+                  "authentication": {
+                    "type": "ManagedServiceIdentity"
+                  }
+                }
+              }
+            }
+          },
+          "Infoblox API Key": {
+            "value": "[trim(parameters('Infoblox API Key'))]"
+          }
+        }
+      }
+    }
+  ]
+}
