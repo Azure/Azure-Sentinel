@@ -31,7 +31,13 @@ from solution_manager.core.budget import (
     reconcile_pending_operation,
     set_observation_deadline,
 )
-from solution_manager.core.onboarding import configure_workspace, doctor, setup
+from solution_manager.core.onboarding import (
+    DEFAULT_VERSION_BRANCH,
+    check_agent_version,
+    configure_workspace,
+    doctor,
+    setup,
+)
 from solution_manager.qualification.deployment import deploy_solution, setup_deployment_authentication
 from solution_manager.qualification.deployment_planning import persist_deployment_plan, record_planning_consent
 from solution_manager.qualification.graph_readiness import preflight_deployment
@@ -422,6 +428,45 @@ def main(argv: list[str] | None = None) -> int:
     doctor_parser.add_argument(
         "--solution",
         help="Also inspect this solution's local .env Qualification target.",
+    )
+    doctor_parser.add_argument(
+        "--skip-version-check",
+        action="store_true",
+        help="Skip comparing the local XDR Solution Manager version against Azure/Azure-Sentinel.",
+    )
+    doctor_parser.add_argument(
+        "--version-remote",
+        default=None,
+        help="Override git remote for version checks (default: auto-detect Azure/Azure-Sentinel).",
+    )
+    doctor_parser.add_argument(
+        "--version-branch",
+        default=DEFAULT_VERSION_BRANCH,
+        help=f"Git branch to check for newer versions (default: {DEFAULT_VERSION_BRANCH}).",
+    )
+    doctor_parser.add_argument(
+        "--no-fetch",
+        action="store_true",
+        help="Compare against the local remote-tracking ref without running git fetch.",
+    )
+    version_parser = subparsers.add_parser(
+        "check-version",
+        help="Check whether XDR Solution Manager is up to date with Azure/Azure-Sentinel.",
+    )
+    version_parser.add_argument(
+        "--remote",
+        default=None,
+        help="Override git remote to check (default: auto-detect Azure/Azure-Sentinel).",
+    )
+    version_parser.add_argument(
+        "--branch",
+        default=DEFAULT_VERSION_BRANCH,
+        help=f"Git branch to check (default: {DEFAULT_VERSION_BRANCH}).",
+    )
+    version_parser.add_argument(
+        "--no-fetch",
+        action="store_true",
+        help="Compare against the local remote-tracking ref without running git fetch.",
     )
     workspace_config = subparsers.add_parser(
         "configure-workspace",
@@ -1758,7 +1803,19 @@ def main(argv: list[str] | None = None) -> int:
                 azure_config_dir=args.azure_config_dir,
             )
         elif args.command == "doctor":
-            result = doctor(solution=args.solution)
+            result = doctor(
+                solution=args.solution,
+                check_version=not args.skip_version_check,
+                version_remote=args.version_remote,
+                version_branch=args.version_branch,
+                fetch_version=not args.no_fetch,
+            )
+        elif args.command == "check-version":
+            result = check_agent_version(
+                remote=args.remote,
+                branch=args.branch,
+                fetch=not args.no_fetch,
+            )
         elif args.command == "configure-workspace":
             result = configure_workspace(
                 args.workspace_resource_id,
