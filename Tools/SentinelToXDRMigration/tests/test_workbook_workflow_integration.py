@@ -370,6 +370,36 @@ def test_workspace_function_fingerprint_and_stale_parser_block_workflow(solution
         integration.bind_conversion(solution, state)
 
 
+def test_stale_target_evidence_reports_path_hashes_and_eol_hint(solution):
+    initialize(solution)
+    workflow.start_workflow_stage(solution, "discovery")
+    integration.inspect_content(solution)
+    workflow.complete_workflow_stage(solution, "discovery", status="passed")
+    workflow.start_workflow_stage(solution, "conversion")
+    integration.convert_content(solution)
+    workflow.complete_workflow_stage(solution, "conversion", status="passed")
+    state = workflow._load(solution)[1]
+    target = solution / "XDR Workbooks/nested/source.json"
+    original = target.read_bytes()
+    # Flip LF <-> CRLF to verify the line-ending hint appears alongside exact hashes.
+    flipped = original.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n") if b"\r\n" not in original else original.replace(b"\r\n", b"\n")
+    target.write_bytes(flipped)
+    with pytest.raises(ValueError) as exc_info:
+        integration.bind_conversion(solution, state)
+    msg = str(exc_info.value)
+    assert "XDR Workbooks/nested/source.json" in msg
+    assert "expected sha256" in msg
+    assert "bytes differ only by CRLF/LF line endings" in msg
+    # Real content edit omits the line-ending hint while still reporting path and hashes.
+    target.write_bytes(original + b" ")
+    with pytest.raises(ValueError) as exc_info_content:
+        integration.bind_conversion(solution, state)
+    content_msg = str(exc_info_content.value)
+    assert "XDR Workbooks/nested/source.json" in content_msg
+    assert "expected sha256" in content_msg
+    assert "bytes differ only by CRLF/LF line endings" not in content_msg
+
+
 def test_workbook_only_yolo_uses_budget_without_invented_rule_guids(solution):
     state = initialize(solution, yolo=True, campaign_id="workbook-fixture")
     with using_run(solution, state["runId"]):

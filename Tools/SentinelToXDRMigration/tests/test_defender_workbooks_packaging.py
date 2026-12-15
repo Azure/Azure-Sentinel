@@ -1186,13 +1186,34 @@ class DefenderWorkbookPackagingTests(unittest.TestCase):
     def test_colliding_authored_identities_are_not_rewritten(self) -> None:
         self.notebook["xdrMetadata"]["instanceId"] = str(uuid.uuid5(uuid.NAMESPACE_URL, "fixture/other"))
         self.write()
-        self.invoke(success=False)
+        mismatch = self.invoke(success=False)["error"]
+        self.assertIn("mismatched GUIDs", mismatch)
+        self.assertIn(self.notebook["xdrMetadata"]["contentId"], mismatch)
+        self.assertIn(self.notebook["xdrMetadata"]["instanceId"], mismatch)
+        self.assertIn("Update xdrMetadata.instanceId", mismatch)
         self.notebook["xdrMetadata"]["instanceId"] = self.notebook["xdrMetadata"]["contentId"]
         self.write()
         other = self.target.with_name("other.json")
         other.write_bytes(self.target.read_bytes())
         self.data["XDR Workbooks"].append(other.relative_to(self.solution).as_posix())
         self.invoke(success=False)
+
+    def test_xdr_metadata_errors_report_specific_field(self) -> None:
+        baseline = copy.deepcopy(self.notebook)
+        cases = (
+            ("missing-metadata", lambda d: d.pop("xdrMetadata"), "missing the required 'xdrMetadata' object"),
+            ("bad-schema", lambda d: d["xdrMetadata"].__setitem__("schemaVersion", "2.0.0"), "unsupported xdrMetadata.schemaVersion '2.0.0'"),
+            ("bad-content-id", lambda d: d["xdrMetadata"].__setitem__("contentId", "not-a-guid"), "invalid xdrMetadata.contentId 'not-a-guid'"),
+            ("bad-instance-id", lambda d: d["xdrMetadata"].__setitem__("instanceId", "not-a-guid"), "invalid xdrMetadata.instanceId 'not-a-guid'"),
+            ("blank-display-name", lambda d: d["xdrMetadata"].__setitem__("displayName", "   "), "missing a non-empty xdrMetadata.displayName"),
+        )
+        for name, mutate, expected in cases:
+            with self.subTest(case=name):
+                self.notebook = copy.deepcopy(baseline)
+                mutate(self.notebook)
+                self.write()
+                err = self.invoke(success=False)["error"]
+                self.assertIn(expected, err)
 
     def test_arm_looking_strings_escape_only_deployment_copies(self) -> None:
         self.notebook["xdrMetadata"]["displayName"] = "[authored title]"
