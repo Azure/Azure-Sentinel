@@ -30,6 +30,23 @@ resource "google_project_service" "enable-logging-api" {
   project = data.google_project.project.project_id
 }
 
+locals {
+  firewall_log_filter = <<-EOT
+    (
+      resource.type="gce_subnetwork"
+      AND log_id("compute.googleapis.com/firewall")
+    )
+    OR
+    (
+      resource.type="networksecurity.googleapis.com/FirewallEndpoint"
+      AND (
+        log_id("networksecurity.googleapis.com/firewall_threat")
+        OR log_id("networksecurity.googleapis.com/firewall_url_filter")
+      )
+    )
+  EOT
+}
+
 resource "google_pubsub_topic" "sentinel-topic" {
   count = contains(["sentinel-firewalllogs-topic", "sentinel-topic"], var.topic-name) ? 1 : 0
   name = var.topic-name
@@ -50,7 +67,7 @@ resource "google_logging_project_sink" "sentinel-sink" {
   destination = "pubsub.googleapis.com/projects/${data.google_project.project.project_id}/topics/${var.topic-name}"
   depends_on = [google_pubsub_topic.sentinel-topic]
 
-  filter = "resource.type=\"gce_subnetwork\" AND log_id(\"compute.googleapis.com/firewall\")"
+  filter = local.firewall_log_filter
   unique_writer_identity = true
 }
 
@@ -60,7 +77,7 @@ resource "google_logging_organization_sink" "sentinel-organization-sink" {
   org_id = var.organization-id
   destination = "pubsub.googleapis.com/projects/${data.google_project.project.project_id}/topics/${var.topic-name}"
 
-  filter = "resource.type=\"gce_subnetwork\" AND log_id(\"compute.googleapis.com/firewall\")"
+  filter = local.firewall_log_filter
   depends_on = [google_pubsub_topic.sentinel-topic]
   include_children = true
 }
