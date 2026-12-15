@@ -351,3 +351,122 @@ def test_mixed_quotes_duplicate_scan_counts_kql_lists_pem_internal_urls_and_spac
     assert scan_res["safe"] is False
     assert scan_res["findings"]["secretAssignment"] == 2
 
+
+def test_underscore_prefixed_secret_keys_and_cli_flags() -> None:
+    samples = [
+        "AZURE_CLIENT_SECRET=SuperSecretValue123!",
+        'SENTINEL_API_KEY="SyntheticApiKey456"',
+        '{"AZURE_CLIENT_SECRET": "JsonSecretValue789"}',
+        '{"SENTINEL_ACCESS_TOKEN": "TokenValue999"}',
+        "--azure-client-secret CliSecretValue123",
+        '--sentinel_api_key "QuotedCliSecret456"',
+    ]
+    for raw in samples:
+        assert scan_public_markdown(raw)["safe"] is False, f"Expected scan to reject: {raw}"
+        cleaned, _ = sanitize_text(raw)
+        for leaked in (
+            "SuperSecretValue123!",
+            "SyntheticApiKey456",
+            "JsonSecretValue789",
+            "TokenValue999",
+            "CliSecretValue123",
+            "QuotedCliSecret456",
+        ):
+            assert leaked not in cleaned
+        assert scan_public_markdown(cleaned)["safe"] is True, f"Sanitized text failed scan: {cleaned}"
+
+
+def test_collect_issue_context_reads_schema_accurate_workflow_profile_and_blockers(
+    tmp_path: Path,
+) -> None:
+    repo_root = tmp_path / "repo"
+    solution_root = repo_root / "Solutions" / "SchemaTest"
+    run_id = "20261215T101500Z-0123456789abcdef0123456789abcdef"
+    run_dir = solution_root / "Logs" / "sentinel-xdr-migration" / run_id
+    run_dir.mkdir(parents=True)
+    (run_dir / "run.json").write_text(json.dumps({"runId": run_id}), encoding="utf-8")
+    (run_dir / "workflow-state.json").write_text(
+        json.dumps(
+            {
+                "schemaVersion": "1.0.0",
+                "solution": "SchemaTest",
+                "workflowStatus": "blocked",
+                "context": {
+                    "workflowProfile": "qualification",
+                    "tenantId": "11111111-2222-3333-4444-555555555555",
+                },
+                "stages": {
+                    "discovery": {"status": "passed", "notes": ["Inventory complete"]},
+                    "validation": {
+                        "status": "blocked",
+                        "notes": [
+                            "Validation failed for tenant 11111111-2222-3333-4444-555555555555"
+                        ],
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = collect_issue_context(solution_root, include_doctor=False, repo_root=repo_root)
+    assert result["solution"]["profile"] == "qualification"
+    assert result["workflow"]["status"] == "blocked"
+    assert result["workflow"]["blockerCount"] >= 1
+    assert len(result["workflow"]["topBlockers"]) >= 1
+    serialized = json.dumps(result)
+    assert "11111111-2222-3333-4444-555555555555" not in serialized
+    assert scan_public_markdown(serialized)["safe"] is True
+
+
+def test_collect_issue_context_reads_next_step_recommendation_top_blockers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo_root = tmp_path / "repo"
+    solution_root = repo_root / "Solutions" / "LiveBlockerTest"
+    run_id = "20261215T102000Z-0123456789abcdef0123456789abcdef"
+    run_dir = solution_root / "Logs" / "sentinel-xdr-migration" / run_id
+    run_dir.mkdir(parents=True)
+    (run_dir / "run.json").write_text(json.dumps({"runId": run_id}), encoding="utf-8")
+    (run_dir / "workflow-state.json").write_text(
+        json.dumps(
+            {
+                "schemaVersion": "1.0.0",
+                "solution": "LiveBlockerTest",
+                "workflowStatus": "inProgress",
+                "context": {"workflowProfile": "authoring"},
+                "stages": {
+                    "discovery": {"status": "passed", "notes": ["Inventory complete"]},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        "solution_manager.core.workflow.workflow_status",
+        lambda _root: {
+            "nextStepRecommendation": {
+                "blockerCount": 4,
+                "topBlockers": [
+                    {
+                        "category": "kql",
+                        "stage": "validation",
+                        "label": "Missing table for tenant 11111111-2222-3333-4444-555555555555",
+                    }
+                ],
+            }
+        },
+    )
+
+    result = collect_issue_context(solution_root, include_doctor=False, repo_root=repo_root)
+    assert result["solution"]["profile"] == "authoring"
+    assert result["workflow"]["blockerCount"] == 4
+    assert len(result["workflow"]["topBlockers"]) == 1
+    assert result["workflow"]["topBlockers"][0]["category"] == "kql"
+    serialized = json.dumps(result)
+    assert "11111111-2222-3333-4444-555555555555" not in serialized
+    assert scan_public_markdown(serialized)["safe"] is True
+
+
+

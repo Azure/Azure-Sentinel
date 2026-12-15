@@ -122,23 +122,25 @@ _REDACTION_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
         (
             "secretAssignment",
             re.compile(
-                rf"(?i)(['\"`]?)\b({_SECRET_KEY_NAMES})\b(\1\s*[:=]\s*){_quoted_body(q)}"
+                rf"(?i)(?<![A-Za-z0-9])({_SECRET_KEY_NAMES})\b(['\"`]?\s*[:=]\s*){_quoted_body(q)}"
             ),
-            rf"\1\2\3{q}<redacted-secret>{q}",
+            rf"\1\2{q}<redacted-secret>{q}",
         )
         for q in ('"', "'", "`")
     ),
     (
         "secretAssignment",
         re.compile(
-            rf"(?i)(['\"`]?)\b({_SECRET_KEY_NAMES})\b(\1\s*[:=]\s*)(?!['\"`])(?!<redacted-)[^\s,'\"`;}}\]]+"
+            rf"(?i)(?<![A-Za-z0-9])({_SECRET_KEY_NAMES})\b(['\"`]?\s*[:=]\s*)(?!['\"`])(?!<redacted-)[^\s,'\"`;}}\]]+"
         ),
-        r"\1\2\3<redacted-secret>",
+        r"\1\2<redacted-secret>",
     ),
     *(
         (
             "cliSecretFlag",
-            re.compile(rf"(?i)(--(?:{_SECRET_KEY_NAMES})\s+){_quoted_body(q)}"),
+            re.compile(
+                rf"(?i)(--(?:[A-Za-z0-9]+[_-])*(?:{_SECRET_KEY_NAMES})\s+){_quoted_body(q)}"
+            ),
             rf"\1{q}<redacted-secret>{q}",
         )
         for q in ('"', "'", "`")
@@ -146,7 +148,7 @@ _REDACTION_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
     (
         "cliSecretFlag",
         re.compile(
-            rf"(?i)(--(?:{_SECRET_KEY_NAMES})\s+)(?!['\"`])(?!<redacted-)(?!-)[^\s'\"`,;)}}\]]+"
+            rf"(?i)(--(?:[A-Za-z0-9]+[_-])*(?:{_SECRET_KEY_NAMES})\s+)(?!['\"`])(?!<redacted-)(?!-)[^\s'\"`,;)}}\]]+"
         ),
         r"\1<redacted-secret>",
     ),
@@ -226,7 +228,7 @@ _SCAN_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
         (
             "secretAssignment",
             re.compile(
-                rf"(?i)(['\"`]?)\b(?:{_SECRET_KEY_NAMES})\b\1\s*[:=]\s*{_quoted_body(q)}"
+                rf"(?i)(?<![A-Za-z0-9])(?:{_SECRET_KEY_NAMES})\b['\"`]?\s*[:=]\s*{_quoted_body(q)}"
             ),
         )
         for q in ('"', "'", "`")
@@ -234,20 +236,22 @@ _SCAN_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "secretAssignment",
         re.compile(
-            rf"(?i)(['\"`]?)\b(?:{_SECRET_KEY_NAMES})\b\1\s*[:=]\s*(?!['\"`])(?!<redacted-)[^\s,'\"`;}}\]]+"
+            rf"(?i)(?<![A-Za-z0-9])(?:{_SECRET_KEY_NAMES})\b['\"`]?\s*[:=]\s*(?!['\"`])(?!<redacted-)[^\s,'\"`;}}\]]+"
         ),
     ),
     *(
         (
             "cliSecretFlag",
-            re.compile(rf"(?i)--(?:{_SECRET_KEY_NAMES})\s+{_quoted_body(q)}"),
+            re.compile(
+                rf"(?i)--(?:[A-Za-z0-9]+[_-])*(?:{_SECRET_KEY_NAMES})\s+{_quoted_body(q)}"
+            ),
         )
         for q in ('"', "'", "`")
     ),
     (
         "cliSecretFlag",
         re.compile(
-            rf"(?i)--(?:{_SECRET_KEY_NAMES})\s+(?!['\"`])(?!<redacted-)(?!-)[^\s'\"`,;)}}\]]+"
+            rf"(?i)--(?:[A-Za-z0-9]+[_-])*(?:{_SECRET_KEY_NAMES})\s+(?!['\"`])(?!<redacted-)(?!-)[^\s'\"`,;)}}\]]+"
         ),
     ),
     (
@@ -588,9 +592,20 @@ def collect_issue_context(
 
             state = _read_json(run_dir / "workflow-state.json")
             if state:
-                profile = state.get("profile")
+                context = state.get("context") if isinstance(state.get("context"), dict) else {}
+                profile = context.get("workflowProfile") or state.get("profile")
                 if isinstance(profile, str) and profile in {"authoring", "qualification"}:
                     solution_info["profile"] = profile
+
+                wf_status = state.get("workflowStatus")
+                if isinstance(wf_status, str) and wf_status in {
+                    "inProgress",
+                    "blocked",
+                    "failed",
+                    "completed",
+                    "partialCompleted",
+                }:
+                    workflow_info["status"] = wf_status
 
                 stages = state.get("stages")
                 if isinstance(stages, dict):
@@ -601,6 +616,12 @@ def collect_issue_context(
                         stage_status = raw_status if raw_status in STATUSES else "unknown"
                         entry: dict[str, Any] = {"status": stage_status}
                         raw_message = stage_data.get("message")
+                        if not (isinstance(raw_message, str) and raw_message.strip()):
+                            notes = stage_data.get("notes")
+                            if isinstance(notes, list):
+                                non_empty = [n for n in notes if isinstance(n, str) and n.strip()]
+                                if non_empty:
+                                    raw_message = non_empty[-1]
                         if isinstance(raw_message, str) and raw_message.strip():
                             sanitized_msg, counts_delta = sanitize_text(
                                 raw_message,
@@ -611,7 +632,61 @@ def collect_issue_context(
                             entry["message"] = sanitized_msg
                         workflow_info["stages"][str(stage_name)] = entry
 
-                raw_blockers = state.get("topBlockers") or state.get("blockers") or []
+                raw_blockers: Any = []
+                total_blocker_count: int | None = None
+                if run_id is None:
+                    try:
+                        from solution_manager.core.workflow import workflow_status
+
+                        computed = workflow_status(solution_root)
+                        rec = None
+                        if isinstance(computed, dict):
+                            rec = (
+                                computed.get("nextStepRecommendation")
+                                or computed.get("nextBlockerReview")
+                                or computed.get("recommendation")
+                            )
+                        if isinstance(rec, dict):
+                            rec_blockers = rec.get("topBlockers")
+                            if isinstance(rec_blockers, list) and rec_blockers:
+                                raw_blockers = rec_blockers
+                                raw_count = rec.get("blockerCount")
+                                if isinstance(raw_count, int) and raw_count >= len(rec_blockers):
+                                    total_blocker_count = raw_count
+                    except Exception:
+                        # workflow_status() is best-effort; fall back to state/stage inspection.
+                        pass
+
+                if not raw_blockers:
+                    rec_in_state_raw = (
+                        state.get("nextStepRecommendation")
+                        or state.get("nextBlockerReview")
+                        or state.get("recommendation")
+                    )
+                    rec_in_state = (
+                        rec_in_state_raw
+                        if isinstance(rec_in_state_raw, dict)
+                        else {}
+                    )
+                    raw_blockers = (
+                        rec_in_state.get("topBlockers")
+                        or state.get("topBlockers")
+                        or state.get("blockers")
+                        or []
+                    )
+
+                if not raw_blockers and workflow_info["stages"]:
+                    raw_blockers = [
+                        {
+                            "stage": stage_name,
+                            "status": stage_entry["status"],
+                            "label": stage_entry.get("message")
+                            or f"{stage_name} {stage_entry['status']}",
+                        }
+                        for stage_name, stage_entry in workflow_info["stages"].items()
+                        if stage_entry.get("status") in {"blocked", "failed"}
+                    ]
+
                 if isinstance(raw_blockers, list):
                     sanitized_blockers: list[dict[str, Any]] = []
                     for blocker in raw_blockers[:MAX_BLOCKERS]:
@@ -641,7 +716,11 @@ def collect_issue_context(
                             redactions.update(delta)
                             sanitized_blockers.append({"label": clean_label})
                     workflow_info["topBlockers"] = sanitized_blockers
-                    workflow_info["blockerCount"] = len(raw_blockers)
+                    workflow_info["blockerCount"] = (
+                        total_blocker_count
+                        if total_blocker_count is not None
+                        else len(raw_blockers)
+                    )
 
             for report_key, filename in REPORTS.items():
                 payload = _read_json(run_dir / filename)
