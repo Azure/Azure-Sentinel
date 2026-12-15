@@ -1,0 +1,87 @@
+id: c2199b61-7e0f-5de2-8902-eb8a8c73242c
+name: CyberStrikeAI - implant persistence and file names
+description: |
+  Identifies the fixed persistence of the CyberStrikeAI implant: a SystemUpdate Run value and scheduled task on Windows, an @reboot cron entry and .bashrc line on Linux, a com.apple.systemupdate LaunchAgent on macOS, and implant file names from attacks.
+description-detailed: |
+  CyberStrikeAI is an agentic attack platform with its own implant. When the operator asks the implant to persist,
+  it uses the same names on every operating system (from the implant template in its source code):
+  - Windows: reg add HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v SystemUpdate, then
+    schtasks /create /tn "SystemUpdate" /tr <implant> /sc onlogon /rl highest /f, both through cmd /c.
+  - Linux: (crontab -l 2>/dev/null; echo '@reboot <implant> &') | sort -u | crontab -, then a nohup line appended
+    to ~/.bashrc.
+  - macOS: ~/Library/LaunchAgents/com.apple.systemupdate.plist with RunAtLoad and KeepAlive.
+  In reported attacks on education organizations the SystemUpdate task and Run value were present, with the beacon
+  named svchosts.exe in C:\Windows\Temp, svcmon32.exe next to it and mimikatz renamed wdiag2.exe.
+  The names are code defaults; an operator can change the file names. Legitimate software rarely uses a task or Run
+  value called SystemUpdate, but review the command line before acting.
+  Reference: https://github.com/ThreatDefence/agentic-attack-detections/tree/main/frameworks/cyberstrikeai
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceProcessEvents
+      - DeviceRegistryEvents
+      - DeviceEvents
+      - DeviceFileEvents
+tactics:
+  - Persistence
+  - PrivilegeEscalation
+  - DefenseEvasion
+  - Execution
+relevantTechniques:
+  - T1547.001
+  - T1053.005
+  - T1053.003
+  - T1546.004
+  - T1543.001
+  - T1036.005
+query: |
+  let timeframe = 14d;
+  let ShellsAndEditors = dynamic(["bash", "zsh", "sh", "vim", "vi", "nano", "emacs", "code", "dpkg", "rpm", "apt", "yum", "dnf"]);
+  union isfuzzy=true
+    (DeviceProcessEvents
+      | where TimeGenerated > ago(timeframe)
+      | where (ProcessCommandLine contains @"CurrentVersion\Run" and ProcessCommandLine matches regex @'(?i)/v\s+"?SystemUpdate\b')
+          or (ProcessCommandLine has "schtasks" and ProcessCommandLine matches regex @'(?i)/tn\s+"?\\?SystemUpdate\b')
+          or (ProcessCommandLine contains "@reboot" and ProcessCommandLine contains "sort -u | crontab -")
+      | project TimeGenerated, DeviceName, AccountName, Signal = "CyberStrikeAI persistence command",
+          Detail = substring(ProcessCommandLine, 0, 300), Parent = strcat(InitiatingProcessFileName, " ", InitiatingProcessFolderPath)),
+    (DeviceRegistryEvents
+      | where TimeGenerated > ago(timeframe)
+      | where RegistryKey endswith @"\CurrentVersion\Run" and RegistryValueName =~ "SystemUpdate"
+      | project TimeGenerated, DeviceName, AccountName = InitiatingProcessAccountName, Signal = "Run value SystemUpdate",
+          Detail = RegistryValueData, Parent = strcat(InitiatingProcessFileName, " ", InitiatingProcessFolderPath)),
+    (DeviceEvents
+      | where TimeGenerated > ago(timeframe)
+      | where ActionType == "ScheduledTaskCreated"
+      | extend TaskName = tostring(parse_json(AdditionalFields).TaskName)
+      | where TaskName =~ @"\SystemUpdate"
+      | project TimeGenerated, DeviceName, AccountName = InitiatingProcessAccountName, Signal = "Scheduled task SystemUpdate created",
+          Detail = tostring(parse_json(AdditionalFields).TaskContent), Parent = InitiatingProcessFileName),
+    (DeviceFileEvents
+      | where TimeGenerated > ago(timeframe)
+      | where (FileName =~ "com.apple.systemupdate.plist" and FolderPath has "/Library/LaunchAgents/")
+          or (FileName =~ ".bashrc" and ActionType in ("FileModified", "FileCreated") and InitiatingProcessFileName !in~ (ShellsAndEditors))
+          or (FileName in~ ("svchosts.exe", "svcmon32.exe", "wdiag2.exe") and FolderPath has_any (@"\Windows\Temp\", @"\ProgramData\"))
+      | project TimeGenerated, DeviceName, AccountName = InitiatingProcessAccountName, Signal = strcat("File ", FileName),
+          Detail = FolderPath, Parent = strcat(InitiatingProcessFileName, " ", InitiatingProcessCommandLine))
+  | extend HostCustomEntity = DeviceName, AccountCustomEntity = AccountName
+  | order by TimeGenerated desc
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: FullName
+        columnName: HostCustomEntity
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountCustomEntity
+version: 1.0.0
+metadata:
+  source:
+    kind: Community
+  author:
+    name: Anton Guzhevskiy
+  support:
+    tier: Community
+  categories:
+    domains: [ "Security - Threat Protection" ]

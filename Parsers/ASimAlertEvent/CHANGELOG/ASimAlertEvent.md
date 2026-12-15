@@ -1,5 +1,22 @@
 # Changelog for ASimAlertEvent.yaml
 
+## Version 0.2.5
+
+- (2026-12-03) Honor exact workspace watchlist keys and forward raw-event cutoffs without converting built-in identities. - [PR #15982](https://github.com/Azure/Azure-Sentinel/pull/15982)
+- Set the declared schema version to `1.0.0`.
+
+## Version 0.2.4
+
+- (2026-11-09) Add Google Cloud Security Command Center AlertEvent parser. - [PR #15638](https://github.com/Azure/Azure-Sentinel/pull/15638)
+
+## Version 0.2.3
+
+- (2026-11-04) Added the native parser - [PR #15556](https://github.com/Azure/Azure-Sentinel/pull/15556)
+
+## Version 0.2.2
+
+- (2026-10-30) Add Salesforce Real-Time Event Monitoring AlertEvent parser. - [PR #15514](https://github.com/Azure/Azure-Sentinel/pull/15514)
+
 ## Version 0.2.1
 
 - (2026-10-05) Normalize the ASIM schema version to 0.1.0 - [PR #15265](https://github.com/Azure/Azure-Sentinel/pull/15265)

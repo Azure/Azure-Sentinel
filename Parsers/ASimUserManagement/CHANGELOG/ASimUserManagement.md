@@ -1,5 +1,14 @@
 # Changelog for ASimUserManagement.yaml
 
+## Version 0.1.7
+
+- (2026-12-03) Honor exact workspace watchlist keys and forward raw-event cutoffs without converting built-in identities. - [PR #15980](https://github.com/Azure/Azure-Sentinel/pull/15980)
+- Set the declared schema version to `1.0.0`.
+
+## Version 0.1.6
+
+- (2026-10-30) Add Salesforce Real-Time Event Monitoring UserManagement parser. - [PR #15514](https://github.com/Azure/Azure-Sentinel/pull/15514)
+
 ## Version 0.1.5
 
 - (2026-10-26) Add the CrowdStrike Falcon Data Replicator User Management parser with disabled-parser watchlist support and optional packing. - [PR #15439](https://github.com/Azure/Azure-Sentinel/pull/15439)

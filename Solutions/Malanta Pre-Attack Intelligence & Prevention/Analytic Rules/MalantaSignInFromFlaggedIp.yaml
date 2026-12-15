@@ -1,0 +1,98 @@
+id: 3e4df7e6-6dad-4f05-8dc6-02afacad13d6
+name: Malanta - Sign-in from a Malanta-flagged IP address
+description: |
+  'Detects Microsoft Entra ID sign-ins (interactive and non-interactive) from an IP address that is an active Malanta indicator. It needs Malanta's IP indicator feed, planned as a separate TAXII collection; with the domain feed alone it doesn't fire.
+  Severity follows freshness and the sign-in result: High for a successful sign-in from an IOPA address Malanta observed in the last 30 days, Low for stale indicators, Medium otherwise.
+  MITRE ATT&CK: Valid Accounts (T1078, Initial Access) for the sign-in, and Acquire or Compromise Infrastructure (T1583/T1584) as the pre-attack origin of the source address.
+  Investigation: check the account's recent sign-ins, MFA details and the application, and whether the session was used afterwards.'
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: ThreatIntelligenceTaxii
+    dataTypes:
+      - ThreatIntelIndicators
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - SigninLogs
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - AADNonInteractiveUserSignInLogs
+queryFrequency: 1h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - InitialAccess
+  - ResourceDevelopment
+relevantTechniques:
+  - T1078
+  - T1583
+  - T1584
+query: |
+  let telemetryWindow = 1h;
+  // Events are matched by when they reached the workspace (ingestion_time()), so one logged late is still matched, once;
+  // TimeGenerated only bounds the scan to events up to <ingestionDelay> late.
+  let ingestionDelay = 1h;
+  let excludeStale = false;
+  // Indicator values are normalized like MalantaIndicators: lowercase, no trailing dot, IPv4-mapped IPv6 (how Defender
+  // for Endpoint logs IPv4 on dual-stack sockets) as IPv4, other IPv6 expanded.
+  let normalize = (v:string) {
+      let s = replace_regex(tolower(trim_end(@"\.", trim(@"\s", v))), @"^::ffff:(\d+\.\d+\.\d+\.\d+)$", @"\1");
+      iff(s contains ":", tostring(parse_ipv6(s)), s)
+  };
+  let allow = _GetWatchlist('MalantaAllowlist')
+      | where isempty(tostring(column_ifexists('ExpiresOn', ''))) or todatetime(tostring(column_ifexists('ExpiresOn', ''))) > now()
+      | project Allowed = normalize(tostring(column_ifexists('Indicator', '')));
+  let indicators = MalantaIndicators(14d)
+      | where Active and ObservableType in ("ipv4", "ipv6")
+      | where not(excludeStale and Freshness == "stale")
+      | where NormalizedObservable !in (allow)
+      | project Indicator = NormalizedObservable, StixId, Classification, MaliciousScore, Freshness, LastObserved, ActorLabels, TLP;
+  union isfuzzy=true
+      (SigninLogs | where TimeGenerated > ago(telemetryWindow + ingestionDelay) | where ingestion_time() > ago(telemetryWindow) | extend SignInType = "Interactive"),
+      (AADNonInteractiveUserSignInLogs | where TimeGenerated > ago(telemetryWindow + ingestionDelay) | where ingestion_time() > ago(telemetryWindow) | extend SignInType = "NonInteractive")
+  | where isnotempty(IPAddress)
+  | extend Candidate = normalize(IPAddress)
+  | join kind=inner indicators on $left.Candidate == $right.Indicator
+  | summarize FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), SignInCount = count(),
+      Successful = countif(tostring(ResultType) == "0"), Apps = make_set(AppDisplayName, 10), SignInTypes = make_set(SignInType)
+      by UserPrincipalName, IPAddress, Indicator, StixId, Classification, MaliciousScore, Freshness, LastObserved, Actors = tostring(ActorLabels), TLP
+  | extend AlertSeverity = case(Successful > 0 and Freshness == "fresh" and Classification has "IOPA", "High", Freshness == "stale", "Low", "Medium")
+  // Alert start = the first matching event (without TimeGenerated, Sentinel uses the start of the query period).
+  | extend TimeGenerated = FirstSeen
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: UserPrincipalName
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPAddress
+customDetails:
+  Classification: Classification
+  MaliciousScore: MaliciousScore
+  Freshness: Freshness
+  LastObserved: LastObserved
+  ActorLabels: Actors
+  SuccessfulSignIns: Successful
+  TLP: TLP
+  IndicatorId: StixId
+alertDetailsOverride:
+  alertDisplayNameFormat: Malanta {{Classification}} IP {{IPAddress}} - sign-in by {{UserPrincipalName}}
+  alertDescriptionFormat: |-
+    {{UserPrincipalName}} signed in from {{IPAddress}}, a Malanta {{Classification}} indicator. Freshness and successful sign-ins are in the custom details.
+  alertSeverityColumnName: AlertSeverity
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: P1D
+    matchingMethod: Selected
+    groupByEntities:
+      - Account
+version: 1.0.3
+kind: Scheduled

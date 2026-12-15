@@ -1,0 +1,40 @@
+id: d918db70-0499-4af2-88dc-0df6f7047fcb
+Function:
+  Title: Parser for Malanta indicator-to-cluster membership
+  Version: '2.1.0'
+  LastUpdated: '2026-11-29'
+Category: Microsoft Sentinel Parser
+FunctionName: MalantaClusterMembership
+FunctionAlias: MalantaClusterMembership
+FunctionParams:
+  - Name: lookback
+    Type: timespan
+    Default: 180d
+FunctionQuery: |
+  // Indicator -> infrastructure cluster edges: the latest version of each Malanta "indicates" relationship in
+  // ThreatIntelObjects. Microsoft Sentinel's threat intelligence database doesn't store the clusters themselves (STIX intrusion-sets), but keeps
+  // the relationships to them, so a cluster is known by its id (ClusterName is a label built from it). A cluster is an
+  // infrastructure grouping, not a threat actor; its type and members come from the Malanta enrichment
+  // (MalantaEnrichment, MalantaClusterEdges).
+  // Filters on Data.type rather than StixType: Microsoft's KQL validation schema for ThreatIntelObjects has no StixType.
+  let MalantaIdentity = "identity--8c3c7b63-3f48-4a4a-8f11-2f3f7de9b0a1";
+  let Links = ThreatIntelObjects
+      | where TimeGenerated > ago(lookback)
+      | where tostring(Data.type) == "relationship" and tostring(Data.created_by_ref) == MalantaIdentity
+      | where tostring(Data.relationship_type) == "indicates" and tostring(Data.target_ref) startswith "intrusion-set--"
+      // As in MalantaIndicators: the latest row of each source's copy (Id), then the newest live copy of each
+      // relationship, so deleting one source's copy doesn't switch off another's.
+      | summarize arg_max(TimeGenerated, *) by Id
+      | extend IsDeleted = coalesce(IsDeleted, false), RelationshipId = tostring(Data.id)
+      | extend CopyRank = iff(IsDeleted, 0.0, 1e10) + todouble(datetime_diff('second', TimeGenerated, datetime(2020-01-01)))
+      | summarize arg_max(CopyRank, *) by RelationshipId
+      | project-away CopyRank
+      | extend IndicatorStixId = tostring(Data.source_ref), ClusterStixId = tostring(Data.target_ref),
+               StartTime = todatetime(Data.start_time), StopTime = todatetime(Data.stop_time),
+               RelationshipCreated = todatetime(Data.created), RelationshipModified = todatetime(Data.modified),
+               MarkingRefs = Data.object_marking_refs
+      | extend MembershipActive = not(IsDeleted) and (isnull(StopTime) or StopTime > now())
+      | extend ClusterId = toupper(replace_string(ClusterStixId, "intrusion-set--", ""));
+  Links
+  | project TimeGenerated, RelationshipId, IndicatorStixId, ClusterStixId, StartTime, StopTime, MembershipActive, RelationshipCreated,
+            RelationshipModified, MarkingRefs, ClusterId, ClusterName = strcat("Malanta cluster ", tostring(split(ClusterId, "-")[0]))

@@ -1,5 +1,14 @@
 # Changelog for ASimAuthentication.yaml
 
+## Version 0.2.31
+
+- (2026-12-03) Honor exact workspace watchlist keys and forward raw-event cutoffs without converting built-in identities. - [PR #15982](https://github.com/Azure/Azure-Sentinel/pull/15982)
+- Set the declared schema version to `1.0.0`.
+
+## Version 0.2.30
+
+- (2026-10-27) Add the Salesforce Real-Time Event Monitoring Authentication parser. - [PR #15437](https://github.com/Azure/Azure-Sentinel/pull/15437)
+
 ## Version 0.2.29
 
 - (2026-10-23) Add the CrowdStrike Falcon Data Replicator Authentication parser, including disable-watchlist and pack parameter support. - [PR #15415](https://github.com/Azure/Azure-Sentinel/pull/15415)

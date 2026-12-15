@@ -1,5 +1,14 @@
 # Changelog for vimEmailEventProofpointPODMailLog.yaml
 
+## Version 0.1.4
+
+- (2026-12-01) Add optional cutofftime filtering on raw TimeGenerated before parsing; preserve existing arguments and output. - [PR #15983](https://github.com/Azure/Azure-Sentinel/pull/15983)
+
+## Version 0.1.3
+
+- (2026-10-30) Read Proofpoint MailLog event IDs directly from the source `id` column - [PR #15463](https://github.com/Azure/Azure-Sentinel/pull/15463)
+- Use the declared source column to populate `EventOriginalUid` without changing filtering.
+
 ## Version 0.1.2
 
 - (2026-10-24) Normalize mailbox-form relay hosts and identify relay-less local delivery destinations - [PR #15410](https://github.com/Azure/Azure-Sentinel/pull/15410)

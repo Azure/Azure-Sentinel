@@ -1,12 +1,12 @@
 Parser:
   Title: Network Session ASIM parser for Fortinet FortiGate
-  Version: '0.6.0'
-  LastUpdated: Nov 11, 2025
+  Version: '0.6.3'
+  LastUpdated: Dec 01, 2026
 Product:
   Name: Fortinet FortiGate
 Normalization:
   Schema: NetworkSession
-  Version: '0.2.6'
+  Version: '1.0.0'
 References:
 - Title: ASIM Network Session Schema
   Link: https://aka.ms/ASimNetworkSessionDoc
@@ -20,6 +20,9 @@ ParserParams:
   - Name: disabled
     Type: bool
     Default: false
+  - Name: cutofftime
+    Type: datetime
+    Default: datetime(null)
 ParserQuery: |
   let EventLookup=datatable(DeviceAction:string,DvcAction:string,EventResult:string,EventResultDetails:string)
   [
@@ -45,13 +48,14 @@ ParserQuery: |
   ];
   let Parser=(disabled:bool=false){
      CommonSecurityLog
+    | where isnull(cutofftime) or TimeGenerated < cutofftime
     | where not(disabled)
     | where DeviceVendor == "Fortinet" and DeviceProduct startswith "FortiGate" and (column_ifexists("DeviceEventCategory","") has "traffic"  or AdditionalExtensions has "cat=traffic")
     | where DeviceAction != "dns" and Activity !has "dns" 
     | parse Activity with "traffic:forward " temp_DeviceAction:string 
     | extend DeviceAction = coalesce(DeviceAction, temp_DeviceAction)  
     | lookup EventLookup on DeviceAction 
-    | project Activity,AdditionalExtensions,DestinationIP,DestinationPort,DeviceAction,DeviceInboundInterface,DeviceOutboundInterface,DeviceProduct,DeviceVersion,LogSeverity,Protocol,ReceivedBytes,SentBytes,SourceIP,SourcePort,TimeGenerated, DeviceExternalID, Type, _ItemId, Computer, EventResult, EventResultDetails, DvcAction
+    | project Activity,AdditionalExtensions,DestinationIP,DestinationPort,DeviceAction,DeviceInboundInterface,DeviceOutboundInterface,DeviceVersion,LogSeverity,Protocol,ReceivedBytes,SentBytes,SourceIP,SourcePort,TimeGenerated, DeviceExternalID, Type, _ItemId, Computer, EventResult, EventResultDetails, DvcAction
     | project-rename DstBytes = ReceivedBytes
       , DstInterfaceName = DeviceOutboundInterface
       , DstIpAddr = DestinationIP
@@ -59,7 +63,6 @@ ParserQuery: |
       , Dvc = Computer
       , EventMessage = Activity
       , EventOriginalSeverity = LogSeverity
-      , EventProduct = DeviceProduct
       , EventProductVersion = DeviceVersion
       , SrcBytes = SentBytes
       , SrcInterfaceName = DeviceInboundInterface
@@ -121,10 +124,10 @@ ParserQuery: |
         )
     | extend EventCount = int(1)
       , EventSchema = "NetworkSession"
-      , EventSchemaVersion = "0.2.3"
+      , EventSchemaVersion = "1.0.0"
       , EventType = "NetworkSession"
       , EventVendor = "Fortinet"
-      , EventProduct = "Fortigate"
+      , EventProduct = "FortiGate"
       , DvcIdType = "Other"
       , NetworkBytes = DstBytes + SrcBytes
       , EventEndTime = TimeGenerated

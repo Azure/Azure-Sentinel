@@ -1,5 +1,14 @@
 # Changelog for imWebSession.yaml
 
+## Version 0.6.8
+
+- (2026-12-03) Honor exact workspace watchlist keys and forward raw-event cutoffs without converting built-in identities. - [PR #15979](https://github.com/Azure/Azure-Sentinel/pull/15979)
+- Set the declared schema version to `1.0.0`.
+
+## Version 0.6.7
+
+- (2026-10-26) Add filtering parser for Salesforce Real-Time Event Monitoring page view events - [PR #15437](https://github.com/Azure/Azure-Sentinel/pull/15437)
+
 ## Version 0.6.6
 
 - (2026-09-30) Add parser for Cloudflare One logs. - [PR #14982](https://github.com/Azure/Azure-Sentinel/pull/14982)

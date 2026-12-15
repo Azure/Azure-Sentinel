@@ -5,6 +5,7 @@ import { isValidSchema } from "./utils/jsonSchemaChecker.js";
 import { isValidId } from "./utils/dataConnectorCheckers/idChecker.js";
 import { isValidDataType } from "./utils/dataConnectorCheckers/dataTypeChecker.js";
 import { isValidPermissions } from "./utils/dataConnectorCheckers/permissionsChecker.js";
+import { isValidCustomTableSchemas } from "./utils/dataConnectorCheckers/customTableSchemaChecker.js";
 import * as logger from "./utils/logger.js";
 import { ConnectorCategory } from "./utils/dataConnector.js";
 
@@ -13,15 +14,10 @@ export async function IsValidDataConnectorSchema(filePath: string): Promise<Exit
   if(!filePath.includes('Templates'))
   {
     let jsonFile = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    const tableCheck = isValidCustomTableSchemas(filePath, jsonFile);
 
     if(isPotentialConnectorJson(jsonFile))
     {
-        //WHEN DATATYPES ARRAY OBJECT IS NOT PRESENT OR EMPTY, SKIP VALIDATION
-      if (!jsonFile.dataTypes && jsonFile.dataTypes.length === 0) {
-        console.warn(`Skipping Files under Templates folder : ${filePath} - No dataTypes found`);
-        return ExitCode.SUCCESS;
-      }
-
       if(!jsonFile.dataTypes[0].name.includes("Event"))
       {
         let connectorCategory = getConnectorCategory(jsonFile.dataTypes, jsonFile.instructionSteps);
@@ -42,7 +38,7 @@ export async function IsValidDataConnectorSchema(filePath: string): Promise<Exit
         console.warn(`Skipping File as it is of type Events : ${filePath}`)
       }
     }
-    else{
+    else if (!tableCheck.hasAnyTables) {
       console.warn(`Could not identify json file as a connector. Skipping File path: ${filePath}`)
     }
   }
@@ -53,7 +49,7 @@ export async function IsValidDataConnectorSchema(filePath: string): Promise<Exit
   }
 
 function isPotentialConnectorJson(jsonFile: any) {
-  if(typeof jsonFile.id != "undefined" && typeof jsonFile.connectivityCriterias != "undefined" && jsonFile.dataTypes.length > 0)
+  if(typeof jsonFile.id != "undefined" && typeof jsonFile.connectivityCriterias != "undefined" && Array.isArray(jsonFile.dataTypes) && jsonFile.dataTypes.length > 0)
   {
     return true;
   }

@@ -1,12 +1,12 @@
 Parser:
   Title: Authentication ASIM filtering parser for AWS sign-in logs
-  Version: '0.2.3'
-  LastUpdated: Jan 14, 2026
+  Version: '0.2.5'
+  LastUpdated: Dec 01, 2026
 Product:
   Name: AWS
 Normalization:
   Schema: Authentication
-  Version: '0.1.3'
+  Version: '1.0.0'
 References:
 - Title: ASIM Authentication Schema
   Link: https://aka.ms/ASimAuthenticationDoc
@@ -47,6 +47,9 @@ ParserParams:
   - Name: disabled
     Type: bool
     Default: false
+  - Name: cutofftime
+    Type: datetime
+    Default: datetime(null)
 ParserQuery: |
   // -- Refer to https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-event-reference-user-identity.html for details
   let usertype_lookup = datatable (TargetOriginalUserType: string, TargetUserType: string) [
@@ -98,6 +101,7 @@ ParserQuery: |
       disabled: bool=false
       ) {
       AWSCloudTrail
+      | where isnull(cutofftime) or TimeGenerated < cutofftime
       | where not(disabled)
       //  -- Pre filtering
       | where (isnull(starttime) or TimeGenerated >= starttime) 
@@ -112,7 +116,6 @@ ParserQuery: |
       // eventresult filtering done later in the parser
       //  -- end pre-filtering
       | project-rename
-          EventOriginalUid            = AwsEventId,
           EventOriginalResultDetails  = ErrorMessage,
           TargetOriginalUserType      = UserIdentityType,
           EventProductVersion         = EventVersion,
@@ -121,8 +124,10 @@ ParserQuery: |
           TargetUserScopeId           = UserIdentityAccountId,
           HttpUserAgent               = UserAgent,
           EventUid                    = _ItemId
-      | extend UserIdentityPrincipalid = case(TargetOriginalUserType == 'IdentityCenterUser',UserIdentityStoreArn,UserIdentityPrincipalid),
-      UserIdentityUserName = case(TargetOriginalUserType == 'IdentityCenterUser',UserIdentityUserId,UserIdentityUserName)
+      | extend
+        EventOriginalUid            = tostring(AwsEventId),
+        UserIdentityPrincipalid = case(TargetOriginalUserType == 'IdentityCenterUser',UserIdentityStoreArn,UserIdentityPrincipalid),
+        UserIdentityUserName = case(TargetOriginalUserType == 'IdentityCenterUser',UserIdentityUserId,UserIdentityUserName)
       | extend
           TargetUsername              = case (
                                     UserIdentityUserName == "HIDDEN_DUE_TO_SECURITY_REASONS",
@@ -153,7 +158,7 @@ ParserQuery: |
           Dvc                         = 'AWS',
           EventProduct                = 'CloudTrail',
           EventCount                  = int(1),
-          EventSchemaVersion          = '0.1.3',
+          EventSchemaVersion          = '1.0.0',
           EventSchema                 = 'Authentication',
           EventStartTime              = TimeGenerated,
           EventEndTime                = TimeGenerated,

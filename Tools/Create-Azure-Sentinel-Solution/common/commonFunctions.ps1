@@ -64,6 +64,9 @@ function Resolve-SolutionContentPath {
         }
         $normalized = $parts[2..($parts.Count - 1)] -join '/'
     }
+    elseif ($parts.Count -ge 2 -and $parts[0] -ceq $SolutionName) {
+        $normalized = $parts[1..($parts.Count - 1)] -join '/'
+    }
 
     $root = [System.IO.Path]::GetFullPath($SolutionRoot).TrimEnd(
         [System.IO.Path]::DirectorySeparatorChar,
@@ -135,6 +138,26 @@ function Convert-SolutionDataContentArrays {
         }
     }
     return $Content
+}
+
+function Test-SolutionDataHasXdrContent {
+    param([Parameter(Mandatory = $true)]$Content)
+
+    $Content = Convert-SolutionDataContentArrays -Content $Content
+    foreach ($contentType in @(
+        'XDR Detections',
+        'Custom Detections',
+        'XDR Workbooks',
+        'Defender Workbooks'
+    )) {
+        $property = $Content.PSObject.Properties[$contentType]
+        if ($null -ne $property -and
+            $property.Value -is [System.Array] -and
+            $property.Value.Count -gt 0) {
+            return $true
+        }
+    }
+    return $false
 }
 
 function Assert-NoOperationalContent {
@@ -855,7 +878,7 @@ function PrepareSolutionMetadata($solutionMetadataRawContent, $contentResourceDe
 
     $global:baseMainTemplate.resources += $newMetadata;
     ### Removing the Non-Sentinel Resources if there are any:
-    $newobject = $global:baseMainTemplate.resources | ? { $_.type -in $contentResourceDetails.resources }
+    $newobject = @($global:baseMainTemplate.resources | ? { $_.type -in $contentResourceDetails.resources })
     $global:baseMainTemplate.resources = $newobject
 }
 
@@ -1104,7 +1127,7 @@ function GetWorkbookDataMetadata($file, $isPipelineRun, $contentResourceDetails,
         }
 
         $workbookOrderedProps = [ordered]@{
-            description = "$dependencies.description";
+            description = "$($dependencies.description)";
             parentId    = "[variables('workbookId$global:workbookCounter')]"
             contentId   = "[variables('_workbookContentId$global:workbookCounter')]";
             kind        = "Workbook";
@@ -3369,7 +3392,9 @@ function GeneratePackage(
         if ($IncludeXdrDetections -and $xdrDetectionCount -gt 0) {
             $mainTemplateJson = ConvertTo-CustomDetectionTemplateJson -Json $mainTemplateJson
         }
-        $mainTemplateJson | Out-File $mainTemplateOutputPath -Encoding utf8
+
+        $mainTemplateJson -replace '("defaultValue"\s*:\s*)\[\s*("(?:[^"\\]|\\.)*")\s*\]', '$1[$2]' |
+            Out-File $mainTemplateOutputPath -Encoding utf8
 
         # create testParameters json file which will be used for test case automation
         $testParametersOutputPath = "$solutionFolder/testParameters.json"
