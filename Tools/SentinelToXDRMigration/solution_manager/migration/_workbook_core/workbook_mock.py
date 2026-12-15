@@ -65,7 +65,7 @@ def inventory(source: dict, recipe_id: str = "syslog-operational-v1") -> list[di
             if not ancestor:
                 break
             ancestor = ancestor.rsplit("/", 1)[0]
-        query = node["query"]
+        query = workbook.surface_query_value(surface)
         sha = workbook.query_hash(query) if isinstance(query, str) else None
         contract = recipe.contracts.get(sha)
         reason = None
@@ -165,7 +165,7 @@ def build(source_bytes: bytes, config: dict) -> dict[str, bytes]:
     cases = []
     for index, query in enumerate(queries):
         output_path = outputs[query["sourcePath"]]["outputPath"]
-        output_query = output_surfaces[output_path]["node"]["query"]
+        output_query = workbook.surface_query_value(output_surfaces[output_path])
         if workbook.query_hash(output_query) != query["querySha256"]:
             raise Blocked([{"path": output_path,
                             "reason": "AH rewrite lacks a reviewed fixture mapping/oracle."}])
