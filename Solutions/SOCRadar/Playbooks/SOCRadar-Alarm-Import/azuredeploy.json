@@ -4,9 +4,9 @@
     "metadata": {
         "title": "SOCRadar-Alarm-Import",
         "description": "Imports alarms from SOCRadar with optional audit logging and custom table storage. Supports all statuses or OPEN only.",
-        "version": "1.0.0",
+        "version": "1.0.1",
         "author": "SOCRadar",
-        "lastUpdateTime": "2026-02-06T00:00:00.000Z"
+        "lastUpdateTime": "2026-12-15T00:00:00.000Z"
     },
     "parameters": {
         "PlaybookName": {
@@ -95,20 +95,6 @@
                 "description": "Stream name for alarms DCR"
             }
         },
-        "triggerStartTime": {
-            "type": "string",
-            "defaultValue": "[dateTimeAdd(utcNow(), 'PT3M')]",
-            "metadata": {
-                "description": "The start time for the playbook trigger."
-            }
-        },
-        "_triggerStartTime": {
-            "type": "string",
-            "defaultValue": "[parameters('triggerStartTime')]",
-            "metadata": {
-                "description": "Trigger start time (3 min delay for role propagation)"
-            }
-        },
         "WorkspaceResourceGroup": {
             "type": "string",
             "defaultValue": "[resourceGroup().name]",
@@ -130,18 +116,15 @@
     },
     "variables": {
         "SentinelConnectionName": "[concat('azuresentinel-', parameters('PlaybookName'))]",
-        "_SentinelContributorRoleGuid": "ab8e14d6-4a74-4a29-9ba8-549422addade",
-        "_SentinelResponderRoleGuid": "3e150937-b8fe-4cfb-8069-0eaf05ecd056",
-        "_LogAnalyticsReaderRoleGuid": "73c42c96-874c-492b-b04d-ab87d138a893",
-        "_MonitoringMetricsPublisherRoleGuid": "3913510d-42f4-4e42-8a64-420c390055eb",
-        "SentinelContributorRoleId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('_SentinelContributorRoleGuid'))]",
-        "SentinelResponderRoleId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('_SentinelResponderRoleGuid'))]",
+        "SentinelContributorRoleId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ab8e14d6-4a74-4a29-9ba8-549422addade')]",
+        "SentinelResponderRoleId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '3e150937-b8fe-4cfb-8069-0eaf05ecd056')]",
         "sentinelRoleDefinitionId": "[if(equals(parameters('SentinelRoleLevel'), 'Responder'), variables('SentinelResponderRoleId'), variables('SentinelContributorRoleId'))]",
-        "LogAnalyticsReaderRoleId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('_LogAnalyticsReaderRoleGuid'))]",
-        "MonitoringMetricsPublisherRoleId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('_MonitoringMetricsPublisherRoleGuid'))]",
+        "LogAnalyticsReaderRoleId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '73c42c96-874c-492b-b04d-ab87d138a893')]",
+        "MonitoringMetricsPublisherRoleId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '3913510d-42f4-4e42-8a64-420c390055eb')]",
         "workspaceResourceId": "[resourceId(parameters('WorkspaceResourceGroup'), 'Microsoft.OperationalInsights/workspaces', parameters('WorkspaceName'))]",
         "AuditStreamName": "Custom-SOCRadarAuditLog_CL",
         "_managementBaseUrl": "[environment().resourceManager]",
+        "existingIncidentsQueryEndpoint": "[concat(variables('_managementBaseUrl'), 'subscriptions/', subscription().subscriptionId, '/resourceGroups/', parameters('WorkspaceResourceGroup'), '/providers/Microsoft.OperationalInsights/workspaces/', parameters('WorkspaceName'), '/providers/Microsoft.SecurityInsights/incidents?api-version=2023-11-01&$top=1&$filter=startswith(properties/title, ''[SOCRadar]'')')]",
         "DceName": "SOCRadar-DCE",
         "AlarmsTableName": "SOCRadar_Alarms_CL",
         "AlarmsDcrName": "SOCRadar-Alarms-DCR",
@@ -410,8 +393,7 @@
                             "type": "Recurrence",
                             "recurrence": {
                                 "frequency": "Minute",
-                                "interval": "[parameters('PollingIntervalMinutes')]",
-                                "startTime": "[parameters('_triggerStartTime')]"
+                                "interval": "[parameters('PollingIntervalMinutes')]"
                             },
                             "operationOptions": "SingleInstance"
                         }
@@ -421,7 +403,7 @@
                             "type": "Http",
                             "inputs": {
                                 "method": "GET",
-                                "uri": "[concat(variables('_managementBaseUrl'), 'subscriptions/', subscription().subscriptionId, '/resourceGroups/', parameters('WorkspaceResourceGroup'), '/providers/Microsoft.OperationalInsights/workspaces/', parameters('WorkspaceName'), '/providers/Microsoft.SecurityInsights/incidents?api-version=2023-11-01&$top=1&$filter=startswith(properties/title, ''[SOCRadar]'')')]",
+                                "uri": "[variables('existingIncidentsQueryEndpoint')]",
                                 "authentication": {
                                     "type": "ManagedServiceIdentity"
                                 },
