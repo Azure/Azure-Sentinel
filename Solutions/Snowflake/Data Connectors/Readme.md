@@ -5,6 +5,9 @@
 - [Authentication requirements](#authentication)
 - [Configure Personal Access Token (PAT)](#snowflake-pat)
 - [Configure Snowflake OAuth](#snowflake-oauth)
+- [Configure Microsoft Entra External OAuth](#external-oauth)
+- [Provision connections without interactive sign-in](#unattended)
+- [Rotate credentials and maintain connections](#credential-rotation)
 - [Update or troubleshoot an OAuth connection](#oauth-maintenance)
 - [Understand V3 row-level ingestion](#v3-ingestion)
 
@@ -26,7 +29,15 @@ The Snowflake Codeless Connector for Microsoft Sentinel enables seamless integra
 
 ## Authentication requirements
 
-The Snowflake Codeless Connector Framework (CCF) connector supports **Personal Access Token (PAT)** and **OAuth 2.0** authentication for all ten V3 log types. PAT is the first/default authentication option for new connections. Selecting OAuth displays the existing Snowflake confidential custom-client authorization flow instead. External OAuth is not supported. These settings do not change the legacy Azure Function connector or existing OAuth connections.
+The Snowflake Codeless Connector Framework (CCF) connector provides three authentication choices for all ten V3 log types. PAT remains the first/default option. These settings do not change the legacy Azure Function connector or automatically migrate existing connections.
+
+| Authentication choice | Initial connection | Renewal |
+|---|---|---|
+| Personal Access Token (PAT) | Unattended using an existing PAT | Replace the PAT before expiry; no automatic refresh |
+| Snowflake OAuth (interactive) | User sign-in and consent | Refresh tokens while authorization remains valid; reauthorization can be required |
+| Microsoft Entra External OAuth (unattended) | Application client ID/secret, after administrator provisioning | Obtain new access tokens using client credentials; replace the secret before expiry |
+
+**Release status:** External OAuth and the unattended ARM example are source additions for 3.2.5. They have not yet been qualified against live Entra, Snowflake, and CCF endpoints. Existing 3.2.4 package artifacts do not contain this enhancement; a successfully rebuilt and installed 3.2.5 package is required. Do not treat source checks as proof of deployment, access-token renewal, or ingestion.
 
 For SQL API requests, PAT pollers send `X-Snowflake-Authorization-Token-Type: PROGRAMMATIC_ACCESS_TOKEN`; OAuth pollers send `X-Snowflake-Authorization-Token-Type: OAUTH`. Snowflake can infer the token type if this optional header is omitted, but the connector retains the explicit value for each method. The poller conditions are mutually exclusive, so a PAT token is never labeled `OAUTH` and an OAuth token is never labeled `PROGRAMMATIC_ACCESS_TOKEN`. These headers do not configure the OAuth authorization or token endpoints. See [Snowflake SQL API authentication](https://docs.snowflake.com/en/developer-guide/sql-api/authenticating).
 
@@ -51,7 +62,7 @@ Before connecting:
 
 The connector sends the PAT as a bearer token through its secret API-key authentication configuration, with `X-Snowflake-Authorization-Token-Type: PROGRAMMATIC_ACCESS_TOKEN`. PATs are not automatically refreshed: monitor expiration and revocation, then update the PAT connection using the same alias before the token expires.
 
-Changing the radio selection alone does not modify existing connections. To switch an existing alias between PAT and OAuth, record its selected log types, delete its existing connection rows, then reconnect using the desired method and the same alias. PAT and OAuth use separate resource identities so existing OAuth connections remain unchanged; leaving both running for the same account and log types can duplicate ingestion.
+Changing the radio selection alone does not modify existing connections. Each authentication mode uses separate resource identities. To switch methods, record the alias and selected log types, stop/delete the previous connection rows, then create and verify the replacement. Do not leave both methods collecting the same account and log types.
 
 <a name = "snowflake-oauth">
 
@@ -80,7 +91,7 @@ This option uses Snowflake as the authorization server, with the `authorization_
    ```
 
 3. Configure the consenting user's default role and warehouse to meet the prerequisites above. The requested scope does not specify a role, so Snowflake uses the user's default role. Do not use `ACCOUNTADMIN` or `SECURITYADMIN` as the connector's runtime role.
-4. In Microsoft Sentinel, open the Snowflake CCF connector and select **Add Account**. Enter a unique connection alias, select the log types, enter the account identifier, and select **OAuth 2.0** under **Authentication method**. The PAT field is replaced by the OAuth settings.
+4. In Microsoft Sentinel, open the Snowflake CCF connector and select **Add Account**. Enter a unique connection alias, select the log types, enter the account identifier, and select **Snowflake OAuth (interactive)** under **Authentication method**. The PAT field is replaced by the OAuth settings.
 5. Enter the full authorization URL for that same account, for example `https://<account-identifier>.snowflakecomputing.com/oauth/authorize`. Enter a literal HTTPS URL, not an ARM expression or a `{{accountId}}` placeholder.
 6. Enter the integration's client ID and client secret, then connect and complete the Snowflake sign-in and consent flow.
 
@@ -91,6 +102,89 @@ The OAuth field names and authorization-code settings retain the packaged 3.2.3 
 Refresh tokens have a finite lifetime; enabling them does not create permanent access. Monitor token expiry, revoked consent, and secret rotation. Integrations that require additional grant mechanisms such as PKCE or private-key JWT are not configured by this client-secret connector.
 
 See [Configure Snowflake OAuth for custom clients](https://docs.snowflake.com/en/user-guide/oauth-custom) for integration settings, refresh-token policies, and role restrictions.
+
+<a name = "external-oauth">
+
+## Configure Microsoft Entra External OAuth
+
+This is a distinct `EXTERNAL_OAUTH` integration, not the Snowflake custom OAuth integration above. It uses application permissions and `client_credentials`, without a user, redirect URI, authorization code, or refresh token. The connector currently targets **Azure public cloud** only. Certificates, managed identity, workload identity federation, and other identity providers are not implemented by this mode.
+
+### Administrator prerequisites
+
+1. Register a single-tenant **resource application** representing Snowflake. Record its **Application ID URI** (for example `api://<resource-application-id>`). Expose an application role with `allowedMemberTypes: ["Application"]`, `isEnabled: true`, and value `session:role:SENTINEL_READER`. Use the exact name of a least-privilege Snowflake role, not an administrative role.
+2. Register a separate **client application**, provision its service principal, and create an expiring client secret. Assign the resource application's role to that client service principal and grant the required administrator consent. Provisioning these directory objects and assignments can be automated by an appropriately authorized administrator; the connector does not create them or grant itself permissions.
+3. Before configuring Snowflake, securely obtain a test access token for the client using the resource URI plus `/.default`. Inspect the token **locally**, never in an external token decoder or support request. Verify the actual `ver`, `iss`, `aud`, `tid`, `oid`, and `roles` claims. The token must contain the intended application role. The v2 token endpoint alone does not guarantee a v2 access token: the resource application's token-version configuration also matters.
+4. Use the actual token issuer and its OpenID metadata `jwks_uri` when creating the integration. Match `EXTERNAL_OAUTH_AUDIENCE_LIST` to the actual `aud` claim: depending on access-token version it can be the Application ID URI or the resource application's client ID. Do not substitute the requesting client's ID. For app-only tokens, map the actual client **service principal object ID** (`oid`) to a dedicated Snowflake user's `LOGIN_NAME`; it is not the application/client ID, application-object ID, or a delegated user's UPN.
+
+An authorized Snowflake administrator can adapt the following after configuring `SENTINEL_READER` with access to the selected views and warehouse:
+
+```sql
+CREATE USER SENTINEL_ENTRA_COLLECTOR
+  TYPE = SERVICE
+  LOGIN_NAME = '<client-service-principal-object-id>'
+  DEFAULT_ROLE = SENTINEL_READER
+  DEFAULT_WAREHOUSE = <collection_warehouse>;
+GRANT ROLE SENTINEL_READER TO USER SENTINEL_ENTRA_COLLECTOR;
+
+CREATE SECURITY INTEGRATION SENTINEL_ENTRA_EXTERNAL_OAUTH
+  TYPE = EXTERNAL_OAUTH
+  ENABLED = TRUE
+  EXTERNAL_OAUTH_TYPE = AZURE
+  EXTERNAL_OAUTH_ISSUER = '<exact-iss-claim>'
+  EXTERNAL_OAUTH_JWS_KEYS_URL = '<issuer-metadata-jwks_uri>'
+  EXTERNAL_OAUTH_AUDIENCE_LIST = ('<exact-aud-claim>')
+  EXTERNAL_OAUTH_TOKEN_USER_MAPPING_CLAIM = 'oid'
+  EXTERNAL_OAUTH_SNOWFLAKE_USER_MAPPING_ATTRIBUTE = 'LOGIN_NAME'
+  EXTERNAL_OAUTH_ALLOWED_ROLES_LIST = ('SENTINEL_READER')
+  EXTERNAL_OAUTH_ANY_ROLE_MODE = DISABLE;
+```
+
+Preserve applicable network and authentication policies. Do not grant broad administrator roles or enable unrestricted role switching to work around authentication failures. Follow [Snowflake's Microsoft Entra External OAuth setup](https://docs.snowflake.com/en/user-guide/oauth-azure) and the [External OAuth integration reference](https://docs.snowflake.com/en/sql-reference/sql/create-security-integration-oauth-external); delegated-user examples require different identity mapping from this app-only flow.
+
+### Connect
+
+In **Add Account**, enter the shared alias, account identifier, and log types. Select **Microsoft Entra External OAuth (unattended)** and enter the tenant GUID, client application's ID, client secret **value** (not its ID), and resource Application ID URI. Do not enter `/.default` in the resource field. A trailing slash is accepted and removed before appending `/.default`.
+
+The poller requests tokens from `https://login.microsoftonline.com/<tenant-id>/oauth2/v2.0/token`, sends client credentials in the form body, and requests `<resource-application-id-uri>/.default`. SQL requests use the same `OAUTH` header as interactive OAuth. An OAuthForm, authorization URL, and portal callback are not used in this branch.
+
+Before production rollout, qualify creation, repeat deployment, query permissions for every selected view, token reacquisition beyond the first access-token expiry, client-secret rotation, and resumed ingestion. Monitor connector failures and table freshness with the existing 120-minute query delay in mind. Successful initial authentication does not establish unattended renewal.
+
+<a name = "unattended">
+
+## Provision connections without interactive sign-in
+
+Installing the solution creates connector definitions, tables, and DCR resources; it does **not** create an authenticated account connection. The [connection ARM example](Examples/azuredeploy-connection.json) deploys the installed Snowflake `ResourcesDataConnector` content template, avoiding duplicated SQL, paging, or DCR-stream definitions. It supports PAT and Entra External OAuth only. Interactive OAuth still requires user consent.
+
+1. First build and install a package containing the requested authentication mode. Identify the installed Snowflake `contentTemplates` resource with `properties.contentKind == ResourcesDataConnector` and the Snowflake display name. Supply its final name segment as `connectionTemplateName`; do not pass a `DataConnector` definition template, full resource ID, or assume the solution version equals the connector-content version. Inspect `properties.mainTemplate.parameters` to confirm that it contains the selected mode's parameters.
+2. Use an existing DCR with the ten Snowflake V3 streams and tables. Supply its **immutable ID** and its DCE **logs-ingestion endpoint URL**, not either resource's ARM ID. The deployment identity needs access to the content template, nested deployments, and Sentinel connector/metadata resources at the target workspace.
+3. Copy [connection.parameters.json](Examples/connection.parameters.json) to a private deployment location and replace every placeholder. Supply the credential through the included Key Vault reference. Configure the vault for ARM template deployment and grant the deployment identity the required `Microsoft.KeyVault/vaults/deploy/action` permission; see [Key Vault parameter references](https://learn.microsoft.com/en-us/azure/azure-resource-manager/templates/key-vault-parameter).
+4. For PAT, set `authenticationMethod` to `PAT`, point the Key Vault reference at the PAT, and remove the three `externalOAuth*` non-secret parameter entries. For External OAuth, complete all Entra/Snowflake prerequisites above and supply those entries. Credentials are mandatory secure parameters with no defaults, are passed only to the selected mode, and are not emitted as outputs.
+5. In your authorized deployment environment, deploy from this directory after reviewing the parameters:
+
+   ```powershell
+   az deployment group create `
+     --resource-group "<workspace-resource-group>" `
+     --name "snowflake-connection-<stable-alias>" `
+     --template-file ".\Examples\azuredeploy-connection.json" `
+     --parameters "@<private-parameters-file>"
+   ```
+
+Do not enable request-body/debug logging, print tokens or parameter payloads, or put a secret on the command line. The Key Vault reference resolves at deployment time; changing the vault secret alone does **not** update existing pollers. This example does not provision Entra applications, consent, Snowflake integrations, or privileges.
+
+### Upgrade and resource identity
+
+- A solution-only upgrade is expected to leave untouched existing PAT/OAuth connections collecting while their credentials and permissions remain valid. This is not a guarantee for automation that recreates or updates connection resources.
+- Legacy 3.2.2 PAT IaC used `apikey` and unsuffixed resource names. This release uses `personalAccessToken` and `_PAT` names. Existing templates are **not drop-in compatible**: do not redeploy legacy IaC against the new schema without reviewing actual resource IDs.
+- Interactive OAuth keeps unsuffixed names; External OAuth adds `_EXTERNAL_OAUTH`. Each includes the hash of the connection alias. Workspace, alias, authentication mode, and selected log types must remain stable for same-resource credential updates. Poller name expressions use the workspace parameter directly so the stored connection template can be deployed through ARM, not just the portal.
+- Incremental deployment does not delete pollers for deselected log types, old aliases, or previous authentication modes. Inventory and explicitly remove only the superseded connection resources after planning the cutover; otherwise both can ingest the same data. The example is not an automatic migration or cleanup tool.
+
+<a name = "credential-rotation">
+
+## Rotate credentials and maintain connections
+
+- **PAT:** Have an independently authenticated, authorized Snowflake principal generate/rotate the PAT. A session authenticated using a PAT cannot rotate that same user's PAT. Use Snowflake's supported overlap period, store the replacement securely, and redeploy the same connection resources before expiry. Verify collection, then revoke the old token after all consumers have moved. See [PAT rotation](https://docs.snowflake.com/en/sql-reference/sql/alter-user-rotate-programmatic-access-token).
+- **Entra External OAuth:** Create a replacement client secret while the old one remains valid, update Key Vault, and redeploy every affected connection with unchanged identity and selected log types. Verify a new token can be obtained with the replacement and that CCF continues collecting beyond an access-token lifetime before deleting the old secret. There is no refresh token or user re-consent during normal renewal; expiry/revocation of credentials, removed role assignments, or disabled identities still stop collection.
+- **Snowflake interactive OAuth:** Preserve the existing refresh-token flow. Client-secret/integration changes, revoked consent, and refresh-token expiry can require interactive reauthorization; this mode is not unattended onboarding.
 
 <a name = "oauth-maintenance">
 
