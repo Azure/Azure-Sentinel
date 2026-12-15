@@ -347,7 +347,16 @@ def _parse_pyproject_version(toml_text: str) -> str | None:
 
 
 def _default_repo_root() -> Path:
-    return Path(__file__).resolve().parents[4]
+    resolved = Path(__file__).resolve()
+    if len(resolved.parents) > 4:
+        candidate = resolved.parents[4]
+        if (candidate / ".git").exists() or (candidate / AGENT_FILE_REL_PATH).exists():
+            return candidate
+    cwd = Path.cwd().resolve()
+    for candidate in (cwd, *cwd.parents):
+        if (candidate / ".git").exists() or (candidate / AGENT_FILE_REL_PATH).exists():
+            return candidate
+    return cwd
 
 
 def _run_git(
@@ -469,7 +478,6 @@ def check_agent_version(
         if use_url_fetch
         else f"{resolved_remote}/{validated_branch}"
     )
-    git_treeish = "FETCH_HEAD" if use_url_fetch else f"{resolved_remote}/{validated_branch}"
 
     if use_url_fetch and not fetch:
         return _unknown(
@@ -509,6 +517,10 @@ def check_agent_version(
                 ref=display_ref,
             )
         fetched = True
+
+    git_treeish = (
+        "FETCH_HEAD" if fetched else f"{resolved_remote}/{validated_branch}"
+    )
 
     remote_version: str | None = None
     agent_show = _run_git(

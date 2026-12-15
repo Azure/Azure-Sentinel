@@ -12,6 +12,7 @@ from solution_manager.core.onboarding import (
     AGENT_FILE_REL_PATH,
     PYPROJECT_REL_PATH,
     UPSTREAM_REPO_URL,
+    _default_repo_root,
     check_agent_version,
     doctor,
     parse_agent_version,
@@ -48,7 +49,7 @@ class AgentVersionTests(unittest.TestCase):
                 return subprocess.CompletedProcess(command, 0, UPSTREAM_REMOTES_OUTPUT, "")
             if "fetch" in command:
                 return subprocess.CompletedProcess(command, 0, "", "")
-            if "show" in command and command[-1] == f"upstream/master:{AGENT_FILE_REL_PATH}":
+            if "show" in command and command[-1] == f"FETCH_HEAD:{AGENT_FILE_REL_PATH}":
                 return subprocess.CompletedProcess(
                     command, 0, "# XDR Solution Manager\n\n**Version:** `1.2.0`\n", ""
                 )
@@ -65,6 +66,25 @@ class AgentVersionTests(unittest.TestCase):
         self.assertEqual(result["ref"], "upstream/master")
         self.assertTrue(result["fetched"])
         self.assertIn("1.2.0", result["message"])
+
+    @unittest.mock.patch("solution_manager.core.onboarding.shutil.which", return_value="git")
+    def test_check_agent_version_without_fetch_reads_remote_tracking_ref(
+        self, _which: unittest.mock.Mock
+    ) -> None:
+        def runner(command, **_kwargs):
+            if "remote" in command:
+                return subprocess.CompletedProcess(command, 0, UPSTREAM_REMOTES_OUTPUT, "")
+            if "show" in command and command[-1] == f"upstream/master:{AGENT_FILE_REL_PATH}":
+                return subprocess.CompletedProcess(
+                    command, 0, f"# XDR Solution Manager\n\n**Version:** `{__version__}`\n", ""
+                )
+            return subprocess.CompletedProcess(command, 1, "", "not found")
+
+        result = check_agent_version(fetch=False, runner=runner, repo_root=REPO_ROOT)
+
+        self.assertEqual(result["status"], "upToDate")
+        self.assertFalse(result["fetched"])
+        self.assertEqual(result["ref"], "upstream/master")
 
     @unittest.mock.patch("solution_manager.core.onboarding.shutil.which", return_value="git")
     def test_check_agent_version_falls_back_to_official_url_when_only_fork_remote_exists(
@@ -114,7 +134,7 @@ class AgentVersionTests(unittest.TestCase):
                 return subprocess.CompletedProcess(command, 0, direct_clone, "")
             if "fetch" in command:
                 return subprocess.CompletedProcess(command, 0, "", "")
-            if "show" in command and command[-1] == f"origin/master:{AGENT_FILE_REL_PATH}":
+            if "show" in command and command[-1] == f"FETCH_HEAD:{AGENT_FILE_REL_PATH}":
                 return subprocess.CompletedProcess(
                     command,
                     0,
@@ -130,6 +150,36 @@ class AgentVersionTests(unittest.TestCase):
         self.assertTrue(result["upToDate"])
         self.assertEqual(result["remoteVersion"], __version__)
         self.assertEqual(result["remote"], "origin")
+
+    def test_default_repo_root_falls_back_to_cwd_for_non_editable_install(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp).resolve()
+            fake_site_file = (
+                tmp_path
+                / "venv"
+                / "Lib"
+                / "site-packages"
+                / "solution_manager"
+                / "core"
+                / "onboarding.py"
+            )
+            fake_site_file.parent.mkdir(parents=True, exist_ok=True)
+            fake_site_file.write_text("", encoding="utf-8")
+
+            repo_dir = tmp_path / "repo"
+            nested_cwd = repo_dir / "Solutions" / "Example"
+            nested_cwd.mkdir(parents=True, exist_ok=True)
+            (repo_dir / ".git").write_text("gitdir: /fake\n", encoding="utf-8")
+
+            with (
+                unittest.mock.patch(
+                    "solution_manager.core.onboarding.__file__", str(fake_site_file)
+                ),
+                unittest.mock.patch(
+                    "solution_manager.core.onboarding.Path.cwd", return_value=nested_cwd
+                ),
+            ):
+                self.assertEqual(_default_repo_root(), repo_dir)
 
     @unittest.mock.patch("solution_manager.core.onboarding.shutil.which", return_value="git")
     def test_check_agent_version_falls_back_to_pyproject_and_reports_ahead(
