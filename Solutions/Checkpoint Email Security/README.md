@@ -28,8 +28,8 @@ Before configuring the connector, you need:
 
 1. **Microsoft Sentinel workspace** with read and write permissions
 2. **Check Point Infinity Portal account** with access to:
-   - Harmony Email & Collaboration service
-   - Logs as a Service capability
+   - Email & Collaboration service for security events and exceptions
+   - Infinity Portal service for audit logs
 
 ### API Credentials Required
 
@@ -37,8 +37,10 @@ You need **two separate API keys** from the Check Point Infinity Portal:
 
 | Credential | Service | Purpose |
 |------------|---------|---------|
-| Client ID + Client Secret | Harmony Email & Collaboration | Security events and exceptions |
-| Audit Client ID + Audit Client Secret | Logs as a Service | Audit logs |
+| Client ID + Client Secret | Email & Collaboration | Security events and exceptions |
+| Audit Client ID + Audit Client Secret | Infinity Portal | Audit logs |
+
+A Logs as a Service API key is not used by this connector.
 
 ## How to Connect
 
@@ -47,10 +49,10 @@ You need **two separate API keys** from the Check Point Infinity Portal:
 1. Log in to your [Check Point Infinity Portal](https://portal.checkpoint.com)
 2. Navigate to **Global Settings** > **API Keys**
 3. Create the first API key:
-   - Select service: **Harmony Email & Collaboration**
+   - Select service: **Email & Collaboration**
    - Save the **Client ID** and **Client Secret**
 4. Create the second API key:
-   - Select service: **Logs as a Service**
+   - Select service: **Infinity Portal** (not Logs as a Service)
    - Save the **Audit Client ID** and **Audit Client Secret**
 
 ### Step 2: Identify Your API Base URL
@@ -71,10 +73,10 @@ The API Base URL is region-specific. Use the appropriate URL for your tenant:
 4. Click **Add Connection**
 5. Enter the following:
    - **API Base URL** - Your region-specific base URL
-   - **Client ID** - From Harmony Email & Collaboration API key
-   - **Client Secret** - From Harmony Email & Collaboration API key
-   - **Audit Client ID** - From Logs as a Service API key
-   - **Audit Client Secret** - From Logs as a Service API key
+   - **Client ID** - From the Email & Collaboration service API key
+   - **Client Secret** - From the Email & Collaboration service API key
+   - **Audit Client ID** - From the Infinity Portal service API key
+   - **Audit Client Secret** - From the Infinity Portal service API key
 6. Click **Connect**
 
 ### Multi-Tenant Support

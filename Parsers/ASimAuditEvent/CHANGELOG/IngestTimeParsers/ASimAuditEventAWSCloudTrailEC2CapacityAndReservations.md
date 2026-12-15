@@ -1,5 +1,10 @@
 # Changelog for ASimAuditEventAWSCloudTrailEC2CapacityAndReservations.yaml
 
+## Version 1.1.0
+
+- (2026-12-03) Declare exact EC2 query-time counterparts in `QueryTimeParsers` for the nested `_ASim_AuditEvent_AWSCloudTrail` and `_Im_AuditEvent_AWSCloudTrail` built-in contexts. - [PR #15875](https://github.com/Azure/Azure-Sentinel/pull/15875)
+- Preserve parser queries, filters, source and target routing, and normalization behavior; map only this action-family leaf, not the broad CloudTrail parent source.
+
 ## Version 1.0.0
 
 - (2026-11-23) Set the ingestion-time parser version to 1.0.0 and standardize its display name; parser queries and normalization behavior are unchanged. - [PR #15727](https://github.com/Azure/Azure-Sentinel/pull/15727)

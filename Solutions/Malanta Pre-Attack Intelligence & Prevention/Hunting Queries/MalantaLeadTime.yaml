@@ -1,0 +1,32 @@
+id: 9604f30c-049b-4483-8cd8-ab2cf6242ff9
+name: Malanta - Lead time between Malanta's first observation and first internal contact
+description: |
+  'For each Malanta domain queried internally in the last 30 days, the number of days between Malanta's first observation (FirstObserved) and the first internal query. Positive values mean Malanta observed the infrastructure before it reached the environment. DNS telemetry comes from the ASIM DNS parser (_Im_Dns).'
+requiredDataConnectors:
+  - connectorId: ThreatIntelligenceTaxii
+    dataTypes:
+      - ThreatIntelIndicators
+tactics:
+  - ResourceDevelopment
+relevantTechniques:
+  - T1583.001
+query: |
+  let dnsMatches = (lookback:timespan) {
+        _Im_Dns(starttime = ago(lookback), endtime = now())
+        | where isnotempty(DnsQuery)
+        | extend QueryName = trim_end(@"\.", tolower(DnsQuery))
+        // Match the name and each parent (a.b.example.com -> b.example.com -> example.com); a bare TLD is skipped.
+        | extend NameLabels = split(QueryName, ".")
+        | mv-expand with_itemindex = LabelIndex NameLabel = NameLabels to typeof(string)
+        | where LabelIndex < array_length(NameLabels) - 1
+        | extend Candidate = strcat_array(array_slice(NameLabels, LabelIndex, -1), ".")
+        | join kind=inner (MalantaIndicators() | where ObservableType == "domain" and not(Revoked) and not(IsDeleted)
+            | project Candidate = NormalizedObservable, StixId, Classification, Active, Freshness, FirstObserved, LastObserved, ActorLabels) on Candidate
+    };
+  let lookback = 30d;
+  dnsMatches(lookback)
+  | summarize FirstQueried = min(TimeGenerated), Hosts = dcount(SrcHostname) by Indicator = Candidate, StixId, Classification, FirstObserved
+  | extend LeadTimeDays = datetime_diff('day', FirstQueried, FirstObserved)
+  | extend Reading = iff(LeadTimeDays >= 0, "Malanta observed it first", "Internal contact came first")
+  | order by LeadTimeDays desc
+version: 1.0.2

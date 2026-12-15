@@ -338,7 +338,7 @@ def test_inventory_provenance_and_stable_identity(solution):
     jsonschema.validate(content, json.loads(SCHEMA.read_text()))
     metadata = content["xdrMetadata"]
     assert metadata["contentId"] == row["identity"]
-    assert metadata["contentId"] != metadata["instanceId"]
+    assert metadata["contentId"] == metadata["instanceId"]
     assert metadata["version"] == "3.2.2"
     assert content["version"] == "Notebook/1.0"
     assert content["items"][0]["customWidth"] == "50"
@@ -545,10 +545,17 @@ def test_validation_rejects_identity_forgery_and_panel_omission(solution):
     convert(solution)
     path = authored(solution)
     document = json.loads(path.read_bytes())
+    identity = workbooks.inventory_workbooks(solution)[0]["identity"]
     document["xdrMetadata"]["contentId"] = str(uuid4())
     path.write_text(json.dumps(document))
     assert workbooks.validate_workbooks(solution)["invalid"] == 1
-    document["xdrMetadata"]["contentId"] = workbooks.inventory_workbooks(solution)[0]["identity"]
+    document["xdrMetadata"]["contentId"] = identity
+    document["xdrMetadata"]["instanceId"] = str(uuid4())
+    path.write_text(json.dumps(document))
+    mismatch = workbooks.validate_workbooks(solution)
+    assert mismatch["invalid"] == 1
+    assert any("Canonical and instance identities must be matching GUIDs." in e for e in mismatch["results"][0]["errors"])
+    document["xdrMetadata"]["instanceId"] = identity
     document["items"] = []
     query = document["contentProvenance"]["conversion"]["queries"][0]
     query.update(status="removed-scope-helper", outputPath=None, targetSha256=None)

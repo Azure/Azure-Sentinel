@@ -1,0 +1,39 @@
+id: 5220acb3-10de-43d2-bccf-49053a3849ed
+Function:
+  Title: Mean Time to Preempt (MTTP) per IOPA indicator the response playbook blocked (action Block)
+  Version: '1.3.0'
+  LastUpdated: '2026-11-29'
+Category: Microsoft Sentinel Parser
+FunctionName: MalantaMTTP
+FunctionAlias: MalantaMTTP
+FunctionParams:
+  - Name: lookback
+    Type: timespan
+    Default: 90d
+FunctionQuery: |
+  // Mean Time to Preempt (MTTP), one row per IoPA (Indicator of Pre-Attack, label IOPA) the Malanta-PreventiveResponse-MDE
+  // playbook blocked in the last <lookback>: the time from Malanta's first observation of the indicator to the first
+  // Microsoft Defender for Endpoint indicator with action Block the playbook created for it (live only: dry runs, and
+  // Audit or Warn indicators, which don't stop the connection, don't count), and
+  // whether that block came before the first contact with it in your logs (MalantaMatches). Preemption is measured on
+  // IOPA only: the classification is the one the playbook recorded when it blocked (IOPA+IOC, IOC and others are left
+  // out), or, for blocks recorded before the playbook stored it, the indicator's current classification.
+  let audit = union isfuzzy=true
+      (MalantaPlaybookAudit_CL | where TimeGenerated > ago(lookback)),
+      (datatable(TimeGenerated:datetime, Playbook:string, IncidentNumber:int, Action:string, Entity:string, Result:string, DryRun:bool, Detail:dynamic)[]);
+  let actions = audit
+      | where Action == "mde-create" and DryRun == false and Result == "created" and tostring(Detail.mdeAction) == "Block"
+      | summarize arg_min(TimeGenerated, IncidentNumber, Detail) by Indicator = tolower(Entity)
+      | project Indicator, BlockedAt = TimeGenerated, IncidentNumber, MdeAction = tostring(Detail.mdeAction),
+                BlockClassification = toupper(tostring(Detail.classification));
+  // First contacts whatever the indicator's state now: a block stays "before" or "after" its first contact after Malanta
+  // withdraws the indicator. (Contacts are matched for domains; IP indicators show no contact until IP matching exists here.)
+  let firstContact = MalantaMatches(lookback, false) | project Indicator, FirstContact = FirstSeen;
+  actions
+  | join kind=inner (MalantaIndicators() | project Indicator = NormalizedObservable, ObservableType, Classification, StixId, FirstObserved) on Indicator
+  | extend Classification = coalesce(BlockClassification, Classification)
+  | where Classification == "IOPA" and isnotnull(FirstObserved)
+  | join kind=leftouter firstContact on Indicator
+  | extend MttpHours = round(datetime_diff('minute', BlockedAt, FirstObserved) / 60.0, 1),
+      Timing = case(isnull(FirstContact), "No contact observed so far", BlockedAt < FirstContact, "Before the first contact", "After the first contact")
+  | project Indicator, ObservableType, Classification, MdeAction, FirstObserved, FirstContact, BlockedAt, MttpHours, Timing, IncidentNumber, StixId
