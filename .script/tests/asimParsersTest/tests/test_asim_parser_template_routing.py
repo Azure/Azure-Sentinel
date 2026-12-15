@@ -13,6 +13,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from azure.core.exceptions import HttpResponseError
+
 
 MODULE_PATH = (
     Path(__file__).resolve().parents[1]
@@ -119,14 +121,16 @@ class QueryTimeParserFileSelectionTests(unittest.TestCase):
 
 
 class QueryTimeUnionParserClassificationTests(unittest.TestCase):
-    def test_only_exact_audit_event_aws_wrapper_is_an_additional_unifier(self):
-        self.assertTrue(PARSER_FILE_UTILS.is_union_parser(
-            "ASimAuditEventAWSCloudTrail.yaml", "AuditEvent"
-        ))
+    def test_only_exact_audit_event_aws_wrappers_are_additional_unifiers(self):
+        for prefix in ("ASim", "vim"):
+            self.assertTrue(PARSER_FILE_UTILS.is_union_parser(
+                f"{prefix}AuditEventAWSCloudTrail.yaml", "AuditEvent"
+            ))
         for filename, schema in (
             ("ASimAuditEventAWSCloudTrail.yaml", "Dns"),
             ("ASimAuditEventAWSCloudTrailChild.yaml", "AuditEvent"),
-            ("vimAuditEventAWSCloudTrail.yaml", "AuditEvent"),
+            ("vimAuditEventAWSCloudTrail.yaml", "Dns"),
+            ("vimAuditEventAWSCloudTrailChild.yaml", "AuditEvent"),
         ):
             with self.subTest(filename=filename, schema=schema):
                 self.assertFalse(PARSER_FILE_UTILS.is_union_parser(filename, schema))
@@ -478,6 +482,29 @@ class QueryTimeParserExecutionRoutingTests(unittest.TestCase):
                     expected,
                 )
 
+    def test_filtering_skips_aws_wrappers_but_runs_leaf_parsers(self):
+        leaf = "Parsers/ASimAuditEvent/Parsers/vimAuditEventAWSCloudTrailEC2.yaml"
+        with (
+            patch.object(FILTERING_VALIDATOR, "WORKSPACE_ID", "unit-test-workspace"),
+            patch.object(FILTERING_VALIDATOR, "attempt_to_connect"),
+            patch.object(
+                FILTERING_VALIDATOR.parser_file_utils,
+                "get_query_time_modified_files",
+                return_value=[
+                    "Parsers/ASimAuditEvent/Parsers/ASimAuditEventAWSCloudTrail.yaml",
+                    "Parsers/ASimAuditEvent/Parsers/vimAuditEventAWSCloudTrail.yaml",
+                    leaf,
+                ],
+            ),
+            patch.object(FILTERING_VALIDATOR, "FilteringTest") as test,
+            patch.object(FILTERING_VALIDATOR.unittest, "TestSuite"),
+            patch.object(FILTERING_VALIDATOR.unittest, "TextTestRunner") as runner,
+            patch("sys.stdout", io.StringIO()),
+        ):
+            runner.return_value.run.return_value.wasSuccessful.return_value = True
+            FILTERING_VALIDATOR.main()
+        test.assert_called_once_with("tests_main_func", leaf)
+
     def test_filtering_stops_when_local_change_discovery_fails(self):
         output = io.StringIO()
         with (
@@ -632,6 +659,107 @@ run
                 self.assertEqual(json.loads(selected), expected)
 
 
+class SampleSchemaInferenceTests(unittest.TestCase):
+    def setUp(self):
+        script_path = MODULE_PATH.with_name("ingestASimSampleData.py")
+        tree = ast.parse(script_path.read_text(encoding="utf-8"))
+        nodes = [
+            node for node in tree.body
+            if (
+                isinstance(node, ast.FunctionDef)
+                and node.name in {"infer_schema_from_data", "convert_schema_csv_to_json"}
+            ) or (
+                isinstance(node, ast.Assign)
+                and any(
+                    isinstance(target, ast.Name) and target.id == "reserved_columns"
+                    for target in node.targets
+                )
+            )
+        ]
+        namespace = {"csv": csv}
+        exec(
+            compile(
+                ast.Module(body=nodes, type_ignores=[]),
+                str(script_path),
+                "exec",
+            ),
+            namespace,
+        )
+        self.infer_schema = namespace["infer_schema_from_data"]
+        self.convert_schema = namespace["convert_schema_csv_to_json"]
+
+    def test_inferred_schema_preserves_source_id_and_excludes_platform_columns(self):
+        self.assertEqual(
+            [
+                {"name": "id", "type": "string"},
+                {"name": "TimeGenerated", "type": "datetime"},
+            ],
+            self.infer_schema([{
+                "id": "synthetic-source-id",
+                "Type": "Synthetic_CL",
+                "TenantId": "synthetic-tenant",
+            }], []),
+        )
+
+    def test_declared_schema_preserves_source_id_and_excludes_platform_columns(self):
+        with tempfile.TemporaryDirectory() as directory:
+            schema_path = Path(directory) / "Synthetic_CL_Schema.csv"
+            schema_path.write_text(
+                "ColumnName,ColumnType\nid,string\nType,string\nTenantId,string\nTimeGenerated,datetime\n",
+                encoding="utf-8",
+            )
+            with patch("sys.stdout", io.StringIO()):
+                schema = self.convert_schema(schema_path)
+        self.assertEqual(
+            [
+                {"name": "id", "type": "string"},
+                {"name": "TimeGenerated", "type": "datetime"},
+            ],
+            schema,
+        )
+
+    def test_plain_time_generated_header_is_datetime(self):
+        rows = [{"TimeGenerated": "2026-01-01T00:00:00Z", "Message": "sample"}]
+        self.assertEqual(
+            [
+                {"name": "TimeGenerated", "type": "datetime"},
+                {"name": "Message", "type": "string"},
+            ],
+            self.infer_schema(rows, []),
+        )
+
+    def test_missing_time_generated_is_appended_as_datetime(self):
+        self.assertEqual(
+            [
+                {"name": "Message", "type": "string"},
+                {"name": "TimeGenerated", "type": "datetime"},
+            ],
+            self.infer_schema([{"Message": "sample"}], []),
+        )
+
+    def test_other_columns_keep_existing_inference(self):
+        rows = [{
+            "TimeGenerated": "2026-01-01T00:00:00Z",
+            "EventTime": "2026-01-01T00:00:00Z",
+            "UnmarkedTime": "2026-01-01T00:00:00Z",
+            "Enabled": True,
+            "Count": 2,
+            "Duration": 1.5,
+            "Type": "Synthetic_CL",
+        }]
+        self.assertEqual(
+            [
+                {"name": "TimeGenerated", "type": "datetime"},
+                {"name": "EventTime", "type": "datetime"},
+                {"name": "UnmarkedTime", "type": "string"},
+                {"name": "Enabled", "type": "boolean"},
+                {"name": "Count", "type": "int"},
+                {"name": "Duration", "type": "real"},
+            ],
+            self.infer_schema(rows, ["TimeGenerated", "EventTime"]),
+        )
+
+
 class SampleFixtureIngestionTests(unittest.TestCase):
     def run_ingestion(
         self,
@@ -640,6 +768,8 @@ class SampleFixtureIngestionTests(unittest.TestCase):
         table_type="builtin",
         upload_results=None,
         delete_dcr=None,
+        api_responses=None,
+        parser_files=None,
     ):
         script_path = MODULE_PATH.with_name("ingestASimSampleData.py")
         tree = ast.parse(script_path.read_text(encoding="utf-8"))
@@ -676,9 +806,10 @@ class SampleFixtureIngestionTests(unittest.TestCase):
         namespace = {
             "os": os,
             "json": json,
+            "re": re,
             "yaml": TEMPLATE_VERIFIER.yaml,
             "current_directory": str(MODULE_PATH.parent),
-            "parser_yaml_files": [
+            "parser_yaml_files": parser_files if parser_files is not None else [
                 f"Parsers/ASimAuditEvent/Parsers/ASimAuditEventContoso{index}.yaml"
                 for index in range(len(fixtures))
             ],
@@ -698,7 +829,7 @@ class SampleFixtureIngestionTests(unittest.TestCase):
             "create_table": Mock(return_value=({}, "table-url", "PUT")),
             "get_table_status": Mock(),
             "create_dcr": Mock(return_value=({}, "dcr-url", "PUT", "synthetic-stream")),
-            "hit_api": Mock(return_value=response),
+            "hit_api": Mock(side_effect=api_responses, return_value=response),
             "delete_dcr": delete_dcr,
             "_response_payload": lambda value: json.loads(value.text),
             "log_arm_response": Mock(),
@@ -715,6 +846,15 @@ class SampleFixtureIngestionTests(unittest.TestCase):
         ):
             exec(code, namespace)
         return namespace
+
+    def test_aws_union_wrappers_never_resolve_source_fixtures(self):
+        result = self.run_ingestion([], [], parser_files=[
+            f"Parsers/ASimAuditEvent/Parsers/{prefix}AuditEventAWSCloudTrail.yaml"
+            for prefix in ("ASim", "vim")
+        ])
+        result["resolve_sample_data_path"].assert_not_called()
+        result["create_dcr"].assert_not_called()
+        result["senddtosentinel"].assert_not_called()
 
     def test_parser_and_fixture_lookup_use_separate_pr_data_root(self):
         data_dir = str(Path("approved PR data").resolve())
@@ -787,6 +927,88 @@ class SampleFixtureIngestionTests(unittest.TestCase):
 
         delete_dcr.assert_called_once_with("dcr-url", "Synthetic_CL")
 
+    def test_guid_error_retries_for_wrapped_and_legacy_responses(self):
+        message = (
+            "Types of transform output columns do not match the ones defined by the "
+            "output stream: AwsEventId [produced:'String', output:'Guid'], "
+            "AwsRequestId [produced:'String', output:'Guid'], "
+            "SharedEventId [produced:'String', output:'Guid']"
+        )
+        success = SimpleNamespace(
+            status_code=200,
+            text=json.dumps({"properties": {"immutableId": "synthetic-dcr"}}),
+        )
+        guid_detail = {
+            "code": "InvalidTransformOutput",
+            "target": "properties.dataFlows[0]",
+            "message": message,
+        }
+        other_detail = {
+            "code": "InvalidStream",
+            "message": "IgnoredId [produced:'String', output:'Guid']",
+        }
+        for code, details in (
+            ("InvalidPayload", [guid_detail]),
+            ("InvalidTransformOutput", [guid_detail]),
+            ("InvalidTransformOutput", [{"message": message}]),
+            ("InvalidPayload", [other_detail, guid_detail]),
+            ("InvalidPayload", [None, guid_detail]),
+            ("InvalidTransformOutput", [None, guid_detail]),
+            ("InvalidPayload", [
+                guid_detail, {**other_detail, "code": "InvalidTransformOutput"},
+            ]),
+        ):
+            with self.subTest(code=code, details=details):
+                error = SimpleNamespace(status_code=400, text=json.dumps({
+                    "error": {
+                        "code": code,
+                        "message": "Data collection rule is invalid",
+                        "details": details,
+                    },
+                }))
+                result = self.run_ingestion(
+                    [Path("fixtures/shared.csv")], ["AWSCloudTrail"],
+                    api_responses=[error, success],
+                )
+                self.assertEqual(
+                    ["AwsEventId", "AwsRequestId", "SharedEventId"],
+                    result["guid_columns"],
+                )
+                self.assertEqual(2, result["hit_api"].call_count)
+                self.assertEqual(2, result["create_dcr"].call_count)
+                self.assertEqual(2, result["get_schema_for_builtin"].call_count)
+                result["senddtosentinel"].assert_called_once()
+
+    def test_unrelated_wrapper_errors_and_non_400_responses_do_not_retry(self):
+        transform_error = {"code": "InvalidTransformOutput"}
+        for status, error in (
+            (400, {"code": "InvalidPayload", "details": [{
+                "code": "InvalidStream", "message": "InvalidTransformOutput",
+            }]}),
+            (400, {"code": "InvalidPayload", "message": "InvalidTransformOutput"}),
+            (400, {"code": "InvalidPayload", "details": [None],
+                   "message": "InvalidTransformOutput"}),
+            (400, {"code": "InvalidPayload", "details": "InvalidTransformOutput"}),
+            (400, {"code": "OtherError", "details": [transform_error]}),
+            (400, {"code": "InvalidWrapper", "details": [transform_error]}),
+            (403, {"code": "InvalidPayload", "details": [transform_error]}),
+        ):
+            with self.subTest(status=status, error=error):
+                response = SimpleNamespace(
+                    status_code=status, text=json.dumps({"error": error}),
+                )
+                api_responses = Mock(return_value=response)
+                delete_dcr = Mock()
+                with self.assertRaisesRegex(RuntimeError, f"DCR creation failed.*HTTP {status}"):
+                    self.run_ingestion(
+                        [Path("fixtures/shared.csv")], ["AWSCloudTrail"],
+                        api_responses=api_responses,
+                        upload_results=AssertionError("Unexpected upload"),
+                        delete_dcr=delete_dcr,
+                    )
+                api_responses.assert_called_once()
+                delete_dcr.assert_not_called()
+
 
 class SampleDcrCleanupTests(unittest.TestCase):
     def setUp(self):
@@ -844,6 +1066,43 @@ class SampleDcrCleanupTests(unittest.TestCase):
             self.assertRaisesRegex(RuntimeError, "cleanup failed"),
         ):
             self.delete_dcr("dcr-url", "Contoso_CL")
+
+
+class SampleUploadDiagnosticsTests(unittest.TestCase):
+    def setUp(self):
+        script_path = MODULE_PATH.with_name("ingestASimSampleData.py")
+        tree = ast.parse(script_path.read_text(encoding="utf-8"))
+        functions = [
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "senddtosentinel"
+        ]
+        self.client = Mock()
+        self.namespace = {
+            "time": Mock(),
+            "DefaultAzureCredential": Mock(),
+            "LogsIngestionClient": Mock(return_value=self.client),
+            "HttpResponseError": HttpResponseError,
+            "endpoint_uri": "https://example.ingest.monitor.azure.com",
+        }
+        exec(compile(
+            ast.Module(body=functions, type_ignores=[]), str(script_path), "exec",
+        ), self.namespace)
+
+    def test_upload_error_includes_status_and_preserves_service_message(self):
+        error = HttpResponseError(
+            message="(OperationFailed) Unable to verify permissions, please try again later."
+        )
+        error.status_code = 403
+        self.client.upload.side_effect = error
+        output = io.StringIO()
+        with patch("sys.stdout", output):
+            result = self.namespace["senddtosentinel"]("dcr-id", [{}], "Custom-s", 1)
+        self.assertFalse(result)
+        self.client.upload.assert_called_once()
+        self.assertIn("HTTP 403", output.getvalue())
+        self.assertIn("OperationFailed", output.getvalue())
+        self.assertIn(str(error), output.getvalue())
 
 
 class LegacyKqlSecurityTests(unittest.TestCase):
@@ -1159,6 +1418,94 @@ class SourceControlParameterTests(unittest.TestCase):
                 self.assertIn("cutofftime must be declared once as datetime", result[0])
                 self.assertIn("Fail", result[-1])
 
+
+class CutoffFilteringTests(unittest.TestCase):
+    cutoff = {"Name": "cutofftime", "Type": "datetime", "Default": "datetime(null)"}
+
+    def test_cutoff_dispatch_preserves_schema_parameters_and_rejects_unknown_parameters(self):
+        for parameter, valid in ((self.cutoff, True), ({"Name": "unknown"}, False)):
+            with self.subTest(parameter=parameter):
+                parser = {
+                    "ParserParams": [{"Name": "disabled", "Type": "bool", "Default": False}, parameter],
+                    "ParserQuery": "Synthetic_CL",
+                    "Normalization": {"Schema": "Dns"},
+                }
+                case = FILTERING_VALIDATOR.FilteringTest(parser_file_path="synthetic.yaml")
+                with (
+                    patch.object(FILTERING_VALIDATOR.os.path, "exists", return_value=True),
+                    patch.object(FILTERING_VALIDATOR, "get_parser", return_value=parser),
+                    patch.object(FILTERING_VALIDATOR, "create_query_definition_string", return_value="definition"),
+                    patch.object(case, "check_data_in_workspace"),
+                    patch.object(case, "get_columns_of_parser_answer", return_value={"TimeGenerated"}),
+                    patch.object(case, "send_param_to_test") as schema_test,
+                    patch.object(case, "cutofftime_test") as cutoff_test,
+                    patch.object(case, "legacy_eventtype_compatibility_test"),
+                ):
+                    if valid:
+                        case.tests_main_func()
+                        cutoff_test.assert_called_once_with(self.cutoff, "definition")
+                    else:
+                        with self.assertRaisesRegex(AssertionError, "No such parameter"):
+                            case.tests_main_func()
+                        cutoff_test.assert_not_called()
+                    self.assertEqual("disabled", schema_test.call_args.args[0]["Name"])
+                    schema_test.assert_called_once()
+
+    def test_cutoff_boundaries_accept_only_exact_historical_results(self):
+        good_rows = [
+            ["null", 3, 3, 0],
+            ["before_first", 0, 0, 0],
+            ["at_first", 0, 0, 0],
+            ["at_last", 2, 2, 0],
+            ["after_last", 3, 3, 0],
+            ["future", 3, 3, 0],
+        ]
+        for scenario, actual, expected, outside in (
+            (None, None, None, None),
+            ("null", 0, 3, 0),
+            ("null", 0, 0, 0),
+            ("at_first", 1, 0, 1),
+            ("at_last", 0, 2, 0),
+            ("at_last", 2, 2, 1),
+            ("future", 0, 3, 0),
+        ):
+            with self.subTest(scenario=scenario, actual=actual, outside=outside):
+                rows = [
+                    row if row[0] != scenario else [scenario, actual, expected, outside]
+                    for row in good_rows
+                ]
+                case = FILTERING_VALIDATOR.FilteringTest()
+                with patch.object(case, "send_query", return_value=SimpleNamespace(
+                    tables=[SimpleNamespace(rows=rows)]
+                )) as send:
+                    if scenario is None:
+                        case.cutofftime_test(self.cutoff, "definition\n")
+                    else:
+                        with self.assertRaises(AssertionError):
+                            case.cutofftime_test(self.cutoff, "definition\n")
+                query = send.call_args.args[0]
+                self.assertIn("materialize(query())", query)
+                self.assertIn("query(cutofftime=(datetime(null)))", query)
+                self.assertIn("TimeGenerated < (first_timestamp)", query)
+                self.assertIn("TimeGenerated >= (last_timestamp)", query)
+                self.assertIn("first_timestamp - 1ms", query)
+                self.assertIn("last_timestamp + 1ms", query)
+                self.assertIn("query(cutofftime=(now() + 1h))", query)
+                send.assert_called_once()
+
+    def test_cutoff_contract_is_checked_before_querying(self):
+        for declaration in (
+            self.cutoff | {"Type": "string"},
+            self.cutoff | {"Default": "now()"},
+        ):
+            with self.subTest(declaration=declaration):
+                case = FILTERING_VALIDATOR.FilteringTest()
+                with patch.object(case, "send_query") as send:
+                    with self.assertRaises(AssertionError):
+                        case.cutofftime_test(declaration, "definition\n")
+                send.assert_not_called()
+
+
 class SampleFixtureSelectionTests(unittest.TestCase):
     def setUp(self):
         temporary_directory = tempfile.TemporaryDirectory()
@@ -1367,20 +1714,26 @@ class SampleFixtureSelectionTests(unittest.TestCase):
             with self.subTest(query=query):
                 self.assertEqual(self.resolve(query), legacy)
 
-    def test_unresolved_union_does_not_fall_back_to_an_arbitrary_fixture(self):
-        self.fixture(types=["Other_CL"])
+    def test_unresolved_union_uses_legacy_when_pipeline_scan_has_no_match(self):
+        legacy = self.fixture(types=["Other_CL"])
         self.fixture("First_CL")
         self.fixture("Second_CL")
         for query in (
             "union First_CL, table('Second_CL') | where true",
             "union hint.spread=2 First_CL, Second_CL | where true",
-            "union (First_CL | where true), (Second_CL | where true)",
         ):
             with self.subTest(query=query):
-                with self.assertRaisesRegex(
-                    ValueError, "Cannot resolve union|Multiple source-specific"
-                ):
-                    self.resolve(query)
+                self.assertEqual(legacy, self.resolve(query))
+        legacy.unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.resolve("union First_CL, table('Second_CL') | where true")
+
+    def test_unresolved_union_still_rejects_multiple_pipeline_fixtures(self):
+        self.fixture(types=["Other_CL"])
+        self.fixture("First_CL")
+        self.fixture("Second_CL")
+        with self.assertRaisesRegex(ValueError, "Multiple source-specific"):
+            self.resolve("union (First_CL | where true), (Second_CL | where true)")
 
     def test_union_without_source_specific_fixtures_preserves_legacy_behavior(self):
         legacy = self.fixture(types=["First_CL"])
@@ -1402,6 +1755,45 @@ class SampleFixtureSelectionTests(unittest.TestCase):
     def test_missing_source_specific_and_legacy_fixtures_fail_explicitly(self):
         with self.assertRaises(FileNotFoundError):
             self.resolve("ProofPointTAPClicksBlockedV2_CL | where true")
+
+    def test_local_function_union_resolves_the_actual_aws_parser(self):
+        root = MODULE_PATH.parents[3]
+        document = TEMPLATE_VERIFIER.read_local_yaml(
+            root / "Parsers" / "ASimUserManagement" / "Parsers"
+            / "vimUserManagementAWSCloudTrail.yaml"
+        )
+        self.assertEqual(
+            root / "Sample Data" / "ASIM"
+            / "AWS_CloudTrail_UserManagement_AWSCloudTrail_IngestedLogs.csv",
+            PARSER_FILE_UTILS.resolve_sample_data_path(
+                root / "Sample Data" / "ASIM", "AWS", "CloudTrail",
+                "UserManagement", document["ParserQuery"],
+            ),
+        )
+
+    def test_unresolved_union_pipeline_fallback_reports_usage_and_checks_type(self):
+        query = (
+            "let Events = First_CL | where true;\n"
+            "union ParseFirst(Events), ParseSecond(Events) | project id"
+        )
+        self.fixture(types=["Other_CL"])
+        self.fixture("First_CL", types=["Wrong_CL"])
+        with patch("sys.stdout", new_callable=io.StringIO) as output:
+            with self.assertRaisesRegex(ValueError, "must contain only Type"):
+                self.resolve(query)
+            selected = self.fixture("First_CL")
+            self.assertEqual(selected, self.resolve(query))
+        self.assertIn("falling back to legacy pipeline-based", output.getvalue())
+
+    def test_incomplete_union_resolution_uses_only_the_old_pipeline_scan(self):
+        selected = self.fixture("First_CL")
+        self.fixture("Second_CL")
+        query = (
+            "let Events = First_CL | where true;\n"
+            "let OtherEvents = union Second_CL | where true;\n"
+            "union ParseFirst(Events), ParseSecond(Events) | project id"
+        )
+        self.assertEqual(selected, self.resolve(query))
 
     def test_rejects_unsafe_fixture_name_components(self):
         cases = (

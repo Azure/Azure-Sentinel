@@ -39,7 +39,7 @@ def workbook_template():
     inner = {
         "languageVersion": "2.0", "imports": {"MicrosoftSecurity": {"provider": "MicrosoftSecurity", "version": "1.0.0"}},
         "resources": {"workbook": {"import": "MicrosoftSecurity", "type": "Microsoft.Security/workbooks@2026-06-01-preview",
-                                   "properties": {"id": "bbbbbbbb-1111-2222-3333-444444444444", "name": "Fixture", "content": notebook}}},
+                                   "properties": {"id": provenance["contentId"], "name": "Fixture", "content": notebook}}},
     }
     return {
         "parameters": {"workspace": {"type": "string"}, **{key: {"type": "bool", "defaultValue": False} for key in FLAGS}},
@@ -657,3 +657,24 @@ def test_readback_becomes_stale_after_current_candidate_inputs_change(case):
     evidence = readback(current)
     (case["solution"] / "input.json").write_text('{"changed":true}')
     assert validation.verify_workbook_readback(current, evidence)["status"] == "blocked"
+
+
+def test_mismatched_content_and_instance_identity_rejected(case):
+    mismatched_template = workbook_template()
+    mismatched_template["resources"][0]["properties"]["template"]["resources"]["workbook"]["properties"]["id"] = (
+        "bbbbbbbb-1111-2222-3333-444444444444"
+    )
+    mismatched_template["resources"][1]["properties"]["mainTemplate"]["resources"]["workbook"]["properties"]["id"] = (
+        "bbbbbbbb-1111-2222-3333-444444444444"
+    )
+    with pytest.raises(ValueError, match="must match canonical content identity"):
+        validation._expected_workbook_contracts(mismatched_template, selected=True)
+
+    current = copy.deepcopy(plan(case))
+    current["expectedWorkbooks"][0]["instanceId"] = "bbbbbbbb-1111-2222-3333-444444444444"
+    current.pop("planSha256")
+    current["planSha256"] = _canonical_sha256(current)
+    evidence = readback(current)
+    result = validation.verify_workbook_readback(current, evidence)
+    assert result["status"] == "blocked" and result["accepted"] is False
+    assert "matching canonical content/installation identity required" in result["reasons"]
