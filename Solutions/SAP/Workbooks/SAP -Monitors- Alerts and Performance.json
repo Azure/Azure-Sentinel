@@ -4,7 +4,7 @@
         {
             "type": 1,
             "content": {
-                "json": "SAP\u00ae Monitors- Alerts and Performance\n---\nThis workbook uses the SAP\u00ae Alerts (RZ20) data\nUse the parameters below to select subscription scope, timerange and relevant SAP systems."
+                "json": "SAP\u00ae Monitors- Alerts and Performance\n---\nThis workbook uses the SAP\u00ae Alerts (RZ20) data and provides an Agentless connections view based on connection heartbeats and audit events.\nUse the parameters below to select subscription scope, timerange and relevant SAP systems."
             },
             "name": "text - 2"
         },
@@ -317,6 +317,14 @@
                         "linkTarget": "parameter",
                         "linkLabel": "\ud83d\udcc9 Monitoring Tree",
                         "subTarget": "MonitoringTree",
+                        "style": "link"
+                    },
+                    {
+                        "id": "34dc7e81-bf24-4cbd-ae8d-adda27f4b644",
+                        "cellValue": "MainTabSelected",
+                        "linkTarget": "parameter",
+                        "linkLabel": "Agentless connections",
+                        "subTarget": "AgentlessConnections",
                         "style": "link"
                     }
                 ]
@@ -1017,6 +1025,82 @@
                 "value": "MonitoringTree"
             },
             "name": "MonitoringTreeGroup"
+        },
+        {
+            "type": 12,
+            "content": {
+                "version": "NotebookGroup/1.0",
+                "groupType": "editable",
+                "items": [
+                    {
+                        "type": 1,
+                        "content": {
+                            "json": "## Agentless connections\nLists connections observed in SAP Heartbeat records in the selected **SAP Workspace** and **Time Range**, including connections with no audit events. The System Roles, System Usage, Systems and monitor filters apply to the other tabs, not this connection inventory.\n\nCompare the reported SAP system and configured client with the intended SAP Integration Suite destination. A heartbeat confirms that the connection is running; it does not prove that the configured client is correct or that all expected data arrived. Connections that have never sent a heartbeat cannot be discovered automatically.\n\nLast event received uses the audit record's ingestion time when available; Last audit event time is its TimeGenerated value. Empty timestamps mean no matching audit event in the selected range or unavailable ingestion-time metadata. Use SAP Integration Suite and source records to investigate; no watchlist is required."
+                        },
+                        "name": "Agentless connections guidance"
+                    },
+                    {
+                        "type": 3,
+                        "content": {
+                            "version": "KqlItem/1.0",
+                            "query": "SentinelHealth\r\n| where TimeGenerated between ({TimeRange:start} .. {TimeRange:end})\r\n| where OperationName == \"SAP Heartbeat\"\r\n| extend EP = parse_json(tostring(ExtendedProperties))\r\n| extend RfcDestinationName = coalesce(tostring(EP.RfcDestinationName), SentinelResourceName),\r\n         IntegrationSuiteEndpoint = tostring(EP.AgentlessId),\r\n         SystemId = tostring(EP.SystemId), ConfiguredClientId = tostring(EP.ClientId)\r\n| where isnotempty(RfcDestinationName)\r\n| summarize arg_max(TimeGenerated, SystemId, ConfiguredClientId) by RfcDestinationName, IntegrationSuiteEndpoint\r\n| project RfcDestinationName, IntegrationSuiteEndpoint, SystemId, ConfiguredClientId, LastHeartbeat = TimeGenerated\r\n| join kind=leftouter (\r\n    ABAPAuditLog\r\n    | where TimeGenerated between ({TimeRange:start} .. {TimeRange:end})\r\n    | summarize LastEventReceived = max(ingestion_time()), LastAuditEventTime = max(TimeGenerated) by SystemId, ClientId\r\n) on SystemId, $left.ConfiguredClientId == $right.ClientId\r\n| extend HeartbeatStatus = iff(LastHeartbeat < {TimeRange:end} - 30m, \"No recent heartbeat\", \"Heartbeat seen\"),\r\n         AuditStatus = iff(isnull(LastAuditEventTime), \"No audit events in selected range\", \"Audit events seen\")\r\n| project RfcDestinationName, SystemId, ConfiguredClientId, IntegrationSuiteEndpoint,\r\n          LastHeartbeat, LastEventReceived, LastAuditEventTime, HeartbeatStatus, AuditStatus\r\n| order by SystemId asc, ConfiguredClientId asc, RfcDestinationName asc",
+                            "size": 0,
+                            "title": "Agentless connections",
+                            "timeContextFromParameter": "TimeRange",
+                            "crossComponentResources": [
+                                "{SAPWorkspace}"
+                            ],
+                            "showRefreshButton": true,
+                            "showExportToExcel": true,
+                            "queryType": 0,
+                            "resourceType": "microsoft.operationalinsights/workspaces",
+                            "visualization": "table",
+                            "noDataMessage": "No SAP Heartbeat records were found. Verify the SAP Workspace and Time Range, and check that the agentless connection is deployed and sending heartbeats.",
+                            "gridSettings": {
+                                "filter": true,
+                                "rowLimit": 1000,
+                                "labelSettings": [
+                                    {
+                                        "columnId": "RfcDestinationName",
+                                        "label": "Connection"
+                                    },
+                                    {
+                                        "columnId": "SystemId",
+                                        "label": "SAP system"
+                                    },
+                                    {
+                                        "columnId": "ConfiguredClientId",
+                                        "label": "Configured client"
+                                    },
+                                    {
+                                        "columnId": "IntegrationSuiteEndpoint",
+                                        "label": "Integration Suite endpoint"
+                                    },
+                                    {
+                                        "columnId": "LastHeartbeat",
+                                        "label": "Last heartbeat"
+                                    },
+                                    {
+                                        "columnId": "LastEventReceived",
+                                        "label": "Last event received"
+                                    },
+                                    {
+                                        "columnId": "LastAuditEventTime",
+                                        "label": "Last audit event time"
+                                    }
+                                ]
+                            }
+                        },
+                        "name": "Agentless connections inventory"
+                    }
+                ]
+            },
+            "conditionalVisibility": {
+                "parameterName": "MainTabSelected",
+                "comparison": "isEqualTo",
+                "value": "AgentlessConnections"
+            },
+            "name": "AgentlessConnectionsGroup"
         }
     ],
     "fromTemplateId": "sentinel-SAP-Monitors-AlertsandPerformance",
