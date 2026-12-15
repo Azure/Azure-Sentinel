@@ -514,6 +514,9 @@ class ContentDeploymentTests(unittest.TestCase):
                         f"[if(empty(parameters('workspaceId')), '{packaged_id}', "
                         f"concat('{packaged_id}', '_', parameters('workspaceId')))]"
                     )
+                    expected_install["workspaceId"] = (
+                        "[if(empty(parameters('workspaceId')), json('null'), parameters('workspaceId'))]"
+                    )
                     expected_registration = copy.deepcopy(expected_base)
                     expected_registration["id"] = f"[if(true(), '{packaged_id}', '{packaged_id}')]"
                     self.assertEqual(expected_install, install_body["resources"]["detectionRule"]["properties"])

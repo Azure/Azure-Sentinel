@@ -156,6 +156,9 @@ function Add-CustomDetectionWorkspaceIdParameter {
         $Template.parameters | Add-Member -MemberType NoteProperty -Name workspaceId -Value ([pscustomobject]@{
             type         = 'string'
             defaultValue = ''
+            metadata     = [pscustomobject]@{
+                description = 'The workspace ID (GUID) of the Log Analytics workspace. Leave empty to default to the primary workspace.'
+            }
         })
     }
 }
@@ -410,11 +413,11 @@ function New-CustomDetectionInstallDeployment {
     $deploymentDetection = Copy-CustomDetectionObject -InputObject $DetectionResource
     Set-CustomDetectionArmIdentifiers -DetectionResource $deploymentDetection -WorkspaceScopedId
     if ($EmitWorkspaceIdProperty) {
-        $deploymentDetection.properties | Add-Member -MemberType NoteProperty -Name workspaceId -Value "[parameters('workspaceId')]" -Force
+        $deploymentDetection.properties | Add-Member -MemberType NoteProperty -Name workspaceId -Value "[if(empty(parameters('workspaceId')), json('null'), parameters('workspaceId'))]" -Force
     }
 
     $workspaceIdValue = if ($HasWorkspaceParameter) {
-        "[if(empty(parameters('workspaceId')), reference(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), '2025-02-01').customerId, parameters('workspaceId'))]"
+        "[if(not(parameters('DeployCustomDetection')), '', if(empty(parameters('workspaceId')), reference(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), '2025-02-01').customerId, parameters('workspaceId')))]"
     }
     else {
         "[parameters('workspaceId')]"
@@ -779,17 +782,25 @@ function Add-XdrCustomDetectionsToSolution {
         }) -Force
         $deploymentName = Get-CustomDetectionDeploymentName -SolutionName $SolutionName -DetectionId $detectionId -HasWorkspaceParameter $hasWorkspaceParameter
         $installDeployment = New-CustomDetectionInstallDeployment -DeploymentName $deploymentName -DetectionResource $detectionResource -ExtensionVersion $extensionVersion -HasWorkspaceParameter $hasWorkspaceParameter -EmitWorkspaceIdProperty:$EmitWorkspaceIdProperty
-        $registration = New-CustomDetectionRegistration -DeploymentName $deploymentName -DetectionResource $detectionResource -DetectionDocument $detectionDocument -ContentVersion $contentVersion -ExtensionVersion $extensionVersion
-        $Template.resources = @($Template.resources) + @($installDeployment, $registration)
-        $dependencyCriteria += [pscustomobject]@{
-            kind      = 'CustomDetection'
-            contentId = [string]$registration.properties.contentId
-            version   = [string]$registration.properties.version
+        if ($hasWorkspaceParameter) {
+            $registration = New-CustomDetectionRegistration -DeploymentName $deploymentName -DetectionResource $detectionResource -DetectionDocument $detectionDocument -ContentVersion $contentVersion -ExtensionVersion $extensionVersion
+            $Template.resources = @($Template.resources) + @($installDeployment, $registration)
+            $dependencyCriteria += [pscustomobject]@{
+                kind      = 'CustomDetection'
+                contentId = [string]$registration.properties.contentId
+                version   = [string]$registration.properties.version
+            }
+        }
+        else {
+            $Template.resources = @($Template.resources) + @($installDeployment)
         }
         $count++
     }
 
-    Set-XdrCustomDetectionDependencyCriteria -Template $Template -Criteria $dependencyCriteria
-    Write-Host "Added $count XDR Custom Detection(s) to the hybrid solution template."
+    if ($hasWorkspaceParameter) {
+        Set-XdrCustomDetectionDependencyCriteria -Template $Template -Criteria $dependencyCriteria
+    }
+    $templateScope = if ($hasWorkspaceParameter) { 'hybrid' } else { 'E5-only' }
+    Write-Host "Added $count XDR Custom Detection(s) to the $templateScope solution template."
     return $count
 }

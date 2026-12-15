@@ -326,11 +326,17 @@ class PackagedIdentityTests(unittest.TestCase):
                 install_properties = install["properties"]["template"]["resources"]["detectionRule"]["properties"]
                 registered_properties = registration["properties"]["mainTemplate"]["resources"]["detectionRule"]["properties"]
                 self.assertEqual(
-                    {"type": "string", "defaultValue": ""},
+                    {
+                        "type": "string",
+                        "defaultValue": "",
+                        "metadata": {
+                            "description": "The workspace ID (GUID) of the Log Analytics workspace. Leave empty to default to the primary workspace."
+                        },
+                    },
                     template["parameters"]["workspaceId"],
                 )
                 self.assertEqual(
-                    "[if(empty(parameters('workspaceId')), reference(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), '2025-02-01').customerId, parameters('workspaceId'))]",
+                    "[if(not(parameters('DeployCustomDetection')), '', if(empty(parameters('workspaceId')), reference(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), '2025-02-01').customerId, parameters('workspaceId')))]",
                     install["properties"]["parameters"]["workspaceId"]["value"],
                 )
                 self.assertEqual(
@@ -338,7 +344,10 @@ class PackagedIdentityTests(unittest.TestCase):
                     install["properties"]["template"]["parameters"],
                 )
                 self.assertEqual(expected_install_id, install_properties["id"])
-                self.assertNotIn("workspaceId", install_properties)
+                self.assertEqual(
+                    "[if(empty(parameters('workspaceId')), json('null'), parameters('workspaceId'))]",
+                    install_properties["workspaceId"],
+                )
                 self.assertEqual(expected_registered_id, registered_properties["id"])
                 self.assertNotIn("parameters", registration["properties"]["mainTemplate"])
                 self.assertNotIn("workspaceId", json.dumps(registration["properties"]["mainTemplate"]))
@@ -621,12 +630,81 @@ class PackagedIdentityTests(unittest.TestCase):
         self.assertEqual(expected_id, default_props["id"])
         self.assertNotIn("workspaceId", default_props)
         self.assertEqual(expected_id, opt_in_props["id"])
-        self.assertEqual("[parameters('workspaceId')]", opt_in_props["workspaceId"])
+        self.assertEqual(
+            "[if(empty(parameters('workspaceId')), json('null'), parameters('workspaceId'))]",
+            opt_in_props["workspaceId"],
+        )
 
         self.assertEqual("[parameters('workspaceId')]", e5_deploy["properties"]["parameters"]["workspaceId"]["value"])
         self.assertEqual([], e5_deploy["dependsOn"])
         self.assertNotIn("parameters('workspace')", json.dumps(e5_deploy))
         self.assertEqual({"type": "string", "defaultValue": "custom"}, payload["existingParam"])
+
+    def test_add_xdr_custom_detections_e5_only_template_omits_workspace_registration_and_dependencies(self):
+        import shutil
+        import subprocess
+
+        _, path, _ = self.fixture()
+        packaged_id = f"xdr-{SOURCE_ID}"
+        content = {
+            "Version": "3.1.0",
+            "Include XDR Content Registration": True,
+            "XDR Detections": [f"XDR Detections/{path.name}"],
+            "TestTemplate": {
+                "parameters": {},
+                "variables": {
+                    "solutionId": "testpublisher.test-e5",
+                    "_solutionVersion": "3.1.0",
+                },
+                "resources": [],
+            },
+        }
+        repo_root = self.solution.parent.parent
+        subprocess.run(["git", "init", "--quiet", str(repo_root)], check=True)
+        script = (
+            f". '{attribution.PACKAGER / 'common/customDetections.ps1'}'; "
+            "$content = [Console]::In.ReadToEnd() | ConvertFrom-Json; "
+            "$template = $content.TestTemplate; "
+            f"$count = Add-XdrCustomDetectionsToSolution -SolutionName '{self.solution.name}' -ContentToImport $content -Template $template -EmitWorkspaceIdProperty 6>$null 3>$null; "
+            "[pscustomobject]@{ count = $count; template = $template } | ConvertTo-Json -Depth 100 -Compress"
+        )
+        result = subprocess.run(
+            [shutil.which("pwsh"), "-NoProfile", "-NonInteractive", "-Command", script],
+            input=json.dumps(content),
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+            cwd=repo_root,
+            timeout=120,
+            check=False,
+        )
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual(1, payload["count"])
+        template = payload["template"]
+        self.assertIn("workspaceId", template["parameters"])
+        self.assertEqual(1, len(template["resources"]))
+        install = template["resources"][0]
+        self.assertEqual("Microsoft.Resources/deployments", install["type"])
+        self.assertEqual([], install["dependsOn"])
+        self.assertEqual(
+            "[parameters('workspaceId')]",
+            install["properties"]["parameters"]["workspaceId"]["value"],
+        )
+        install_props = install["properties"]["template"]["resources"]["detectionRule"]["properties"]
+        self.assertEqual(
+            f"[if(empty(parameters('workspaceId')), '{packaged_id}', concat('{packaged_id}', '_', parameters('workspaceId')))]",
+            install_props["id"],
+        )
+        self.assertEqual(
+            "[if(empty(parameters('workspaceId')), json('null'), parameters('workspaceId'))]",
+            install_props["workspaceId"],
+        )
+        serialized = json.dumps(template)
+        self.assertNotIn("parameters('workspace')", serialized)
+        self.assertNotIn("parameters('workspace-location')", serialized)
+        self.assertNotIn("Microsoft.OperationalInsights/workspaces", serialized)
+        self.assertNotIn("contentPackages", serialized)
 
 
 if __name__ == "__main__":
