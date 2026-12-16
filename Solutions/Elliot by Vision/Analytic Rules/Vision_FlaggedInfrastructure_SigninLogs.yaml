@@ -1,0 +1,182 @@
+id: 7a0bc7b1-5e64-4594-bde2-aafa4df4d807
+name: Vision - sign-in from flagged infrastructure (Entra ID)
+version: 2.0.2
+kind: Scheduled
+description: |
+  'Identifies Entra ID sign-ins from infrastructure on a Vision feed marked Detect in the Vision Feeds watchlist, imported by the Vision Feeds data connector (or the Threat Intelligence - TAXII connector). Successful sign-ins are High, failures Medium.'
+severity: High
+status: Available
+requiredDataConnectors:
+  - connectorId: ThreatIntelligenceTaxii
+    dataTypes:
+      - ThreatIntelIndicators
+  - connectorId: VisionFeedsCCFDefinition
+    dataTypes:
+      - ThreatIntelIndicators
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - SigninLogs
+      - AADNonInteractiveUserSignInLogs
+queryFrequency: 1h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - InitialAccess
+  - CredentialAccess
+relevantTechniques:
+  - T1078
+  - T1110
+query: |
+  // --- Vision TAXII indicators of the feeds marked Detect in the VisionFeeds watchlist (shipped defaults if it is empty) ---
+  // A feed is recognised by Data.created_by_ref (identity derived from the feed name).
+  let VisionFeedIdentity = (feed:string) {
+      let h = hash_md5(feed);
+      strcat('identity--', substring(h, 0, 8), '-', substring(h, 8, 4), '-3', substring(h, 13, 3), '-',
+             substring('89ab', indexof('0123456789abcdef', substring(h, 16, 1)) % 4, 1), substring(h, 17, 3), '-', substring(h, 20, 12))
+  };
+  let DefaultOn = dynamic(['Pulse Signal', 'C2', 'High Risk Domains']);
+  let Shipped = dynamic(['Pulse Signal', 'C2', 'High Risk Domains', 'Commercial VPNs', 'Crawlers', 'Cyber Ops', 'Halo: Github', 'Honeypots', 'Java4Shell Exploiters', 'Scanners', 'Noisy Scanners', 'Crypto Hosting', 'TOR Exit Nodes']);
+  let FeedRows = _GetWatchlist('VisionFeeds')
+      | project Feed = trim(@'\s+', tostring(column_ifexists('Feed', ''))), Detect = tolower(trim(@'\s+', tostring(column_ifexists('Detect', 'true')))) in ('true', '')
+      | where isnotempty(Feed);
+  // a row that differs from the shipped default is the customer's choice (updates re-add default rows)
+  let FeedDetect = union FeedRows, (print x = 1 | mv-expand Feed = Shipped to typeof(string) | where toscalar(FeedRows | count) == 0 | project Feed, Detect = Feed in (DefaultOn))
+      | extend Default = Feed in (DefaultOn), Known = Feed in (Shipped)
+      | summarize Overrides = countif(Known and Detect != Default), AnyTrue = max(Detect), Default = take_any(Default), Known = take_any(Known) by Feed
+      | extend Detect = iff(Known, iff(Overrides > 0, not(Default), Default), AnyTrue);
+  let DetectFeeds = FeedDetect | where Detect | project Feed | extend Identity = VisionFeedIdentity(Feed);
+  let Vision_TI = materialize(
+      ThreatIntelIndicators
+      | where TimeGenerated >= ago(14d)
+      | summarize arg_max(TimeGenerated, *) by Id
+      | extend Identity = tostring(Data.created_by_ref)
+      | join kind=inner DetectFeeds on Identity
+      | where IsActive == true and coalesce(IsDeleted, false) == false and coalesce(Revoked, false) == false
+      | where ValidFrom <= now() and (isnull(ValidUntil) or ValidUntil > now())
+      | where ObservableKey in ('ipv4-addr:value', 'ipv6-addr:value')
+      | extend VisionLabels = todynamic(Data.labels), MatchIP = parse_ipv6(ObservableValue)
+      | where isnotempty(MatchIP)
+      | summarize arg_max(Modified, *), IndicatorIds = make_set(Id, 128) by MatchIP
+      | project MatchIP, IoCIP = ObservableValue, IndicatorId = Id, IndicatorIdsText = substring(tostring(IndicatorIds), 0, 200),
+                Vision_Labels = substring(strcat_array(VisionLabels, ', '), 0, 200), Confidence, ValidFrom, ValidUntil,
+                IoCDescription = substring(strcat('Vision feed ', Feed, iff(array_length(VisionLabels) > 0, strcat('; tags: ', strcat_array(VisionLabels, ', ')), '')), 0, 300),
+                InvestigationUrl = strcat('https://elliot.visionheight.com/?ip=', ObservableValue)
+  );
+  // --- sign-ins: each table normalised in its own union leg (column types differ)
+  let EventLookback = 3h;  // 75 minutes of window plus up to 105 minutes of ingestion delay (see the network rule)
+  let WindowStart = 75m;   // delayed, contiguous window for an hourly rule: rows ingested between 75 and 15 minutes ago (see the network rule)
+  let WindowEnd = 15m;
+  let Signins = union isfuzzy=true
+      (SigninLogs
+       | where TimeGenerated >= ago(EventLookback)
+       | project TimeGenerated, IngestedAt = ingestion_time(), SourceTable = 'SigninLogs',
+                 SigninId = tostring(column_ifexists('Id', '')), UserId = tostring(column_ifexists('UserId', '')),
+                 UserPrincipalName = tostring(column_ifexists('UserPrincipalName', '')), IPAddress = tostring(column_ifexists('IPAddress', '')),
+                 AppDisplayName = tostring(column_ifexists('AppDisplayName', '')), ResultType = tostring(column_ifexists('ResultType', '')),
+                 S = parse_json(tostring(column_ifexists('Status', ''))), L = parse_json(tostring(column_ifexists('LocationDetails', ''))),
+                 D = parse_json(tostring(column_ifexists('DeviceDetail', ''))),
+                 AuthReq = tostring(column_ifexists('AuthenticationRequirement', '')), M = parse_json(tostring(column_ifexists('MfaDetail', ''))),
+                 CA = tostring(column_ifexists('ConditionalAccessStatus', '')), RiskLevel = tostring(column_ifexists('RiskLevelDuringSignIn', '')),
+                 ClientApp = tostring(column_ifexists('ClientAppUsed', ''))),
+      (AADNonInteractiveUserSignInLogs
+       | where TimeGenerated >= ago(EventLookback)
+       | project TimeGenerated, IngestedAt = ingestion_time(), SourceTable = 'AADNonInteractiveUserSignInLogs',
+                 SigninId = tostring(column_ifexists('Id', '')), UserId = tostring(column_ifexists('UserId', '')),
+                 UserPrincipalName = tostring(column_ifexists('UserPrincipalName', '')), IPAddress = tostring(column_ifexists('IPAddress', '')),
+                 AppDisplayName = tostring(column_ifexists('AppDisplayName', '')), ResultType = tostring(column_ifexists('ResultType', '')),
+                 S = parse_json(tostring(column_ifexists('Status', ''))), L = parse_json(tostring(column_ifexists('LocationDetails', ''))),
+                 D = parse_json(tostring(column_ifexists('DeviceDetail', ''))),
+                 AuthReq = tostring(column_ifexists('AuthenticationRequirement', '')), M = parse_json(tostring(column_ifexists('MfaDetail', ''))),
+                 CA = tostring(column_ifexists('ConditionalAccessStatus', '')), RiskLevel = tostring(column_ifexists('RiskLevelDuringSignIn', '')),
+                 ClientApp = tostring(column_ifexists('ClientAppUsed', '')))
+      | where (IngestedAt > ago(WindowStart) and IngestedAt <= ago(WindowEnd)) or (isnull(IngestedAt) and TimeGenerated > ago(WindowStart) and TimeGenerated <= ago(WindowEnd))
+      | extend StatusCode = iff(isempty(ResultType), tostring(S.errorCode), ResultType),
+               MatchIP = parse_ipv6(IPAddress)
+      | extend SigninOutcome = case(StatusCode == '0', 'Success', isempty(StatusCode), 'Unknown', 'Failure')
+      | where isnotempty(MatchIP)
+      | extend AlertSeverity = iff(SigninOutcome == 'Success', 'High', 'Medium'),
+               Region = tostring(L.countryOrRegion), City = tostring(L.city), DeviceId = tostring(D.deviceId)
+      // auth evidence: mfa=multiFactor|singleFactor|unknown; device=managed-compliant|managed|registered|unmanaged; ca; risk
+      | extend MfaEvidence = case(AuthReq =~ 'multiFactorAuthentication' or isnotempty(tostring(M.authMethod)), 'multiFactor',
+                                  AuthReq =~ 'singleFactorAuthentication', 'singleFactor', 'unknown'),
+               DeviceEvidence = case(tolower(tostring(D.isManaged)) == 'true' and tolower(tostring(D.isCompliant)) == 'true', 'managed-compliant',
+                                     tolower(tostring(D.isManaged)) == 'true', 'managed',
+                                     isnotempty(tostring(D.deviceId)) and isnotempty(tostring(D.trustType)), 'registered', 'unmanaged'),
+               CaEvidence = iff(isempty(CA), 'unknown', CA), RiskEvidence = iff(isempty(RiskLevel), 'unknown', RiskLevel),
+               ClientEvidence = iff(isempty(ClientApp), 'unknown', ClientApp);
+  Signins
+  | join kind=inner Vision_TI on MatchIP
+  | summarize Attempts = count(), FirstContact = min(TimeGenerated), LastContact = max(TimeGenerated),
+              Applications = make_set(AppDisplayName, 10), Devices = make_set(DeviceId, 10), Regions = make_set(Region, 10),
+              StatusCodes = make_set(StatusCode, 10), SigninIds = make_set(SigninId, 20), UserIds = make_set(UserId, 5),
+              MfaSet = make_set(MfaEvidence, 5), DeviceSet = make_set(DeviceEvidence, 5), CaSet = make_set(CaEvidence, 5), RiskSet = make_set(RiskEvidence, 5), ClientSet = make_set(ClientEvidence, 5)
+      by IPAddress, UserPrincipalName, SourceTable, SigninOutcome, AlertSeverity,
+         IndicatorId, IndicatorIdsText, Vision_Labels, IoCDescription, InvestigationUrl, Confidence, ValidFrom, ValidUntil
+  // One alert per set of sign-in events (keyed by their sign-in ids): a jittered re-read never re-alerts; a new sign-in does.
+  | extend EventIdentity = iff(array_length(set_difference(SigninIds, dynamic(['', null]))) > 0, tostring(array_sort_asc(SigninIds)), format_datetime(FirstContact, 'yyyy-MM-dd HH:mm'))   // sorted: make_set order is not stable between runs
+  | extend MatchKey = hash_sha256(strcat(UserPrincipalName, '|', IPAddress, '|', SourceTable, '|', SigninOutcome, '|', IndicatorId, '|', EventIdentity))
+  | join kind=leftanti (
+      SecurityAlert
+      | where TimeGenerated > ago(14d)
+      | where AlertName startswith 'Vision'
+      | extend MatchKey = tostring(parse_json(tostring(parse_json(ExtendedProperties)['Custom Details']))['MatchKey'][0])
+      | where isnotempty(MatchKey)
+      | distinct MatchKey
+    ) on MatchKey
+  | extend Name = tostring(split(UserPrincipalName, '@')[0]), UPNSuffix = tostring(split(UserPrincipalName, '@')[1]),
+           DisplayUser = substring(UserPrincipalName, 0, 32),
+           ApplicationsText = substring(tostring(Applications), 0, 200), RegionsText = substring(tostring(Regions), 0, 100),
+           StatusCodesText = substring(tostring(StatusCodes), 0, 100),
+           AuthEvidence = strcat('mfa=', strcat_array(MfaSet, '/'), '; device=', strcat_array(DeviceSet, '/'), '; ca=', strcat_array(CaSet, '/'),
+                                 '; risk=', strcat_array(RiskSet, '/'), '; client=', strcat_array(ClientSet, '/')),
+           TimeGenerated = LastContact, timestamp = LastContact
+  | extend AlertDescription = substring(strcat(SigninOutcome, ' sign-in(s): ', Attempts, ' from ', IPAddress,
+               ' (', SourceTable, ', result codes ', strcat_array(StatusCodes, ', '), '), labels ', Vision_Labels, '. ', IoCDescription,
+               '. Authentication evidence: ', AuthEvidence,
+               '. Validate authentication and device evidence before treating as benign. Investigation: ', InvestigationUrl), 0, 1500)
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: Name
+      - identifier: UPNSuffix
+        columnName: UPNSuffix
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPAddress
+customDetails:
+  MatchKey: MatchKey
+  SigninOutcome: SigninOutcome
+  Attempts: Attempts
+  StatusCodes: StatusCodesText
+  Applications: ApplicationsText
+  Regions: RegionsText
+  SourceTable: SourceTable
+  FirstContact: FirstContact
+  LastContact: LastContact
+  IndicatorId: IndicatorId
+  MatchedIndicatorIds: IndicatorIdsText
+  Confidence: Confidence
+  AuthEvidence: AuthEvidence
+alertDetailsOverride:
+  alertDisplayNameFormat: 'Vision: {{SigninOutcome}} sign-in for {{DisplayUser}} from flagged infrastructure {{IPAddress}}'
+  alertDescriptionFormat: '{{AlertDescription}}'
+  alertSeverityColumnName: AlertSeverity
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: PT5H
+    matchingMethod: Selected
+    groupByEntities:
+      - Account
+      - IP
+suppressionDuration: 5h
+suppressionEnabled: false
+tags:
+  - Vision

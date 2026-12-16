@@ -1,0 +1,51 @@
+id: c1d2b481-cf60-45bc-963d-d820c876e33d
+name: SonicWall CSE - Service Tunnel sessions per user
+description: |
+  'This query lists SonicWall Cloud Secure Edge (CSE) Service Tunnel sessions with their start and end times, duration, disconnect reason, device, client address, and trust level. Each Connected event is paired with the next Disconnected event of the same user and device. A session still open, or started before the time range, has no end time.'
+requiredDataConnectors:
+  - connectorId: SonicWallCSEEvents
+    dataTypes:
+      - CSEEvents_CL
+tactics:
+  - InitialAccess
+  - Persistence
+relevantTechniques:
+  - T1133
+query: |
+  CSEEvents
+  | where EventType == "Access" and EventSubType == "ServiceTunnel" and Action in ("Connected", "Disconnected")
+  | extend SessionKey = strcat(OrgId, "|", UserEmail, "|", DeviceSerialNumber, "|", DeviceName)
+  | sort by SessionKey asc, EventTime asc
+  | extend NextKey = next(SessionKey), NextAction = next(Action), NextTime = next(EventTime), NextResult = next(Result)
+  | where Action == "Connected"
+  | extend Ended = NextKey == SessionKey and NextAction == "Disconnected"
+  | project
+      StartTime = EventTime,
+      EndTime = iff(Ended, NextTime, datetime(null)),
+      DurationMinutes = iff(Ended, round((NextTime - EventTime) / 1m, 1), real(null)),
+      Status = iff(Ended, "Ended", "Open or not in range"),
+      DisconnectReason = iff(Ended, NextResult, ""),
+      OrgName, UserEmail, DeviceName, DevicePlatform, DeviceSerialNumber, ClientIp, ClientCountry, TunnelIp,
+      TunnelName = ServiceName, TrustLevel, TrustScore
+  | extend
+      AccountName = tostring(split(UserEmail, "@")[0]),
+      UPNSuffix = tostring(split(UserEmail, "@")[1])
+  | order by StartTime desc
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: UserEmail
+      - identifier: Name
+        columnName: AccountName
+      - identifier: UPNSuffix
+        columnName: UPNSuffix
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: DeviceName
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: ClientIp
+version: 1.0.0
