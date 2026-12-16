@@ -41,7 +41,11 @@ def _setup_toolkit_imports(toolkit_root: Path) -> None:
     migration_root = toolkit_root / "Tools" / "SentinelToXDRMigration"
     if str(migration_root) not in sys.path:
         sys.path.insert(0, str(migration_root))
-    for pkg_name in ("solution_manager", "solution_manager.authoring"):
+    for pkg_name in (
+        "solution_manager",
+        "solution_manager.authoring",
+        "solution_manager.qualification",
+    ):
         pkg = sys.modules.get(pkg_name)
         if pkg is not None and hasattr(pkg, "__path__"):
             sub_dir = migration_root.joinpath(*pkg_name.split("."))
@@ -431,21 +435,31 @@ def validate_solution_xdr_detections(
             parsed_docs[path] = document
             file_errors.extend(validate_document(document))
             file_warnings.extend(custom_detail_binding_warnings(document))
-            static_kql_res = validate_xdr_detection_kql(
-                document, known_functions=parser_aliases
-            )
+            static_kql_res = validate_xdr_detection_kql(document)
             static_kql_valid = bool(static_kql_res.get("valid"))
             for kql_err in static_kql_res.get("errors") or []:
                 file_errors.append(f"Static KQL validation: {kql_err}")
 
             provenance = document.get("contentProvenance")
             if isinstance(provenance, dict):
-                if provenance.get("dependencyReviewRequired") is not False:
+                source = provenance.get("source")
+                conversion = provenance.get("conversion")
+                sentinel_derived = (
+                    (
+                        isinstance(source, dict)
+                        and source.get("platform") in {"Microsoft Sentinel", "Sentinel"}
+                        and source.get("kind") == "AnalyticsRule"
+                    )
+                    or (
+                        isinstance(conversion, dict)
+                        and conversion.get("tool") == "sentinel-to-xdr-migration"
+                    )
+                )
+                if (sentinel_derived or "dependencyReviewRequired" in provenance) and provenance.get("dependencyReviewRequired") is not False:
                     file_errors.append(
                         "contentProvenance.dependencyReviewRequired must be false "
                         "(dependency review is unresolved)"
                     )
-                conversion = provenance.get("conversion")
                 if isinstance(conversion, dict):
                     if conversion.get("status") != "converted":
                         file_errors.append(
@@ -459,7 +473,8 @@ def validate_solution_xdr_detections(
                             f"contentProvenance.conversion.reviewRequired must be false "
                             f"(conversion review is unresolved{detail})"
                         )
-                source = provenance.get("source")
+                elif sentinel_derived:
+                    file_errors.append("contentProvenance.conversion is required for Sentinel-derived detections")
                 if isinstance(source, dict):
                     source_rel = source.get("path")
                     if isinstance(source_rel, str) and source_rel.strip():
@@ -470,9 +485,11 @@ def validate_solution_xdr_detections(
                                 f"contentProvenance.source.path resolves outside solution: {source_rel!r}"
                             )
                         elif not source_candidate.is_file():
-                            file_errors.append(
-                                f"contentProvenance.source.path does not exist in solution: {source_rel!r}"
-                            )
+                            top_folder = Path(normalized_source).parts[0] if Path(normalized_source).parts else ""
+                            if top_folder and (solution_root / top_folder).exists():
+                                file_errors.append(
+                                    f"contentProvenance.source.path does not exist in solution: {source_rel!r}"
+                                )
                         else:
                             try:
                                 src_doc = yaml.safe_load(
@@ -1143,6 +1160,15 @@ def _validate_packaged_defender_workbooks(
                     f"Defender workbook deployment '{dep_name}' inner contentProvenance must "
                     "equal the 4-field deployment quartet (packageId, packageVersion, contentId, contentVersion)"
                 )
+            elif (
+                isinstance(wb_id, str)
+                and GUID_RE.fullmatch(wb_id)
+                and wb_id.casefold() != content_id.casefold()
+            ):
+                errors.append(
+                    f"Defender workbook deployment '{dep_name}' properties.id ('{wb_id}') must equal "
+                    f"inner contentProvenance.contentId ('{content_id}')"
+                )
 
         # Verify install dependsOn integrity
         install_deps = install.get("dependsOn")
@@ -1319,6 +1345,91 @@ def _validate_packaged_defender_workbooks(
     return errors
 
 
+def validate_solution_table_schema_readiness(
+    solution_root: Path,
+    content_root: Path,
+    toolkit_root: Path,
+) -> dict[str, Any]:
+    _setup_toolkit_imports(toolkit_root)
+    from solution_manager.qualification.table_schema_readiness import (
+        discover_solution_tables,
+        evaluate_val_tbl_01,
+        evaluate_val_tbl_02,
+        evaluate_val_tbl_03,
+    )
+
+    discovery = discover_solution_tables(solution_root)
+    custom_source = [t for t in discovery.source_tables if not t.is_microsoft_standard_table_config]
+    custom_packaged = [t for t in discovery.packaged_tables if not t.is_microsoft_standard_table_config]
+    applicable = bool(custom_source or custom_packaged or discovery.parse_errors)
+    if not applicable:
+        skip_reason = (
+            f"Only Microsoft-standard table configuration found ({len(discovery.standard_table_configs)} table(s)); "
+            "authored custom-log schema requirements do not apply"
+            if discovery.standard_table_configs
+            else "No authored custom-log Microsoft.OperationalInsights/workspaces/tables resources found in solution"
+        )
+        return {
+            "applicable": False,
+            "customTableCount": 0,
+            "standardTableConfigCount": len(discovery.standard_table_configs),
+            "results": [
+                {
+                    "validator": "Custom Table Schema",
+                    "filePath": _rel_path(solution_root, content_root),
+                    "passed": True,
+                    "skipped": True,
+                    "skipReason": skip_reason,
+                }
+            ],
+        }
+
+    st01, det01 = evaluate_val_tbl_01(discovery, enforce_blocking=True)
+    st02, det02 = evaluate_val_tbl_02(discovery, enforce_blocking=True)
+    st03, det03 = evaluate_val_tbl_03(discovery, enforce_blocking=True)
+    checks = [
+        ("VAL-TBL-01", {"status": st01, "whatWeObserved": det01, "whyPassedOrFailed": det01}),
+        ("VAL-TBL-02", {"status": st02, "whatWeObserved": det02, "whyPassedOrFailed": det02}),
+        ("VAL-TBL-03", {"status": st03, "whatWeObserved": det03, "whyPassedOrFailed": det03}),
+    ]
+    failed_checks = [
+        f"[{check_id}] {ev.get('whatWeObserved') or ev.get('whyPassedOrFailed') or 'Failed'}"
+        for check_id, ev in checks
+        if ev.get("status") != "PASS"
+    ]
+    target_files = sorted(
+        {
+            *(t.file_rel_path for t in custom_source if t.file_rel_path),
+            *(t.file_rel_path for t in custom_packaged if t.file_rel_path),
+        }
+    )
+    primary_file = (
+        f"{_rel_path(solution_root, content_root)}/{target_files[0]}"
+        if target_files
+        else _rel_path(solution_root, content_root)
+    )
+    results = [
+        {
+            "validator": "Custom Table Schema",
+            "filePath": primary_file,
+            "passed": len(failed_checks) == 0,
+            "error": " | ".join(failed_checks) if failed_checks else None,
+        }
+    ]
+    return {
+        "applicable": True,
+        "customTableCount": len(
+            {
+                *(t.table_name.lower() for t in custom_source),
+                *(t.table_name.lower() for t in custom_packaged),
+            }
+        ),
+        "standardTableConfigCount": len(discovery.standard_table_configs),
+        "checks": {check_id: ev for check_id, ev in checks},
+        "results": results,
+    }
+
+
 def run_validation(
     *,
     content_root: Path,
@@ -1340,9 +1451,10 @@ def run_validation(
     all_results: list[dict[str, Any]] = []
     detections_reports: list[dict[str, Any]] = []
     workbooks_reports: list[dict[str, Any]] = []
+    tables_reports: list[dict[str, Any]] = []
 
     if not solutions:
-        if family in ("all", "detections"):
+        if family in ("all", "all-with-tables", "detections"):
             all_results.append(
                 {
                     "validator": "XDR Detection",
@@ -1352,7 +1464,7 @@ def run_validation(
                     "skipReason": "No solution scope found for XDR Detection validation",
                 }
             )
-        if family in ("all", "workbooks"):
+        if family in ("all", "all-with-tables", "workbooks"):
             all_results.append(
                 {
                     "validator": "XDR Workbook",
@@ -1362,16 +1474,30 @@ def run_validation(
                     "skipReason": "No solution scope found for XDR Workbook validation",
                 }
             )
+        if family in ("tables", "all-with-tables"):
+            all_results.append(
+                {
+                    "validator": "Custom Table Schema",
+                    "filePath": solution_path or "Solutions",
+                    "passed": True,
+                    "skipped": True,
+                    "skipReason": "No solution scope found for Custom Table Schema validation",
+                }
+            )
     else:
         for sol in solutions:
-            if family in ("all", "detections"):
+            if family in ("all", "all-with-tables", "detections"):
                 det_report = validate_solution_xdr_detections(sol, resolved_content, resolved_toolkit)
                 detections_reports.append(det_report)
                 all_results.extend(det_report["results"])
-            if family in ("all", "workbooks"):
+            if family in ("all", "all-with-tables", "workbooks"):
                 wb_report = validate_solution_xdr_workbooks(sol, resolved_content, resolved_toolkit)
                 workbooks_reports.append(wb_report)
                 all_results.extend(wb_report["results"])
+            if family in ("tables", "all-with-tables"):
+                tbl_report = validate_solution_table_schema_readiness(sol, resolved_content, resolved_toolkit)
+                tables_reports.append(tbl_report)
+                all_results.extend(tbl_report["results"])
 
     failed = sum(1 for r in all_results if not r.get("passed", True) and not r.get("skipped", False))
     passed = sum(1 for r in all_results if r.get("passed", True) and not r.get("skipped", False))
@@ -1386,6 +1512,7 @@ def run_validation(
         },
         "detections": detections_reports,
         "workbooks": workbooks_reports,
+        "tables": tables_reports,
         "results": all_results,
     }
 
@@ -1417,7 +1544,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--family",
-        choices=("all", "detections", "workbooks"),
+        choices=("all", "all-with-tables", "detections", "workbooks", "tables"),
         default="all",
         help="Content family to validate.",
     )

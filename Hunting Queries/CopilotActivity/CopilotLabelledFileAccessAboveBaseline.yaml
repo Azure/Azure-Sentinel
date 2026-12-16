@@ -1,0 +1,94 @@
+id: 52dfd67e-dbc5-4281-8af6-707cb733b0b8
+name: Copilot - User accesses far more sensitivity-labelled files through Copilot than their own baseline
+description: |
+  Identifies users whose Microsoft 365 Copilot interactions read far more sensitivity-labelled files today than their own 14-day baseline. This can indicate fast data collection through Copilot by a compromised account or insider.
+description-detailed: |
+  Identifies users whose Microsoft 365 Copilot interactions read far more sensitivity-labelled files in the last day than
+  they normally do. Copilot can search and summarise everything a user has access to, so an attacker with a compromised
+  account, or an insider, can use it to find and collect sensitive documents much faster than by browsing SharePoint by
+  hand (T1213.002). Copilot reads those files on the user's behalf, so the activity may not look like a normal mass
+  download in OfficeActivity.
+  The query counts distinct labelled resources (SensitivityLabelId present in LLMEventData.AccessedResources) per user
+  per day. It builds each user's daily baseline over the previous 14 days with make-series, so days with no labelled
+  access count as zero. A user is returned when today's count is at least MinimumLabelledFiles and above the user's
+  mean plus 3 standard deviations.
+  - High: the user had no labelled-file access through Copilot in the baseline period, today's count is 5 or more times
+    the baseline mean, or a resource carries one of the label IDs in PriorityLabelIds.
+  - Medium: above the user's baseline, but none of the above.
+  Next steps: review the SampleFiles and Labels, check the user's sign-ins for the same period (SigninLogs risk, new
+  IP or device), and check whether the user shared or downloaded the files afterwards (OfficeActivity).
+  False positives: new joiners, role changes and project kick-offs that need a lot of reading. Users new to Copilot
+  have no baseline and are rated High; add known users to ExcludedUsers after review.
+requiredDataConnectors:
+  - connectorId: MicrosoftCopilot
+    dataTypes:
+      - CopilotActivity
+tactics:
+  - Collection
+relevantTechniques:
+  - T1213.002
+query: |
+  let lookback = 14d;
+  let detection_window = 1d;
+  let MinimumLabelledFiles = 20;
+  // Label IDs that should always raise the severity, for example Highly Confidential
+  let PriorityLabelIds = dynamic([]);
+  let ExcludedUsers = dynamic([]);
+  let LabelledAccess = CopilotActivity
+      | where TimeGenerated > ago(lookback)
+      | where RecordType == "CopilotInteraction"
+      | where ActorName !in~ (ExcludedUsers)
+      | mv-expand Resource = LLMEventData.AccessedResources
+      | extend LabelId = tostring(Resource.SensitivityLabelId)
+      | where isnotempty(LabelId)
+      | where tostring(Resource.Status) != "failure"
+      | extend
+          ResourceName = tostring(Resource.Name),
+          ResourceKey = coalesce(tostring(Resource.SiteUrl), tostring(Resource.ID), tostring(Resource.Name));
+  let Baseline = LabelledAccess
+      | where TimeGenerated <= ago(detection_window)
+      | make-series DailyFiles = dcount(ResourceKey) default = 0 on TimeGenerated from ago(lookback) to ago(detection_window) step 1d by ActorName
+      | extend Stats = series_stats_dynamic(DailyFiles)
+      | project ActorName, BaselineMean = todouble(Stats.avg), BaselineStdev = todouble(Stats.stdev);
+  LabelledAccess
+  | where TimeGenerated > ago(detection_window)
+  | summarize
+      FirstSeen = min(TimeGenerated),
+      LastSeen = max(TimeGenerated),
+      LabelledFiles = dcount(ResourceKey),
+      PriorityFiles = dcountif(ResourceKey, LabelId in (PriorityLabelIds)),
+      Labels = make_set(LabelId, 10),
+      SampleFiles = make_set(ResourceName, 20),
+      AppHosts = make_set(AppHost, 10),
+      SourceIPs = make_set(SrcIpAddr, 10)
+      by ActorName
+  | join kind=leftouter Baseline on ActorName
+  | extend HasBaseline = isnotnull(BaselineMean)
+  | extend BaselineMean = coalesce(BaselineMean, 0.0), BaselineStdev = coalesce(BaselineStdev, 0.0)
+  | extend Threshold = round(BaselineMean + 3 * BaselineStdev, 1)
+  | where LabelledFiles >= MinimumLabelledFiles and LabelledFiles > Threshold
+  | extend TimesBaseline = iff(BaselineMean > 0, round(LabelledFiles / BaselineMean, 1), real(null))
+  | extend Severity = iff(not(HasBaseline) or BaselineMean == 0 or TimesBaseline >= 5 or PriorityFiles > 0, "High", "Medium")
+  | extend AccountCustomEntity = ActorName, IPCustomEntity = tostring(SourceIPs[0])
+  | project FirstSeen, LastSeen, Severity, ActorName, LabelledFiles, PriorityFiles, BaselineMean = round(BaselineMean, 1),
+      Threshold, TimesBaseline, Labels, SampleFiles, AppHosts, SourceIPs, AccountCustomEntity, IPCustomEntity
+  | order by Severity asc, LabelledFiles desc
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountCustomEntity
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPCustomEntity
+version: 1.0.0
+metadata:
+    source:
+        kind: Community
+    author:
+        name: Syed Ishrar Ali
+    support:
+        tier: Community
+    categories:
+        domains: [ "Security - Threat Protection" ]

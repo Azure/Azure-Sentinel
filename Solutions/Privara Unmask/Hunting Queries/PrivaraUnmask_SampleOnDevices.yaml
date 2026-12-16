@@ -1,0 +1,48 @@
+id: 74484039-0b98-4fcf-9721-c8b4dab52ff9
+name: Privara Unmask - Analysed Android samples found on devices
+description: |
+  'Lists devices on which a file with the SHA-256 of an Android sample you analysed with Privara Unmask appeared during the hunting time range, with the analysis outcome (live C2, dead C2 or no C2 found). Samples analysed in the last 180 days are included.'
+description-detailed: |
+  Uses the Privara Unmask analyses table (one row per finished analysis) rather than the C2 table, so it also lists samples in which no C2 was found: a "none" outcome is not a clean verdict, it only means no C2 was recovered. File events come from the ASIM File Event parser, which includes Microsoft Defender XDR (DeviceFileEvents).
+requiredDataConnectors:
+  - connectorId: PrivaraUnmaskCCFDefinition
+    dataTypes:
+      - PrivaraUnmaskJobs_CL
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceFileEvents
+tactics:
+  - Execution
+relevantTechniques:
+  - T1204
+query: |
+  let sample_lookBack = 180d;
+  let UnmaskSamples = PrivaraUnmaskJobs_CL
+      | where TimeGenerated > ago(sample_lookBack)
+      | summarize arg_max(TimeGenerated, *) by JobId
+      | where Status == "done" and isnotempty(SampleSHA256)
+      | extend SampleHash = tolower(SampleSHA256)
+      | summarize arg_max(TimeGenerated, Outcome, Family, PackageName, C2Count, WebUrl) by SampleHash
+      | project-rename AnalysedAt = TimeGenerated;
+  let HashList = toscalar(UnmaskSamples | summarize make_set(SampleHash, 10000));
+  _Im_FileEvent
+  | where isnotempty(TargetFileSHA256)
+  | extend SampleHash = tolower(TargetFileSHA256)
+  | where SampleHash in (HashList)
+  | summarize FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), Events = count(), FileNames = make_set(TargetFileName, 5), Users = make_set(ActorUsername, 5) by DvcHostname, SampleHash
+  | join kind=inner UnmaskSamples on SampleHash
+  | extend HashAlgorithm = "SHA256"
+  | project FirstSeen, LastSeen, DvcHostname, Outcome, Family, PackageName, C2Count, FileNames, Users, Events, SampleHash, HashAlgorithm, AnalysedAt, WebUrl
+  | sort by Outcome asc, LastSeen desc
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: DvcHostname
+  - entityType: FileHash
+    fieldMappings:
+      - identifier: Algorithm
+        columnName: HashAlgorithm
+      - identifier: Value
+        columnName: SampleHash
+version: 1.0.0

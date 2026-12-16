@@ -1,5 +1,20 @@
 # Changelog for ASimEmailEventProofpointPODMailLog.yaml
 
+## Version 1.1.0
+
+- (2026-12-03) Declare publisher-provided `QueryTimeParsers` mappings using exact built-in unified and source-specific parser identities. - [PR #15875](https://github.com/Azure/Azure-Sentinel/pull/15875)
+
+## Version 1.0.0
+
+- (2026-11-23) Set the ingestion-time parser version to 1.0.0 and standardize its display name; parser queries and normalization behavior are unchanged. - [PR #15727](https://github.com/Azure/Azure-Sentinel/pull/15727)
+- Rename the display name to `ProofpointPODMailLog_CL EmailEvent ASIM parser`.
+- Align Change.Date with Parser.LastUpdated to satisfy static metadata validation.
+
+## Version 0.1.5
+
+- (2026-11-20) Inline the envelope-recipient expression in ParserFilterQuery for where-only raw-retention compilation - [PR #15706](https://github.com/Azure/Azure-Sentinel/pull/15706)
+- Preserve missing-recipient handling and row selection; leave ParserQuery unchanged.
+
 ## Version 0.1.4
 
 - (2026-11-06) Validate relay IP addresses inline without native IP functions or top-level helpers - [PR #15572](https://github.com/Azure/Azure-Sentinel/pull/15572)

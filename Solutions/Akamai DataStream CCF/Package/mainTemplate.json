@@ -1,0 +1,1280 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "author": "Konstantinos Lianos - Konstantinos_lianos@hotmail.com",
+    "comments": "Solution template for Akamai DataStream CCF"
+  },
+  "parameters": {
+    "location": {
+      "type": "string",
+      "minLength": 1,
+      "defaultValue": "[resourceGroup().location]",
+      "metadata": {
+        "description": "Not used, but needed to pass arm-ttk test `Location-Should-Not-Be-Hardcoded`.  We instead use the `workspace-location` which is derived from the LA workspace"
+      }
+    },
+    "workspace-location": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "[concat('Region to deploy solution resources -- separate from location selection',parameters('location'))]"
+      }
+    },
+    "workspace": {
+      "defaultValue": "",
+      "type": "string",
+      "metadata": {
+        "description": "Workspace name for Log Analytics where Microsoft Sentinel is setup"
+      }
+    },
+    "resourceGroupName": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().name]",
+      "metadata": {
+        "description": "resource group name where Microsoft Sentinel is setup"
+      }
+    },
+    "subscription": {
+      "type": "string",
+      "defaultValue": "[last(split(subscription().id, '/'))]",
+      "metadata": {
+        "description": "subscription id where Microsoft Sentinel is setup"
+      }
+    }
+  },
+  "variables": {
+    "email": "Konstantinos_lianos@hotmail.com",
+    "_email": "[variables('email')]",
+    "_solutionName": "Akamai DataStream CCF",
+    "_solutionVersion": "3.0.0",
+    "solutionId": "kanenascs.azure-sentinel-solution-akamai-datastream-ccf",
+    "_solutionId": "[variables('solutionId')]",
+    "workspaceResourceId": "[resourceId('microsoft.OperationalInsights/Workspaces', parameters('workspace'))]",
+    "dataConnectorCCPVersion": "3.0.0",
+    "_dataConnectorContentIdConnectorDefinition1": "AkamaiDataStreamDefinition",
+    "dataConnectorTemplateNameConnectorDefinition1": "[concat(parameters('workspace'),'-dc-',uniquestring(variables('_dataConnectorContentIdConnectorDefinition1')))]",
+    "_dataConnectorContentIdConnections1": "AkamaiDataStreamDefinitionConnections",
+    "dataConnectorTemplateNameConnections1": "[concat(parameters('workspace'),'-dc-',uniquestring(variables('_dataConnectorContentIdConnections1')))]",
+    "dataCollectionEndpointId1": "[concat('/subscriptions/',parameters('subscription'),'/resourceGroups/',parameters('resourceGroupName'),'/providers/Microsoft.Insights/dataCollectionEndpoints/',parameters('workspace'))]",
+    "blanks": "[replace('b', 'b', '')]",
+    "_solutioncontentProductId": "[concat(take(variables('_solutionId'),50),'-','sl','-', uniqueString(concat(variables('_solutionId'),'-','Solution','-',variables('_solutionId'),'-', variables('_solutionVersion'))))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('dataConnectorTemplateNameConnectorDefinition1'), variables('dataConnectorCCPVersion'))]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+        "displayName": "Akamai DataStream 2 Web Logs (Using Blob Container) (via Codeless Connector Framework)",
+        "contentKind": "DataConnector",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('dataConnectorCCPVersion')]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',variables('_dataConnectorContentIdConnectorDefinition1'))]",
+              "apiVersion": "2022-09-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectorDefinitions",
+              "location": "[parameters('workspace-location')]",
+              "kind": "Customizable",
+              "properties": {
+                "connectorUiConfig": {
+                  "id": "AkamaiDataStreamDefinition",
+                  "title": "Akamai DataStream 2 Web Logs (Using Blob Container) (via Codeless Connector Framework)",
+                  "publisher": "Obrela",
+                  "descriptionMarkdown": "The Akamai DataStream 2 Web Logs data connector ingests Akamai edge HTTP access logs into Microsoft Sentinel. Akamai DataStream 2 delivers the logs as gzip-compressed JSON blobs to an Azure Storage container, and this connector reads them through the Codeless Connector Framework blob pattern. Refer to [Akamai DataStream 2 documentation](https://techdocs.akamai.com/datastream2/docs) for more information.\n\n<p><span style='color:red; font-weight:bold;'>NOTE</span>: This connector requires the Azure Blob Storage account and the Microsoft Sentinel workspace to be in the <span style='font-weight:bold;'>same Azure subscription and the same Resource Group</span>. Deploying across different subscriptions or resource groups may result in errors such as <span style='font-weight:bold;'>CreateDataFlowResources not defined</span> during connector configuration.</p>\n\n<p><span style='font-weight:bold;'>NOTE</span>: The storage account must have <span style='font-weight:bold;'>hierarchical namespace enabled (Azure Data Lake Storage Gen2)</span>. In the Akamai DataStream 2 stream, choose the <span style='font-weight:bold;'>Azure Storage</span> destination and the <span style='font-weight:bold;'>JSON</span> log format.</p>",
+                  "graphQueriesTableName": "AkamaiDataStreamWebLog_CL",
+                  "graphQueries": [
+                    {
+                      "metricName": "Total events received",
+                      "legend": "Akamai DataStream web logs",
+                      "baseQuery": "{{graphQueriesTableName}}"
+                    }
+                  ],
+                  "sampleQueries": [
+                    {
+                      "description": "Akamai DataStream web logs",
+                      "query": "{{graphQueriesTableName}}\n | take 10"
+                    }
+                  ],
+                  "dataTypes": [
+                    {
+                      "name": "{{graphQueriesTableName}}",
+                      "lastDataReceivedQuery": "{{graphQueriesTableName}}\n|summarize Time = max(TimeGenerated)\n|where isnotempty(Time)"
+                    }
+                  ],
+                  "connectivityCriteria": [
+                    {
+                      "type": "HasDataConnectors"
+                    }
+                  ],
+                  "availability": {
+                    "status": 1,
+                    "isPreview": true
+                  },
+                  "permissions": {
+                    "resourceProvider": [
+                      {
+                        "provider": "Microsoft.OperationalInsights/workspaces",
+                        "permissionsDisplayText": "Read and Write permissions are required.",
+                        "providerDisplayName": "Workspace",
+                        "scope": "Workspace",
+                        "requiredPermissions": {
+                          "read": true,
+                          "write": true,
+                          "delete": true,
+                          "action": false
+                        }
+                      }
+                    ],
+                    "customs": [
+                      {
+                        "name": "Create a storage account (ADLS Gen2) and a container",
+                        "description": "Create an Azure Storage account with hierarchical namespace enabled (Azure Data Lake Storage Gen2) and a dedicated container to receive the Akamai log blobs. The storage account and the Microsoft Sentinel workspace must be in the same subscription and resource group. See [Create a storage account](https://learn.microsoft.com/azure/storage/common/storage-account-create?tabs=azure-portal)."
+                      },
+                      {
+                        "name": "Configure the Akamai DataStream 2 Azure Storage destination",
+                        "description": "In Akamai Control Center, create a DataStream 2 stream for your property. Choose the Azure Storage destination, provide the storage account name, container, access key and a path, select the JSON log format, and select all delivery data set fields. Activate the stream. See [Stream logs to Azure Storage](https://techdocs.akamai.com/datastream2/docs/stream-azure-storage)."
+                      }
+                    ]
+                  },
+                  "instructionSteps": [
+                    {
+                      "title": "Connect Akamai DataStream web logs to Microsoft Sentinel",
+                      "description": "To enable Akamai DataStream web logs for Microsoft Sentinel, provide the required information below and click on Connect.\n>",
+                      "instructions": [
+                        {
+                          "parameters": {
+                            "tenantId": "[subscription().tenantId]",
+                            "name": "principalId",
+                            "appId": "4f05ce56-95b6-4612-9d98-a45c8cc33f9f"
+                          },
+                          "type": "ServicePrincipalIDTextBox_test"
+                        },
+                        {
+                          "parameters": {
+                            "label": "The Blob container's URL you want to collect data from",
+                            "type": "text",
+                            "name": "blobContainerUri",
+                            "validations": {
+                              "required": true
+                            }
+                          },
+                          "type": "Textbox"
+                        },
+                        {
+                          "parameters": {
+                            "label": "The Blob container's storage account resource group name",
+                            "type": "text",
+                            "name": "StorageAccountResourceGroupName",
+                            "validations": {
+                              "required": true
+                            }
+                          },
+                          "type": "Textbox"
+                        },
+                        {
+                          "parameters": {
+                            "label": "The Blob container's storage account location",
+                            "type": "text",
+                            "name": "StorageAccountLocation",
+                            "validations": {
+                              "required": true
+                            }
+                          },
+                          "type": "Textbox"
+                        },
+                        {
+                          "parameters": {
+                            "label": "The Blob container's storage account subscription id",
+                            "type": "text",
+                            "name": "StorageAccountSubscription",
+                            "validations": {
+                              "required": true
+                            }
+                          },
+                          "type": "Textbox"
+                        },
+                        {
+                          "parameters": {
+                            "label": "The event grid topic name of the blob container's storage account if exist. else keep empty.",
+                            "description": "The data flow using event grid to send 'blob-created event' notifications. There could be only one event grid topic for each storage account.\nGo to your blob container's storage account and look in the 'Events' section. If you already have a topic, please provide it's name. Else, keep the text box empty.",
+                            "type": "text",
+                            "name": "EGSystemTopicName",
+                            "validations": {
+                              "required": false
+                            }
+                          },
+                          "type": "Textbox"
+                        },
+                        {
+                          "parameters": {
+                            "label": "toggle",
+                            "name": "toggle"
+                          },
+                          "type": "ConnectionToggleButton"
+                        }
+                      ]
+                    }
+                  ],
+                  "isConnectivityCriteriasMatchSome": false
+                }
+              }
+            },
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnectorDefinition1')))]",
+              "apiVersion": "2022-01-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "properties": {
+                "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectorDefinitions', variables('_dataConnectorContentIdConnectorDefinition1'))]",
+                "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+                "kind": "DataConnector",
+                "version": "[variables('dataConnectorCCPVersion')]",
+                "source": {
+                  "sourceId": "[variables('_solutionId')]",
+                  "name": "[variables('_solutionName')]",
+                  "kind": "Solution"
+                },
+                "author": {
+                  "name": "Konstantinos Lianos",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Konstantinos Lianos",
+                  "email": "Konstantinos_lianos@hotmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/Azure/Azure-Sentinel/issues"
+                },
+                "dependencies": {
+                  "criteria": [
+                    {
+                      "version": "[variables('dataConnectorCCPVersion')]",
+                      "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+                      "kind": "ResourcesDataConnector"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "AkamaiDataStreamDCR",
+              "apiVersion": "2022-06-01",
+              "type": "Microsoft.Insights/dataCollectionRules",
+              "location": "[parameters('workspace-location')]",
+              "kind": "[variables('blanks')]",
+              "properties": {
+                "dataCollectionEndpointId": "[variables('dataCollectionEndpointId1')]",
+                "streamDeclarations": {
+                  "Custom-AkamaiDataStreamWebLog": {
+                    "columns": [
+                      {
+                        "name": "version",
+                        "type": "string"
+                      },
+                      {
+                        "name": "cp",
+                        "type": "string"
+                      },
+                      {
+                        "name": "reqId",
+                        "type": "string"
+                      },
+                      {
+                        "name": "reqTimeSec",
+                        "type": "string"
+                      },
+                      {
+                        "name": "cliIP",
+                        "type": "string"
+                      },
+                      {
+                        "name": "statusCode",
+                        "type": "string"
+                      },
+                      {
+                        "name": "proto",
+                        "type": "string"
+                      },
+                      {
+                        "name": "reqHost",
+                        "type": "string"
+                      },
+                      {
+                        "name": "reqMethod",
+                        "type": "string"
+                      },
+                      {
+                        "name": "reqPath",
+                        "type": "string"
+                      },
+                      {
+                        "name": "reqPort",
+                        "type": "string"
+                      },
+                      {
+                        "name": "bytes",
+                        "type": "string"
+                      },
+                      {
+                        "name": "rspContentLen",
+                        "type": "string"
+                      },
+                      {
+                        "name": "rspContentType",
+                        "type": "string"
+                      },
+                      {
+                        "name": "UA",
+                        "type": "string"
+                      },
+                      {
+                        "name": "accLang",
+                        "type": "string"
+                      },
+                      {
+                        "name": "referer",
+                        "type": "string"
+                      },
+                      {
+                        "name": "xForwardedFor",
+                        "type": "string"
+                      },
+                      {
+                        "name": "queryStr",
+                        "type": "string"
+                      },
+                      {
+                        "name": "breadcrumbs",
+                        "type": "string"
+                      },
+                      {
+                        "name": "cacheable",
+                        "type": "string"
+                      },
+                      {
+                        "name": "cacheStatus",
+                        "type": "string"
+                      },
+                      {
+                        "name": "contentProtectionInfo",
+                        "type": "string"
+                      },
+                      {
+                        "name": "range",
+                        "type": "string"
+                      },
+                      {
+                        "name": "location",
+                        "type": "string"
+                      },
+                      {
+                        "name": "objSize",
+                        "type": "string"
+                      },
+                      {
+                        "name": "uncompressedSize",
+                        "type": "string"
+                      },
+                      {
+                        "name": "overheadBytes",
+                        "type": "string"
+                      },
+                      {
+                        "name": "totalBytes",
+                        "type": "string"
+                      },
+                      {
+                        "name": "maxAgeSec",
+                        "type": "string"
+                      },
+                      {
+                        "name": "reqEndTimeMSec",
+                        "type": "string"
+                      },
+                      {
+                        "name": "turnAroundTimeMSec",
+                        "type": "string"
+                      },
+                      {
+                        "name": "transferTimeMSec",
+                        "type": "string"
+                      },
+                      {
+                        "name": "dnsLookupTimeMSec",
+                        "type": "string"
+                      },
+                      {
+                        "name": "tlsOverheadTimeMSec",
+                        "type": "string"
+                      },
+                      {
+                        "name": "tlsVersion",
+                        "type": "string"
+                      },
+                      {
+                        "name": "lastByte",
+                        "type": "string"
+                      },
+                      {
+                        "name": "throughput",
+                        "type": "string"
+                      },
+                      {
+                        "name": "edgeIP",
+                        "type": "string"
+                      },
+                      {
+                        "name": "asn",
+                        "type": "string"
+                      },
+                      {
+                        "name": "errorCode",
+                        "type": "string"
+                      },
+                      {
+                        "name": "country",
+                        "type": "string"
+                      },
+                      {
+                        "name": "state",
+                        "type": "string"
+                      },
+                      {
+                        "name": "city",
+                        "type": "string"
+                      },
+                      {
+                        "name": "serverCountry",
+                        "type": "string"
+                      },
+                      {
+                        "name": "securityRules",
+                        "type": "string"
+                      },
+                      {
+                        "name": "ewUsageInfo",
+                        "type": "string"
+                      },
+                      {
+                        "name": "ewExecutionInfo",
+                        "type": "string"
+                      },
+                      {
+                        "name": "customField",
+                        "type": "string"
+                      }
+                    ]
+                  }
+                },
+                "destinations": {
+                  "logAnalytics": [
+                    {
+                      "workspaceResourceId": "[variables('workspaceResourceId')]",
+                      "name": "akamaidsws1"
+                    }
+                  ]
+                },
+                "dataFlows": [
+                  {
+                    "streams": [
+                      "Custom-AkamaiDataStreamWebLog"
+                    ],
+                    "destinations": [
+                      "akamaidsws1"
+                    ],
+                    "transformKql": "source | extend TimeGenerated = datetime_add('millisecond', tolong(toreal(reqTimeSec) * 1000), datetime(1970-01-01)) | project TimeGenerated, Version = version, CpCode = cp, RequestId = reqId, ClientIP = cliIP, StatusCode = toint(statusCode), Protocol = proto, RequestHost = reqHost, RequestMethod = reqMethod, RequestPath = reqPath, RequestPort = toint(reqPort), Bytes = tolong(bytes), ResponseContentLength = tolong(rspContentLen), ResponseContentType = rspContentType, UserAgent = UA, AcceptLanguage = accLang, Referer = referer, XForwardedFor = xForwardedFor, QueryString = queryStr, Breadcrumbs = breadcrumbs, Cacheable = toint(cacheable), CacheStatus = toint(cacheStatus), ContentProtectionInfo = contentProtectionInfo, RangeAkamai = ['range'], LocationAkamai = location, ObjectSize = tolong(objSize), UncompressedSize = tolong(uncompressedSize), OverheadBytes = tolong(overheadBytes), TotalBytes = tolong(totalBytes), MaxAgeSec = toint(maxAgeSec), RequestEndTimeMSec = toint(reqEndTimeMSec), TurnAroundTimeMSec = toint(turnAroundTimeMSec), TransferTimeMSec = toint(transferTimeMSec), DnsLookupTimeMSec = toint(dnsLookupTimeMSec), TlsOverheadTimeMSec = toint(tlsOverheadTimeMSec), TlsVersion = tlsVersion, LastByte = toint(lastByte), Throughput = toreal(throughput), EdgeIP = edgeIP, ASN = tolong(asn), ErrorCode = errorCode, Country = country, State = state, City = city, ServerCountry = serverCountry, SecurityRules = securityRules, EwUsageInfo = ewUsageInfo, EwExecutionInfo = ewExecutionInfo, CustomField = customField",
+                    "outputStream": "Custom-AkamaiDataStreamWebLog_CL"
+                  }
+                ]
+              }
+            },
+            {
+              "name": "AkamaiDataStreamWebLog_CL",
+              "apiVersion": "2022-10-01",
+              "type": "Microsoft.OperationalInsights/workspaces/tables",
+              "location": "[parameters('workspace-location')]",
+              "kind": null,
+              "properties": {
+                "schema": {
+                  "name": "AkamaiDataStreamWebLog_CL",
+                  "columns": [
+                    {
+                      "name": "TimeGenerated",
+                      "type": "datetime",
+                      "description": "Edge request time (reqTimeSec epoch, millisecond precision), used as the event timestamp."
+                    },
+                    {
+                      "name": "Version",
+                      "type": "string",
+                      "description": "DataStream log format version."
+                    },
+                    {
+                      "name": "CpCode",
+                      "type": "string",
+                      "description": "Content Provider (CP) code for the property."
+                    },
+                    {
+                      "name": "RequestId",
+                      "type": "string",
+                      "description": "Unique request identifier."
+                    },
+                    {
+                      "name": "ClientIP",
+                      "type": "string",
+                      "description": "Requesting client IP address."
+                    },
+                    {
+                      "name": "StatusCode",
+                      "type": "int",
+                      "description": "HTTP response status code."
+                    },
+                    {
+                      "name": "Protocol",
+                      "type": "string",
+                      "description": "Request protocol and version (e.g. HTTPS/1.1, HTTP/2)."
+                    },
+                    {
+                      "name": "RequestHost",
+                      "type": "string",
+                      "description": "Requested host header."
+                    },
+                    {
+                      "name": "RequestMethod",
+                      "type": "string",
+                      "description": "HTTP request method."
+                    },
+                    {
+                      "name": "RequestPath",
+                      "type": "string",
+                      "description": "Requested URL path."
+                    },
+                    {
+                      "name": "RequestPort",
+                      "type": "int",
+                      "description": "TCP port on which the Akamai edge received the request."
+                    },
+                    {
+                      "name": "Bytes",
+                      "type": "long",
+                      "description": "Content bytes served in the response body."
+                    },
+                    {
+                      "name": "ResponseContentLength",
+                      "type": "long",
+                      "description": "Size in bytes of the response body returned to the client."
+                    },
+                    {
+                      "name": "ResponseContentType",
+                      "type": "string",
+                      "description": "MIME content type of the response returned to the client."
+                    },
+                    {
+                      "name": "UserAgent",
+                      "type": "string",
+                      "description": "Client user agent (URL-encoded as delivered by Akamai)."
+                    },
+                    {
+                      "name": "AcceptLanguage",
+                      "type": "string",
+                      "description": "Accept-Language request header."
+                    },
+                    {
+                      "name": "Referer",
+                      "type": "string",
+                      "description": "Referer request header."
+                    },
+                    {
+                      "name": "XForwardedFor",
+                      "type": "string",
+                      "description": "X-Forwarded-For request header."
+                    },
+                    {
+                      "name": "QueryString",
+                      "type": "string",
+                      "description": "Request query string."
+                    },
+                    {
+                      "name": "Breadcrumbs",
+                      "type": "string",
+                      "description": "Breadcrumbs data about the request-response cycle."
+                    },
+                    {
+                      "name": "Cacheable",
+                      "type": "int",
+                      "description": "Whether the object is cacheable (0 or 1)."
+                    },
+                    {
+                      "name": "CacheStatus",
+                      "type": "int",
+                      "description": "Edge cache status for the response."
+                    },
+                    {
+                      "name": "ContentProtectionInfo",
+                      "type": "string",
+                      "description": "Content protection / GeoGuard information."
+                    },
+                    {
+                      "name": "RangeAkamai",
+                      "type": "string",
+                      "description": "Range request header (Akamai 'range' field; renamed to avoid the KQL keyword)."
+                    },
+                    {
+                      "name": "LocationAkamai",
+                      "type": "string",
+                      "description": "Akamai 'location' field (renamed to avoid the reserved column name)."
+                    },
+                    {
+                      "name": "ObjectSize",
+                      "type": "long",
+                      "description": "Object size in bytes."
+                    },
+                    {
+                      "name": "UncompressedSize",
+                      "type": "long",
+                      "description": "Uncompressed object payload size in bytes."
+                    },
+                    {
+                      "name": "OverheadBytes",
+                      "type": "long",
+                      "description": "Akamai-generated overhead bytes."
+                    },
+                    {
+                      "name": "TotalBytes",
+                      "type": "long",
+                      "description": "Total bytes served including overhead."
+                    },
+                    {
+                      "name": "MaxAgeSec",
+                      "type": "int",
+                      "description": "Max-age in seconds from cache control."
+                    },
+                    {
+                      "name": "RequestEndTimeMSec",
+                      "type": "int",
+                      "description": "Request end time in milliseconds."
+                    },
+                    {
+                      "name": "TurnAroundTimeMSec",
+                      "type": "int",
+                      "description": "Edge turn-around time in milliseconds."
+                    },
+                    {
+                      "name": "TransferTimeMSec",
+                      "type": "int",
+                      "description": "Transfer time in milliseconds."
+                    },
+                    {
+                      "name": "DnsLookupTimeMSec",
+                      "type": "int",
+                      "description": "DNS lookup time in milliseconds."
+                    },
+                    {
+                      "name": "TlsOverheadTimeMSec",
+                      "type": "int",
+                      "description": "TLS overhead time in milliseconds."
+                    },
+                    {
+                      "name": "TlsVersion",
+                      "type": "string",
+                      "description": "TLS version negotiated."
+                    },
+                    {
+                      "name": "LastByte",
+                      "type": "int",
+                      "description": "Last byte indicator of the object served."
+                    },
+                    {
+                      "name": "Throughput",
+                      "type": "real",
+                      "description": "Throughput for the response."
+                    },
+                    {
+                      "name": "EdgeIP",
+                      "type": "string",
+                      "description": "Akamai edge server IP that served the request."
+                    },
+                    {
+                      "name": "ASN",
+                      "type": "long",
+                      "description": "Client autonomous system number."
+                    },
+                    {
+                      "name": "ErrorCode",
+                      "type": "string",
+                      "description": "Error code returned for the request, if any."
+                    },
+                    {
+                      "name": "Country",
+                      "type": "string",
+                      "description": "Country the request was served from."
+                    },
+                    {
+                      "name": "State",
+                      "type": "string",
+                      "description": "State or region the request was served from."
+                    },
+                    {
+                      "name": "City",
+                      "type": "string",
+                      "description": "City the request was served from."
+                    },
+                    {
+                      "name": "ServerCountry",
+                      "type": "string",
+                      "description": "Country of the edge server that served the request."
+                    },
+                    {
+                      "name": "SecurityRules",
+                      "type": "string",
+                      "description": "Security rules data associated with the request."
+                    },
+                    {
+                      "name": "EwUsageInfo",
+                      "type": "string",
+                      "description": "EdgeWorkers usage information."
+                    },
+                    {
+                      "name": "EwExecutionInfo",
+                      "type": "string",
+                      "description": "EdgeWorkers execution information."
+                    },
+                    {
+                      "name": "CustomField",
+                      "type": "string",
+                      "description": "Custom log field data configured on the property."
+                    }
+                  ],
+                  "description": "Akamai DataStream 2 Delivery (CDN) web logs. One row per edge HTTP request, ingested via the Codeless Connector Framework blob connector."
+                },
+                "plan": "Analytics"
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "contentProductId": "[concat(take(variables('_solutionId'), 50),'-','dc','-', uniqueString(concat(variables('_solutionId'),'-','DataConnector','-',variables('_dataConnectorContentIdConnectorDefinition1'),'-', variables('dataConnectorCCPVersion'))))]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "version": "[variables('dataConnectorCCPVersion')]"
+      }
+    },
+    {
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',variables('_dataConnectorContentIdConnectorDefinition1'))]",
+      "apiVersion": "2022-09-01-preview",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectorDefinitions",
+      "location": "[parameters('workspace-location')]",
+      "kind": "Customizable",
+      "properties": {
+        "connectorUiConfig": {
+          "id": "AkamaiDataStreamDefinition",
+          "title": "Akamai DataStream 2 Web Logs (Using Blob Container) (via Codeless Connector Framework)",
+          "publisher": "Obrela",
+          "descriptionMarkdown": "The Akamai DataStream 2 Web Logs data connector ingests Akamai edge HTTP access logs into Microsoft Sentinel. Akamai DataStream 2 delivers the logs as gzip-compressed JSON blobs to an Azure Storage container, and this connector reads them through the Codeless Connector Framework blob pattern. Refer to [Akamai DataStream 2 documentation](https://techdocs.akamai.com/datastream2/docs) for more information.\n\n<p><span style='color:red; font-weight:bold;'>NOTE</span>: This connector requires the Azure Blob Storage account and the Microsoft Sentinel workspace to be in the <span style='font-weight:bold;'>same Azure subscription and the same Resource Group</span>. Deploying across different subscriptions or resource groups may result in errors such as <span style='font-weight:bold;'>CreateDataFlowResources not defined</span> during connector configuration.</p>\n\n<p><span style='font-weight:bold;'>NOTE</span>: The storage account must have <span style='font-weight:bold;'>hierarchical namespace enabled (Azure Data Lake Storage Gen2)</span>. In the Akamai DataStream 2 stream, choose the <span style='font-weight:bold;'>Azure Storage</span> destination and the <span style='font-weight:bold;'>JSON</span> log format.</p>",
+          "graphQueriesTableName": "AkamaiDataStreamWebLog_CL",
+          "graphQueries": [
+            {
+              "metricName": "Total events received",
+              "legend": "Akamai DataStream web logs",
+              "baseQuery": "{{graphQueriesTableName}}"
+            }
+          ],
+          "sampleQueries": [
+            {
+              "description": "Akamai DataStream web logs",
+              "query": "{{graphQueriesTableName}}\n | take 10"
+            }
+          ],
+          "dataTypes": [
+            {
+              "name": "{{graphQueriesTableName}}",
+              "lastDataReceivedQuery": "{{graphQueriesTableName}}\n|summarize Time = max(TimeGenerated)\n|where isnotempty(Time)"
+            }
+          ],
+          "connectivityCriteria": [
+            {
+              "type": "HasDataConnectors"
+            }
+          ],
+          "availability": {
+            "status": 1,
+            "isPreview": true
+          },
+          "permissions": {
+            "resourceProvider": [
+              {
+                "provider": "Microsoft.OperationalInsights/workspaces",
+                "permissionsDisplayText": "Read and Write permissions are required.",
+                "providerDisplayName": "Workspace",
+                "scope": "Workspace",
+                "requiredPermissions": {
+                  "read": true,
+                  "write": true,
+                  "delete": true,
+                  "action": false
+                }
+              }
+            ],
+            "customs": [
+              {
+                "name": "Create a storage account (ADLS Gen2) and a container",
+                "description": "Create an Azure Storage account with hierarchical namespace enabled (Azure Data Lake Storage Gen2) and a dedicated container to receive the Akamai log blobs. The storage account and the Microsoft Sentinel workspace must be in the same subscription and resource group. See [Create a storage account](https://learn.microsoft.com/azure/storage/common/storage-account-create?tabs=azure-portal)."
+              },
+              {
+                "name": "Configure the Akamai DataStream 2 Azure Storage destination",
+                "description": "In Akamai Control Center, create a DataStream 2 stream for your property. Choose the Azure Storage destination, provide the storage account name, container, access key and a path, select the JSON log format, and select all delivery data set fields. Activate the stream. See [Stream logs to Azure Storage](https://techdocs.akamai.com/datastream2/docs/stream-azure-storage)."
+              }
+            ]
+          },
+          "instructionSteps": [
+            {
+              "title": "Connect Akamai DataStream web logs to Microsoft Sentinel",
+              "description": "To enable Akamai DataStream web logs for Microsoft Sentinel, provide the required information below and click on Connect.\n>",
+              "instructions": [
+                {
+                  "parameters": {
+                    "tenantId": "[subscription().tenantId]",
+                    "name": "principalId",
+                    "appId": "4f05ce56-95b6-4612-9d98-a45c8cc33f9f"
+                  },
+                  "type": "ServicePrincipalIDTextBox_test"
+                },
+                {
+                  "parameters": {
+                    "label": "The Blob container's URL you want to collect data from",
+                    "type": "text",
+                    "name": "blobContainerUri",
+                    "validations": {
+                      "required": true
+                    }
+                  },
+                  "type": "Textbox"
+                },
+                {
+                  "parameters": {
+                    "label": "The Blob container's storage account resource group name",
+                    "type": "text",
+                    "name": "StorageAccountResourceGroupName",
+                    "validations": {
+                      "required": true
+                    }
+                  },
+                  "type": "Textbox"
+                },
+                {
+                  "parameters": {
+                    "label": "The Blob container's storage account location",
+                    "type": "text",
+                    "name": "StorageAccountLocation",
+                    "validations": {
+                      "required": true
+                    }
+                  },
+                  "type": "Textbox"
+                },
+                {
+                  "parameters": {
+                    "label": "The Blob container's storage account subscription id",
+                    "type": "text",
+                    "name": "StorageAccountSubscription",
+                    "validations": {
+                      "required": true
+                    }
+                  },
+                  "type": "Textbox"
+                },
+                {
+                  "parameters": {
+                    "label": "The event grid topic name of the blob container's storage account if exist. else keep empty.",
+                    "description": "The data flow using event grid to send 'blob-created event' notifications. There could be only one event grid topic for each storage account.\nGo to your blob container's storage account and look in the 'Events' section. If you already have a topic, please provide it's name. Else, keep the text box empty.",
+                    "type": "text",
+                    "name": "EGSystemTopicName",
+                    "validations": {
+                      "required": false
+                    }
+                  },
+                  "type": "Textbox"
+                },
+                {
+                  "parameters": {
+                    "label": "toggle",
+                    "name": "toggle"
+                  },
+                  "type": "ConnectionToggleButton"
+                }
+              ]
+            }
+          ],
+          "isConnectivityCriteriasMatchSome": false
+        }
+      }
+    },
+    {
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnectorDefinition1')))]",
+      "apiVersion": "2022-01-01-preview",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+      "properties": {
+        "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectorDefinitions', variables('_dataConnectorContentIdConnectorDefinition1'))]",
+        "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+        "kind": "DataConnector",
+        "version": "[variables('dataConnectorCCPVersion')]",
+        "source": {
+          "sourceId": "[variables('_solutionId')]",
+          "name": "[variables('_solutionName')]",
+          "kind": "Solution"
+        },
+        "author": {
+          "name": "Konstantinos Lianos",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Konstantinos Lianos",
+          "email": "Konstantinos_lianos@hotmail.com",
+          "tier": "Community",
+          "link": "https://github.com/Azure/Azure-Sentinel/issues"
+        },
+        "dependencies": {
+          "criteria": [
+            {
+              "version": "[variables('dataConnectorCCPVersion')]",
+              "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+              "kind": "ResourcesDataConnector"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('dataConnectorTemplateNameConnections1'), variables('dataConnectorCCPVersion'))]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+        "displayName": "Akamai DataStream 2 Web Logs (Using Blob Container) (via Codeless Connector Framework)",
+        "contentKind": "ResourcesDataConnector",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('dataConnectorCCPVersion')]",
+          "parameters": {
+            "guidValue": {
+              "defaultValue": "[[newGuid()]",
+              "type": "securestring"
+            },
+            "innerWorkspace": {
+              "defaultValue": "[parameters('workspace')]",
+              "type": "securestring"
+            },
+            "connectorDefinitionName": {
+              "defaultValue": "Akamai DataStream 2 Web Logs (Using Blob Container) (via Codeless Connector Framework)",
+              "type": "securestring",
+              "minLength": 1
+            },
+            "workspace": {
+              "defaultValue": "[parameters('workspace')]",
+              "type": "securestring"
+            },
+            "dcrConfig": {
+              "defaultValue": {
+                "dataCollectionEndpoint": "data collection Endpoint",
+                "dataCollectionRuleImmutableId": "data collection rule immutableId"
+              },
+              "type": "object"
+            },
+            "principalId": {
+              "defaultValue": "principalId",
+              "type": "securestring",
+              "minLength": 1
+            },
+            "blobContainerUri": {
+              "defaultValue": "blobContainerUri",
+              "type": "securestring",
+              "minLength": 1
+            },
+            "StorageAccountResourceGroupName": {
+              "defaultValue": "StorageAccountResourceGroupName",
+              "type": "securestring",
+              "minLength": 1
+            },
+            "StorageAccountLocation": {
+              "defaultValue": "StorageAccountLocation",
+              "type": "securestring",
+              "minLength": 1
+            },
+            "StorageAccountSubscription": {
+              "defaultValue": "StorageAccountSubscription",
+              "type": "securestring",
+              "minLength": 1
+            },
+            "EGSystemTopicName": {
+              "defaultValue": "",
+              "type": "securestring"
+            }
+          },
+          "variables": {
+            "_dataConnectorContentIdConnections1": "[variables('_dataConnectorContentIdConnections1')]",
+            "connectorName": "sentinel-connector",
+            "blobContainerUriPart": "[concat('.blob.core', '.windows.net')]",
+            "storageAccountName": "[[split(split(parameters('blobContainerUri'), 'https://')[1], variables('blobContainerUriPart'))[0]]",
+            "blobContainerName": "[[split(split(parameters('blobContainerUri'), concat(variables('blobContainerUriPart'), '/'))[1], '/')[0]]",
+            "queueName": "[[concat(variables('connectorName'), '-notification')]",
+            "dlqName": "[[concat(variables('connectorName'), '-dlq')]",
+            "storageAccountId": "[[resourceId(parameters('StorageAccountResourceGroupName'), 'Microsoft.Storage/storageAccounts', variables('storageAccountName'))]",
+            "notificationQueueResourceId": "[[resourceId(parameters('StorageAccountResourceGroupName'), 'Microsoft.Storage/storageAccounts/queueServices/queues', variables('storageAccountName'), 'default', variables('queueName'))]",
+            "dlqResourceId": "[[resourceId(parameters('StorageAccountResourceGroupName'), 'Microsoft.Storage/storageAccounts/queueServices/queues', variables('storageAccountName'), 'default', variables('dlqName'))]",
+            "EGSystemTopicDefaultName": "[[format('eg-system-topic-{0}-{1}', variables('connectorName'), parameters('innerWorkspace'))]",
+            "EGSystemTopicName": "[[if(empty(parameters('EGSystemTopicName')), variables('EGSystemTopicDefaultName'), parameters('EGSystemTopicName'))]",
+            "EGTopicResourceId": "[[resourceId(parameters('StorageAccountResourceGroupName'), 'Microsoft.EventGrid/systemTopics', variables('EGSystemTopicName'))]",
+            "EgSubscriptionName": "[[format('{0}-{1}', variables('connectorName'), 'blobcreatedevents')]",
+            "EgSubscriptionResourceId": "[[resourceId(parameters('StorageAccountResourceGroupName'), 'Microsoft.EventGrid/systemTopics/eventSubscriptions', variables('EGSystemTopicName'), variables('EgSubscriptionName'))]",
+            "storageBlobReaderRoleId": "[[subscriptionResourceId(parameters('StorageAccountSubscription'), 'Microsoft.Authorization/roleDefinitions', '2a2b9908-6ea1-4ae2-8e65-a410df84e7d1')]",
+            "storageQueueContributorRoleId": "[[subscriptionResourceId(parameters('StorageAccountSubscription'), 'Microsoft.Authorization/roleDefinitions', '974c5e8b-45b9-4653-ba55-5f855dd0fb88')]",
+            "blobRaGuid": "[[guid(variables('storageAccountName'), variables('blobContainerName'))]",
+            "notificationQueueRaGuid": "[[guid(variables('storageAccountName'), variables('queueName'))]",
+            "dlqRaGuid": "[[guid(variables('storageAccountName'), variables('dlqName'))]",
+            "blobRoleAssignmentResourceId": "[[resourceId(parameters('StorageAccountResourceGroupName'), 'Microsoft.Storage/storageAccounts/blobServices/containers/providers/roleAssignments', variables('storageAccountName'), 'default', variables('blobContainerName'), 'Microsoft.Authorization', variables('blobRaGuid'))]",
+            "notificationQueueRoleAssignmentResourceId": "[[resourceId(parameters('StorageAccountResourceGroupName'), 'Microsoft.Storage/storageAccounts/queueServices/queues/providers/roleAssignments', variables('storageAccountName'), 'default', variables('queueName'), 'Microsoft.Authorization', variables('notificationQueueRaGuid'))]",
+            "dlqRoleAssignmentResourceId": "[[resourceId(parameters('StorageAccountResourceGroupName'), 'Microsoft.Storage/storageAccounts/queueServices/queues/providers/roleAssignments', variables('storageAccountName'), 'default', variables('dlqName'), 'Microsoft.Authorization', variables('dlqRaGuid'))]",
+            "nestedDeploymentName": "CreateDataFlowResources",
+            "nestedDeploymentId": "[[resourceId(parameters('StorageAccountResourceGroupName'), 'Microsoft.Resources/deployments', variables('nestedDeploymentName'))]"
+          },
+          "resources": [
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnections1')))]",
+              "apiVersion": "2022-01-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "properties": {
+                "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectors', variables('_dataConnectorContentIdConnections1'))]",
+                "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+                "kind": "ResourcesDataConnector",
+                "version": "[variables('dataConnectorCCPVersion')]",
+                "source": {
+                  "sourceId": "[variables('_solutionId')]",
+                  "name": "[variables('_solutionName')]",
+                  "kind": "Solution"
+                },
+                "author": {
+                  "name": "Konstantinos Lianos",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Konstantinos Lianos",
+                  "email": "Konstantinos_lianos@hotmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/Azure/Azure-Sentinel/issues"
+                }
+              }
+            },
+            {
+              "type": "Microsoft.Resources/deployments",
+              "apiVersion": "2021-04-01",
+              "name": "[[variables('nestedDeploymentName')]",
+              "properties": {
+                "mode": "Incremental",
+                "template": {
+                  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                  "contentVersion": "1.0.0.0",
+                  "resources": [
+                    {
+                      "type": "Microsoft.Storage/storageAccounts/queueServices/queues",
+                      "apiVersion": "2021-04-01",
+                      "name": "[[concat(variables('storageAccountName'), '/default/', variables('queueName'))]",
+                      "dependsOn": [],
+                      "properties": {}
+                    },
+                    {
+                      "type": "Microsoft.Storage/storageAccounts/queueServices/queues",
+                      "apiVersion": "2021-04-01",
+                      "name": "[[concat(variables('storageAccountName'), '/default/', variables('dlqName'))]",
+                      "dependsOn": [],
+                      "properties": {}
+                    },
+                    {
+                      "type": "Microsoft.EventGrid/systemTopics",
+                      "apiVersion": "2022-06-15",
+                      "name": "[[variables('EGSystemTopicName')]",
+                      "location": "[[parameters('StorageAccountLocation')]",
+                      "properties": {
+                        "source": "[[variables('storageAccountId')]",
+                        "topicType": "microsoft.storage.storageaccounts"
+                      },
+                      "condition": "[[empty(parameters('EGSystemTopicName'))]"
+                    },
+                    {
+                      "type": "Microsoft.EventGrid/systemTopics/eventSubscriptions",
+                      "apiVersion": "2023-12-15-preview",
+                      "name": "[[format('{0}/{1}', variables('EGSystemTopicName'), variables('EgSubscriptionName'))]",
+                      "dependsOn": [
+                        "[[format('Microsoft.EventGrid/systemTopics/{0}', variables('EGSystemTopicName'))]"
+                      ],
+                      "properties": {
+                        "destination": {
+                          "endpointType": "StorageQueue",
+                          "properties": {
+                            "queueName": "[[variables('queueName')]",
+                            "resourceId": "[[variables('storageAccountId')]"
+                          }
+                        },
+                        "filter": {
+                          "includedEventTypes": [
+                            "Microsoft.Storage.BlobCreated"
+                          ],
+                          "subjectBeginsWith": "[[format('{0}/{1}', '/blobServices/default/containers', variables('blobContainerName'))]"
+                        }
+                      }
+                    },
+                    {
+                      "type": "Microsoft.Storage/storageAccounts/blobServices/containers/providers/roleAssignments",
+                      "apiVersion": "2018-01-01-preview",
+                      "name": "[[concat(variables('storageAccountName'), '/default/', variables('blobContainerName'), '/Microsoft.Authorization/', variables('blobRaGuid'))]",
+                      "properties": {
+                        "roleDefinitionId": "[[variables('storageBlobReaderRoleId')]",
+                        "principalId": "[[parameters('principalId')]"
+                      }
+                    },
+                    {
+                      "type": "Microsoft.Storage/storageAccounts/queueServices/queues/providers/roleAssignments",
+                      "apiVersion": "2018-01-01-preview",
+                      "name": "[[concat(variables('storageAccountName'), '/default/', variables('queueName'), '/Microsoft.Authorization/',  variables('notificationQueueRaGuid'))]",
+                      "dependsOn": [
+                        "[[variables('notificationQueueResourceId')]"
+                      ],
+                      "properties": {
+                        "roleDefinitionId": "[[variables('storageQueueContributorRoleId')]",
+                        "principalId": "[[parameters('principalId')]"
+                      }
+                    },
+                    {
+                      "type": "Microsoft.Storage/storageAccounts/queueServices/queues/providers/roleAssignments",
+                      "apiVersion": "2018-01-01-preview",
+                      "name": "[[concat(variables('storageAccountName'), '/default/', variables('dlqName'), '/Microsoft.Authorization/', variables('dlqRaGuid'))]",
+                      "dependsOn": [
+                        "[[variables('dlqResourceId')]"
+                      ],
+                      "properties": {
+                        "roleDefinitionId": "[[variables('storageQueueContributorRoleId')]",
+                        "principalId": "[[parameters('principalId')]"
+                      }
+                    }
+                  ]
+                }
+              },
+              "subscriptionId": "[[parameters('StorageAccountSubscription')]",
+              "resourceGroup": "[[parameters('StorageAccountResourceGroupName')]"
+            },
+            {
+              "name": "[[concat(parameters('innerWorkspace'),'/Microsoft.SecurityInsights/', 'AkamaiDataStreamUsingBlob', parameters('guidValue'))]",
+              "apiVersion": "2023-02-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectors",
+              "location": "[parameters('workspace-location')]",
+              "kind": "StorageAccountBlobContainer",
+              "properties": {
+                "connectorDefinitionName": "AkamaiDataStreamDefinition",
+                "dataType": "AkamaiDataStreamWebLog_CL",
+                "dcrConfig": {
+                  "dataCollectionEndpoint": "[[parameters('dcrConfig').dataCollectionEndpoint]",
+                  "dataCollectionRuleImmutableId": "[[parameters('dcrConfig').dataCollectionRuleImmutableId]",
+                  "streamName": "Custom-AkamaiDataStreamWebLog"
+                },
+                "auth": {
+                  "type": "ServicePrincipal"
+                },
+                "request": {
+                  "StorageAccountSubscriptionId": "[[parameters('StorageAccountSubscription')]",
+                  "StorageAccountResourceGroupName": "[[parameters('StorageAccountResourceGroupName')]",
+                  "QueueUri": "[[uri(concat('https://', variables('storageAccountName'), '.queue.core', '.windows.net', '/'), variables('queueName'))]",
+                  "DlqUri": "[[uri(concat('https://', variables('storageAccountName'), '.queue.core', '.windows.net', '/'), variables('dlqName'))]"
+                },
+                "response": {
+                  "eventsJsonPaths": [
+                    "$"
+                  ],
+                  "format": "json",
+                  "isGzipCompressed": true
+                }
+              },
+              "dependsOn": [
+                "[[variables('nestedDeploymentId')]"
+              ]
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "contentProductId": "[concat(take(variables('_solutionId'), 50),'-','rdc','-', uniqueString(concat(variables('_solutionId'),'-','ResourcesDataConnector','-',variables('_dataConnectorContentIdConnections1'),'-', variables('dataConnectorCCPVersion'))))]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "version": "[variables('dataConnectorCCPVersion')]"
+      }
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentPackages",
+      "apiVersion": "2023-04-01-preview",
+      "location": "[parameters('workspace-location')]",
+      "properties": {
+        "version": "3.0.0",
+        "kind": "Solution",
+        "contentSchemaVersion": "3.0.0",
+        "displayName": "Akamai DataStream CCF",
+        "publisherDisplayName": "Konstantinos Lianos",
+        "descriptionHtml": "<p><strong>Note:</strong> Please refer to the following before installing the solution:</p>\n<p>• Review the solution <a href=\"https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/Akamai%20DataStream%20CCF/ReleaseNotes.md\">Release Notes</a></p>\n<p>• There may be <a href=\"https://aka.ms/sentinelsolutionsknownissues\">known issues</a> pertaining to this Solution, please refer to them before installing.</p>\n<p>The <a href=\"https://techdocs.akamai.com/datastream2/docs\">Akamai DataStream 2</a> solution provides the capability to ingest Akamai edge HTTP access logs (web logs) into Microsoft Sentinel using the Codeless Connector Framework (CCF) and Azure Blob Storage. Akamai DataStream 2 delivers logs as gzip-compressed JSON blobs to an Azure Storage container, and the connector reads them through the CCF blob pattern. Refer to <a href=\"https://techdocs.akamai.com/datastream2/docs\">Akamai DataStream 2 documentation</a> for more information.</p>\n<p><strong>Underlying Microsoft Technologies used:</strong></p>\n<ol type=\"a\">\n<li><p><a href=\"https://learn.microsoft.com/en-us/azure/sentinel/create-codeless-connector\">Codeless Connector Framework</a></p>\n</li>\n<li><p><a href=\"https://learn.microsoft.com/en-us/azure/sentinel/data-connection-rules-reference-azure-storage\">Azure Storage Blob CCF data connector</a></p>\n</li>\n</ol>\n<p><strong>Data Connectors:</strong> 1</p>\n<p><a href=\"https://aka.ms/azuresentinel\">Learn more about Microsoft Sentinel</a> | <a href=\"https://aka.ms/azuresentinelsolutionsdoc\">Learn more about Solutions</a></p>\n",
+        "contentKind": "Solution",
+        "contentProductId": "[variables('_solutioncontentProductId')]",
+        "id": "[variables('_solutioncontentProductId')]",
+        "icon": "<img src=\"https://raw.githubusercontent.com/Azure/Azure-Sentinel/master/Logos/Azure_Sentinel.svg\"width=\"75px\"height=\"75px\">",
+        "contentId": "[variables('_solutionId')]",
+        "parentId": "[variables('_solutionId')]",
+        "source": {
+          "kind": "Solution",
+          "name": "Akamai DataStream CCF",
+          "sourceId": "[variables('_solutionId')]"
+        },
+        "author": {
+          "name": "Konstantinos Lianos",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Konstantinos Lianos",
+          "email": "Konstantinos_lianos@hotmail.com",
+          "tier": "Community",
+          "link": "https://github.com/Azure/Azure-Sentinel/issues"
+        },
+        "dependencies": {
+          "operator": "AND",
+          "criteria": [
+            {
+              "kind": "DataConnector",
+              "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+              "version": "[variables('dataConnectorCCPVersion')]"
+            }
+          ]
+        },
+        "firstPublishDate": "2026-12-01",
+        "providers": [
+          "Akamai"
+        ],
+        "categories": {
+          "domains": [
+            "Networking",
+            "Security - Network"
+          ]
+        }
+      },
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('_solutionId'))]"
+    }
+  ],
+  "outputs": {}
+}

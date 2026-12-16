@@ -1,0 +1,42 @@
+id: b36509b2-a84c-48ea-abbf-d1b6f3a1249c
+name: Malanta - Host querying several domains of one Malanta cluster
+description: |
+  'Hosts that queried two or more domains belonging to the same Malanta infrastructure cluster in the last 7 days. Several domains from one cluster on one host is stronger evidence of contact with that infrastructure than a single match. DNS telemetry comes from the ASIM DNS parser (_Im_Dns).'
+requiredDataConnectors:
+  - connectorId: ThreatIntelligenceTaxii
+    dataTypes:
+      - ThreatIntelIndicators
+tactics:
+  - ResourceDevelopment
+relevantTechniques:
+  - T1583.001
+query: |
+  let dnsMatches = (lookback:timespan) {
+        _Im_Dns(starttime = ago(lookback), endtime = now())
+        | where isnotempty(DnsQuery)
+        | extend QueryName = trim_end(@"\.", tolower(DnsQuery))
+        // Match the name and each parent (a.b.example.com -> b.example.com -> example.com); a bare TLD is skipped.
+        | extend NameLabels = split(QueryName, ".")
+        | mv-expand with_itemindex = LabelIndex NameLabel = NameLabels to typeof(string)
+        | where LabelIndex < array_length(NameLabels) - 1
+        | extend Candidate = strcat_array(array_slice(NameLabels, LabelIndex, -1), ".")
+        | join kind=inner (MalantaIndicators() | where ObservableType == "domain" and not(Revoked) and not(IsDeleted)
+            | project Candidate = NormalizedObservable, StixId, Classification, Active, Freshness, FirstObserved, LastObserved, ActorLabels) on Candidate
+    };
+  let lookback = 7d;
+  dnsMatches(lookback)
+  | join kind=inner (MalantaClusterMembership() | where MembershipActive | project StixId = IndicatorStixId, ClusterStixId, ClusterName) on StixId
+  | summarize Indicators = make_set(Candidate, 20), IndicatorCount = dcount(Candidate), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated)
+      by SrcHostname, SrcIpAddr, ClusterName, ClusterStixId
+  | where IndicatorCount >= 2
+  | order by IndicatorCount desc
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: SrcHostname
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: SrcIpAddr
+version: 1.0.1

@@ -1,5 +1,14 @@
 # Changelog for ASimDns.yaml
 
+## Version 0.5.8
+
+- (2026-12-03) Honor exact workspace watchlist keys and forward raw-event cutoffs without converting built-in identities. - [PR #15983](https://github.com/Azure/Azure-Sentinel/pull/15983)
+- Set the declared schema version to `1.0.0`.
+
+## Version 0.5.7
+
+- (2026-11-26) Forward the `pack` parameter to the Gigamon V-Series DNS parser - [PR #15704](https://github.com/Azure/Azure-Sentinel/pull/15704)
+
 ## Version 0.5.6
 
 - (2026-10-23) Added the CrowdStrike Falcon Data Replicator DNS parser with disable-watchlist and `pack` parameter support - [PR #15417](https://github.com/Azure/Azure-Sentinel/pull/15417)

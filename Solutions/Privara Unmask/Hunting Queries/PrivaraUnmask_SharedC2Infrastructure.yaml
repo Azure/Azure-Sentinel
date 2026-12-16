@@ -1,0 +1,27 @@
+id: f99e6fba-bd44-419f-9708-b34a99bcf75e
+name: Privara Unmask - C2 servers shared by several samples or families
+description: |
+  'Finds C2 hosts that Privara Unmask recovered from more than one distinct sample in your analyses, for example a campaign that rebuilt its APK, or one operator running several malware families. Shared infrastructure is a good candidate for blocking and for wider hunting.'
+description-detailed: |
+  Groups your Privara Unmask C2 results of the last 90 days by C2 host and lists the hosts seen in two or more distinct samples, with the families, packages, liveness and first and last time recovered. Hosts are shown defanged.
+requiredDataConnectors:
+  - connectorId: PrivaraUnmaskCCFDefinition
+    dataTypes:
+      - PrivaraUnmaskIndicators_CL
+tactics:
+  - CommandAndControl
+relevantTechniques:
+  - T1071
+query: |
+  PrivaraUnmaskIndicators_CL
+  | where TimeGenerated > ago(90d)
+  | summarize arg_max(TimeGenerated, *) by IndicatorId
+  // A URL C2 on a shared site (t.me, pastebin.com, ...) is not shared attacker infrastructure: left out.
+  | where not(HostType == "domain" and Kind == "url")
+  | extend C2Host = tolower(trim_end(@"\.", Host))
+  | extend DefangedHost = replace_string(C2Host, ".", "[.]")
+  | summarize Samples = dcount(SampleSHA256), Families = make_set_if(Family, isnotempty(Family)), Packages = make_set_if(PackageName, isnotempty(PackageName), 10), LiveResults = countif(IsLive), Kinds = make_set(Kind), FirstRecovered = min(TimeGenerated), LastRecovered = max(TimeGenerated), ExampleC2 = take_any(Defanged) by DefangedHost, HostType
+  | where Samples > 1
+  | extend FamilyCount = array_length(Families)
+  | sort by Samples desc, FamilyCount desc
+version: 1.0.0

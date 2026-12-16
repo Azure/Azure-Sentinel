@@ -1,5 +1,6 @@
 | **Version** | **Date Modified (DD-MM-YYYY)** | **Change History**                                                             |
 |-------------|--------------------------------|--------------------------------------------------------------------------------|
+| 3.4.0       | 01-12-2026                     | Updated Rapid7InsightVM **CCF data connector** to support multiple connections with unique aliases, per-connection region settings, and grid-based management of Assets and Vulnerabilities pollers. Added guidance that existing pollers continue running but may not appear in the connections grid. |
 | 3.3.1       | 18-09-2026                     | Updated Rapid7InsightVM **CCP data connector** definition to use adjustable QueryWindow. |
 | 3.3.0       | 01-07-2026                     | Updated Rapid7InsightVM **CCP data connector** definition generally available. |
 | 3.2.0       | 05-03-2026                     | Added new Rapid7InsightVM **CCP data connector**                              |

@@ -48,7 +48,7 @@ class DefenderWorkbookPackagingTests(unittest.TestCase):
             "xdrMetadata": {
                 "schemaVersion": "1.0.0",
                 "contentId": str(uuid.uuid5(uuid.NAMESPACE_URL, "fixture/workbook/content")),
-                "instanceId": str(uuid.uuid5(uuid.NAMESPACE_URL, "fixture/workbook/instance")),
+                "instanceId": str(uuid.uuid5(uuid.NAMESPACE_URL, "fixture/workbook/content")),
                 "version": "3.1.0",
                 "displayName": "Synthetic workbook",
             },
@@ -725,8 +725,9 @@ class DefenderWorkbookPackagingTests(unittest.TestCase):
         ordinary = copy.deepcopy(self.notebook)
         ordinary["contentProvenance"].pop("requiredWorkspaceFunctions")
         ordinary["contentProvenance"]["conversion"]["queries"][0].pop("workspaceFunctions")
+        ordinary_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "ordinary/content"))
         for field in ("contentId", "instanceId"):
-            ordinary["xdrMetadata"][field] = str(uuid.uuid5(uuid.NAMESPACE_URL, f"ordinary/{field}"))
+            ordinary["xdrMetadata"][field] = ordinary_id
         other.write_text(json.dumps(ordinary), encoding="utf-8")
         self.data["XDR Workbooks"].insert(0, other.relative_to(self.solution).as_posix())
         template = copy.deepcopy(self.template)
@@ -977,8 +978,9 @@ class DefenderWorkbookPackagingTests(unittest.TestCase):
         authored = {self.source: self.source.read_bytes(), self.target: self.target.read_bytes()}
         for index in (1, 2):
             document = copy.deepcopy(self.notebook)
+            doc_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"fixture/{index}/content"))
             for field in ("contentId", "instanceId"):
-                document["xdrMetadata"][field] = str(uuid.uuid5(uuid.NAMESPACE_URL, f"fixture/{index}/{field}"))
+                document["xdrMetadata"][field] = doc_id
             path = self.target.with_name(f"workbook-{index}.json")
             path.write_text(json.dumps(document), encoding="utf-8")
             self.data["XDR Workbooks"].append(path.relative_to(self.solution).as_posix())
@@ -1009,7 +1011,7 @@ class DefenderWorkbookPackagingTests(unittest.TestCase):
             provenance = props["content"]["contentProvenance"]
             self.assertEqual({"packageId", "packageVersion", "contentId", "contentVersion"}, set(provenance))
             self.assertEqual("3.2.7", provenance["contentVersion"])
-            self.assertNotEqual(props["id"], provenance["contentId"])
+            self.assertEqual(props["id"], provenance["contentId"])
             for field in ("packageId", "packageVersion", "contentId"):
                 self.assertEqual(provenance[field], registration["properties"][field])
             self.assertEqual(provenance["contentVersion"], registration["properties"]["version"])
@@ -1182,15 +1184,36 @@ class DefenderWorkbookPackagingTests(unittest.TestCase):
         self.invoke(success=False)
 
     def test_colliding_authored_identities_are_not_rewritten(self) -> None:
-        self.notebook["xdrMetadata"]["instanceId"] = self.notebook["xdrMetadata"]["contentId"]
-        self.write()
-        self.invoke(success=False)
         self.notebook["xdrMetadata"]["instanceId"] = str(uuid.uuid5(uuid.NAMESPACE_URL, "fixture/other"))
+        self.write()
+        mismatch = self.invoke(success=False)["error"]
+        self.assertIn("mismatched GUIDs", mismatch)
+        self.assertIn(self.notebook["xdrMetadata"]["contentId"], mismatch)
+        self.assertIn(self.notebook["xdrMetadata"]["instanceId"], mismatch)
+        self.assertIn("Update xdrMetadata.instanceId", mismatch)
+        self.notebook["xdrMetadata"]["instanceId"] = self.notebook["xdrMetadata"]["contentId"]
         self.write()
         other = self.target.with_name("other.json")
         other.write_bytes(self.target.read_bytes())
         self.data["XDR Workbooks"].append(other.relative_to(self.solution).as_posix())
         self.invoke(success=False)
+
+    def test_xdr_metadata_errors_report_specific_field(self) -> None:
+        baseline = copy.deepcopy(self.notebook)
+        cases = (
+            ("missing-metadata", lambda d: d.pop("xdrMetadata"), "missing the required 'xdrMetadata' object"),
+            ("bad-schema", lambda d: d["xdrMetadata"].__setitem__("schemaVersion", "2.0.0"), "unsupported xdrMetadata.schemaVersion '2.0.0'"),
+            ("bad-content-id", lambda d: d["xdrMetadata"].__setitem__("contentId", "not-a-guid"), "invalid xdrMetadata.contentId 'not-a-guid'"),
+            ("bad-instance-id", lambda d: d["xdrMetadata"].__setitem__("instanceId", "not-a-guid"), "invalid xdrMetadata.instanceId 'not-a-guid'"),
+            ("blank-display-name", lambda d: d["xdrMetadata"].__setitem__("displayName", "   "), "missing a non-empty xdrMetadata.displayName"),
+        )
+        for name, mutate, expected in cases:
+            with self.subTest(case=name):
+                self.notebook = copy.deepcopy(baseline)
+                mutate(self.notebook)
+                self.write()
+                err = self.invoke(success=False)["error"]
+                self.assertIn(expected, err)
 
     def test_arm_looking_strings_escape_only_deployment_copies(self) -> None:
         self.notebook["xdrMetadata"]["displayName"] = "[authored title]"
