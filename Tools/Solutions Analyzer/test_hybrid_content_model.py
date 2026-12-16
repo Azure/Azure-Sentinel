@@ -380,8 +380,12 @@ kind: Scheduled
             expected_legacy,
         )
         self.assertEqual(
-            analyzer.CONTENT_ITEMS_FIELDNAMES[-2:],
-            ["legacy_workbook_metadata", "alternative_content_sources"],
+            analyzer.CONTENT_ITEMS_FIELDNAMES[-3:],
+            [
+                "legacy_workbook_metadata",
+                "alternative_content_sources",
+                "content_description_source",
+            ],
         )
         self.assertEqual(
             analyzer.CONTENT_TABLES_MAPPING_FIELDNAMES,
@@ -509,6 +513,10 @@ kind: Scheduled
         analyzer.merge_legacy_workbook_metadata(missing, catalog)
         self.assertEqual(missing["content_name"], "Catalog title")
         self.assertEqual(missing["content_description"], "Catalog description")
+        self.assertEqual(
+            missing["content_description_source"],
+            "legacy_workbook_catalog",
+        )
         self.assertEqual(missing["content_version"], "2.0.0")
         self.assertEqual(missing["content_required_connectors"], "CatalogConnector")
         self.assertEqual(missing["metadata_author"], "Catalog provider")
@@ -565,7 +573,9 @@ kind: Scheduled
         self.assertEqual(
             json.loads(solution["alternative_content_sources"]),
             [{
+                "evidence": "Full parsed JSON equality",
                 "path": "Workbooks/OldName.json",
+                "relationship": "exact_parsed_json",
                 "url": "https://github.example/Workbooks/OldName.json",
             }],
         )
@@ -647,6 +657,159 @@ kind: Scheduled
 
         self.assertEqual(stats["duplicate_top_level"], 0)
         self.assertEqual(items, [top_level, solution, defender])
+
+    def test_1password_query_equivalent_copy_is_linked_but_not_deduplicated(self):
+        query = [
+            "OnePasswordEventLogs_CL | where EventType == \"signin\"",
+            "SigninLogs | take 10",
+        ]
+        solution = {
+            "content_name": "1Password",
+            "content_type": "workbook",
+            "content_file": "1Password.json",
+            "content_relative_path": "Workbooks/1Password.json",
+            "content_id": "",
+            "content_source": "Solution",
+            "solution_name": "1Password",
+            "solution_folder": "1Password",
+            "content_description": "",
+            "_content_queries": query,
+            "_workbook_normalized_json": analyzer.canonicalize_workbook_json({
+                "version": "Notebook/1.0",
+                "items": [{"query": "\n".join(query)}],
+                "parameterId": "solution-uuid",
+            }),
+        }
+        top_level = {
+            "content_name": "1Password Events Workbook",
+            "content_type": "workbook",
+            "content_file": "1Password.json",
+            "content_id": "",
+            "content_source": "GitHub Only",
+            "solution_name": "",
+            "solution_folder": "",
+            "content_description": "Gain insights into 1Password events.",
+            "legacy_workbook_metadata": json.dumps({
+                "title": "1Password Events Workbook",
+                "description": "Gain insights into 1Password events.",
+            }),
+            "content_github_url": "https://github.example/Workbooks/1Password.json",
+            "_content_queries": query,
+            "_workbook_normalized_json": analyzer.canonicalize_workbook_json({
+                "version": "Notebook/1.0",
+                "items": [{"query": "\n".join(query)}],
+                "parameterId": "legacy-uuid",
+            }),
+        }
+        items = [solution, top_level]
+
+        stats = analyzer.deduplicate_ordinary_workbooks(items, [])
+
+        self.assertEqual(items, [solution, top_level])
+        self.assertEqual(stats["duplicate_top_level"], 0)
+        self.assertEqual(stats["related_pairs"], 1)
+        self.assertEqual(stats["propagated_descriptions"], 1)
+        solution_sources = json.loads(solution["alternative_content_sources"])
+        legacy_sources = json.loads(top_level["alternative_content_sources"])
+        self.assertEqual(
+            solution_sources[0]["relationship"],
+            "query_equivalent_nonidentical",
+        )
+        self.assertIn("full parsed json differs", solution_sources[0]["evidence"].lower())
+        self.assertEqual(
+            legacy_sources[0]["path"],
+            "Solutions/1Password/Workbooks/1Password.json",
+        )
+        self.assertEqual(
+            solution["content_description"],
+            "Gain insights into 1Password events.",
+        )
+        self.assertEqual(
+            solution["content_description_source"],
+            "related_legacy_workbook_catalog",
+        )
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output = Path(temp_dir)
+            docs.generate_content_item_pages(
+                {"1Password": [solution], "GitHub Only": [top_level]},
+                {},
+                output,
+            )
+            pages = [
+                path.read_text(encoding="utf-8")
+                for path in (output / "content").glob("*.md")
+            ]
+            docs.generate_content_type_index(
+                "workbook", [solution, top_level], output
+            )
+            docs.generate_solution_page(
+                "1Password",
+                [{"solution_name": "1Password"}],
+                output,
+                content_items=[solution],
+            )
+            workbook_index = (output / "content" / "workbooks.md").read_text(
+                encoding="utf-8"
+            )
+            solution_page = (output / "solutions" / "1password.md").read_text(
+                encoding="utf-8"
+            )
+
+        self.assertTrue(
+            any(
+                "Query-equivalent, nonidentical companion" in page
+                and "Workbooks/1Password.json" in page
+                for page in pages
+            )
+        )
+        self.assertTrue(
+            any(
+                "related legacy workbook catalog entry" in page
+                for page in pages
+            )
+        )
+        self.assertIn("| Name | Description | Source |", workbook_index)
+        self.assertIn("Gain insights into 1Password events.", workbook_index)
+        self.assertIn("| Name | Description | Tables Used |", solution_page)
+        self.assertIn("Gain insights into 1Password events.", solution_page)
+
+    def test_related_workbook_does_not_replace_explicit_solution_description(self):
+        query = ["ExampleTable_CL | take 1"]
+        solution = {
+            "content_name": "Example",
+            "content_type": "workbook",
+            "content_file": "Example.json",
+            "content_source": "Solution",
+            "solution_name": "Example",
+            "solution_folder": "Example",
+            "content_description": "Authored solution description",
+            "content_description_source": "workbook_json",
+            "_content_queries": query,
+            "_workbook_normalized_json": "solution-json",
+        }
+        top_level = {
+            "content_name": "Example",
+            "content_type": "workbook",
+            "content_file": "Example.json",
+            "content_source": "GitHub Only",
+            "solution_name": "",
+            "solution_folder": "",
+            "content_description": "Catalog description",
+            "legacy_workbook_metadata": json.dumps({"description": "Catalog description"}),
+            "_content_queries": query,
+            "_workbook_normalized_json": "legacy-json",
+        }
+
+        analyzer.link_nonidentical_ordinary_workbook_counterparts(
+            [solution, top_level]
+        )
+
+        self.assertEqual(
+            solution["content_description"],
+            "Authored solution description",
+        )
+        self.assertEqual(solution["content_description_source"], "workbook_json")
 
 
 if __name__ == "__main__":

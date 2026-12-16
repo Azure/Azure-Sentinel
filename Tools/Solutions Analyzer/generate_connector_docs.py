@@ -1034,6 +1034,14 @@ def get_content_item_key(item: Dict[str, str]) -> str:
     )
 
 
+def format_content_description(description: str, max_length: int = 160) -> str:
+    """Format a content description for use in a Markdown table."""
+    rendered = " ".join((description or "").split()).replace("|", "\\|")
+    if len(rendered) > max_length:
+        return f"{rendered[:max_length - 3].rstrip()}..."
+    return rendered or "-"
+
+
 def format_tactics(tactics: str) -> str:
     """
     Format a tactics string with spaces after commas for better wrapping in tables.
@@ -3015,6 +3023,17 @@ def generate_content_item_pages(content_items_by_solution: Dict[str, List[Dict[s
                     if desc.startswith('"') and desc.endswith('"'):
                         desc = desc[1:-1]
                     f.write(f"{desc}\n\n")
+                    description_source = item.get('content_description_source', '')
+                    if description_source == 'related_legacy_workbook_catalog':
+                        f.write(
+                            "> *Description source: related legacy workbook catalog entry; "
+                            "the companion workbook JSON is query-equivalent but nonidentical.*\n\n"
+                        )
+                    elif description_source == 'related_workbook_source':
+                        f.write(
+                            "> *Description source: related workbook source; "
+                            "the companion workbook JSON is query-equivalent but nonidentical.*\n\n"
+                        )
                 
                 # Metadata table
                 f.write("| Attribute | Value |\n")
@@ -3130,10 +3149,21 @@ def generate_content_item_pages(content_items_by_solution: Dict[str, List[Dict[s
                         url = str(source.get('url', '') or '').strip()
                         if not path:
                             continue
-                        if url:
-                            f.write(f"- [{path}]({url})\n")
+                        relationship = source.get('relationship', '')
+                        if relationship == 'exact_parsed_json':
+                            relationship_label = "Exact parsed-JSON copy"
+                        elif relationship == 'query_equivalent_nonidentical':
+                            relationship_label = "Query-equivalent, nonidentical companion"
                         else:
-                            f.write(f"- `{path}`\n")
+                            relationship_label = "Exact parsed-JSON copy"
+                        detail = str(source.get('evidence', '') or '').strip()
+                        if url:
+                            rendered = f"- [{path}]({url}) — **{relationship_label}**"
+                        else:
+                            rendered = f"- `{path}` — **{relationship_label}**"
+                        if detail:
+                            rendered += f": {detail}"
+                        f.write(f"{rendered}\n")
                     f.write("\n")
 
                 source_content_path = item.get('source_content_path', '')
@@ -3457,6 +3487,9 @@ def generate_content_type_letter_page(content_type: str, letter: str, items: Lis
         elif content_type == 'hunting_query':
             f.write("| Name | Tactics | Source |\n")
             f.write("|:-----|:--------|:-------|\n")
+        elif content_type == 'workbook':
+            f.write("| Name | Description | Source |\n")
+            f.write("|:-----|:------------|:-------|\n")
         else:
             f.write("| Name | Source |\n")
             f.write("|:-----|:-------|\n")
@@ -3490,6 +3523,11 @@ def generate_content_type_letter_page(content_type: str, letter: str, items: Lis
             elif content_type == 'hunting_query':
                 tactics = format_tactics(item.get('content_tactics', '-')) or '-'
                 f.write(f"| {content_link} | {tactics} | {source_display} |\n")
+            elif content_type == 'workbook':
+                description = format_content_description(
+                    item.get('content_description', '')
+                )
+                f.write(f"| {content_link} | {description} | {source_display} |\n")
             else:
                 f.write(f"| {content_link} | {source_display} |\n")
         
@@ -3601,6 +3639,9 @@ def generate_content_type_index(content_type: str, items: List[Dict[str, str]],
                 elif content_type == 'hunting_query':
                     f.write("| Name | Tactics | Source |\n")
                     f.write("|:-----|:--------|:-------|\n")
+                elif content_type == 'workbook':
+                    f.write("| Name | Description | Source |\n")
+                    f.write("|:-----|:------------|:-------|\n")
                 else:
                     f.write("| Name | Source |\n")
                     f.write("|:-----|:-------|\n")
@@ -3634,6 +3675,11 @@ def generate_content_type_index(content_type: str, items: List[Dict[str, str]],
                     elif content_type == 'hunting_query':
                         tactics = format_tactics(item.get('content_tactics', '-')) or '-'
                         f.write(f"| {content_link} | {tactics} | {source_display} |\n")
+                    elif content_type == 'workbook':
+                        description = format_content_description(
+                            item.get('content_description', '')
+                        )
+                        f.write(f"| {content_link} | {description} | {source_display} |\n")
                     else:
                         f.write(f"| {content_link} | {source_display} |\n")
                 
@@ -6821,12 +6867,15 @@ def generate_solution_page(solution_name: str, connectors: List[Dict[str, str]],
                         f.write("\n")
                 else:
                     # Include tables for other content types
-                    # Workbooks don't have useful descriptions, so omit the Description column
+                    # Workbook descriptions may come from explicit JSON or supported catalog evidence.
                     if content_type == 'workbook':
-                        f.write("| Name | Tables Used |\n")
-                        f.write("|:-----|:------------|\n")
+                        f.write("| Name | Description | Tables Used |\n")
+                        f.write("|:-----|:------------|:------------|\n")
                         for item in sorted(items, key=lambda x: x.get('content_name', '')):
                             name = item.get('content_name', 'N/A')
+                            description = format_content_description(
+                                item.get('content_description', '')
+                            )
                             content_key = get_content_item_key(item)
                             tables_with_usage = content_tables_mapping.get(content_key, [])
                             tables_str = format_tables_simple(tables_with_usage)
@@ -6835,7 +6884,7 @@ def generate_solution_page(solution_name: str, connectors: List[Dict[str, str]],
                             uses_asim = any(is_asim_parser(t[0]) for t in tables_with_usage) if tables_with_usage else False
                             if uses_asim:
                                 name_display = f"{ASIM_ICON} {name_display}"
-                            f.write(f"| {name_display} | {tables_str} |\n")
+                            f.write(f"| {name_display} | {description} | {tables_str} |\n")
                         f.write("\n")
                     else:
                         f.write("| Name | Description | Tables Used |\n")
