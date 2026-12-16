@@ -46,7 +46,7 @@ query: |
   ]);
   AuditLogs
   | where TimeGenerated between (starttime .. endtime)
-  | where OperationName =~ "Add member to role."
+  | where OperationName in~ ("Add member to role", "Add member to role.")
   | where Result =~ "success"
   // Extract actor
   | extend ActorUpn = tostring(parse_json(tostring(InitiatedBy.user)).userPrincipalName)
@@ -56,26 +56,18 @@ query: |
         tostring(parse_json(tostring(InitiatedBy.user)).ipAddress),
         tostring(parse_json(tostring(InitiatedBy.app)).ipAddress))
   | extend Actor = iff(isnotempty(ActorUpn), ActorUpn, ActorApp)
-  // Expand target resources to find both the user and the role entries
+  // Expand target resources to find the target user
   | mv-expand TargetResource = TargetResources
   | extend ResourceType = tostring(TargetResource.type)
   | extend ResourceUPN  = tostring(TargetResource.userPrincipalName)
-  | extend ResourceName = tostring(TargetResource.displayName)
   // Identify the target user (guest/external) by #EXT# marker
   | where ResourceType =~ "User" and ResourceUPN has "#EXT#"
   | extend GuestUPN = ResourceUPN
   | extend GuestId  = tostring(TargetResource.id)
-  // Join back to find the role name in the same event
-  | join kind=inner (
-      AuditLogs
-      | where TimeGenerated between (starttime .. endtime)
-      | where OperationName =~ "Add member to role."
-      | where Result =~ "success"
-      | mv-expand TargetResource = TargetResources
-      | where tostring(TargetResource.type) =~ "Role"
-      | extend RoleName = tostring(TargetResource.displayName)
-      | summarize RoleName = any(RoleName) by CorrelationId
-  ) on CorrelationId
+  // The role name is in the user target's modifiedProperties (the Role target carries no displayName)
+  | mv-expand ModProp = TargetResource.modifiedProperties
+  | where tostring(ModProp.displayName) =~ "Role.DisplayName"
+  | extend RoleName = trim('"', tostring(ModProp.newValue))
   // Keep only privileged roles
   | where RoleName in~ (privilegedRoles)
   | extend AccountName      = tostring(split(GuestUPN, "@")[0])
@@ -108,7 +100,7 @@ entityMappings:
     fieldMappings:
       - identifier: Address
         columnName: ActorIp
-version: 1.0.0
+version: 1.0.1
 metadata:
     source:
         kind: Community
