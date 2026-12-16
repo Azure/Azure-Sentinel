@@ -43,6 +43,8 @@ The Solution Connector Tables Analyzer is a comprehensive tool that scans the Az
 - Analyze analytics rules, hunting queries, playbooks, workbooks, Defender custom detections, Defender workbooks, watchlists, and summary rules
 - Extract table references and filter fields from KQL queries
 - Extract each workbook query independently, including recursively nested query items
+- Enrich legacy top-level workbooks from `Workbooks/WorkbooksMetadata.json` without overwriting explicit workbook or solution metadata
+- Consolidate only full parsed-JSON-identical ordinary top-level/solution workbook copies, retaining every matching solution record and recording all alternative top-level GitHub sources; query-equivalent but nonidentical workbooks and Defender workbooks remain distinct
 - Reconcile solution-relative manifest paths, XDR package payload/registration pairs, per-item scope, versions, and conversion provenance
 - Classify content by source: Solution, Standalone (community), or GitHub Only (legacy)
 - Associate standalone content with matching connectors based on tables and filters

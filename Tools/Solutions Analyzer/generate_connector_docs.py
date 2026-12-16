@@ -995,16 +995,43 @@ def convert_relative_images_to_github(content: str, github_base_url: str) -> str
     return content
 
 
-def get_content_key(content_id: str, content_name: str, solution_name: str) -> str:
+def get_content_key(
+    content_id: str,
+    content_name: str,
+    solution_name: str,
+    content_file: str = "",
+    content_type: str = "",
+    solution_folder: str = "",
+) -> str:
     """
     Generate a unique key for content items.
-    Uses content_id if available, otherwise falls back to content_name + solution_name.
-    This handles cases where content_id is empty (e.g., workbooks, playbooks).
+    Source file identity takes precedence when available so display-name
+    enrichment and synthetic solution labels cannot disconnect table mappings.
     """
+    if content_file:
+        owner = solution_folder or solution_name
+        if owner in ("GitHub Only", "Standalone Content"):
+            owner = solution_folder
+        return "::".join((
+            content_type or "content",
+            owner,
+            content_file.replace("\\", "/"),
+        ))
     if content_id:
         return content_id
-    # Fallback: use content_name + solution_name as composite key
     return f"{content_name}::{solution_name}"
+
+
+def get_content_item_key(item: Dict[str, str]) -> str:
+    """Build a stable key directly from a content item or mapping CSV row."""
+    return get_content_key(
+        item.get("content_id", ""),
+        item.get("content_name", ""),
+        item.get("solution_name", ""),
+        item.get("content_file", ""),
+        item.get("content_type", ""),
+        item.get("solution_folder", ""),
+    )
 
 
 def format_tactics(tactics: str) -> str:
@@ -1227,7 +1254,7 @@ def get_item_selection_criteria(item: Dict[str, str], table: str,
     content_id = item.get('content_id', '')
     content_name = item.get('content_name', '')
     item_solution = item.get('solution_name', '')
-    content_key = get_content_key(content_id, content_name, item_solution)
+    content_key = get_content_item_key(item)
     
     # Try both content_id and content_key for lookup
     filter_fields = content_filter_fields_lookup.get(content_id, '')
@@ -2956,7 +2983,7 @@ def generate_content_item_pages(content_items_by_solution: Dict[str, List[Dict[s
             type_display = CONTENT_TYPE_DISPLAY_NAMES.get(content_type, content_type.replace('_', ' ').title())
             
             # Get tables used by this content item
-            content_key = get_content_key(content_id, content_name, solution_name)
+            content_key = get_content_item_key(item)
             tables_with_usage = content_tables_mapping.get(content_key, [])
             
             # Check if this content item uses any ASIM parsers
@@ -3047,6 +3074,67 @@ def generate_content_item_pages(content_items_by_solution: Dict[str, List[Dict[s
                     f.write(f"| **Source** | [View on GitHub]({github_url}) |\n")
                 
                 f.write("\n")
+
+                legacy_metadata: Dict[str, Any] = {}
+                legacy_metadata_raw = item.get('legacy_workbook_metadata', '')
+                if legacy_metadata_raw:
+                    try:
+                        parsed_legacy_metadata = json.loads(legacy_metadata_raw)
+                        if isinstance(parsed_legacy_metadata, dict):
+                            legacy_metadata = parsed_legacy_metadata
+                    except (TypeError, ValueError):
+                        legacy_metadata = {}
+
+                if legacy_metadata:
+                    f.write("## Workbook Catalog Metadata\n\n")
+                    f.write("| Attribute | Value |\n")
+                    f.write("|:----------|:------|\n")
+                    catalog_fields = [
+                        ("Catalog Key", "workbookKey", False),
+                        ("Title", "title", False),
+                        ("Provider", "provider", False),
+                        ("Version", "version", False),
+                        ("Data Type Dependencies", "dataTypesDependencies", True),
+                        ("Data Connector Dependencies", "dataConnectorsDependencies", True),
+                        ("Logo", "logoFileName", False),
+                        ("Preview Images", "previewImagesFileNames", True),
+                    ]
+                    for label, field, is_list in catalog_fields:
+                        value = legacy_metadata.get(field, '')
+                        if is_list and isinstance(value, list):
+                            value = ", ".join(str(entry) for entry in value if str(entry).strip())
+                        if value:
+                            rendered = str(value).replace("|", "\\|")
+                            f.write(f"| **{label}** | {rendered} |\n")
+                    f.write("\n")
+
+                alternative_sources: List[Dict[str, str]] = []
+                alternative_sources_raw = item.get('alternative_content_sources', '')
+                if alternative_sources_raw:
+                    try:
+                        parsed_sources = json.loads(alternative_sources_raw)
+                        if isinstance(parsed_sources, list):
+                            alternative_sources = [
+                                source for source in parsed_sources
+                                if isinstance(source, dict)
+                            ]
+                    except (TypeError, ValueError):
+                        alternative_sources = []
+                if alternative_sources:
+                    f.write("## Alternative Source Locations\n\n")
+                    for source in sorted(
+                        alternative_sources,
+                        key=lambda entry: (entry.get('path', ''), entry.get('url', '')),
+                    ):
+                        path = str(source.get('path', '') or source.get('url', '')).strip()
+                        url = str(source.get('url', '') or '').strip()
+                        if not path:
+                            continue
+                        if url:
+                            f.write(f"- [{path}]({url})\n")
+                        else:
+                            f.write(f"- `{path}`\n")
+                    f.write("\n")
 
                 source_content_path = item.get('source_content_path', '')
                 provenance_kind = item.get('provenance_kind', '')
@@ -3806,9 +3894,7 @@ def generate_index_page(solutions: Dict[str, List[Dict[str, str]]], output_dir: 
         solutions_using_asim: Set[str] = set()
         for sol_name, sol_content_items in content_items_by_solution.items():
             for item in sol_content_items:
-                content_name = item.get('content_name', '')
-                content_id = item.get('content_id', '')
-                content_key = get_content_key(content_id, content_name, sol_name)
+                content_key = get_content_item_key(item)
                 tables_with_usage = content_tables_mapping.get(content_key, [])
                 if any(is_asim_parser(t[0]) for t in tables_with_usage):
                     solutions_using_asim.add(sol_name)
@@ -5340,10 +5426,7 @@ def generate_table_pages(tables_map: Dict[str, Dict[str, any]], output_dir: Path
                     
                     for item in items:
                         solution = item.get('solution_name', '')
-                        content_id = item.get('content_id', '')
-                        content_name = item.get('content_name', '')
-                        item_solution = item.get('solution_name', '')
-                        content_key = get_content_key(content_id, content_name, item_solution)
+                        content_key = get_content_item_key(item)
                         content_source = content_source_lookup.get(content_key, 'Solution')
                         
                         if solution and content_source == 'Solution':
@@ -6013,9 +6096,7 @@ def generate_solution_page(solution_name: str, connectors: List[Dict[str, str]],
     # Collect all tables used by content items
     all_content_tables = set()
     for item in content_items:
-        content_name = item.get('content_name', '')
-        content_id = item.get('content_id', '')
-        content_key = get_content_key(content_id, content_name, solution_name)
+        content_key = get_content_item_key(item)
         tables_with_usage = content_tables_mapping.get(content_key, [])
         for table, _ in tables_with_usage:
             all_content_tables.add(table)
@@ -6682,7 +6763,7 @@ def generate_solution_page(solution_name: str, connectors: List[Dict[str, str]],
                             name = item.get('content_name', 'N/A')
                             severity = item.get('content_severity', '') or '-'
                             tactics = format_tactics(item.get('content_tactics', ''))
-                            content_key = get_content_key(item.get('content_id', ''), name, solution_name)
+                            content_key = get_content_item_key(item)
                             tables_with_usage = content_tables_mapping.get(content_key, [])
                             tables_str = format_tables_simple(tables_with_usage)
                             # Link to content item page, with ASIM icon if it uses ASIM parsers
@@ -6714,7 +6795,7 @@ def generate_solution_page(solution_name: str, connectors: List[Dict[str, str]],
                         for item in sorted(active_items, key=lambda x: x.get('content_name', '')):
                             name = item.get('content_name', 'N/A')
                             tactics = format_tactics(item.get('content_tactics', ''))
-                            content_key = get_content_key(item.get('content_id', ''), name, solution_name)
+                            content_key = get_content_item_key(item)
                             tables_with_usage = content_tables_mapping.get(content_key, [])
                             tables_str = format_tables_simple(tables_with_usage)
                             # Link to content item page, with ASIM icon if it uses ASIM parsers
@@ -6746,7 +6827,7 @@ def generate_solution_page(solution_name: str, connectors: List[Dict[str, str]],
                         f.write("|:-----|:------------|\n")
                         for item in sorted(items, key=lambda x: x.get('content_name', '')):
                             name = item.get('content_name', 'N/A')
-                            content_key = get_content_key(item.get('content_id', ''), name, solution_name)
+                            content_key = get_content_item_key(item)
                             tables_with_usage = content_tables_mapping.get(content_key, [])
                             tables_str = format_tables_simple(tables_with_usage)
                             # Link to content item page, with ASIM icon if it uses ASIM parsers
@@ -6762,7 +6843,7 @@ def generate_solution_page(solution_name: str, connectors: List[Dict[str, str]],
                         for item in sorted(items, key=lambda x: x.get('content_name', '')):
                             name = item.get('content_name', 'N/A')
                             desc = item.get('content_description', '')[:100] + '...' if len(item.get('content_description', '')) > 100 else item.get('content_description', '') or '-'
-                            content_key = get_content_key(item.get('content_id', ''), name, solution_name)
+                            content_key = get_content_item_key(item)
                             tables_with_usage = content_tables_mapping.get(content_key, [])
                             
                             # For parsers, use parser_tables if available (enriched from parsers.csv)
@@ -9851,14 +9932,12 @@ def main() -> None:
         with args.content_tables_csv.open("r", encoding="utf-8") as csvfile:
             reader = csv.DictReader(csvfile)
             for row in reader:
-                content_id = row.get('content_id', '')
-                content_name = row.get('content_name', '')
-                solution_name = row.get('solution_name', '')
                 table_name = row.get('table_name', '')
                 content_type = row.get('content_type', '')
                 table_usage = row.get('table_usage', 'read')
                 source_parser = row.get('source_parser', '')
-                content_key = get_content_key(content_id, content_name, solution_name)
+                solution_name = row.get('solution_name', '')
+                content_key = get_content_item_key(row)
                 if content_key and table_name:
                     # Check if table already in list (to avoid duplicates)
                     existing_tables = [t for t, u in content_tables_mapping[content_key]]
@@ -10146,12 +10225,10 @@ def main() -> None:
     for solution_items in content_items_by_solution.values():
         for item in solution_items:
             content_id = item.get('content_id', '')
-            content_name = item.get('content_name', '')
-            solution_name = item.get('solution_name', '')
             content_filter_fields = item.get('content_filter_fields', '')
             
             # Use get_content_key to match the key used in content_table_parser_mapping
-            content_key = get_content_key(content_id, content_name, solution_name)
+            content_key = get_content_item_key(item)
             
             # Merge parser filter_fields for tables that came from parsers
             # (same logic as in generate_content_item_pages)
@@ -10179,11 +10256,8 @@ def main() -> None:
     content_source_lookup: Dict[str, str] = {}
     for solution_items in content_items_by_solution.values():
         for item in solution_items:
-            content_id = item.get('content_id', '')
-            content_name = item.get('content_name', '')
-            solution_name = item.get('solution_name', '')
             content_source = item.get('content_source', 'Solution')
-            content_key = get_content_key(content_id, content_name, solution_name)
+            content_key = get_content_item_key(item)
             if content_key:
                 content_source_lookup[content_key] = content_source
     

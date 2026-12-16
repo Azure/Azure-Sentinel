@@ -208,6 +208,11 @@ See the script documentation for details:
 - Emit `content_dependencies.csv` for normalized connector, data type, workload, workspace-function, and source-content edges; reconcile package installation payloads and content-template registrations without double-counting.
 - Render Defender content types and evidence in static/interactive documentation and register the new CSV with the uploader contract. Adding columns and the new table still requires a deliberate additive server schema/mapping rollout; the existing strict weekly publication path must not be used to bypass that migration.
 
+**Ordinary workbook identity and documentation:**
+- Enrich legacy `Workbooks/` inventory from `WorkbooksMetadata.json` without replacing explicit workbook or solution metadata, and retain the complete catalog object in additive content-item output.
+- Match only full parsed-JSON-identical ordinary workbooks across top-level and solution locations, retain every matching solution record, attach every alternative top-level GitHub source to those records, and keep renamed nonidentical, query-equivalent-only, and Defender-platform artifacts separate.
+- Render legacy catalog metadata, alternative source links, and the correct table mappings on static workbook pages; source-file identity now remains stable when GitHub-only items receive synthetic display labels.
+
 ### v9.12 - Published documentation endpoints and schema compatibility
 
 **Documentation collector recovery:**

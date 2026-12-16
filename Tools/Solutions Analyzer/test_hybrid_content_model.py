@@ -212,6 +212,16 @@ class HybridContentModelTests(unittest.TestCase):
             tables.extend(query_tables)
         self.assertEqual(set(tables), {"DeviceEvents", "EmailEvents"})
 
+    def test_workbook_collection_preserves_list_metadata_without_crashing(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "WorkbookMetadata.json"
+            path.write_text(json.dumps([{"title": "Metadata"}]), encoding="utf-8")
+            item = analyzer.extract_content_item_from_workbook(
+                path, "Example", "Example"
+            )
+        self.assertIsNotNone(item)
+        self.assertEqual(item["content_query_status"], "no_query")
+
     def test_manifest_aliases_path_selection_missing_and_catalog_state(self):
         content_id_a = "xdr-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
         content_id_b = "xdr-bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
@@ -370,6 +380,10 @@ kind: Scheduled
             expected_legacy,
         )
         self.assertEqual(
+            analyzer.CONTENT_ITEMS_FIELDNAMES[-2:],
+            ["legacy_workbook_metadata", "alternative_content_sources"],
+        )
+        self.assertEqual(
             analyzer.CONTENT_TABLES_MAPPING_FIELDNAMES,
             [
                 "solution_name", "solution_folder", "solution_github_url",
@@ -421,6 +435,218 @@ kind: Scheduled
             )
             self.assertEqual(pages, 1)
             self.assertTrue(any((output / "content").glob("*.md")))
+
+    def test_github_only_workbook_keeps_table_mapping_after_display_grouping(self):
+        item = {
+            "content_id": "",
+            "content_name": "Legacy Workbook",
+            "content_type": "workbook",
+            "content_file": "Legacy.json",
+            "solution_name": "GitHub Only",
+            "solution_folder": "",
+            "content_query_status": "has_query",
+            "content_source": "GitHub Only",
+        }
+        mapping = {
+            "content_id": "",
+            "content_name": "Legacy Workbook",
+            "content_type": "workbook",
+            "content_file": "Legacy.json",
+            "solution_name": "",
+            "solution_folder": "",
+        }
+        self.assertEqual(
+            docs.get_content_item_key(item),
+            docs.get_content_item_key(mapping),
+        )
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output = Path(temp_dir)
+            docs.generate_content_item_pages(
+                {"GitHub Only": [item]},
+                {docs.get_content_item_key(mapping): [("ExampleTable_CL", "read")]},
+                output,
+            )
+            page = next((output / "content").glob("*.md")).read_text(encoding="utf-8")
+        self.assertIn("## Tables Used", page)
+        self.assertIn("ExampleTable_CL", page)
+
+    def test_legacy_workbook_metadata_only_fills_missing_values(self):
+        catalog = {
+            "workbookKey": "ExampleWorkbook",
+            "title": "Catalog title",
+            "description": "Catalog description",
+            "provider": "Catalog provider",
+            "version": "2.0.0",
+            "dataConnectorsDependencies": ["CatalogConnector"],
+            "dataTypesDependencies": ["CatalogTable_CL"],
+        }
+        explicit = {
+            "content_name": "Authored title",
+            "content_description": "Authored description",
+            "content_version": "3.0.0",
+            "content_required_connectors": "AuthoredConnector",
+            "metadata_author": "Authored provider",
+            "_workbook_name_explicit": True,
+        }
+        analyzer.merge_legacy_workbook_metadata(explicit, catalog)
+        self.assertEqual(explicit["content_name"], "Authored title")
+        self.assertEqual(explicit["content_description"], "Authored description")
+        self.assertEqual(explicit["content_version"], "3.0.0")
+        self.assertEqual(explicit["content_required_connectors"], "AuthoredConnector")
+        self.assertEqual(explicit["metadata_author"], "Authored provider")
+        self.assertTrue(explicit["legacy_workbook_metadata"])
+
+        missing = {
+            "content_name": "Example.json",
+            "content_file": "Example.json",
+            "content_description": "",
+            "content_version": "",
+            "content_required_connectors": "",
+            "metadata_author": "",
+            "_workbook_name_explicit": False,
+        }
+        analyzer.merge_legacy_workbook_metadata(missing, catalog)
+        self.assertEqual(missing["content_name"], "Catalog title")
+        self.assertEqual(missing["content_description"], "Catalog description")
+        self.assertEqual(missing["content_version"], "2.0.0")
+        self.assertEqual(missing["content_required_connectors"], "CatalogConnector")
+        self.assertEqual(missing["metadata_author"], "Catalog provider")
+
+    def test_exact_renamed_workbook_copy_prefers_solution_and_preserves_source(self):
+        workbook_a = {
+            "version": "Notebook/1.0",
+            "items": [{"content": {"query": "ExampleTable_CL | take 1"}}],
+        }
+        workbook_b = {
+            "items": [{"content": {"query": "ExampleTable_CL | take 1"}}],
+            "version": "Notebook/1.0",
+        }
+        solution = {
+            "content_name": "CurrentName",
+            "content_type": "workbook",
+            "content_file": "CurrentName.json",
+            "content_id": "",
+            "content_source": "Solution",
+            "solution_name": "Example Solution",
+            "solution_folder": "Example Solution",
+            "_workbook_normalized_json": analyzer.canonicalize_workbook_json(workbook_a),
+            "_workbook_name_explicit": False,
+        }
+        top_level = {
+            "content_name": "Catalog title",
+            "content_type": "workbook",
+            "content_file": "OldName.json",
+            "content_id": "",
+            "content_source": "GitHub Only",
+            "solution_name": "",
+            "solution_folder": "",
+            "content_github_url": "https://github.example/Workbooks/OldName.json",
+            "legacy_workbook_metadata": json.dumps({"title": "Catalog title", "provider": "Vendor"}),
+            "_workbook_normalized_json": analyzer.canonicalize_workbook_json(workbook_b),
+        }
+        items = [solution, top_level]
+        mappings = [
+            {"content_type": "workbook", "content_id": "", "content_name": "CurrentName",
+             "content_file": "CurrentName.json", "solution_name": "Example Solution",
+             "solution_folder": "Example Solution", "table_name": "ExampleTable_CL"},
+            {"content_type": "workbook", "content_id": "", "content_name": "Catalog title",
+             "content_file": "OldName.json", "solution_name": "", "solution_folder": "",
+             "table_name": "ExampleTable_CL"},
+        ]
+
+        stats = analyzer.deduplicate_ordinary_workbooks(items, mappings)
+
+        self.assertEqual(items, [solution])
+        self.assertEqual(stats["duplicate_top_level"], 1)
+        self.assertEqual(len(mappings), 1)
+        self.assertEqual(solution["content_name"], "Catalog title")
+        self.assertEqual(json.loads(solution["legacy_workbook_metadata"])["provider"], "Vendor")
+        self.assertEqual(
+            json.loads(solution["alternative_content_sources"]),
+            [{
+                "path": "Workbooks/OldName.json",
+                "url": "https://github.example/Workbooks/OldName.json",
+            }],
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output = Path(temp_dir)
+            docs.generate_content_item_pages(
+                {"Example Solution": [solution]},
+                {},
+                output,
+            )
+            page = next((output / "content").glob("*.md")).read_text(encoding="utf-8")
+        self.assertIn("## Workbook Catalog Metadata", page)
+        self.assertIn("## Alternative Source Locations", page)
+        self.assertIn("https://github.example/Workbooks/OldName.json", page)
+
+    def test_exact_workbook_copy_is_attached_to_every_matching_solution(self):
+        normalized = analyzer.canonicalize_workbook_json({
+            "version": "Notebook/1.0",
+            "items": [],
+        })
+        solution_a = {
+            "content_type": "workbook", "content_source": "Solution",
+            "content_id": "", "content_name": "A", "content_file": "A.json",
+            "solution_name": "A", "solution_folder": "A",
+            "_workbook_normalized_json": normalized,
+        }
+        solution_b = {
+            "content_type": "workbook", "content_source": "Solution",
+            "content_id": "", "content_name": "B", "content_file": "B.json",
+            "solution_name": "B", "solution_folder": "B",
+            "_workbook_normalized_json": normalized,
+        }
+        top_level = {
+            "content_type": "workbook", "content_source": "GitHub Only",
+            "content_id": "", "content_name": "Shared", "content_file": "Shared.json",
+            "solution_name": "", "solution_folder": "",
+            "content_github_url": "https://github.example/Workbooks/Shared.json",
+            "_workbook_normalized_json": normalized,
+        }
+        items = [solution_a, solution_b, top_level]
+
+        analyzer.deduplicate_ordinary_workbooks(items, [])
+
+        self.assertEqual(items, [solution_a, solution_b])
+        self.assertTrue(solution_a["alternative_content_sources"])
+        self.assertTrue(solution_b["alternative_content_sources"])
+
+    def test_query_equivalent_nonidentical_workbooks_and_defender_remain_distinct(self):
+        query = "ExampleTable_CL | where Name == \"same\""
+        top_level = {
+            "content_type": "workbook", "content_source": "GitHub Only",
+            "content_id": "", "content_name": "Top", "content_file": "Top.json",
+            "solution_name": "", "solution_folder": "",
+            "_workbook_normalized_json": analyzer.canonicalize_workbook_json({
+                "version": "Notebook/1.0",
+                "items": [{"query": query, "parameter": "top"}],
+            }),
+        }
+        solution = {
+            "content_type": "workbook", "content_source": "Solution",
+            "content_id": "", "content_name": "Solution", "content_file": "Solution.json",
+            "solution_name": "Solution", "solution_folder": "Solution",
+            "_workbook_normalized_json": analyzer.canonicalize_workbook_json({
+                "version": "Notebook/1.0",
+                "items": [{"parameter": "solution", "query": query}],
+            }),
+        }
+        defender = {
+            "content_type": "defender_workbook", "content_source": "GitHub Only",
+            "content_id": "defender-id", "content_name": "Defender",
+            "content_file": "Defender.json", "solution_name": "", "solution_folder": "",
+            "_workbook_normalized_json": analyzer.canonicalize_workbook_json({
+                "version": "Notebook/1.0", "items": [],
+            }),
+        }
+        items = [top_level, solution, defender]
+
+        stats = analyzer.deduplicate_ordinary_workbooks(items, [])
+
+        self.assertEqual(stats["duplicate_top_level"], 0)
+        self.assertEqual(items, [top_level, solution, defender])
 
 
 if __name__ == "__main__":

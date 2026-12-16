@@ -7770,6 +7770,8 @@ CONTENT_ITEMS_ADDITIVE_FIELDNAMES = [
     "package_content_version",
     "catalog_state",
     "catalog_evidence",
+    "legacy_workbook_metadata",
+    "alternative_content_sources",
 ]
 
 CONTENT_ITEMS_FIELDNAMES = (
@@ -8678,6 +8680,11 @@ def extract_workbook_query_surface(data: Dict[str, Any]) -> str:
     return "mixed"
 
 
+def canonicalize_workbook_json(data: Any) -> str:
+    """Return a stable representation of the parsed workbook for exact matching."""
+    return json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
 def extract_content_item_from_workbook(
     json_path: Path,
     solution_name: str,
@@ -8690,6 +8697,28 @@ def extract_content_item_from_workbook(
     # Check cache first
     cached = get_cached_analysis(json_path, "standalone")
     if cached is not None and content_type == "workbook":
+        if (
+            "_workbook_normalized_json" not in cached
+            or "_workbook_name_explicit" not in cached
+        ):
+            cached_data = read_json(json_path)
+            if isinstance(cached_data, dict):
+                cached["_workbook_normalized_json"] = canonicalize_workbook_json(cached_data)
+                explicit_name = next(
+                    (
+                        str(cached_data[key]).strip()
+                        for key in ("displayName", "name", "title")
+                        if isinstance(cached_data.get(key), str)
+                        and str(cached_data[key]).strip()
+                    ),
+                    "",
+                )
+                cached["_workbook_name_explicit"] = bool(explicit_name)
+                if explicit_name:
+                    cached["content_name"] = explicit_name
+                description = cached_data.get("description")
+                if isinstance(description, str) and description.strip():
+                    cached["content_description"] = description.strip()
         # Update solution info in cached result
         cached["solution_name"] = solution_name
         cached["solution_folder"] = solution_folder
@@ -8725,7 +8754,22 @@ def extract_content_item_from_workbook(
     is_defender_workbook = content_type == "defender_workbook"
 
     # Use xdrMetadata for Defender identity; retain legacy workbook behavior otherwise.
-    name = str(xdr_metadata.get("displayName") or json_path.stem) if is_defender_workbook else json_path.stem
+    explicit_name = ""
+    explicit_description = ""
+    if is_defender_workbook:
+        name = str(xdr_metadata.get("displayName") or json_path.stem)
+    elif isinstance(data, dict):
+        for key in ("displayName", "name", "title"):
+            value = data.get(key)
+            if isinstance(value, str) and value.strip():
+                explicit_name = value.strip()
+                break
+        name = explicit_name or json_path.stem
+        value = data.get("description")
+        if isinstance(value, str):
+            explicit_description = value.strip()
+    else:
+        name = json_path.stem
     
     # Extract all queries from the workbook
     queries = extract_queries_from_workbook(data) if isinstance(data, dict) else []
@@ -8756,7 +8800,7 @@ def extract_content_item_from_workbook(
         "content_id": str(xdr_metadata.get("contentId") or "") if is_defender_workbook else "",
         "content_name": name,
         "content_type": content_type,
-        "content_description": "",  # Description not used for workbooks
+        "content_description": explicit_description,
         "content_file": json_path.name,
         "content_readme_file": "",  # Workbooks don't typically have README files
         "content_severity": "",
@@ -8782,6 +8826,8 @@ def extract_content_item_from_workbook(
         "solution_folder": solution_folder,
         "solution_github_url": f"{GITHUB_REPO_URL}/Solutions/{quote(solution_folder)}" if solution_folder else "",
         "_content_queries": queries,
+        "_workbook_normalized_json": canonicalize_workbook_json(data),
+        "_workbook_name_explicit": bool(explicit_name),
     }
     if is_defender_workbook:
         result.update(_extract_content_provenance(data))
@@ -9615,6 +9661,167 @@ def collect_content_items(
     return content_items
 
 
+def load_legacy_workbook_catalog(repo_root: Path) -> Dict[str, Dict[str, Any]]:
+    """Load legacy top-level workbook metadata keyed by repository-relative path."""
+    catalog_path = repo_root / "Workbooks" / "WorkbooksMetadata.json"
+    catalog = read_json(catalog_path)
+    if not isinstance(catalog, list):
+        return {}
+
+    by_path: Dict[str, Dict[str, Any]] = {}
+    for entry in catalog:
+        if not isinstance(entry, dict):
+            continue
+        relative_path = entry.get("templateRelativePath")
+        if not isinstance(relative_path, str) or not relative_path.strip():
+            continue
+        normalized = relative_path.replace("\\", "/").lstrip("./").casefold()
+        by_path[normalized] = entry
+    return by_path
+
+
+def merge_legacy_workbook_metadata(
+    item: Dict[str, Any],
+    catalog_entry: Optional[Dict[str, Any]],
+) -> None:
+    """Enrich a workbook without replacing authored workbook or solution values."""
+    if not catalog_entry:
+        return
+
+    item["legacy_workbook_metadata"] = json.dumps(
+        catalog_entry, ensure_ascii=False, separators=(",", ":"), sort_keys=True
+    )
+
+    title = catalog_entry.get("title")
+    if (
+        isinstance(title, str)
+        and title.strip()
+        and not item.get("_workbook_name_explicit")
+    ):
+        item["content_name"] = title.strip()
+
+    description = catalog_entry.get("description")
+    if (
+        not item.get("content_description")
+        and isinstance(description, str)
+        and description.strip()
+    ):
+        item["content_description"] = description.strip()
+
+    version = catalog_entry.get("version")
+    if not item.get("content_version") and version is not None:
+        item["content_version"] = str(version)
+
+    provider = catalog_entry.get("provider")
+    if (
+        not item.get("metadata_author")
+        and isinstance(provider, str)
+        and provider.strip()
+    ):
+        item["metadata_author"] = provider.strip()
+
+    connectors = catalog_entry.get("dataConnectorsDependencies")
+    if not item.get("content_required_connectors") and isinstance(connectors, list):
+        item["content_required_connectors"] = ",".join(
+            str(value) for value in connectors if str(value).strip()
+        )
+
+
+def _parse_alternative_content_sources(item: Dict[str, Any]) -> List[Dict[str, str]]:
+    raw = item.get("alternative_content_sources", "")
+    if isinstance(raw, list):
+        return [entry for entry in raw if isinstance(entry, dict)]
+    if not isinstance(raw, str) or not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    return [entry for entry in parsed if isinstance(entry, dict)] if isinstance(parsed, list) else []
+
+
+def deduplicate_ordinary_workbooks(
+    all_content_items: List[Dict[str, Any]],
+    content_table_mappings: List[Dict[str, str]],
+) -> Dict[str, int]:
+    """Prefer exact solution-owned ordinary workbooks over duplicate top-level copies."""
+    solution_by_json: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for item in all_content_items:
+        if (
+            item.get("content_type") == "workbook"
+            and item.get("content_source") == "Solution"
+            and item.get("_workbook_normalized_json")
+        ):
+            solution_by_json[item["_workbook_normalized_json"]].append(item)
+
+    retained: List[Dict[str, Any]] = []
+    removed_item_keys: Set[Tuple[str, str, str, str, str, str]] = set()
+    duplicate_top_level = 0
+    affected_solution_items = 0
+    attached_locations = 0
+
+    for item in all_content_items:
+        normalized_json = item.get("_workbook_normalized_json", "")
+        matches = (
+            solution_by_json.get(normalized_json, [])
+            if item.get("content_type") == "workbook"
+            and item.get("content_source") != "Solution"
+            else []
+        )
+        if matches:
+            duplicate_top_level += 1
+            removed_item_keys.add((
+                str(item.get("content_type") or ""),
+                str(item.get("content_id") or ""),
+                str(item.get("content_name") or ""),
+                str(item.get("content_file") or "").replace("\\", "/"),
+                str(item.get("solution_name") or ""),
+                str(item.get("solution_folder") or ""),
+            ))
+            source_location = {
+                "path": f"Workbooks/{str(item.get('content_file') or '').replace(chr(92), '/')}",
+                "url": str(item.get("content_github_url") or ""),
+            }
+            for match in matches:
+                if item.get("legacy_workbook_metadata") and not match.get("legacy_workbook_metadata"):
+                    catalog_entry = json.loads(item["legacy_workbook_metadata"])
+                    merge_legacy_workbook_metadata(match, catalog_entry)
+                existing = _parse_alternative_content_sources(match)
+                if source_location not in existing:
+                    existing.append(source_location)
+                    attached_locations += 1
+                match["alternative_content_sources"] = json.dumps(
+                    sorted(existing, key=lambda source: (source.get("path", ""), source.get("url", ""))),
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                    sort_keys=True,
+                )
+            affected_solution_items += len(matches)
+            continue
+        retained.append(item)
+
+    all_content_items[:] = retained
+    if removed_item_keys:
+        content_table_mappings[:] = [
+            mapping
+            for mapping in content_table_mappings
+            if (
+                str(mapping.get("content_type") or ""),
+                str(mapping.get("content_id") or ""),
+                str(mapping.get("content_name") or ""),
+                str(mapping.get("content_file") or "").replace("\\", "/"),
+                str(mapping.get("solution_name") or ""),
+                str(mapping.get("solution_folder") or ""),
+            ) not in removed_item_keys
+        ]
+
+    return {
+        "duplicate_top_level": duplicate_top_level,
+        "affected_solution_items": affected_solution_items,
+        "attached_locations": attached_locations,
+    }
+
+
 def collect_standalone_content_items(repo_root: Path) -> List[Dict[str, Any]]:
     """
     Collect standalone content items from top-level repository directories.
@@ -9638,6 +9845,7 @@ def collect_standalone_content_items(repo_root: Path) -> List[Dict[str, Any]]:
         List of content item dictionaries with content_source field
     """
     content_items: List[Dict[str, Any]] = []
+    workbook_catalog = load_legacy_workbook_catalog(repo_root)
     
     for content_type, (dir_name, file_type) in STANDALONE_CONTENT_DIRS.items():
         content_dir = repo_root / dir_name
@@ -9724,6 +9932,11 @@ def collect_standalone_content_items(repo_root: Path) -> List[Dict[str, Any]]:
                 )
                 if not item:
                     continue
+
+                relative_path = json_path.relative_to(content_dir).as_posix()
+                merge_legacy_workbook_metadata(
+                    item, workbook_catalog.get(relative_path.casefold())
+                )
                 
                 # Workbooks don't have YAML metadata - check for metadata JSON
                 # Mark as GitHub Only by default (no metadata section in JSON workbooks)
@@ -12219,6 +12432,15 @@ def main() -> None:
     # Merge standalone items with solution content items
     all_content_items.extend(standalone_items)
     log_print(f"  Added {len(standalone_items)} standalone content items")
+    workbook_dedup = deduplicate_ordinary_workbooks(
+        all_content_items, content_table_mappings
+    )
+    log_print(
+        "  Deduplicated "
+        f"{workbook_dedup['duplicate_top_level']} exact top-level workbook copies "
+        f"into {workbook_dedup['affected_solution_items']} retained solution records "
+        f"with {workbook_dedup['attached_locations']} alternative source locations"
+    )
 
     # ---- Resolve parser names mis-recorded as tables --------------------------
     # Some content-item queries call a solution/ASIM parser function (e.g.

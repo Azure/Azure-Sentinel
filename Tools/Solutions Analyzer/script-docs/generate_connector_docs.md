@@ -46,6 +46,8 @@ The script generates the **Microsoft Sentinel Data Connector Reference** documen
 - **Individual Content Item Pages** - Detailed pages for each content item (in [`content/`](../connector-docs/content/) directory)
 - **Individual Parser Pages** - Detailed pages for each parser (in [`parsers/`](../connector-docs/parsers/) and [`asim/`](../connector-docs/asim/) directories). Each ASIM unifying parser page lists both its parameter-less `ASim` variant and its filtering `im`/`vim` variant in the Parser Information table.
 
+Ordinary workbook pages include legacy catalog title, provider, version, dependency, image, and preview metadata when available. Exact duplicate copies retained under solutions also link every alternative top-level GitHub location. Table lookups use the source file identity rather than a synthetic display solution, so GitHub-only workbook pages preserve their extracted `Tables Used` mappings without leaking mappings between same-name or empty-ID items.
+
 See the [connector-docs README](../connector-docs/README.md) for full documentation.
 
 ## Prerequisites

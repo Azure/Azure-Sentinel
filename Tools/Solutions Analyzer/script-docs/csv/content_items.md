@@ -6,7 +6,7 @@
 
 ## Overview
 
-All content items found in `Solutions/` and at the top-level content directories (`Detections/`, `Hunting Queries/`, `Workbooks/`, `Playbooks/`, `Summary rules/`, `Watchlists/`). Each item is classified by source (Solution / Standalone / GitHub Only), enriched with MITRE ATT&CK tags, query analysis (filter fields, vendor/product), and connector associations for standalone items.
+All content items found in `Solutions/` and at the top-level content directories (`Detections/`, `Hunting Queries/`, `Workbooks/`, `Playbooks/`, `Summary rules/`, `Watchlists/`). Each item is classified by source (Solution / Standalone / GitHub Only), enriched with MITRE ATT&CK tags, query analysis (filter fields, vendor/product), and connector associations for standalone items. Exact parsed-JSON-identical ordinary workbooks at top-level and under solutions are represented by every matching solution record; removed top-level copies remain as alternative source entries on those records.
 
 ## Use Cases
 
@@ -72,8 +72,12 @@ All content items found in `Solutions/` and at the top-level content directories
 | `package_content_version` | Version found on the package registration, when available | Package content template |
 | `catalog_state` | `not_checked` for this offline model; no Content Hub tenant assertion is inferred | Analyzer policy |
 | `catalog_evidence` | Explanation that repository/package data was used without querying a live catalog | Analyzer policy |
+| `legacy_workbook_metadata` | Complete JSON object from `Workbooks/WorkbooksMetadata.json` for a matching ordinary workbook, including title, provider, version, dependencies, logo, and previews | Legacy workbook catalog |
+| `alternative_content_sources` | JSON array of `{path, url}` records for exact top-level ordinary workbook copies retained through the solution-owned record; repeated on every matching solution record | Workbook JSON equality reconciliation |
 
 The original 29 columns remain the exact column-order prefix. All fields above are appended. `is_published` retains its legacy Azure Marketplace solution-level meaning; Defender package and catalog evidence must be read from `package_state`, `catalog_state`, and the normalized relationship tables instead.
+
+`legacy_workbook_metadata` enriches only missing values in the standard metadata columns. It does not infer installation, catalog publication, or solution selection. `alternative_content_sources` is populated only after full parsed-JSON equality; identical query text alone does not qualify.
 
 ### Content source classification
 
