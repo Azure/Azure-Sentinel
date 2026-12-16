@@ -607,23 +607,53 @@ function collectSolutionSourceTableSchemas(solutionDir: string): SolutionSourceT
   const all: DiscoveredTableSchema[] = [];
   const packagePaths = new Set<string>();
   const ccfConnectorDirs = new Set<string>();
-  const manifestDir = path.join(solutionDir, "Data");
-  const manifests = fs.existsSync(manifestDir)
-    ? fs.readdirSync(manifestDir).filter(name => /^Solution_.*\.json$/i.test(name))
-    : [];
+  const excludedManifestFiles = new Set([
+    "parameters.json", "parameter.json", "system_generated_metadata.json", "testparameters.json",
+  ]);
+  const manifestPaths: string[] = [];
+  function findManifests(dir: string): void {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        findManifests(fullPath);
+      } else if (entry.isFile() && entry.name.toLowerCase().endsWith(".json") &&
+          !excludedManifestFiles.has(entry.name.toLowerCase())) {
+        manifestPaths.push(fullPath);
+      }
+    }
+  }
+  for (const entry of fs.readdirSync(solutionDir, { withFileTypes: true })) {
+    if (entry.isDirectory() && entry.name.toLowerCase() === "data") {
+      findManifests(path.join(solutionDir, entry.name));
+    }
+  }
   let hasManifest = false;
   const normalizePath = (file: string): string => path.resolve(file).toLowerCase();
   const solutionName = path.basename(solutionDir);
 
-  for (const name of manifests) {
+  for (const manifestPath of manifestPaths) {
     try {
-      const manifest = JSON.parse(fs.readFileSync(path.join(manifestDir, name), "utf8")) as Record<string, unknown>;
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
+      if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
+        continue;
+      }
       hasManifest = true;
       for (const [section, entries] of Object.entries(manifest)) {
         if (section.toLowerCase() !== "data connectors" && section.toLowerCase() !== "dataconnectors") {
           continue;
         }
-        for (const entry of Array.isArray(entries) ? entries : []) {
+        let connectorEntries: unknown = entries;
+        if (typeof entries === "string") {
+          try {
+            connectorEntries = JSON.parse(entries);
+          } catch {
+            throw new DataConnectorValidationError(`[VAL-TBL-03] Invalid JSON-encoded connector array in '${manifestPath}'.`);
+          }
+          if (!Array.isArray(connectorEntries)) {
+            throw new DataConnectorValidationError(`[VAL-TBL-03] Connector list in '${manifestPath}' must be an array.`);
+          }
+        }
+        for (const entry of Array.isArray(connectorEntries) ? connectorEntries : []) {
           if (typeof entry !== "string") {
             continue;
           }
@@ -652,8 +682,12 @@ function collectSolutionSourceTableSchemas(solutionDir: string): SolutionSourceT
           }
         }
       }
-    } catch {
-      // The JSON syntax validator reports invalid manifests.
+    } catch (error) {
+      if (error instanceof DataConnectorValidationError) {
+        throw error;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      throw new DataConnectorValidationError(`[VAL-TBL-03] Failed to inspect solution manifest '${manifestPath}': ${message}`);
     }
   }
 
@@ -847,7 +881,9 @@ export function isValidCustomTableSchemas(
     return { hasCustomTables: false, hasAnyTables: discovered.length > 0 };
   }
 
-  const solutionSources = solutionDir ? collectSolutionSourceTableSchemas(solutionDir) : { all: [], packageBound: [] };
+  const solutionSources = solutionDir && fs.existsSync(solutionDir)
+    ? collectSolutionSourceTableSchemas(solutionDir)
+    : { all: [], packageBound: [] };
   const sourceCustomTables = isMainTemplate ? solutionSources.packageBound.filter(t => t.classification === "custom_log") : [];
 
   if (discovered.length === 0 && sourceCustomTables.length === 0) {

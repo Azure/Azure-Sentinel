@@ -219,6 +219,7 @@ describe("dataConnectorValidator", () => {
   function withTableSolution(
     test: (files: { standalone: string; ccfTable: string; selected: string; pkg: string }) => void,
     connectorFolder = "Data Connectors",
+    options: { dataFolder?: string; manifestName?: string; encodedConnectorEntries?: boolean } = {},
   ): void {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "sentinel-tbl-scope-"));
     try {
@@ -226,7 +227,7 @@ describe("dataConnectorValidator", () => {
       const connectors = path.join(solution, connectorFolder);
       const ccf = path.join(connectors, "Vendor_CCF");
       fs.mkdirSync(ccf, { recursive: true });
-      fs.mkdirSync(path.join(solution, "Data"));
+      fs.mkdirSync(path.join(solution, options.dataFolder ?? "Data"));
       fs.mkdirSync(path.join(solution, "Package"));
       const standalone = path.join(connectors, "azuredeploy_FunctionApp.json");
       const ccfTable = path.join(ccf, "table_Events.json");
@@ -248,8 +249,9 @@ describe("dataConnectorValidator", () => {
       }] }));
       fs.writeFileSync(ccfTable, JSON.stringify(table("Packaged_CL")));
       fs.writeFileSync(selected, JSON.stringify({ type: "Microsoft.SecurityInsights/dataConnectorDefinitions" }));
-      fs.writeFileSync(path.join(solution, "Data", "Solution_Vendor.json"), JSON.stringify({
-        [connectorFolder]: [`${connectorFolder}/Vendor_CCF/Selected.json`],
+      const connectorEntries = [`${connectorFolder}/Vendor_CCF/Selected.json`];
+      fs.writeFileSync(path.join(solution, options.dataFolder ?? "Data", options.manifestName ?? "Solution_Vendor.json"), JSON.stringify({
+        [connectorFolder]: options.encodedConnectorEntries ? JSON.stringify(connectorEntries) : connectorEntries,
       }));
       fs.writeFileSync(pkg, JSON.stringify({ resources: [table("Packaged_CL")] }));
       test({ standalone, ccfTable, selected, pkg });
@@ -303,6 +305,47 @@ describe("dataConnectorValidator", () => {
       fs.writeFileSync(pkg, JSON.stringify({ resources: [] }));
       expect(() => isValidCustomTableSchemas(standalone)).not.to.throw();
       expect(isValidCustomTableSchemas(pkg)).to.deep.equal({ hasCustomTables: false, hasAnyTables: false });
+    });
+  });
+
+  it("discovers lowercase data directories, non-prefixed manifests, and encoded connector arrays", () => {
+    for (const options of [
+      { dataFolder: "data" },
+      { manifestName: "CTM360.json" },
+      { encodedConnectorEntries: true },
+    ]) {
+      withTableSolution(({ ccfTable, pkg }) => {
+        fs.writeFileSync(pkg, JSON.stringify({ resources: [] }));
+        expect(() => isValidCustomTableSchemas(ccfTable)).to.throw(/\[VAL-TBL-03\].*Packaged_CL.*missing/);
+        expect(() => isValidCustomTableSchemas(pkg)).to.throw(/\[VAL-TBL-03\].*Packaged_CL.*missing/);
+      }, "Data Connectors", options);
+    }
+  });
+
+  it("excludes auxiliary data JSON even if it contains connector selections", () => {
+    for (const name of ["parameters.json", "parameter.json", "system_generated_metadata.json", "testParameters.json"]) {
+      withTableSolution(({ pkg }) => {
+        const solution = path.dirname(path.dirname(pkg));
+        fs.writeFileSync(path.join(solution, "Data", name), JSON.stringify({
+          "Data Connectors": ["Data Connectors/azuredeploy_FunctionApp.json"],
+        }));
+        expect(() => isValidCustomTableSchemas(pkg)).not.to.throw();
+      });
+    }
+  });
+
+  it("reports malformed manifest selections rather than silently skipping preservation", () => {
+    withTableSolution(({ ccfTable, pkg }) => {
+      const manifest = path.join(path.dirname(path.dirname(pkg)), "Data", "Solution_Vendor.json");
+      fs.writeFileSync(manifest, "{");
+      expect(() => isValidCustomTableSchemas(ccfTable)).to.throw(/\[VAL-TBL-03\].*manifest/);
+      expect(() => isValidCustomTableSchemas(pkg)).to.throw(/\[VAL-TBL-03\].*manifest/);
+    });
+    withTableSolution(({ ccfTable, pkg }) => {
+      const manifest = path.join(path.dirname(path.dirname(pkg)), "Data", "Solution_Vendor.json");
+      fs.writeFileSync(manifest, JSON.stringify({ "Data Connectors": "{}" }));
+      expect(() => isValidCustomTableSchemas(ccfTable)).to.throw(/\[VAL-TBL-03\].*array/);
+      expect(() => isValidCustomTableSchemas(pkg)).to.throw(/\[VAL-TBL-03\].*array/);
     });
   });
 
