@@ -653,7 +653,10 @@ function collectSolutionSourceTableSchemas(solutionDir: string): SolutionSourceT
             throw new DataConnectorValidationError(`[VAL-TBL-03] Connector list in '${manifestPath}' must be an array.`);
           }
         }
-        for (const entry of Array.isArray(connectorEntries) ? connectorEntries : []) {
+        if (!Array.isArray(connectorEntries)) {
+          throw new DataConnectorValidationError(`[VAL-TBL-03] Connector list in '${manifestPath}' must be an array.`);
+        }
+        for (const entry of connectorEntries) {
           if (typeof entry !== "string") {
             continue;
           }
