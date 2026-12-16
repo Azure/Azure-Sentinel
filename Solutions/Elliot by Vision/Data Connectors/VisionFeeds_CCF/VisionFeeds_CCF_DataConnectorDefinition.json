@@ -1,0 +1,111 @@
+[
+    {
+        "name": "VisionFeedsCCFDefinition",
+        "apiVersion": "2022-09-01-preview",
+        "type": "Microsoft.SecurityInsights/dataConnectorDefinitions",
+        "location": "{{location}}",
+        "kind": "Customizable",
+        "properties": {
+            "connectorUiConfig": {
+                "id": "VisionFeedsCCFDefinition",
+                "title": "Vision Feeds",
+                "publisher": "Vision",
+                "descriptionMarkdown": "Brings Vision feeds into Microsoft Sentinel as threat indicators: **Pulse Signal**, which flags attack infrastructure before conventional indicators exist, C2, High Risk Domains and Vision's context feeds (commercial VPNs, scanners, honeypots, TOR exit nodes and more).\n\nThe indicators go into the [ThreatIntelIndicators](https://learn.microsoft.com/azure/azure-monitor/reference/tables/threatintelindicators) table, where the Elliot by Vision analytic rules match them against your network sessions, DNS queries and sign-ins. Which feeds raise alerts is set in the **VisionFeeds** watchlist; the others are context.\n\nEach connected feed is read in full from Vision's TAXII 2.1 server when you connect and then once a day, so every live indicator stays current in the table; an indicator that leaves a feed arrives revoked. Vision rebuilds its feeds once a day.",
+                "graphQueriesTableName": "ThreatIntelIndicators",
+                "graphQueries": [
+                    {
+                        "metricName": "Vision indicators received",
+                        "legend": "Vision feeds",
+                        "baseQuery": "{{graphQueriesTableName}}\n| where SourceSystem == \"Vision\" and LastUpdateMethod == \"Vision connector\"\n| summarize count() by bin(TimeGenerated, 1h)"
+                    }
+                ],
+                "sampleQueries": [
+                    {
+                        "description": "Active Vision indicators by feed",
+                        "query": "{{graphQueriesTableName}}\n| where SourceSystem == \"Vision\" and LastUpdateMethod == \"Vision connector\"\n| summarize arg_max(TimeGenerated, *) by Id\n| where IsActive\n| summarize Indicators = count() by FeedIdentity = tostring(Data.created_by_ref)"
+                    },
+                    {
+                        "description": "Latest Vision indicators",
+                        "query": "{{graphQueriesTableName}}\n| where SourceSystem == \"Vision\" and LastUpdateMethod == \"Vision connector\"\n| sort by TimeGenerated desc\n| take 100"
+                    }
+                ],
+                "dataTypes": [
+                    {
+                        "name": "{{graphQueriesTableName}}",
+                        "lastDataReceivedQuery": "{{graphQueriesTableName}}\n| where SourceSystem == \"Vision\" and LastUpdateMethod == \"Vision connector\"\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+                    }
+                ],
+                "connectivityCriteria": [
+                    {
+                        "type": "HasDataConnectors"
+                    }
+                ],
+                "availability": {
+                    "isPreview": false
+                },
+                "permissions": {
+                    "resourceProvider": [
+                        {
+                            "provider": "Microsoft.OperationalInsights/workspaces",
+                            "permissionsDisplayText": "Read and write permissions are required.",
+                            "providerDisplayName": "Workspace",
+                            "scope": "Workspace",
+                            "requiredPermissions": {
+                                "write": true,
+                                "read": true,
+                                "delete": true
+                            }
+                        }
+                    ],
+                    "customs": [
+                        {
+                            "name": "A Vision API key",
+                            "description": "Create one in the Elliot dashboard under Settings. The feeds you connect must be included in your Vision plan."
+                        }
+                    ]
+                },
+                "instructionSteps": [
+                    {
+                        "title": "Connect Vision feeds",
+                        "description": "Paste your Vision API key and the IDs of the feeds you want, separated by commas. Pulse Signal and C2 are filled in. Each feed is read in full when you connect and then once a day.\n\n| Feed | Feed ID | In the rules |\n|---|---|---|\n| Pulse Signal | `d81b7f0d-45ec-445d-a9ed-9470dbd8d991` | alerts by default |\n| C2 | `d81b7f0d-45ec-445f-a9ed-9470dbd8d991` | alerts by default |\n| High Risk Domains | `cb91b8e2-4a94-4e26-8b86-5e08f9fa2085` | alerts by default; millions of indicators, read in full every day: check the ingestion cost first |\n| Commercial VPNs | `d81b7f0d-45ec-445f-a5ed-9570dbd8d999` | context |\n| Crawlers | `e5f353d8-3544-4392-b920-973e9599c7d5` | context |\n| Cyber Ops | `8b28dde2-d536-430f-9040-4dd6b64b41e8` | context |\n| Halo: Github | `b81b7f0d-45ec-445f-a9ed-9470dbd8d991` | context |\n| Honeypots | `d81b7f0d-45ec-445f-a2ed-9470dbd8d995` | context |\n| Java4Shell Exploiters | `020a4634-a1e9-4591-8e94-873e7cbfec6f` | context |\n| Scanners | `d81b7f0d-45ec-445f-a5ed-9470dbd8d995` | context |\n| Noisy Scanners | `bb858953-b3e3-4379-8ecd-066d524482b0` | context |\n| Crypto Hosting | `a81b7f0d-45ec-445f-a9ed-9470dbd8d991` | context |\n| TOR Exit Nodes | `d81b7f0d-45ec-475f-a9ed-9470dbd8d991` | context |\n\nWhich feeds raise alerts is set in the **VisionFeeds** watchlist (Pulse Signal, C2 and High Risk Domains by default); a feed you connect but do not mark there is context for investigations and hunting.",
+                        "instructions": [
+                            {
+                                "type": "Textbox",
+                                "parameters": {
+                                    "label": "Vision API key",
+                                    "placeholder": "Paste your Vision API key",
+                                    "type": "password",
+                                    "name": "apiKey",
+                                    "required": true
+                                }
+                            },
+                            {
+                                "type": "Textbox",
+                                "parameters": {
+                                    "label": "Feed IDs",
+                                    "placeholder": "Feed IDs, separated by commas",
+                                    "type": "text",
+                                    "name": "feedIds",
+                                    "required": true,
+                                    "defaultValue": "d81b7f0d-45ec-445d-a9ed-9470dbd8d991,d81b7f0d-45ec-445f-a9ed-9470dbd8d991",
+                                    "description": "The feed IDs from the table above, comma separated."
+                                }
+                            },
+                            {
+                                "type": "ConnectionToggleButton",
+                                "parameters": {
+                                    "connectLabel": "Connect",
+                                    "name": "connect"
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "title": "What to expect after you connect",
+                        "description": "**Fields look empty after you connect.** That is normal: Azure never shows a saved key.\n\n**First indicators.** Each feed is read in full right after you connect; the indicators appear in Logs within about 15 minutes. After that every feed is read again once a day.\n\n**Check the data.** Run in Logs:\n\n`ThreatIntelIndicators | where SourceSystem == \"Vision\" and LastUpdateMethod == \"Vision connector\" | summarize count() by tostring(Data.created_by_ref)`\n\n**Add or remove a feed.** Disconnect, edit the feed IDs and connect again; indicators already imported stay until they expire.\n\n**Nothing arrives.** Usually the API key is wrong or a feed is not in your plan. Turn on health monitoring in the workspace settings and run `SentinelHealth | where SentinelResourceType == \"Data connector\" and SentinelResourceName contains \"Vision\"`, or write to support@vision.security."
+                    }
+                ]
+            }
+        }
+    }
+]

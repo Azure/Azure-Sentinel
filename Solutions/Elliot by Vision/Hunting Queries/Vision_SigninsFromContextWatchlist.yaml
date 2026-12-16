@@ -1,0 +1,57 @@
+id: 5b7d3e92-8f1a-4c6d-b0e4-6d2a8c1f7e35
+name: Vision - sign-ins from infrastructure in the context watchlist
+description: |
+  'Identifies Entra ID sign-ins from addresses or ranges the customer classified in the Vision Infrastructure Context watchlist, with the exception eligibility of each row. Context, never a suppression.'
+description-detailed: |
+  'Joins Entra ID sign-ins (interactive and non-interactive) to the VisionInfrastructureContext watchlist, by exact IP (IPv4 or IPv6, canonicalised) or by IPv4 CIDR, to show which users authenticate through infrastructure the customer has classified (corporate egress, partner, CDN, VPN concentrator, public resolver). An Exception row is shown as eligible only when Source is "customer", Scope covers identity, ApprovedBy and Reason are filled, LastVerified is within 7 days and ExpiresAt is in the future; a missing field denies the exception. Everything else is context, never a suppression.'
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - SigninLogs
+      - AADNonInteractiveUserSignInLogs
+tactics:
+  - InitialAccess
+relevantTechniques:
+  - T1078
+query: |
+  let lookback = 7d;
+  let ctx = _GetWatchlist('VisionInfrastructureContext')
+    | project Indicator = tostring(column_ifexists('Indicator', '')), IndicatorType = tolower(tostring(column_ifexists('IndicatorType', ''))), Classification = tostring(column_ifexists('Classification', '')),
+              Source = tostring(column_ifexists('Source', '')), Scope = tolower(tostring(column_ifexists('Scope', ''))), Exception = tostring(column_ifexists('Exception', '')),
+              LastVerified = todatetime(column_ifexists('LastVerified', '')), ExpiresAt = todatetime(column_ifexists('ExpiresAt', '')),
+              ApprovedBy = tostring(column_ifexists('ApprovedBy', '')), Reason = tostring(column_ifexists('Reason', '')), Notes = tostring(column_ifexists('Notes', ''))
+    | extend ExceptionEligible = Source =~ 'customer' and Exception != 'none' and isnotempty(Exception)
+                                 and Scope in ('identity', 'all') and isnotempty(ApprovedBy) and isnotempty(Reason)
+                                 and LastVerified > ago(lookback) and ExpiresAt > now();
+  let ctx_ip = ctx | where IndicatorType == 'ip' | extend MatchIP = parse_ipv6(Indicator) | where isnotempty(MatchIP);
+  let ctx_cidr = ctx | where IndicatorType == 'cidr' and Indicator matches regex @'^\d+\.\d+\.\d+\.\d+/\d+$';
+  // each table is normalised inside its union leg: LocationDetails is dynamic in SigninLogs and string in the non-interactive table
+  let signins = union isfuzzy=true
+    (SigninLogs
+     | where TimeGenerated > ago(lookback)
+     | project TimeGenerated, SourceTable = 'SigninLogs', UserPrincipalName = tostring(column_ifexists('UserPrincipalName', '')),
+               IPAddress = tostring(column_ifexists('IPAddress', '')), AppDisplayName = tostring(column_ifexists('AppDisplayName', '')),
+               ResultType = tostring(column_ifexists('ResultType', '')), L = parse_json(tostring(column_ifexists('LocationDetails', '')))),
+    (AADNonInteractiveUserSignInLogs
+     | where TimeGenerated > ago(lookback)
+     | project TimeGenerated, SourceTable = 'AADNonInteractiveUserSignInLogs', UserPrincipalName = tostring(column_ifexists('UserPrincipalName', '')),
+               IPAddress = tostring(column_ifexists('IPAddress', '')), AppDisplayName = tostring(column_ifexists('AppDisplayName', '')),
+               ResultType = tostring(column_ifexists('ResultType', '')), L = parse_json(tostring(column_ifexists('LocationDetails', ''))))
+    | where isnotempty(IPAddress)
+    | extend MatchIP = parse_ipv6(IPAddress), Country = tostring(L.countryOrRegion);
+  let exact = signins | join kind=inner ctx_ip on MatchIP;
+  let ranged = signins
+    | evaluate ipv4_lookup(ctx_cidr, IPAddress, Indicator);
+  union exact, ranged
+  | summarize Signins = count(), Users = dcount(UserPrincipalName), Failed = countif(ResultType != '0'),
+              FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), Countries = make_set(Country, 5), Tables = make_set(SourceTable, 2)
+      by Indicator, IndicatorType, Classification, Source, Scope, Exception, ExceptionEligible, ApprovedBy, Reason, LastVerified, ExpiresAt, Notes
+  | order by Signins desc
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: Indicator
+tags:
+  - Vision
+version: 1.1.0
