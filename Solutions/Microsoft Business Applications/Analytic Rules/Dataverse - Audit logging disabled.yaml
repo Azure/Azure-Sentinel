@@ -2,7 +2,8 @@ id: ea07523b-e6b8-469b-9e25-cdef1ae6fb45
 kind: Scheduled
 name: Dataverse - Audit logging disabled
 description: Identifies a change in system audit configuration whereby audit logging
-  is turned off.
+  is turned off. Additional coverage for explicit user access audit disable events
+  is opt-in.
 severity: Low
 status: Available
 requiredDataConnectors:
@@ -19,10 +20,13 @@ relevantTechniques:
   - T1562
 query: |
   let query_frequency = 1h;
+  // Set to true to include explicit Log access disable events; existing coverage is unchanged.
+  let include_explicit_log_access_disable = false;
   let audit_properties = dynamic(['isauditenabled', 'isuseraccessauditenabled','isreadauditenabled']);
   let audit_events = DataverseActivity
       | where TimeGenerated >= ago(query_frequency)
-      | where Message in~ ("Update", "UpdateAuditSettings", "Disable Organization Audit");
+      | where Message in~ ("Update", "UpdateAuditSettings", "Disable Organization Audit",
+          "User Access Audit is Disabled on the Organization");
   union
       (
       audit_events
@@ -36,6 +40,12 @@ query: |
       audit_events
       | where Message =~ "Disable Organization Audit"
       | extend AuditValue = dynamic("isauditenabled"), AuditEnabled = false
+      ),
+      (
+      audit_events
+      | where include_explicit_log_access_disable
+          and Message =~ "User Access Audit is Disabled on the Organization"
+      | extend AuditValue = dynamic("isuseraccessauditenabled"), AuditEnabled = false
       )
   | extend
       CloudAppId = int(32780),
@@ -75,4 +85,4 @@ alertDetailsOverride:
   alertDisplayNameFormat: 'Dataverse - Audit logging was disabled in {{InstanceUrl}} '
   alertDescriptionFormat: 'Audit settings changes were detected in {{InstanceUrl}}.
     {{AuditValue}} enabled: was set to {{AuditEnabled}}.'
-version: 3.2.2
+version: 3.2.3
