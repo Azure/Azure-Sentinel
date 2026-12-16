@@ -1,0 +1,84 @@
+id: 712bfbac-54be-4895-b54d-07a0dfe4f491
+name: isMalicious - File hash indicator matched in Defender for Endpoint file events
+description: |
+  'Matches the SHA-1 and SHA-256 hashes of Microsoft Defender for Endpoint file events against active isMalicious file hash indicators ingested through the Threat Intelligence - TAXII connector. Only indicators with an isMalicious score of 40 or more raise an alert: 60 and above as High, 40 to 59 as Medium.'
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: isMaliciousTAXII
+    dataTypes:
+      - ThreatIntelIndicators
+  - connectorId: ThreatIntelligenceTaxii
+    dataTypes:
+      - ThreatIntelIndicators
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceFileEvents
+queryFrequency: 1h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Execution
+relevantTechniques:
+  - T1204
+query: |
+  let dt_lookBack = 1h;
+  let ioc_lookBack = 14d;
+  let FileEvents = union
+    (DeviceFileEvents | where TimeGenerated > ago(dt_lookBack) | where isnotempty(SHA1) | extend FileHashValue = tolower(SHA1), EventTime = TimeGenerated),
+    (DeviceFileEvents | where TimeGenerated > ago(dt_lookBack) | where isnotempty(SHA256) | extend FileHashValue = tolower(SHA256), EventTime = TimeGenerated);
+  ThreatIntelIndicators
+  | where TimeGenerated >= ago(ioc_lookBack)
+  | where SourceSystem =~ "isMalicious" or tostring(parse_json(Data).created_by_ref) == "identity--b67e0a86-3f48-5d6d-9b3b-7f4bc1e0a7c4"
+  | extend IndicatorType = replace(@"\[|\]|\""", "", tostring(split(ObservableKey, ":", 0)))
+  | where IndicatorType == "file"
+  | summarize LatestIndicatorTime = arg_max(TimeGenerated, *) by Id, ObservableValue
+  | where IsActive and (ValidUntil > now() or isempty(ValidUntil))
+  | extend IsmScore = coalesce(toint(parse_json(Data).x_opencti_score), toint(Confidence))
+  | where IsmScore >= 40
+  | extend FileHashValue = tolower(ObservableValue)
+  | join kind=innerunique (FileEvents) on FileHashValue
+  | where isempty(ValidUntil) or EventTime < ValidUntil
+  | summarize arg_max(EventTime, *) by Id, DeviceId
+  | extend Description = tostring(parse_json(Data).description), Labels = tostring(parse_json(Data).labels)
+  | extend AlertSeverity = iff(IsmScore >= 60, "High", "Medium")
+  | project EventTime, FileHashValue, FileName, FolderPath, DeviceId, DeviceName, ActionType, InitiatingProcessAccountName, IsmScore, AlertSeverity, Description, Labels, Id, ValidUntil
+entityMappings:
+  - entityType: FileHash
+    fieldMappings:
+      - identifier: Value
+        columnName: FileHashValue
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: DeviceName
+  - entityType: File
+    fieldMappings:
+      - identifier: Name
+        columnName: FileName
+      - identifier: Directory
+        columnName: FolderPath
+customDetails:
+  IsmScore: IsmScore
+  IoCDescription: Description
+  IoCLabels: Labels
+  IndicatorId: Id
+  IoCExpirationTime: ValidUntil
+alertDetailsOverride:
+  alertDisplayNameFormat: isMalicious file hash seen on {{DeviceName}}
+  alertDescriptionFormat: The file {{FileName}} on {{DeviceName}} matched an active isMalicious file hash indicator with a score of {{IsmScore}}.
+  alertSeverityColumnName: AlertSeverity
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: 1d
+    matchingMethod: Selected
+    groupByEntities:
+      - FileHash
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+version: 1.0.0
+kind: Scheduled

@@ -1,0 +1,153 @@
+{
+  "id": "isMaliciousTAXII",
+  "title": "isMalicious Threat Intelligence (via TAXII)",
+  "publisher": "isMalicious",
+  "descriptionMarkdown": "isMalicious serves its threat intelligence as STIX 2.1 indicators over a TAXII 2.1 server: IP addresses, domains, URLs and file hashes, each with an `x_opencti_score` from 0 to 100. This page connects the built-in **Threat Intelligence - TAXII** connector (installed with the Threat Intelligence solution) to the isMalicious collections. Indicators land in the `ThreatIntelIndicators` table, where the analytic rules and the workbook of this solution read them.",
+  "graphQueries": [
+    {
+      "metricName": "isMalicious indicators received",
+      "legend": "ThreatIntelIndicators",
+      "baseQuery": "ThreatIntelIndicators\n| where SourceSystem =~ \"isMalicious\" or tostring(parse_json(Data).created_by_ref) == \"identity--b67e0a86-3f48-5d6d-9b3b-7f4bc1e0a7c4\""
+    }
+  ],
+  "sampleQueries": [
+    {
+      "description": "isMalicious indicators by type",
+      "query": "ThreatIntelIndicators\n| where SourceSystem =~ \"isMalicious\" or tostring(parse_json(Data).created_by_ref) == \"identity--b67e0a86-3f48-5d6d-9b3b-7f4bc1e0a7c4\"\n| extend IndicatorType = replace(@\"\\[|\\]|\\\"\"\", \"\", tostring(split(ObservableKey, \":\", 0)))\n| summarize Indicators = dcount(Id) by IndicatorType"
+    },
+    {
+      "description": "Active isMalicious indicators with a score of 60 or more",
+      "query": "ThreatIntelIndicators\n| where SourceSystem =~ \"isMalicious\" or tostring(parse_json(Data).created_by_ref) == \"identity--b67e0a86-3f48-5d6d-9b3b-7f4bc1e0a7c4\"\n| summarize arg_max(TimeGenerated, *) by Id\n| where IsActive and (ValidUntil > now() or isempty(ValidUntil))\n| extend Score = coalesce(toint(parse_json(Data).x_opencti_score), toint(Confidence))\n| where Score >= 60\n| project TimeGenerated, ObservableKey, ObservableValue, Score, ValidUntil"
+    }
+  ],
+  "dataTypes": [
+    {
+      "name": "ThreatIntelIndicators",
+      "lastDataReceivedQuery": "ThreatIntelIndicators\n| where SourceSystem =~ \"isMalicious\" or tostring(parse_json(Data).created_by_ref) == \"identity--b67e0a86-3f48-5d6d-9b3b-7f4bc1e0a7c4\"\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+    }
+  ],
+  "connectivityCriterias": [
+    {
+      "type": "IsConnectedQuery",
+      "value": [
+        "ThreatIntelIndicators\n| where SourceSystem =~ \"isMalicious\" or tostring(parse_json(Data).created_by_ref) == \"identity--b67e0a86-3f48-5d6d-9b3b-7f4bc1e0a7c4\"\n| summarize LastLogReceived = max(TimeGenerated)\n| project IsConnected = LastLogReceived > ago(30d)"
+      ]
+    }
+  ],
+  "availability": {
+    "status": 1,
+    "isPreview": false
+  },
+  "permissions": {
+    "resourceProvider": [
+      {
+        "provider": "Microsoft.OperationalInsights/workspaces",
+        "permissionsDisplayText": "read and write permissions are required.",
+        "providerDisplayName": "Workspace",
+        "scope": "Workspace",
+        "requiredPermissions": {
+          "write": true,
+          "read": true,
+          "delete": true
+        }
+      }
+    ],
+    "customs": [
+      {
+        "name": "isMalicious API key and secret",
+        "description": "Create them on the Account page of the isMalicious dashboard: https://ismalicious.com/app/account. The STIX/TAXII feed is included from the Pro plan."
+      },
+      {
+        "name": "Threat Intelligence solution",
+        "description": "The built-in **Threat Intelligence - TAXII** data connector, installed with the Threat Intelligence solution from the Content hub."
+      }
+    ]
+  },
+  "instructionSteps": [
+    {
+      "title": "1. Install the Threat Intelligence solution",
+      "description": "In Microsoft Sentinel, open **Content management > Content hub**, search for **Threat Intelligence** and install it. It provides the **Threat Intelligence - TAXII** data connector."
+    },
+    {
+      "title": "2. Add the isMalicious TAXII server",
+      "description": "Open **Configuration > Data connectors > Threat Intelligence - TAXII > Open connector page** and add a TAXII server with the values below. Use **isMalicious** as the friendly name: the analytic rules and the workbook of this solution recognise isMalicious indicators by this name or by their STIX `created_by_ref`.",
+      "instructions": [
+        {
+          "parameters": {
+            "fillWith": [
+              "isMalicious"
+            ],
+            "label": "Friendly name (server)"
+          },
+          "type": "CopyableLabel"
+        },
+        {
+          "parameters": {
+            "fillWith": [
+              "https://api.ismalicious.com/taxii2/api-root/"
+            ],
+            "label": "API root URL"
+          },
+          "type": "CopyableLabel"
+        },
+        {
+          "parameters": {
+            "fillWith": [
+              "malicious-ips"
+            ],
+            "label": "Collection ID (repeat the step for each collection you want)"
+          },
+          "type": "CopyableLabel"
+        },
+        {
+          "parameters": {
+            "fillWith": [
+              "<isMalicious API key>"
+            ],
+            "label": "Username"
+          },
+          "type": "CopyableLabel"
+        },
+        {
+          "parameters": {
+            "fillWith": [
+              "<isMalicious API secret>"
+            ],
+            "label": "Password"
+          },
+          "type": "CopyableLabel"
+        }
+      ]
+    },
+    {
+      "title": "3. Choose the collections",
+      "description": "Add one TAXII server entry per collection. Collection IDs: `malicious-ips`, `malicious-domains`, `malicious-urls`, `malicious-file-hashes`, `malicious-subdomains`, `malware-iocs`, `c2-indicators`, `ransomware-iocs`, `phishing-indicators`. Start with `malicious-ips` and `malicious-domains`. The full list, with titles, is served at https://api.ismalicious.com/taxii2/api-root/collections/."
+    },
+    {
+      "title": "4. Polling and scores",
+      "description": "An hourly polling frequency suits most workspaces. Each indicator carries `x_opencti_score` (0 to 100) in its STIX object (`Data` column). isMalicious recommends 60 or more for automatic blocking and 40 to 59 for analyst review; the analytic rules of this solution follow these bands."
+    },
+    {
+      "title": "5. Enrichment playbooks (optional)",
+      "description": "Deploy the **IsMalicious-EnrichIncidentIPs** and **IsMalicious-EnrichIncidentIndicators** playbooks from **Automation > Playbook templates** with your isMalicious credential (Base64 of apiKey:apiSecret, the X-API-KEY value), then attach them to an automation rule. They add the isMalicious evidence of each IP address, domain, URL and file hash of an incident as a comment."
+    }
+  ],
+  "metadata": {
+    "id": "e9f0b48b-0abd-49ac-b460-cf1953df3ef3",
+    "version": "1.0.0",
+    "kind": "dataConnector",
+    "source": {
+      "kind": "solution",
+      "name": "isMalicious"
+    },
+    "author": {
+      "name": "isMalicious"
+    },
+    "support": {
+      "tier": "Partner",
+      "name": "isMalicious",
+      "email": "contact@ismalicious.com",
+      "link": "https://ismalicious.com/support"
+    }
+  }
+}
