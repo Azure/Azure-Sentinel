@@ -1129,6 +1129,7 @@ body {
 /* Second-level table filters */
 .subfilter-toolbar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 1rem;
@@ -1136,16 +1137,17 @@ body {
 }
 
 .subfilter-tabs {
-    flex: 1 1 auto;
+    flex: 1 1 48rem;
+    min-width: 0;
     border-bottom: 1px solid var(--ms-border);
-    overflow-x: auto;
     flex-wrap: wrap;
+    overflow: visible;
 }
 
 .subfilter-tabs .nav-link {
     padding: 0.45rem 0.8rem;
     font-size: 0.82rem;
-    white-space: nowrap;
+    white-space: normal;
 }
 
 .subfilter-doc-link {
@@ -1429,10 +1431,6 @@ $(document).ready(function() {
         return !!(row && row.getAttribute(filter.attribute) === filter.value);
     });
 
-    function hasSubfilter(tableId) {
-        return !!(subFilters[tableId] && subFilters[tableId].value);
-    }
-
     function tableIdsForGroup(group) {
         var ids = String(group.attr('data-table-ids') || group.attr('data-table-id') || '');
         return ids.split(',').map(function(value) { return value.trim(); }).filter(Boolean);
@@ -1545,7 +1543,7 @@ $(document).ready(function() {
 
     // Show/hide the Clear All Filters bar based on whether any filters are active
     function updateClearBtn(tableId, api) {
-        var hasFilter = !!api.search() || hasSubfilter(tableId);
+        var hasFilter = !!api.search();
         if (!hasFilter) {
             api.columns().every(function() { if (this.search()) hasFilter = true; });
         }

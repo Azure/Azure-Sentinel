@@ -164,12 +164,22 @@ class InteractiveFilterTests(unittest.TestCase):
 
         self.assertIn("$.fn.dataTable.ext.search.push", script)
         self.assertIn("row.getAttribute(filter.attribute) === filter.value", script)
-        self.assertIn("var hasFilter = !!api.search() || hasSubfilter(tableId);", script)
+        self.assertIn("var hasFilter = !!api.search();", script)
+        self.assertNotIn("hasSubfilter(tableId)", script)
         self.assertIn("resetSubfilter(tableId);", script)
         self.assertIn("table.draw();", script)
         self.assertIn('$(this).closest(\'.subfilter-tabs\')', script)
         self.assertIn("tableIdsForGroup(group).forEach", script)
         self.assertIn("$(e.target).closest('#mainTabs').length", script)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "style.css"
+            interactive._write_css(path)
+            css = path.read_text(encoding="utf-8")
+
+        self.assertIn("overflow: visible;", css)
+        self.assertIn("white-space: normal;", css)
+        self.assertNotIn("overflow-x: auto;", css.split("/* Embedded ASIM", 1)[0])
 
 
 class AsimSchemaReferenceTests(unittest.TestCase):
