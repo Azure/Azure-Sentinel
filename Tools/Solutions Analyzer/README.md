@@ -201,6 +201,13 @@ See the script documentation for details:
 
 ## Version History
 
+### v9.14 - Workbook counterparts and listing descriptions
+
+**Workbook relationships and descriptions:**
+- Link same-basename solution/top-level workbook companions when their extracted query sequences match exactly but their full parsed JSON differs, with reciprocal, explicitly nonidentical relationship evidence while preserving both records.
+- Carry a supported description from the related legacy workbook catalog only when the relationship evidence is established and the solution workbook has no explicit description, and record the description source in `content_items.csv`.
+- Render workbook descriptions in the content-type and solution workbook listing tables and label query-equivalent companion links without presenting them as exact JSON copies.
+
 ### v9.13 - Hybrid Sentinel and Defender content modeling
 
 **Additive XDR inventory and evidence:**

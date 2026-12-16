@@ -7772,6 +7772,7 @@ CONTENT_ITEMS_ADDITIVE_FIELDNAMES = [
     "catalog_evidence",
     "legacy_workbook_metadata",
     "alternative_content_sources",
+    "content_description_source",
 ]
 
 CONTENT_ITEMS_FIELDNAMES = (
@@ -8719,6 +8720,7 @@ def extract_content_item_from_workbook(
                 description = cached_data.get("description")
                 if isinstance(description, str) and description.strip():
                     cached["content_description"] = description.strip()
+                    cached["content_description_source"] = "workbook_json"
         # Update solution info in cached result
         cached["solution_name"] = solution_name
         cached["solution_folder"] = solution_folder
@@ -8801,6 +8803,7 @@ def extract_content_item_from_workbook(
         "content_name": name,
         "content_type": content_type,
         "content_description": explicit_description,
+        "content_description_source": "workbook_json" if explicit_description else "",
         "content_file": json_path.name,
         "content_readme_file": "",  # Workbooks don't typically have README files
         "content_severity": "",
@@ -9707,6 +9710,7 @@ def merge_legacy_workbook_metadata(
         and description.strip()
     ):
         item["content_description"] = description.strip()
+        item["content_description_source"] = "legacy_workbook_catalog"
 
     version = catalog_entry.get("version")
     if not item.get("content_version") and version is not None:
@@ -9738,6 +9742,139 @@ def _parse_alternative_content_sources(item: Dict[str, Any]) -> List[Dict[str, s
     except (TypeError, ValueError):
         return []
     return [entry for entry in parsed if isinstance(entry, dict)] if isinstance(parsed, list) else []
+
+
+def _add_alternative_content_source(
+    item: Dict[str, Any],
+    source: Dict[str, str],
+) -> bool:
+    """Append a de-duplicated source relationship to an item."""
+    existing = _parse_alternative_content_sources(item)
+    if source in existing:
+        return False
+    existing.append(source)
+    item["alternative_content_sources"] = json.dumps(
+        sorted(
+            existing,
+            key=lambda entry: (
+                entry.get("path", ""),
+                entry.get("url", ""),
+                entry.get("relationship", ""),
+            ),
+        ),
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    return True
+
+
+def _workbook_query_signature(item: Dict[str, Any]) -> Tuple[str, ...]:
+    """Return the ordered normalized query sequence for a workbook."""
+    queries = item.get("_content_queries") or []
+    if not isinstance(queries, list):
+        query = item.get("content_query", "")
+        queries = query.split("\n---\n") if query else []
+    return tuple(
+        query.strip()
+        for query in queries
+        if isinstance(query, str) and query.strip()
+    )
+
+
+def _workbook_repository_source(item: Dict[str, Any]) -> Dict[str, str]:
+    """Return a workbook's repository-relative source location and URL."""
+    content_file = str(item.get("content_file") or "").replace("\\", "/")
+    if item.get("content_source") == "Solution":
+        relative_path = str(
+            item.get("content_relative_path") or f"Workbooks/{content_file}"
+        ).replace("\\", "/")
+        path = f"Solutions/{item.get('solution_folder', '')}/{relative_path}"
+    else:
+        path = f"Workbooks/{content_file}"
+    return {
+        "path": path,
+        "url": str(item.get("content_github_url") or f"{GITHUB_REPO_URL}/{quote(path, safe='/')}"),
+    }
+
+
+def link_nonidentical_ordinary_workbook_counterparts(
+    all_content_items: List[Dict[str, Any]],
+) -> Dict[str, int]:
+    """Link top-level/solution companions with exact query parity but different JSON."""
+    solutions_by_file: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    top_level: List[Dict[str, Any]] = []
+    for item in all_content_items:
+        if item.get("content_type") != "workbook":
+            continue
+        content_file = str(item.get("content_file") or "")
+        if item.get("content_source") == "Solution":
+            solutions_by_file[Path(content_file).name.casefold()].append(item)
+        else:
+            top_level.append(item)
+
+    paired_records = 0
+    related_pairs = 0
+    propagated_descriptions = 0
+    for legacy in top_level:
+        signature = _workbook_query_signature(legacy)
+        if not signature:
+            continue
+        file_name = Path(str(legacy.get("content_file") or "")).name.casefold()
+        for solution in solutions_by_file.get(file_name, []):
+            if (
+                signature != _workbook_query_signature(solution)
+                or legacy.get("_workbook_normalized_json")
+                == solution.get("_workbook_normalized_json")
+            ):
+                continue
+
+            evidence = (
+                f"{len(signature)} extracted workbook "
+                f"{'query matches' if len(signature) == 1 else 'queries match'} "
+                "exactly; full parsed JSON differs"
+            )
+            legacy_source = _workbook_repository_source(legacy)
+            solution_source = _workbook_repository_source(solution)
+            added_legacy = _add_alternative_content_source(
+                legacy,
+                {
+                    **solution_source,
+                    "relationship": "query_equivalent_nonidentical",
+                    "evidence": evidence,
+                },
+            )
+            added_solution = _add_alternative_content_source(
+                solution,
+                {
+                    **legacy_source,
+                    "relationship": "query_equivalent_nonidentical",
+                    "evidence": evidence,
+                },
+            )
+            if added_legacy:
+                paired_records += 1
+            if added_solution:
+                paired_records += 1
+            related_pairs += 1
+
+            if (
+                not solution.get("content_description")
+                and legacy.get("content_description")
+            ):
+                solution["content_description"] = legacy["content_description"]
+                solution["content_description_source"] = (
+                    "related_legacy_workbook_catalog"
+                    if legacy.get("legacy_workbook_metadata")
+                    else "related_workbook_source"
+                )
+                propagated_descriptions += 1
+
+    return {
+        "related_pairs": related_pairs,
+        "paired_records": paired_records,
+        "propagated_descriptions": propagated_descriptions,
+    }
 
 
 def deduplicate_ordinary_workbooks(
@@ -9779,23 +9916,16 @@ def deduplicate_ordinary_workbooks(
                 str(item.get("solution_folder") or ""),
             ))
             source_location = {
-                "path": f"Workbooks/{str(item.get('content_file') or '').replace(chr(92), '/')}",
-                "url": str(item.get("content_github_url") or ""),
+                **_workbook_repository_source(item),
+                "relationship": "exact_parsed_json",
+                "evidence": "Full parsed JSON equality",
             }
             for match in matches:
                 if item.get("legacy_workbook_metadata") and not match.get("legacy_workbook_metadata"):
                     catalog_entry = json.loads(item["legacy_workbook_metadata"])
                     merge_legacy_workbook_metadata(match, catalog_entry)
-                existing = _parse_alternative_content_sources(match)
-                if source_location not in existing:
-                    existing.append(source_location)
+                if _add_alternative_content_source(match, source_location):
                     attached_locations += 1
-                match["alternative_content_sources"] = json.dumps(
-                    sorted(existing, key=lambda source: (source.get("path", ""), source.get("url", ""))),
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                    sort_keys=True,
-                )
             affected_solution_items += len(matches)
             continue
         retained.append(item)
@@ -9815,10 +9945,12 @@ def deduplicate_ordinary_workbooks(
             ) not in removed_item_keys
         ]
 
+    relation_stats = link_nonidentical_ordinary_workbook_counterparts(all_content_items)
     return {
         "duplicate_top_level": duplicate_top_level,
         "affected_solution_items": affected_solution_items,
         "attached_locations": attached_locations,
+        **relation_stats,
     }
 
 
@@ -12440,6 +12572,12 @@ def main() -> None:
         f"{workbook_dedup['duplicate_top_level']} exact top-level workbook copies "
         f"into {workbook_dedup['affected_solution_items']} retained solution records "
         f"with {workbook_dedup['attached_locations']} alternative source locations"
+    )
+    log_print(
+        "  Linked "
+        f"{workbook_dedup['related_pairs']} query-equivalent nonidentical workbook "
+        f"pairs across {workbook_dedup['paired_records']} records and propagated "
+        f"{workbook_dedup['propagated_descriptions']} supported descriptions"
     )
 
     # ---- Resolve parser names mis-recorded as tables --------------------------

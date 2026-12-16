@@ -31,7 +31,7 @@ Generates an interactive HTML documentation site from the CSV data produced by `
 
 The script can be invoked standalone or is automatically called by `generate_connector_docs.py` at the end of its documentation generation pipeline.
 
-Workbook inventory follows the mapper's conservative ordinary-workbook consolidation: exact parsed-JSON duplicates are represented by the retained solution records, with alternative top-level locations and legacy catalog metadata carried through to the generated HTML entity pages.
+Workbook inventory follows the mapper's conservative ordinary-workbook consolidation: exact parsed-JSON duplicates are represented by retained solution records, while query-equivalent but nonidentical companions keep reciprocal labeled relationship links. Legacy and supported related descriptions flow to the interactive Content description column and generated HTML entity pages.
 
 ## Prerequisites
 

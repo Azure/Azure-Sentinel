@@ -73,11 +73,12 @@ All content items found in `Solutions/` and at the top-level content directories
 | `catalog_state` | `not_checked` for this offline model; no Content Hub tenant assertion is inferred | Analyzer policy |
 | `catalog_evidence` | Explanation that repository/package data was used without querying a live catalog | Analyzer policy |
 | `legacy_workbook_metadata` | Complete JSON object from `Workbooks/WorkbooksMetadata.json` for a matching ordinary workbook, including title, provider, version, dependencies, logo, and previews | Legacy workbook catalog |
-| `alternative_content_sources` | JSON array of `{path, url}` records for exact top-level ordinary workbook copies retained through the solution-owned record; repeated on every matching solution record | Workbook JSON equality reconciliation |
+| `alternative_content_sources` | JSON array of `{path, url, relationship, evidence}` source relationships. Includes exact parsed-JSON copies retained through solution-owned records and reciprocal `query_equivalent_nonidentical` companions that share the same basename and exact extracted query sequence but not full JSON. | Workbook JSON/query reconciliation |
+| `content_description_source` | Provenance for `content_description`, such as `workbook_json`, `legacy_workbook_catalog`, `related_legacy_workbook_catalog`, or `related_workbook_source` | Workbook/source enrichment |
 
 The original 29 columns remain the exact column-order prefix. All fields above are appended. `is_published` retains its legacy Azure Marketplace solution-level meaning; Defender package and catalog evidence must be read from `package_state`, `catalog_state`, and the normalized relationship tables instead.
 
-`legacy_workbook_metadata` enriches only missing values in the standard metadata columns. It does not infer installation, catalog publication, or solution selection. `alternative_content_sources` is populated only after full parsed-JSON equality; identical query text alone does not qualify.
+`legacy_workbook_metadata` enriches only missing values in the standard metadata columns. It does not infer installation, catalog publication, or solution selection. `alternative_content_sources` distinguishes `exact_parsed_json` relationships from `query_equivalent_nonidentical` relationships; query parity alone never triggers deduplication. `related_legacy_workbook_catalog` descriptions are copied only for an established companion relationship and only when no explicit or solution-derived description exists.
 
 ### Content source classification
 
