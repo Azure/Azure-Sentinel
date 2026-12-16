@@ -201,6 +201,14 @@ See the script documentation for details:
 
 ## Version History
 
+### v9.15 - Embedded ASIM schema browsing
+
+**Primary ASIM navigation:**
+- Move the restored ASIM schema fields, canonical entity/logical-type references, and Fields/Parsers subtabs into the existing interactive `index.html#asim` view. Schema selection defaults to **All**, composes with table search/filtering, keeps parser detail links in the primary analyzer, and retains `asim-browser.html` only as a legacy compatibility output.
+
+**Content type labels:**
+- Use plural labels for all Content subtabs and display the two Defender-sourced categories as **ISOC Customer Detections** and **ISOC Workbooks**, while retaining the stable raw `custom_detection` / `defender_workbook` identifiers used by filtering and data contracts.
+
 ### v9.14 - Workbook counterparts and listing descriptions
 
 **Workbook relationships and descriptions:**

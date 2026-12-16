@@ -53,7 +53,7 @@ ASIM_PRODUCT_TO_SOLUTIONS: Dict[str, Set[str]] = {}
 # this becomes "../index.html" so that markdown pages link up to the repo root.
 # When --html-index-url is set, this is an absolute URL (e.g., "https://oshezaf.github.io/sentinelninja/index.html").
 _INTERACTIVE_INDEX_PATH: str = "index.html"
-_ASIM_BROWSER_PATH: str = "asim-browser.html"
+_ASIM_BROWSER_PATH: str = "index.html#asim"
 
 # ASIM graphics files (source in graphics/ folder)
 ASIM_BADGE_LARGE_FILE = "Large ASIM badge.png"
@@ -2760,10 +2760,10 @@ def format_permissions(permissions_json: str) -> str:
 # Display friendly names for content types
 CONTENT_TYPE_DISPLAY_NAMES = {
     'analytic_rule': 'Analytic Rule',
-    'custom_detection': 'Defender Custom Detection',
+    'custom_detection': 'ISOC Customer Detection',
     'hunting_query': 'Hunting Query',
     'workbook': 'Workbook',
-    'defender_workbook': 'Defender Workbook',
+    'defender_workbook': 'ISOC Workbook',
     'playbook': 'Playbook',
     'parser': 'Parser',
     'watchlist': 'Watchlist',
@@ -2772,10 +2772,10 @@ CONTENT_TYPE_DISPLAY_NAMES = {
 # Plural display names for content types
 CONTENT_TYPE_PLURAL_NAMES = {
     'analytic_rule': 'Analytic Rules',
-    'custom_detection': 'Defender Custom Detections',
+    'custom_detection': 'ISOC Customer Detections',
     'hunting_query': 'Hunting Queries',
     'workbook': 'Workbooks',
-    'defender_workbook': 'Defender Workbooks',
+    'defender_workbook': 'ISOC Workbooks',
     'playbook': 'Playbooks',
     'parser': 'Parsers',
     'watchlist': 'Watchlists',
@@ -5452,10 +5452,10 @@ def generate_table_pages(tables_map: Dict[str, Dict[str, any]], output_dir: Path
                 
                 content_type_names = {
                     'analytic_rule': 'Analytic Rules',
-                    'custom_detection': 'Defender Custom Detections',
+                    'custom_detection': 'ISOC Customer Detections',
                     'hunting_query': 'Hunting Queries',
                     'workbook': 'Workbooks',
-                    'defender_workbook': 'Defender Workbooks',
+                    'defender_workbook': 'ISOC Workbooks',
                     'playbook': 'Playbooks',
                     'parser': 'Parsers',
                     'watchlist': 'Watchlists',
@@ -8920,11 +8920,11 @@ def generate_statistics_page(
         type_order = ['analytic_rule', 'custom_detection', 'hunting_query', 'playbook', 'workbook', 'defender_workbook', 'parser', 'watchlist', 'summary_rule']
         CONTENT_TYPE_PLURAL_NAMES = {
             'analytic_rule': 'Analytic Rules',
-            'custom_detection': 'Defender Custom Detections',
+            'custom_detection': 'ISOC Customer Detections',
             'hunting_query': 'Hunting Queries',
             'playbook': 'Playbooks',
             'workbook': 'Workbooks',
-            'defender_workbook': 'Defender Workbooks',
+            'defender_workbook': 'ISOC Workbooks',
             'parser': 'Parsers',
             'watchlist': 'Watchlists',
             'summary_rule': 'Summary Rules',
@@ -9284,11 +9284,11 @@ def generate_docs_readme(
     # Format content type counts for display
     content_type_display = {
         'analytic_rule': 'Analytic Rules',
-        'custom_detection': 'Defender Custom Detections',
+        'custom_detection': 'ISOC Customer Detections',
         'hunting_query': 'Hunting Queries',
         'playbook': 'Playbooks',
         'workbook': 'Workbooks',
-        'defender_workbook': 'Defender Workbooks',
+        'defender_workbook': 'ISOC Workbooks',
         'parser': 'Parsers',
         'watchlist': 'Watchlists',
         'summary_rule': 'Summary Rules',
@@ -9777,14 +9777,12 @@ def main() -> None:
     if args.html_index_url:
         # Absolute URL for index.html (used when docs are on GitHub blob view, index on Pages)
         _INTERACTIVE_INDEX_PATH = args.html_index_url
-        _ASIM_BROWSER_PATH = (
-            args.html_index_url.rsplit('/', 1)[0] + '/asim-browser.html'
-        )
+        _ASIM_BROWSER_PATH = f'{args.html_index_url}#asim'
     elif args.html_docs_path and not args.html_docs_path.startswith(('http://', 'https://')):
         # Count directory levels in html_docs_path (e.g., "Solutions Docs/" -> 1 level -> "../")
         levels = len([s for s in args.html_docs_path.replace('\\', '/').split('/') if s])
         _INTERACTIVE_INDEX_PATH = '../' * levels + 'index.html'
-        _ASIM_BROWSER_PATH = '../' * levels + 'asim-browser.html'
+        _ASIM_BROWSER_PATH = '../' * levels + 'index.html#asim'
     
     # Run input CSV generation scripts if not skipped
     script_dir = Path(__file__).parent

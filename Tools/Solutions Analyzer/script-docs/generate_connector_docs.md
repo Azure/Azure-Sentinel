@@ -39,7 +39,7 @@ The script generates the **Microsoft Sentinel Data Connector Reference** documen
 - **[Collection Methods Index](../connector-docs/collection-methods/collection-methods-index.md)** - Connectors grouped by data collection method
 - **[Statistics](../connector-docs/statistics.md)** - Comprehensive statistics and metrics
 - **[Interactive Index](../connector-docs/index.html)** - HTML page with DataTables.js for filtering, sorting, and searching across all entity types
-- **[ASIM Schema Browser](../connector-docs/asim-browser.html)** - Schema fields, canonical entity/logical-type references, and parser coverage
+- **ASIM Schemas in the [Interactive Index](../connector-docs/index.html#asim)** - Embedded schema fields, canonical entity/logical-type references, and parser coverage
 - **`artifact_doc_links.csv`** (in `Tools/Solutions Analyzer/` by default) - Per-artifact relative markdown and HTML links for deep-link integrations
 - **Individual Solution Pages** - Detailed pages for each solution with connector and table information (in [`solutions/`](../connector-docs/solutions/) directory)
 - **Individual Connector Pages** - Detailed pages for each connector with usage information (in [`connectors/`](../connector-docs/connectors/) directory)
@@ -190,7 +190,7 @@ connector-docs/
 │   ├── syslog.md
 │   └── ...
 ├── index.html                   # Interactive HTML index (DataTables.js)
-├── asim-browser.html            # ASIM schema field and parser browser
+├── asim-browser.html            # Legacy standalone ASIM browser compatibility
 ├── css/
 │   └── style.css                # Custom styles for interactive index
 └── js/
@@ -383,7 +383,7 @@ python generate_interactive_docs.py \
     ...
 ```
 
-This writes `index.html`, `asim-browser.html`, `css/`, `js/`, and `.nojekyll` to `<repo-root>`. Because `--html-docs-path` is a relative path (not an absolute URL), the generator also converts every `.md` file under the docs directory to a styled `.html` page and updates `index.html` links to point to the `.html` versions. A `page.css` stylesheet is written to `<repo-root>/css/` for the entity pages. Each HTML entity page includes navigation back to `index.html` and to the ASIM schema browser. Links from static Markdown pages use the equivalent `--html-index-url` route and preserve the generated Markdown alongside the HTML copies.
+This writes `index.html`, `asim-browser.html` (legacy compatibility), `css/`, `js/`, and `.nojekyll` to `<repo-root>`. The primary schema experience is embedded directly in `index.html#asim`. Because `--html-docs-path` is a relative path (not an absolute URL), the generator also converts every `.md` file under the docs directory to a styled `.html` page and updates `index.html` links to point to the `.html` versions. A `page.css` stylesheet is written to `<repo-root>/css/` for the entity pages. Each HTML entity page includes navigation back to the primary ASIM view at `index.html#asim`. Links from static Markdown pages use the equivalent `--html-index-url` route and preserve the generated Markdown alongside the HTML copies.
 
 > **Note:** The `.nojekyll` file disables Jekyll processing on GitHub Pages. This is required because generated connector docs contain `{{` sequences from Azure deployment template URIs, which Jekyll's Liquid engine misinterprets as template variables. Without `.nojekyll`, the GitHub Pages build will fail with Liquid syntax errors.
 

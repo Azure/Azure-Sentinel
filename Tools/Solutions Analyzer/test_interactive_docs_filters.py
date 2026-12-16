@@ -61,6 +61,8 @@ class InteractiveFilterTests(unittest.TestCase):
                 "product": "",
                 "version": "1.0.0",
                 "solutions": "",
+                "tables": "Authentication_CL",
+                "references": "https://learn.example/authentication",
             },
             {
                 "name": "ASimDns",
@@ -69,44 +71,90 @@ class InteractiveFilterTests(unittest.TestCase):
                 "product": "",
                 "version": "1.0.0",
                 "solutions": "",
+                "tables": "DnsEvents",
+                "references": "",
             },
         ]
 
         with tempfile.TemporaryDirectory() as temp_dir:
+            fields_csv = Path(temp_dir) / "asim_fields.csv"
+            write_csv(
+                fields_csv,
+                [
+                    "schema", "schema_type", "field_name", "field_class",
+                    "physical_type", "logical_type", "entity", "role",
+                    "refers_to", "description", "example", "source", "doc_url",
+                ],
+                [{
+                    "schema": "Authentication",
+                    "schema_type": "event",
+                    "field_name": "ActorUsername",
+                    "field_class": "Mandatory",
+                    "physical_type": "string",
+                    "logical_type": "Username",
+                    "entity": "user",
+                    "role": "actor",
+                    "description": "The username of the actor.",
+                    "example": "alice",
+                    "source": "SchemaDoc",
+                    "doc_url": "https://learn.example/authentication",
+                }],
+            )
             output = Path(temp_dir) / "index.html"
             interactive._write_index_html(
-                output, [], [], [], content_data, [], asim_data
+                output, [], [], [], content_data, [], asim_data, fields_csv
             )
             html = output.read_text(encoding="utf-8")
 
-        for table_id in ("content-table", "asim-table"):
-            group = f'data-table-id="{table_id}"'
-            self.assertIn(group, html)
-            self.assertIn(
-                'class="nav-link active" type="button" data-filter-value="" '
-                'aria-pressed="true"',
-                html,
-            )
+        self.assertIn('data-table-id="content-table"', html)
+        self.assertIn(
+            'data-table-ids="asim-fields-table,asim-table"',
+            html,
+        )
+        self.assertIn(
+            'class="nav-link active" type="button" data-filter-value="" '
+            'aria-pressed="true"',
+            html,
+        )
         self.assertIn(
             'data-filter-value="custom_detection" aria-pressed="false">'
-            "Defender Custom Detection</button>",
+            "ISOC Customer Detections</button>",
             html,
         )
         self.assertIn(
             'data-filter-value="defender_workbook" aria-pressed="false">'
-            "Defender Workbook</button>",
+            "ISOC Workbooks</button>",
             html,
         )
         self.assertIn('data-content-type="custom_detection"', html)
         self.assertIn('data-asim-schema="Authentication"', html)
         self.assertIn('data-filter-value="Dns"', html)
-        self.assertIn(
-            'data-filter-href="asim-browser.html#authentication"', html
-        )
-        self.assertIn(
-            'data-subfilter-doc-link>📖 Schema fields and definitions</a>',
-            html,
-        )
+        self.assertIn('id="asim-fields-view-tab"', html)
+        self.assertIn('id="asim-parsers-view-tab"', html)
+        self.assertIn('id="asim-fields-table"', html)
+        self.assertIn('id="asim-table"', html)
+        self.assertIn('data-asim-schema-reference="Authentication"', html)
+        self.assertIn("The username of the actor.", html)
+        self.assertNotIn('href="asim-browser.html"', html)
+
+    def test_content_type_tabs_use_plural_display_labels_without_renaming_types(self):
+        expected = {
+            "analytic_rule": "Analytic Rules",
+            "custom_detection": "ISOC Customer Detections",
+            "hunting_query": "Hunting Queries",
+            "workbook": "Workbooks",
+            "defender_workbook": "ISOC Workbooks",
+            "playbook": "Playbooks",
+            "parser": "Parsers",
+            "watchlist": "Watchlists",
+            "summary_rule": "Summary Rules",
+        }
+        for raw_type, label in expected.items():
+            self.assertEqual(
+                interactive.format_content_type_plural(raw_type),
+                label,
+            )
+            self.assertIn(raw_type, interactive.CONTENT_TYPE_PLURAL_DISPLAY)
 
     def test_subfilters_compose_and_are_cleared_with_table_filters(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -120,6 +168,8 @@ class InteractiveFilterTests(unittest.TestCase):
         self.assertIn("resetSubfilter(tableId);", script)
         self.assertIn("table.draw();", script)
         self.assertIn('$(this).closest(\'.subfilter-tabs\')', script)
+        self.assertIn("tableIdsForGroup(group).forEach", script)
+        self.assertIn("$(e.target).closest('#mainTabs').length", script)
 
 
 class AsimSchemaReferenceTests(unittest.TestCase):

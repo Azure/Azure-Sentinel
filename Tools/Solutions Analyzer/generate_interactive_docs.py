@@ -25,6 +25,8 @@ from urllib.parse import quote
 import argparse
 import sys
 
+import generate_asim_browser as asim_browser
+
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -65,14 +67,26 @@ _link_extension: str = ".md"
 # Display-friendly names for content types (matches generate_connector_docs.py)
 CONTENT_TYPE_DISPLAY = {
     'analytic_rule': 'Analytic Rule',
-    'custom_detection': 'Defender Custom Detection',
+    'custom_detection': 'ISOC Customer Detection',
     'hunting_query': 'Hunting Query',
     'workbook': 'Workbook',
-    'defender_workbook': 'Defender Workbook',
+    'defender_workbook': 'ISOC Workbook',
     'playbook': 'Playbook',
     'parser': 'Parser',
     'watchlist': 'Watchlist',
     'summary_rule': 'Summary Rule',
+}
+
+CONTENT_TYPE_PLURAL_DISPLAY = {
+    'analytic_rule': 'Analytic Rules',
+    'custom_detection': 'ISOC Customer Detections',
+    'hunting_query': 'Hunting Queries',
+    'workbook': 'Workbooks',
+    'defender_workbook': 'ISOC Workbooks',
+    'playbook': 'Playbooks',
+    'parser': 'Parsers',
+    'watchlist': 'Watchlists',
+    'summary_rule': 'Summary Rules',
 }
 
 
@@ -80,6 +94,13 @@ def format_content_type(raw_type: str) -> str:
     """Convert raw content_type to display-friendly name."""
     return CONTENT_TYPE_DISPLAY.get(raw_type, raw_type.replace('_', ' ').title())
 
+
+def format_content_type_plural(raw_type: str) -> str:
+    """Convert raw content_type to a plural display label."""
+    return CONTENT_TYPE_PLURAL_DISPLAY.get(
+        raw_type,
+        raw_type.replace('_', ' ').title() + 's',
+    )
 
 # ---------------------------------------------------------------------------
 # Data Loading (mirrors generate_connector_docs.py loading)
@@ -557,6 +578,7 @@ def build_content_table_data(
             rows.append({
                 'name': content_name,
                 'type': format_content_type(content_type),
+                'type_plural': format_content_type_plural(content_type),
                 'raw_type': content_type,
                 'solution': sol_name,
                 'description': desc,
@@ -658,9 +680,12 @@ def build_asim_table_data(asim_parsers: List[Dict[str, str]]) -> List[Dict[str, 
             'name': name,
             'schema': schema,
             'type': display_type,
+            'raw_type': ptype,
             'product': product,
             'version': version,
             'solutions': solutions,
+            'tables': p.get('tables', ''),
+            'references': p.get('references', ''),
         })
     return rows
 
@@ -677,6 +702,7 @@ def generate_html_page(
     content_data: List[Dict],
     parsers_data: List[Dict] = None,
     asim_data: List[Dict] = None,
+    asim_fields_csv: Path = None,
 ) -> None:
     """Generate the main interactive HTML page with all tabs.
 
@@ -704,6 +730,7 @@ def generate_html_page(
         content_data,
         parsers_data or [],
         asim_data or [],
+        asim_fields_csv,
     )
 
     # Create .nojekyll to prevent GitHub Pages from running Jekyll.
@@ -717,26 +744,45 @@ def generate_html_page(
 
 
 def _write_subfilter_tabs(
-    table_id: str,
+    table_id,
     row_attribute: str,
     aria_label: str,
     options: List[Tuple[str, str]],
     link_href: str = "",
+    all_count: Optional[int] = None,
+    option_counts: Optional[Dict[str, int]] = None,
 ) -> str:
     """Build a second-level tab list that filters rows in an existing table."""
+    table_ids = [table_id] if isinstance(table_id, str) else list(table_id)
+    table_attrs = (
+        f' data-table-id="{esc(table_ids[0])}"'
+        if len(table_ids) == 1
+        else f' data-table-ids="{esc(",".join(table_ids))}"'
+    )
     all_href = f' data-filter-href="{esc(link_href)}"' if link_href else ""
+    all_badge = (
+        f' <span class="badge tab-badge bg-primary">{all_count}</span>'
+        if all_count is not None
+        else ''
+    )
     tabs = [
         '<li class="nav-item" role="presentation">'
         f'<button class="nav-link active" type="button" data-filter-value="" '
         f'aria-pressed="true"{all_href}>'
-        'All</button></li>'
+        f'All{all_badge}</button></li>'
     ]
     for value, label in options:
         href = f' data-filter-href="{esc(link_href)}#{esc(sanitize_filename(value))}"' if link_href else ""
+        count = option_counts.get(value) if option_counts else None
+        count_badge = (
+            f' <span class="badge tab-badge bg-primary">{count}</span>'
+            if count is not None
+            else ''
+        )
         tabs.append(
             '<li class="nav-item" role="presentation">'
             f'<button class="nav-link" type="button" data-filter-value="{esc(value)}" '
-            f'aria-pressed="false"{href}>{esc(label)}</button></li>'
+            f'aria-pressed="false"{href}>{esc(label)}{count_badge}</button></li>'
         )
 
     link = ""
@@ -747,11 +793,271 @@ def _write_subfilter_tabs(
         )
     return (
         '<div class="subfilter-toolbar">'
-        f'<ul class="nav nav-tabs subfilter-tabs" data-table-id="{esc(table_id)}" '
+        f'<ul class="nav nav-tabs subfilter-tabs"{table_attrs} '
         f'data-row-attribute="{esc(row_attribute)}" role="group" aria-label="{esc(aria_label)}">'
         f'{"".join(tabs)}</ul>'
         f'{link}</div>'
     )
+
+
+def _write_asim_schema_reference(
+    schema: str,
+    schema_fields: List[Dict[str, str]],
+    schema_parsers: List[Dict[str, str]],
+    entity_references: Dict[str, Tuple[str, str]],
+    logical_type_references: Dict[str, Tuple[str, str]],
+) -> str:
+    """Render canonical schema metadata for one embedded schema view."""
+    schema_type = next(
+        (
+            field.get('schema_type', '')
+            for field in schema_fields
+            if field.get('schema_type')
+        ),
+        'event',
+    )
+    schema_doc_url = next(
+        (
+            field.get('doc_url', '')
+            for field in schema_fields
+            if field.get('source') == 'SchemaDoc' and field.get('doc_url')
+        ),
+        '',
+    ) or next(
+        (field.get('doc_url', '') for field in schema_fields if field.get('doc_url')),
+        '',
+    )
+    if not schema_doc_url:
+        schema_doc_url = asim_browser.get_parser_schema_reference(schema_parsers)
+
+    parts = [
+        '<span class="schema-reference-item">'
+        f'<strong>{esc("Entity schema" if schema_type == "entity" else "Event schema")}</strong>'
+    ]
+    if schema_doc_url:
+        parts.append(
+            f' · <a href="{esc(schema_doc_url)}">Official Microsoft Learn reference</a>'
+        )
+    parts.append('</span>')
+
+    entities = {
+        field.get('entity', '') for field in schema_fields if field.get('entity')
+    }
+    if entities:
+        parts.append(
+            '<span class="schema-reference-item"><strong>Entities:</strong> '
+            f'{asim_browser.format_reference_links(entities, entity_references)}</span>'
+        )
+    logical_types = {
+        field.get('logical_type', '')
+        for field in schema_fields
+        if field.get('logical_type')
+    }
+    if logical_types:
+        parts.append(
+            '<span class="schema-reference-item"><strong>Logical types:</strong> '
+            f'{asim_browser.format_reference_links(logical_types, logical_type_references)}</span>'
+        )
+    return ''.join(parts)
+
+
+def _write_embedded_asim_view(
+    asim_data: List[Dict[str, Any]],
+    fields_csv: Path = None,
+) -> str:
+    """Render the schema browser's Fields/Parsers design inside the ASIM tab."""
+    fields_by_schema: Dict[str, List[Dict[str, str]]] = {}
+    logical_type_references: Dict[str, Tuple[str, str]] = {}
+    entity_references: Dict[str, Tuple[str, str]] = {}
+    if fields_csv and fields_csv.exists():
+        fields_by_schema = asim_browser.load_fields_by_schema(fields_csv)
+        logical_types_csv = fields_csv.parent / 'asim_logical_types.csv'
+        asim_browser._LOGICAL_TYPE_TOOLTIPS = asim_browser.load_logical_type_tooltips(
+            logical_types_csv
+        )
+        logical_type_references = asim_browser.load_reference_links(
+            logical_types_csv, 'name'
+        )
+        entity_references = asim_browser.load_reference_links(
+            fields_csv.parent / 'asim_entity_fields.csv', 'entity'
+        )
+
+    schemas = sorted(
+        (
+            set(fields_by_schema)
+            | {item.get('schema', '') for item in asim_data}
+        )
+        - asim_browser.SCHEMA_EXCLUDE
+        - {''},
+        key=str.casefold,
+    )
+    parsers_by_schema: Dict[str, List[Dict[str, str]]] = defaultdict(list)
+    for parser in asim_data:
+        if parser.get('schema'):
+            parsers_by_schema[parser['schema']].append(parser)
+
+    options = []
+    for schema in schemas:
+        options.append((schema, schema))
+    total_fields = sum(len(fields_by_schema.get(schema, [])) for schema in schemas)
+
+    parts = [
+        _write_subfilter_tabs(
+            ['asim-fields-table', 'asim-table'],
+            'asim-schema',
+            'Filter ASIM fields and parsers by schema',
+            options,
+            all_count=len(schemas),
+            option_counts={
+                schema: len(fields_by_schema.get(schema, []))
+                for schema in schemas
+            },
+        ),
+        '<div class="asim-schema-references">',
+        (
+            '<div class="schema-reference" data-asim-schema-reference="" '
+            'aria-label="All ASIM schemas">'
+            f'<span class="schema-reference-item"><strong>All schemas</strong> · '
+            f'{total_fields:,} fields · '
+            f'{len(asim_data):,} parsers</span>'
+            '<span class="schema-reference-item">'
+            '<a href="https://learn.microsoft.com/azure/sentinel/normalization">'
+            'ASIM documentation on Microsoft Learn</a></span></div>'
+        ),
+    ]
+    for schema in schemas:
+        schema_fields = fields_by_schema.get(schema, [])
+        parts.append(
+            f'<div class="schema-reference d-none" data-asim-schema-reference="{esc(schema)}" '
+            f'aria-label="{esc(schema)} schema references">'
+            f'{_write_asim_schema_reference(schema, schema_fields, parsers_by_schema.get(schema, []), entity_references, logical_type_references)}'
+            '</div>'
+        )
+
+    parts.append('</div>')
+    parts.append(f"""\
+<ul class="nav nav-tabs asim-view-tabs mt-2" id="asimViewTabs" role="tablist">
+    <li class="nav-item" role="presentation">
+        <button class="nav-link active" id="asim-fields-view-tab" data-bs-toggle="tab"
+                data-bs-target="#asim-fields-view-pane" type="button" role="tab">
+            Fields <span class="badge tab-badge bg-secondary">{total_fields:,}</span>
+        </button>
+    </li>
+    <li class="nav-item" role="presentation">
+        <button class="nav-link" id="asim-parsers-view-tab" data-bs-toggle="tab"
+                data-bs-target="#asim-parsers-view-pane" type="button" role="tab">
+            Parsers <span class="badge tab-badge bg-secondary">{len(asim_data):,}</span>
+        </button>
+    </li>
+</ul>
+<div class="tab-content mt-2" id="asimViewTabContent">
+<div class="tab-pane fade show active" id="asim-fields-view-pane" role="tabpanel">
+<div class="table-responsive">
+<table id="asim-fields-table" class="table table-striped table-hover" style="width:100%">
+<thead>
+<tr>
+""")
+    display_columns = [('schema', 'Schema')] + asim_browser.FIELD_DISPLAY_COLUMNS
+    for key, label in display_columns:
+        tooltip = asim_browser._COLUMN_TOOLTIPS.get(key, '')
+        if tooltip:
+            parts.append(
+                f'<th class="has-tooltip" title="{esc(tooltip)}">{esc(label)}</th>'
+            )
+        else:
+            parts.append(f'<th>{esc(label)}</th>')
+    parts.append('</tr><tr class="filters">')
+    parts.extend('<th></th>' for _ in display_columns)
+    parts.append('</tr></thead><tbody>')
+    for schema in schemas:
+        for field in sorted(
+            fields_by_schema.get(schema, []),
+            key=lambda value: value.get('field_name', '').casefold(),
+        ):
+            parts.append(f'<tr data-asim-schema="{esc(schema)}">')
+            for key, _ in display_columns:
+                if key == 'schema':
+                    value = schema
+                else:
+                    value = field.get(key, '')
+                if key == 'field_class':
+                    parts.append(f'<td>{asim_browser._format_field_class(value)}</td>')
+                elif key == 'source':
+                    parts.append(f'<td>{asim_browser._format_source(value)}</td>')
+                elif key == 'description':
+                    parts.append(
+                        '<td class="col-desc">'
+                        f'{asim_browser._format_description(value, field.get("example", ""))}'
+                        '</td>'
+                    )
+                elif key == 'refers_to':
+                    parts.append(f'<td>{asim_browser._format_refers_to(field)}</td>')
+                elif key == 'entity':
+                    parts.append(f'<td>{asim_browser._format_entity(value)}</td>')
+                elif key == 'role':
+                    parts.append(f'<td>{asim_browser._format_role(value)}</td>')
+                elif key == 'logical_type':
+                    parts.append(
+                        '<td>'
+                        f'{asim_browser._format_logical_type(value, field.get("allowed_values", ""))}'
+                        '</td>'
+                    )
+                else:
+                    parts.append(f'<td>{esc(value)}</td>')
+            parts.append('</tr>')
+    parts.append("""\
+</tbody></table>
+</div>
+<div class="table-legend">
+    <span class="legend-item"><span class="class-mandatory">Mandatory</span> Must be present</span>
+    <span class="legend-item"><span class="class-recommended">Recommended</span> Should be present</span>
+    <span class="legend-item"><span class="class-optional">Optional</span> May be present</span>
+    <span class="legend-item"><span class="class-conditional">Conditional</span> Conditionally required</span>
+    <span class="legend-item"><span class="source-testeronly">Tester Only</span> In tester but not docs</span>
+</div>
+</div>
+<div class="tab-pane fade" id="asim-parsers-view-pane" role="tabpanel">
+<table id="asim-table" class="table table-striped table-hover" style="width:100%">
+<thead>
+<tr>
+    <th>Parser</th><th>Schema</th><th>Type</th><th>Product</th><th>Version</th><th>Tables</th><th>Solutions</th>
+</tr>
+<tr class="filters">
+    <th></th><th></th><th></th><th></th><th></th><th></th><th></th>
+</tr>
+</thead>
+<tbody>
+""")
+    for parser in asim_data:
+        name_link = (
+            f'<a href="{_docs_base_path}asim/'
+            f'{sanitize_filename(parser["name"])}{_link_extension}">{esc(parser["name"])}</a>'
+        )
+        solution_parts = []
+        for solution in [
+            value.strip()
+            for value in parser.get('solutions', '').split(',')
+            if value.strip()
+        ]:
+            solution_parts.append(_md_link(solution, 'solutions'))
+        parts.append(
+            f'<tr data-asim-schema="{esc(parser["schema"])}">'
+            f'<td>{name_link}</td><td>{esc(parser["schema"])}</td>'
+            f'<td>{esc(parser["type"])}</td><td>{esc(parser["product"])}</td>'
+            f'<td>{esc(parser["version"])}</td>'
+            f'<td>{esc(parser.get("tables", "").replace(";", ", "))}</td>'
+            f'<td>{", ".join(solution_parts)}</td></tr>'
+        )
+    parts.append("""\
+</tbody></table>
+<div class="table-legend">
+    <span class="legend-item"><b>Unifying</b> Aggregates multiple source parsers</span>
+    <span class="legend-item"><b>Source</b> Parses a specific product log</span>
+</div>
+</div>
+</div>
+""")
+    return ''.join(parts)
 
 
 def _write_css(path: Path) -> None:
@@ -852,6 +1158,60 @@ body {
 
 .subfilter-doc-link:hover {
     text-decoration: underline;
+}
+
+/* Embedded ASIM schema browser */
+.asim-view-tabs .nav-link {
+    color: var(--ms-gray);
+    font-size: 0.9rem;
+    padding: 0.5rem 1rem;
+    border: none;
+}
+.asim-view-tabs .nav-link.active {
+    color: var(--ms-blue);
+    border-bottom: 2px solid var(--ms-blue);
+    background: transparent;
+    font-weight: 500;
+}
+.schema-reference {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem 1.25rem;
+    align-items: center;
+    margin: 0.5rem 0;
+    padding: 0.65rem 0.85rem;
+    border: 1px solid var(--ms-border);
+    border-radius: 6px;
+    background: #fff;
+    color: var(--ms-gray);
+    font-size: 0.84rem;
+}
+.schema-reference strong { color: var(--ms-dark); }
+.schema-reference a { color: var(--ms-blue); text-decoration: none; }
+.schema-reference a:hover { text-decoration: underline; }
+.schema-reference-item { white-space: normal; }
+.class-mandatory { color: #a80000; font-weight: 600; }
+.class-recommended { color: #ca5010; font-weight: 600; }
+.class-optional { color: var(--ms-gray); }
+.class-conditional { color: #8764b8; font-weight: 500; }
+.class-alias { color: var(--ms-blue); font-style: italic; }
+.has-tooltip { border-bottom: 1px dotted currentColor; cursor: help; }
+th.has-tooltip { border-bottom: 2px dotted var(--ms-gray); cursor: help; }
+.source-testeronly { color: #ca5010; cursor: help; }
+.source-physicalonly { color: #8764b8; cursor: help; }
+td.col-desc {
+    max-width: 650px;
+    white-space: normal;
+    word-wrap: break-word;
+}
+td.col-desc .desc-example {
+    color: var(--ms-gray);
+    font-size: 0.9em;
+}
+details.desc-values {
+    margin-top: 4px;
+    font-size: 0.9em;
+    color: var(--ms-gray);
 }
 
 /* Badge counts in tabs */
@@ -1073,15 +1433,41 @@ $(document).ready(function() {
         return !!(subFilters[tableId] && subFilters[tableId].value);
     }
 
+    function tableIdsForGroup(group) {
+        var ids = String(group.attr('data-table-ids') || group.attr('data-table-id') || '');
+        return ids.split(',').map(function(value) { return value.trim(); }).filter(Boolean);
+    }
+
+    function groupForTable(tableId) {
+        return $('.subfilter-tabs').filter(function() {
+            return tableIdsForGroup($(this)).indexOf(tableId) !== -1;
+        }).first();
+    }
+
+    function updateAsimReference(group, value) {
+        if (!group.closest('#asim-pane').length) return;
+        group.closest('#asim-pane').find('[data-asim-schema-reference]').each(function() {
+            $(this).toggleClass('d-none', String($(this).attr('data-asim-schema-reference')) !== value);
+        });
+    }
+
     function resetSubfilter(tableId) {
-        var group = $('.subfilter-tabs[data-table-id="' + tableId + '"]');
+        var group = groupForTable(tableId);
         if (!group.length) return;
         group.find('.nav-link').removeClass('active').attr('aria-pressed', 'false');
         group.find('[data-filter-value=""]').addClass('active').attr('aria-pressed', 'true');
-        subFilters[tableId] = {
-            attribute: 'data-' + group.data('row-attribute'),
-            value: ''
-        };
+        tableIdsForGroup(group).forEach(function(id) {
+            subFilters[id] = {
+                attribute: 'data-' + group.data('row-attribute'),
+                value: ''
+            };
+            if ($.fn.dataTable.isDataTable('#' + id)) {
+                var table = $('#' + id).DataTable();
+                table.draw();
+                updateClearBtn(id, table);
+            }
+        });
+        updateAsimReference(group, '');
         var docsLink = group.closest('.subfilter-toolbar').find('[data-subfilter-doc-link]');
         var allHref = group.find('[data-filter-value=""]').attr('data-filter-href');
         if (docsLink.length && allHref) docsLink.attr('href', allHref);
@@ -1220,31 +1606,45 @@ $(document).ready(function() {
         });
     }
 
+    // Embedded ASIM fields table
+    if ($('#asim-fields-table').length) {
+        initTable('asim-fields-table', {
+            order: [[0, 'asc'], [1, 'asc']],
+            columnDefs: [
+                { targets: 8, className: 'col-desc' },
+            ]
+        });
+    }
+
     // Second-level Content/ASIM filters are composed alongside DataTables searches.
     $(document).on('click', '.subfilter-tabs .nav-link', function() {
         var group = $(this).closest('.subfilter-tabs');
-        var tableId = group.data('table-id');
+        var tableIds = tableIdsForGroup(group);
         group.find('.nav-link').removeClass('active').attr('aria-pressed', 'false');
         $(this).addClass('active').attr('aria-pressed', 'true');
-        subFilters[tableId] = {
-            attribute: 'data-' + group.data('row-attribute'),
-            value: String($(this).attr('data-filter-value') || '')
-        };
-        var docsLink = group.closest('.subfilter-toolbar').find('[data-subfilter-doc-link]');
-        var filterHref = $(this).attr('data-filter-href');
-        if (docsLink.length && filterHref) docsLink.attr('href', filterHref);
-        var table = $('#' + tableId).DataTable();
-        table.draw();
-        updateClearBtn(tableId, table);
+        var value = String($(this).attr('data-filter-value') || '');
+        tableIds.forEach(function(tableId) {
+            subFilters[tableId] = {
+                attribute: 'data-' + group.data('row-attribute'),
+                value: value
+            };
+            if ($.fn.dataTable.isDataTable('#' + tableId)) {
+                var table = $('#' + tableId).DataTable();
+                table.draw();
+                updateClearBtn(tableId, table);
+            }
+        });
+        updateAsimReference(group, value);
     });
 
     // Tab switching - use Bootstrap's tab events
     $('button[data-bs-toggle="tab"]').on('shown.bs.tab', function(e) {
         // Adjust DataTable columns on tab show (fixes width issues)
         $.fn.dataTable.tables({ visible: true, api: true }).columns.adjust();
-        // Update URL hash to reflect active tab
         var id = $(e.target).attr('id');  // e.g. 'connectors-tab'
-        if (id) history.replaceState(null, '', '#' + id.replace('-tab', ''));
+        if (id && $(e.target).closest('#mainTabs').length) {
+            history.replaceState(null, '', '#' + id.replace('-tab', ''));
+        }
     });
 
     // Activate tab from URL hash
@@ -1333,6 +1733,7 @@ def _write_index_html(
     content_data: List[Dict],
     parsers_data: List[Dict] = None,
     asim_data: List[Dict] = None,
+    asim_fields_csv: Path = None,
 ) -> None:
     """Write the main index.html file."""
     parsers_data = parsers_data or []
@@ -1369,7 +1770,6 @@ def _write_index_html(
             <a href="{_docs_base_path}README{_link_extension}" class="nav-doc-link" title="Documentation home">📖 Docs</a>
             <a href="{_docs_base_path}logic-apps/logic-apps-index{_link_extension}" class="nav-doc-link" title="Logic Apps Connectors">🔌 Logic Apps</a>
             <a href="{_docs_base_path}statistics{_link_extension}" class="nav-doc-link" title="Statistics and metrics">📊 Statistics</a>
-            <a href="asim-browser.html" class="nav-doc-link" title="ASIM Schema Browser">🔎 ASIM Browser</a>
         </div>
     </div>
 </nav>
@@ -1555,7 +1955,7 @@ def _write_index_html(
     # ---- Content Tab ----
     content_types = sorted(
         {
-            (item.get('raw_type', ''), item.get('type', ''))
+            (item.get('raw_type', ''), item.get('type_plural', item.get('type', '')))
             for item in content_data
             if item.get('raw_type')
         },
@@ -1656,53 +2056,10 @@ def _write_index_html(
     html_parts.append("</div>\n")
 
     # ---- ASIM Tab ----
-    asim_schemas = sorted(
-        {item.get('schema', '') for item in asim_data if item.get('schema')},
-        key=str.casefold,
-    )
     html_parts.append(
         '<div class="tab-pane fade" id="asim-pane" role="tabpanel">\n'
-        + _write_subfilter_tabs(
-            'asim-table',
-            'asim-schema',
-            'Filter ASIM parsers by schema',
-            [(schema, schema) for schema in asim_schemas],
-            'asim-browser.html',
-        )
-        + """\
-<table id="asim-table" class="table table-striped table-hover" style="width:100%">
-<thead>
-<tr>
-    <th>Parser</th><th>Schema</th><th>Type</th><th>Product</th><th>Version</th><th>Solutions</th>
-</tr>
-<tr class="filters">
-    <th></th><th></th><th></th><th></th><th></th><th></th>
-</tr>
-</thead>
-<tbody>
-"""
+        + _write_embedded_asim_view(asim_data, asim_fields_csv)
     )
-    for a in asim_data:
-        name_link = f'<a href="{_docs_base_path}asim/{sanitize_filename(a["name"])}{_link_extension}">{esc(a["name"])}</a>'
-        # Build solution links (comma-separated)
-        sol_parts = []
-        if a.get('solutions'):
-            for sol in [s.strip() for s in a['solutions'].split(',') if s.strip()]:
-                sol_parts.append(_md_link(sol, 'solutions'))
-        sols_html = ', '.join(sol_parts) if sol_parts else ''
-        html_parts.append(
-            f'<tr data-asim-schema="{esc(a["schema"])}">'
-            f"<td>{name_link}</td><td>{esc(a['schema'])}</td>"
-            f"<td>{esc(a['type'])}</td><td>{esc(a['product'])}</td>"
-            f"<td>{esc(a['version'])}</td><td>{sols_html}</td></tr>\n"
-        )
-    html_parts.append("</tbody></table>\n")
-    html_parts.append("""\
-<div class="table-legend">
-    <span class="legend-item"><b>Unifying</b> Aggregates multiple source parsers</span>
-    <span class="legend-item"><b>Source</b> Parses a specific product log</span>
-</div>
-""")
     html_parts.append("</div>\n")
 
     # Close tabs
@@ -1856,7 +2213,7 @@ _PAGE_HTML_TEMPLATE = """\
 <nav class="navbar">
     <a href="{index_url}" class="navbar-brand" style="text-decoration:none;color:inherit">Microsoft Sentinel &mdash; Solutions Analyzer</a>
     <div class="navbar-nav-links">
-        <a href="{asim_browser_url}" class="nav-doc-link" title="ASIM Schema Browser">🔎 ASIM Browser</a>
+        <a href="{asim_index_url}" class="nav-doc-link" title="ASIM fields and parsers">ASIM</a>
     </div>
 </nav>
 <div class="doc-content">
@@ -2116,15 +2473,15 @@ def _html_convert_one(md_file_str: str) -> Tuple[str, float]:
     ).replace('\\', '/') + tab_hash
 
     page_asim_url = os.path.relpath(
-        html_output_dir / 'asim-browser.html',
+        html_output_dir / 'index.html',
         md_file.parent,
-    ).replace('\\', '/')
+    ).replace('\\', '/') + '#asim'
 
     html_page = _PAGE_HTML_TEMPLATE.format(
         title=esc(title),
         css_path=css_path,
         index_url=esc(page_index_url),
-        asim_browser_url=esc(page_asim_url),
+        asim_index_url=esc(page_asim_url),
         body=html_body,
         head_extra=head_extra,
         body_extra=body_extra,
@@ -2377,8 +2734,16 @@ def generate_interactive(
           f"Tables: {len(tables_data)}, Content: {len(content_data)}, "
           f"Parsers: {len(parsers_data)}, ASIM: {len(asim_data)}")
 
-    generate_html_page(html_output_dir, solutions_data, connectors_data, tables_data,
-                       content_data, parsers_data, asim_data)
+    generate_html_page(
+        html_output_dir,
+        solutions_data,
+        connectors_data,
+        tables_data,
+        content_data,
+        parsers_data,
+        asim_data,
+        asim_fields_csv,
+    )
 
     if asim_fields_csv.exists() and asim_parsers_csv.exists():
         from generate_asim_browser import generate_asim_browser

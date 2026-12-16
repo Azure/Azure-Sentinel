@@ -142,7 +142,7 @@ python generate_interactive_docs.py \
 ```
 <html-output-dir>/
 ├── index.html            # Interactive single-page application
-├── asim-browser.html     # ASIM schema field and parser browser
+├── asim-browser.html     # Legacy standalone ASIM browser compatibility
 ├── .nojekyll             # Disables Jekyll on GitHub Pages
 ├── css/
 │   ├── style.css         # Styles for index.html (interactive index)
@@ -192,15 +192,21 @@ The interactive index has six tabs:
 | **Tables** | Table, Discovered Via, Category, Solutions, Connectors, Azure Monitor, Defender XDR | Discovery source: Connector > Content > Docs > Schema > Reference |
 | **Content** | Name, Type, Source, Solution, Description | Descriptions truncated at 200 characters |
 | **Parsers** | Parser, Source, Solution, Tables | Source: Solution or Legacy. Tables show first 2 + "..." |
-| **ASIM** | Parser, Schema, Type, Product, Version, Solutions | Type: Unifying or Source. Empty parsers excluded. Unifying parsers are deduplicated to the `ASim` (parameter-less) variant; the `im`/`vim` (filtering) variant is omitted from the list and documented on the parser's page. |
+| **ASIM** | Fields and Parsers subtabs with schema selection | All schemas are selected initially. The Fields table includes schema, field class/type, logical/entity metadata, description, and source. The Parsers table includes unifying/source parser type, product, version, tables, and solution links. |
 
 The **Content** and **ASIM** tabs each have a second-level tab strip. Content options
 come from the actual `raw_type` values in `content_items.csv` and ASIM options come
 from parser schemas. **All** is selected initially; selecting another value applies a
 filter independently of global, column, and click-to-filter searches. The Content
 strip retains additive types such as `custom_detection` and `defender_workbook`.
-The ASIM strip links to the generated schema browser, including a schema-specific
-hash target for the selected schema.
+Content tab labels are pluralized; the two Defender-sourced types are displayed as
+**ISOC Customer Detections** and **ISOC Workbooks**. Filtering continues to use the
+unchanged raw identifiers.
+The ASIM schema strip controls two embedded views in the primary ASIM tab:
+**Fields** and **Parsers**. The strip uses the same search/filter state for both
+tables, with **All** selected initially. Schema-specific reference panels expose
+the canonical schema, entity, and logical-type links without navigating away from
+`index.html#asim`.
 
 ### Summary Cards
 
@@ -258,13 +264,19 @@ Other `mp_*` fields (summary, categories, keywords, ratings, pricing model, Micr
 - **Tab hash linking**: URL hash fragments (e.g. `index.html#connectors`) activate the corresponding tab. Supported on page load, hash change, and back/forward navigation (bfcache via `pageshow` event).
 - **Loading overlay**: Displayed while data loads and DataTables initializes
 
-## ASIM Schema Browser
+## ASIM Fields and Parsers
 
-Every interactive generation also writes `asim-browser.html` beside `index.html`.
-The browser consumes `asim_fields.csv` and `asim_parsers.csv`, and locates
-`asim_entity_fields.csv` and `asim_logical_types.csv` beside the fields CSV. In
-addition to schema fields and parsers, it exposes the canonical schema, entity,
-and logical-type Microsoft Learn links from those datasets.
+The primary ASIM tab consumes `asim_fields.csv` and `asim_parsers.csv`, and
+locates `asim_entity_fields.csv` and `asim_logical_types.csv` beside the fields
+CSV. It renders one Fields table and one Parsers table, both filtered by the
+shared **All/schema** tab strip. Schema-specific reference panels expose the
+canonical schema, entity, and logical-type Microsoft Learn links from those
+datasets. Selecting **Fields** or **Parsers** does not change the top-level hash
+from `#asim`.
+
+Every interactive generation still writes `asim-browser.html` beside
+`index.html` as a compatibility output for existing direct links. It is not part
+of the primary analyzer navigation.
 
 ## HTML Entity Pages
 
