@@ -27,7 +27,7 @@ query: |
   let RoleAssignments =
       AuditLogs
       | where TimeGenerated >= ago(timeframe)
-      | where OperationName =~ "Add member to role."
+      | where OperationName in~ ("Add member to role", "Add member to role.")
       | where Result =~ "success"
       | extend ActorUpn = tolower(tostring(InitiatedBy.user.userPrincipalName))
       | extend ActorApp = tostring(InitiatedBy.app.displayName)
@@ -36,23 +36,30 @@ query: |
             tostring(InitiatedBy.user.ipAddress),
             tostring(InitiatedBy.app.ipAddress))
       | extend Actor    = iff(isnotempty(ActorUpn), ActorUpn, ActorApp)
+      // Exclude assignments made by PIM (MS-PIM), as the Entra ID solution rules do for PIM activations
+      | where Actor !in~ ("MS-PIM", "MS-PIM-Fairfax")
       | mv-expand TargetResource = TargetResources
       | where tostring(TargetResource.type) =~ "User"
       | extend TargetUpn = tostring(TargetResource.userPrincipalName)
       | where isnotempty(TargetUpn);
-  // Aggregate by actor and fixed ten-minute bucket, flag where count reaches threshold
-  // Note: bin() uses fixed time buckets; assignments at bucket boundaries may be undercounted.
-  // For sliding-window accuracy, consider using a range join approach.
+  // Count each actor's assignments in a sliding ten-minute window that starts at each assignment time,
+  // so a burst is found wherever it falls (across a clock boundary, or after an earlier lone assignment)
   let BulkActors =
       RoleAssignments
+      | summarize ActorIp = any(ActorIp) by Actor, FirstAssignment = TimeGenerated
+      | join kind=inner (RoleAssignments | project Actor, NextTime = TimeGenerated, NextUpn = TargetUpn) on Actor
+      | where NextTime between (FirstAssignment .. (FirstAssignment + window))
       | summarize
-          FirstAssignment = min(TimeGenerated),
-          LastAssignment  = max(TimeGenerated),
-          AssignedUsers   = make_set(TargetUpn),
+          LastAssignment  = max(NextTime),
+          AssignedUsers   = make_set(NextUpn),
           AssignmentCount = count(),
           ActorIp         = any(ActorIp)
-          by Actor, bin(TimeGenerated, window)
+          by Actor, FirstAssignment
       | where AssignmentCount >= threshold
+      // Windows that start close together describe the same burst: keep the busiest window of each burst
+      | sort by Actor asc, FirstAssignment asc
+      | extend Burst = row_window_session(FirstAssignment, window, window, Actor != prev(Actor))
+      | summarize arg_max(AssignmentCount, *) by Actor, Burst
       | extend WindowDurationSeconds = datetime_diff('second', LastAssignment, FirstAssignment);
   // Enrich with actor most recent sign-in country for geographic context
   let ActorSignIns =
@@ -92,7 +99,7 @@ entityMappings:
     fieldMappings:
       - identifier: Address
         columnName: ActorIp
-version: 1.0.0
+version: 1.0.2
 metadata:
     source:
         kind: Community

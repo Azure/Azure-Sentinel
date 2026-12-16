@@ -1,0 +1,1798 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "title": "Malanta - Preventive response (Defender for Endpoint)",
+    "description": "Decides, per domain or IP in an incident, whether Malanta intelligence justifies a preventive Microsoft Defender for Endpoint indicator, using the MalantaResponseDecision function (active, fresh, allowed class, score, TLP, allowlist, internal match, no existing action, daily cap). Modes: Recommend (default: comment only), Approval (acts when a user adds the approval tag; the approver is recorded), Auto (acts on incident creation). DryRun is on by default: nothing is created in Defender for Endpoint until it is turned off. Indicators are created with action Audit and alert severity Medium by default, expire after 30 days, and link to the incident in the Microsoft Defender portal; the rollback tag deletes them. The playbook never closes or downgrades an incident.",
+    "lastUpdateTime": "2026-11-29T00:00:00.000Z",
+    "tags": [
+      "Malanta",
+      "Threat Intelligence",
+      "Pre-attack intelligence"
+    ],
+    "support": {
+      "tier": "Partner"
+    },
+    "author": {
+      "name": "Malanta"
+    },
+    "releaseNotes": [
+      {
+        "version": "1.0.0",
+        "title": "Malanta - Preventive response (Defender for Endpoint)",
+        "notes": [
+          "Initial version"
+        ]
+      }
+    ],
+    "entities": [
+      "Ip",
+      "DnsResolution",
+      "Url",
+      "Host"
+    ],
+    "prerequisites": [
+      "The Microsoft Sentinel workspace in the same resource group, with the Malanta solution's MalantaResponseDecision function installed.",
+      "Microsoft Defender for Endpoint."
+    ],
+    "postDeployment": [
+      "Grant the playbook's managed identity the Defender for Endpoint Ti.ReadWrite.All application permission with Grant-MdePermission.ps1 (an Application Administrator, Cloud Application Administrator or Privileged Role Administrator runs it).",
+      "Create two automation rules: one on incident creation (Malanta rules) and, for Approval mode or rollback, one on incident update when a tag is added, both running this playbook.",
+      "Keep DryRun true until the comments show the decisions you expect; then set DryRun to false.",
+      "Role assignments for the managed identity can take 10-15 minutes to take effect."
+    ]
+  },
+  "parameters": {
+    "PlaybookName": {
+      "type": "string",
+      "defaultValue": "Malanta-PreventiveResponse-MDE",
+      "metadata": {
+        "description": "Name of the logic app."
+      }
+    },
+    "WorkspaceName": {
+      "type": "string",
+      "metadata": {
+        "description": "Microsoft Sentinel workspace in this resource group."
+      }
+    },
+    "TlpLevel": {
+      "type": "string",
+      "defaultValue": "AMBER",
+      "allowedValues": [
+        "CLEAR",
+        "WHITE",
+        "GREEN",
+        "AMBER",
+        "AMBER+STRICT"
+      ],
+      "metadata": {
+        "description": "TLP level shown on comments and stored with each lookup result. Malanta intelligence is TLP:AMBER unless agreed otherwise."
+      }
+    },
+    "LogsIngestionAudience": {
+      "type": "string",
+      "defaultValue": "https://monitor.azure.com",
+      "metadata": {
+        "description": "Token audience of the Azure Monitor Logs Ingestion API (the audit rows); change it only in sovereign clouds."
+      }
+    },
+    "Mode": {
+      "type": "string",
+      "defaultValue": "Recommend",
+      "allowedValues": [
+        "Recommend",
+        "Approval",
+        "Auto"
+      ],
+      "metadata": {
+        "description": "Recommend: comment only. Approval: act when a user adds the approval tag. Auto: act on incident creation."
+      }
+    },
+    "DryRun": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "When true, no Defender for Endpoint indicator is created or deleted; the comment and audit show what would happen."
+      }
+    },
+    "MdeAction": {
+      "type": "string",
+      "defaultValue": "Audit",
+      "allowedValues": [
+        "Audit",
+        "Warn",
+        "Block"
+      ],
+      "metadata": {
+        "description": "Defender for Endpoint indicator action."
+      }
+    },
+    "MdeAlertSeverity": {
+      "type": "string",
+      "defaultValue": "Medium",
+      "allowedValues": [
+        "Informational",
+        "Low",
+        "Medium",
+        "High"
+      ],
+      "metadata": {
+        "description": "Severity of the Defender alert raised when a device contacts the indicator."
+      }
+    },
+    "ExpirationDays": {
+      "type": "int",
+      "defaultValue": 30,
+      "minValue": 1,
+      "maxValue": 365,
+      "metadata": {
+        "description": "Days until the Defender for Endpoint indicator expires."
+      }
+    },
+    "RbacGroupNames": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Optional comma-separated Defender for Endpoint device group names to scope the indicator."
+      }
+    },
+    "MaxIndicators": {
+      "type": "int",
+      "defaultValue": 5,
+      "minValue": 1,
+      "maxValue": 20,
+      "metadata": {
+        "description": "Maximum indicators evaluated per run."
+      }
+    },
+    "IncludeHostNames": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Also use the incident's host entities (machine FQDNs). Off by default: they are your own machines' names."
+      }
+    },
+    "MaxAgeDays": {
+      "type": "int",
+      "defaultValue": 30,
+      "minValue": 1,
+      "maxValue": 365,
+      "metadata": {
+        "description": "Act only on indicators Malanta observed within this many days."
+      }
+    },
+    "MinScore": {
+      "type": "string",
+      "defaultValue": "0.75",
+      "metadata": {
+        "description": "Minimum Malanta malicious score, a number from 0 to 1 (for example 0.75)."
+      }
+    },
+    "AllowedClasses": {
+      "type": "string",
+      "defaultValue": "IOPA",
+      "metadata": {
+        "description": "Comma-separated classes allowed (IOPA, IOC). An indicator matches when it carries any of them, so IOPA also allows IOPA+IOC."
+      }
+    },
+    "AllowedTlp": {
+      "type": "string",
+      "defaultValue": "CLEAR,WHITE,GREEN,AMBER",
+      "metadata": {
+        "description": "Comma-separated TLP levels allowed. RED is never acted on."
+      }
+    },
+    "RequireInternalMatch": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Act only when a Malanta alert matched the indicator internally in the last 14 days (the incident's own Malanta alert counts)."
+      }
+    },
+    "DailyActionCap": {
+      "type": "int",
+      "defaultValue": 20,
+      "minValue": 0,
+      "maxValue": 500,
+      "metadata": {
+        "description": "Approximate maximum of Defender for Endpoint indicators created per day in this workspace (checked before each run, so concurrent runs can pass it slightly)."
+      }
+    },
+    "ApproveTag": {
+      "type": "string",
+      "defaultValue": "Malanta-ApproveBlock",
+      "metadata": {
+        "description": "Incident tag a user adds to approve (Approval mode)."
+      }
+    },
+    "RollbackTag": {
+      "type": "string",
+      "defaultValue": "Malanta-RollbackBlock",
+      "metadata": {
+        "description": "Incident tag a user adds to delete the Defender for Endpoint indicators this playbook created for the incident's domains and IPs (from any incident)."
+      }
+    },
+    "MdeApiUrl": {
+      "type": "string",
+      "defaultValue": "https://api.security.microsoft.com",
+      "metadata": {
+        "description": "Defender for Endpoint API base URL."
+      }
+    },
+    "MdeAudience": {
+      "type": "string",
+      "defaultValue": "https://api.securitycenter.microsoft.com",
+      "metadata": {
+        "description": "Token audience of the Defender for Endpoint API (the same for regional API URLs); change it only in sovereign clouds."
+      }
+    },
+    "DefenderPortalUrl": {
+      "type": "string",
+      "defaultValue": "https://security.microsoft.com",
+      "metadata": {
+        "description": "Microsoft Defender portal base URL, used for the incident link in the indicator description."
+      }
+    }
+  },
+  "variables": {
+    "connectionName": "[concat('azuresentinel-', parameters('PlaybookName'))]",
+    "auditDcrName": "dcr-malanta-playbook-audit"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/tables",
+      "apiVersion": "2025-07-01",
+      "name": "[concat(parameters('WorkspaceName'), '/MalantaPlaybookAudit_CL')]",
+      "properties": {
+        "plan": "Analytics",
+        "schema": {
+          "name": "MalantaPlaybookAudit_CL",
+          "description": "Actions and lookups by the Malanta playbooks: one row per entity enriched, decision taken or external action, for idempotency, caps and metrics.",
+          "columns": [
+            {
+              "name": "TimeGenerated",
+              "type": "datetime",
+              "description": "Time the playbook wrote the record."
+            },
+            {
+              "name": "Playbook",
+              "type": "string",
+              "description": "Playbook name (logic app)."
+            },
+            {
+              "name": "RunId",
+              "type": "string",
+              "description": "Logic app run id."
+            },
+            {
+              "name": "IncidentArmId",
+              "type": "string",
+              "description": "ARM id of the Microsoft Sentinel incident."
+            },
+            {
+              "name": "IncidentNumber",
+              "type": "int",
+              "description": "Incident number."
+            },
+            {
+              "name": "Action",
+              "type": "string",
+              "description": "enrich, decision, recommend, mde-create, mde-delete."
+            },
+            {
+              "name": "Entity",
+              "type": "string",
+              "description": "Indicator or entity value the record is about."
+            },
+            {
+              "name": "EntityType",
+              "type": "string",
+              "description": "domain, ip, url or file-hash."
+            },
+            {
+              "name": "Result",
+              "type": "string",
+              "description": "Outcome: Malanta verdict, decision, or action status."
+            },
+            {
+              "name": "Mode",
+              "type": "string",
+              "description": "Response mode (Recommend, Approval, Auto) where relevant."
+            },
+            {
+              "name": "DryRun",
+              "type": "boolean",
+              "description": "True when no change was made outside Microsoft Sentinel."
+            },
+            {
+              "name": "Approver",
+              "type": "string",
+              "description": "User who approved the action (from the incident update), where relevant."
+            },
+            {
+              "name": "ExternalId",
+              "type": "string",
+              "description": "Id of the external object created or deleted (for example the MDE indicator id)."
+            },
+            {
+              "name": "ExpiresOn",
+              "type": "datetime",
+              "description": "Expiry of the external object, where relevant."
+            },
+            {
+              "name": "Detail",
+              "type": "dynamic",
+              "description": "Structured detail: HTTP status, lookup name, score band, decision reasons."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Insights/dataCollectionRules",
+      "apiVersion": "2024-03-11",
+      "name": "[variables('auditDcrName')]",
+      "location": "[resourceGroup().location]",
+      "kind": "Direct",
+      "dependsOn": [
+        "[resourceId('Microsoft.OperationalInsights/workspaces/tables', parameters('WorkspaceName'), 'MalantaPlaybookAudit_CL')]"
+      ],
+      "properties": {
+        "description": "Malanta playbooks write audit rows to MalantaPlaybookAudit_CL.",
+        "streamDeclarations": {
+          "Custom-MalantaPlaybookAudit_CL": {
+            "columns": [
+              {
+                "name": "TimeGenerated",
+                "type": "datetime"
+              },
+              {
+                "name": "Playbook",
+                "type": "string"
+              },
+              {
+                "name": "RunId",
+                "type": "string"
+              },
+              {
+                "name": "IncidentArmId",
+                "type": "string"
+              },
+              {
+                "name": "IncidentNumber",
+                "type": "int"
+              },
+              {
+                "name": "Action",
+                "type": "string"
+              },
+              {
+                "name": "Entity",
+                "type": "string"
+              },
+              {
+                "name": "EntityType",
+                "type": "string"
+              },
+              {
+                "name": "Result",
+                "type": "string"
+              },
+              {
+                "name": "Mode",
+                "type": "string"
+              },
+              {
+                "name": "DryRun",
+                "type": "boolean"
+              },
+              {
+                "name": "Approver",
+                "type": "string"
+              },
+              {
+                "name": "ExternalId",
+                "type": "string"
+              },
+              {
+                "name": "ExpiresOn",
+                "type": "datetime"
+              },
+              {
+                "name": "Detail",
+                "type": "dynamic"
+              }
+            ]
+          }
+        },
+        "destinations": {
+          "logAnalytics": [
+            {
+              "name": "workspace",
+              "workspaceResourceId": "[resourceId('Microsoft.OperationalInsights/workspaces', parameters('WorkspaceName'))]"
+            }
+          ]
+        },
+        "dataFlows": [
+          {
+            "streams": [
+              "Custom-MalantaPlaybookAudit_CL"
+            ],
+            "destinations": [
+              "workspace"
+            ],
+            "transformKql": "source",
+            "outputStream": "Custom-MalantaPlaybookAudit_CL"
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Web/connections",
+      "apiVersion": "2016-06-01",
+      "name": "[variables('connectionName')]",
+      "location": "[resourceGroup().location]",
+      "kind": "V1",
+      "properties": {
+        "displayName": "[variables('connectionName')]",
+        "parameterValueType": "Alternative",
+        "api": {
+          "id": "[subscriptionResourceId('Microsoft.Web/locations/managedApis', resourceGroup().location, 'azuresentinel')]"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Logic/workflows",
+      "apiVersion": "2019-05-01",
+      "name": "[parameters('PlaybookName')]",
+      "location": "[resourceGroup().location]",
+      "identity": {
+        "type": "SystemAssigned"
+      },
+      "tags": {
+        "hidden-SentinelTemplateName": "Malanta-PreventiveResponse-MDE",
+        "hidden-SentinelTemplateVersion": "1.0"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/connections', variables('connectionName'))]",
+        "[resourceId('Microsoft.Insights/dataCollectionRules', variables('auditDcrName'))]"
+      ],
+      "properties": {
+        "state": "Enabled",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "type": "Object",
+              "defaultValue": {}
+            },
+            "TlpLevel": {
+              "type": "String"
+            },
+            "LogsIngestionAudience": {
+              "type": "String"
+            },
+            "Mode": {
+              "type": "String"
+            },
+            "DryRun": {
+              "type": "Bool"
+            },
+            "MdeAction": {
+              "type": "String"
+            },
+            "MdeAlertSeverity": {
+              "type": "String"
+            },
+            "ExpirationDays": {
+              "type": "Int"
+            },
+            "RbacGroupNames": {
+              "type": "String"
+            },
+            "MaxIndicators": {
+              "type": "Int"
+            },
+            "IncludeHostNames": {
+              "type": "Bool"
+            },
+            "MaxAgeDays": {
+              "type": "Int"
+            },
+            "MinScore": {
+              "type": "String"
+            },
+            "AllowedClasses": {
+              "type": "String"
+            },
+            "AllowedTlp": {
+              "type": "String"
+            },
+            "RequireInternalMatch": {
+              "type": "Bool"
+            },
+            "DailyActionCap": {
+              "type": "Int"
+            },
+            "ApproveTag": {
+              "type": "String"
+            },
+            "RollbackTag": {
+              "type": "String"
+            },
+            "MdeApiUrl": {
+              "type": "String"
+            },
+            "MdeAudience": {
+              "type": "String"
+            },
+            "DefenderPortalUrl": {
+              "type": "String"
+            },
+            "LogQueryEndpoint": {
+              "type": "String"
+            },
+            "ResourceManagerAudience": {
+              "type": "String"
+            },
+            "AuditEndpoint": {
+              "type": "String"
+            },
+            "TenantId": {
+              "type": "String"
+            }
+          },
+          "triggers": {
+            "Microsoft_Sentinel_incident": {
+              "type": "ApiConnectionWebhook",
+              "inputs": {
+                "body": {
+                  "callback_url": "@{listCallbackUrl()}"
+                },
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                  }
+                },
+                "path": "/incident-creation"
+              }
+            }
+          },
+          "actions": {
+            "Incident_Malanta_alerts": {
+              "type": "Query",
+              "runAfter": {},
+              "inputs": {
+                "from": "@coalesce(triggerBody()?['object']?['properties']?['alerts'], json('[]'))",
+                "where": "@and(startsWith(coalesce(item()?['properties']?['alertDisplayName'], ''), 'Malanta '), not(startsWith(coalesce(item()?['properties']?['alertDisplayName'], ''), 'Malanta feed:')))"
+              }
+            },
+            "Added_labels": {
+              "type": "Select",
+              "runAfter": {},
+              "inputs": {
+                "from": "@coalesce(triggerBody()?['incidentUpdates']?['labels'], json('[]'))",
+                "select": "@item()?['labelName']"
+              }
+            },
+            "Intent": {
+              "type": "Compose",
+              "runAfter": {
+                "Added_labels": [
+                  "Succeeded"
+                ]
+              },
+              "inputs": "@if(and(equals(triggerBody()?['objectEventType'], 'Update'), equals(triggerBody()?['incidentUpdates']?['updatedBy']?['source'], 'User'), contains(body('Added_labels'), parameters('RollbackTag'))), 'rollback', if(and(equals(triggerBody()?['objectEventType'], 'Update'), equals(triggerBody()?['incidentUpdates']?['updatedBy']?['source'], 'User'), contains(body('Added_labels'), parameters('ApproveTag')), contains(createArray('Approval', 'Auto'), parameters('Mode'))), 'approved', if(and(not(equals(triggerBody()?['objectEventType'], 'Update')), equals(parameters('Mode'), 'Auto')), 'auto', if(not(equals(triggerBody()?['objectEventType'], 'Update')), 'recommend', if(and(equals(triggerBody()?['incidentUpdates']?['updatedBy']?['source'], 'User'), contains(body('Added_labels'), parameters('ApproveTag'))), 'approval-ignored', 'none')))))"
+            },
+            "Init_Approver": {
+              "type": "InitializeVariable",
+              "runAfter": {
+                "Intent": [
+                  "Succeeded"
+                ]
+              },
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "Approver",
+                    "type": "string",
+                    "value": "@{if(equals(outputs('Intent'), 'approved'), coalesce(triggerBody()?['incidentUpdates']?['updatedBy']?['name'], ''), if(equals(outputs('Intent'), 'rollback'), coalesce(triggerBody()?['incidentUpdates']?['updatedBy']?['name'], ''), ''))}"
+                  }
+                ]
+              }
+            },
+            "Init_Decisions": {
+              "type": "InitializeVariable",
+              "runAfter": {},
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "Decisions",
+                    "type": "array",
+                    "value": []
+                  }
+                ]
+              }
+            },
+            "Init_DecisionHtml": {
+              "type": "InitializeVariable",
+              "runAfter": {},
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "DecisionHtml",
+                    "type": "array",
+                    "value": []
+                  }
+                ]
+              }
+            },
+            "Init_ActionHtml": {
+              "type": "InitializeVariable",
+              "runAfter": {},
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "ActionHtml",
+                    "type": "array",
+                    "value": []
+                  }
+                ]
+              }
+            },
+            "Init_AuditRows": {
+              "type": "InitializeVariable",
+              "runAfter": {},
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "AuditRows",
+                    "type": "array",
+                    "value": []
+                  }
+                ]
+              }
+            },
+            "Entities_-_Get_IPs": {
+              "type": "ApiConnection",
+              "runAfter": {},
+              "inputs": {
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                  }
+                },
+                "method": "post",
+                "path": "/entities/ip",
+                "body": "@triggerBody()?['object']?['properties']?['relatedEntities']"
+              }
+            },
+            "Entities_-_Get_DNS": {
+              "type": "ApiConnection",
+              "runAfter": {},
+              "inputs": {
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                  }
+                },
+                "method": "post",
+                "path": "/entities/dnsresolution",
+                "body": "@triggerBody()?['object']?['properties']?['relatedEntities']"
+              }
+            },
+            "Entities_-_Get_URLs": {
+              "type": "ApiConnection",
+              "runAfter": {},
+              "inputs": {
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                  }
+                },
+                "method": "post",
+                "path": "/entities/url",
+                "body": "@triggerBody()?['object']?['properties']?['relatedEntities']"
+              }
+            },
+            "Entities_-_Get_Hosts": {
+              "type": "ApiConnection",
+              "runAfter": {},
+              "inputs": {
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                  }
+                },
+                "method": "post",
+                "path": "/entities/host",
+                "body": "@triggerBody()?['object']?['properties']?['relatedEntities']"
+              }
+            },
+            "IPs": {
+              "type": "Select",
+              "runAfter": {
+                "Entities_-_Get_IPs": [
+                  "Succeeded"
+                ]
+              },
+              "inputs": {
+                "from": "@coalesce(body('Entities_-_Get_IPs')?['IPs'], json('[]'))",
+                "select": {
+                  "type": "ip",
+                  "value": "@toLower(trim(string(item()?['Address'])))"
+                }
+              }
+            },
+            "DNS_names": {
+              "type": "Select",
+              "runAfter": {
+                "Entities_-_Get_DNS": [
+                  "Succeeded"
+                ]
+              },
+              "inputs": {
+                "from": "@coalesce(body('Entities_-_Get_DNS')?['Dnsresolutions'], json('[]'))",
+                "select": {
+                  "type": "domain",
+                  "value": "@toLower(if(endsWith(string(item()?['DomainName']), '.'), substring(string(item()?['DomainName']), 0, sub(length(string(item()?['DomainName'])), 1)), string(item()?['DomainName'])))"
+                }
+              }
+            },
+            "URL_hosts": {
+              "type": "Select",
+              "runAfter": {
+                "Entities_-_Get_URLs": [
+                  "Succeeded"
+                ]
+              },
+              "inputs": {
+                "from": "@coalesce(body('Entities_-_Get_URLs')?['URLs'], json('[]'))",
+                "select": {
+                  "type": "@if(and(equals(length(split(toLower(first(split(first(split(last(split(string(item()?['Url']), '://')), '/')), ':'))), '.')), 4), isFloat(replace(toLower(first(split(first(split(last(split(string(item()?['Url']), '://')), '/')), ':'))), '.', ''))), 'ip', 'domain')",
+                  "value": "@toLower(first(split(first(split(last(split(string(item()?['Url']), '://')), '/')), ':')))"
+                }
+              }
+            },
+            "Hosts_with_domain": {
+              "type": "Query",
+              "runAfter": {
+                "Entities_-_Get_Hosts": [
+                  "Succeeded"
+                ]
+              },
+              "inputs": {
+                "from": "@if(parameters('IncludeHostNames'), coalesce(body('Entities_-_Get_Hosts')?['Hosts'], json('[]')), json('[]'))",
+                "where": "@not(empty(item()?['DnsDomain']))"
+              }
+            },
+            "Host_fqdns": {
+              "type": "Select",
+              "runAfter": {
+                "Hosts_with_domain": [
+                  "Succeeded"
+                ]
+              },
+              "inputs": {
+                "from": "@body('Hosts_with_domain')",
+                "select": {
+                  "type": "domain",
+                  "value": "@toLower(concat(item()?['HostName'], '.', item()?['DnsDomain']))"
+                }
+              }
+            },
+            "All_entities": {
+              "type": "Query",
+              "runAfter": {
+                "IPs": [
+                  "Succeeded"
+                ],
+                "DNS_names": [
+                  "Succeeded"
+                ],
+                "URL_hosts": [
+                  "Succeeded"
+                ],
+                "Host_fqdns": [
+                  "Succeeded"
+                ]
+              },
+              "inputs": {
+                "from": "@union(body('DNS_names'), body('URL_hosts'), body('Host_fqdns'), body('IPs'))",
+                "where": "@and(not(empty(item()?['value'])), less(length(item()?['value']), 254), if(equals(item()?['type'], 'ip'), not(or(startsWith(item()?['value'], '10.'), startsWith(item()?['value'], '127.'), startsWith(item()?['value'], '0.'), startsWith(item()?['value'], '169.254.'), startsWith(item()?['value'], '192.168.'), and(startsWith(item()?['value'], '172.'), contains(createArray('16', '17', '18', '19', '20', '21', '22', '23', '24', '25', '26', '27', '28', '29', '30', '31'), coalesce(split(item()?['value'], '.')?[1], ''))), and(startsWith(item()?['value'], '100.'), contains(createArray('64', '65', '66', '67', '68', '69', '70', '71', '72', '73', '74', '75', '76', '77', '78', '79', '80', '81', '82', '83', '84', '85', '86', '87', '88', '89', '90', '91', '92', '93', '94', '95', '96', '97', '98', '99', '100', '101', '102', '103', '104', '105', '106', '107', '108', '109', '110', '111', '112', '113', '114', '115', '116', '117', '118', '119', '120', '121', '122', '123', '124', '125', '126', '127'), coalesce(split(item()?['value'], '.')?[1], ''))), equals(item()?['value'], '::1'), equals(item()?['value'], '::'), startsWith(item()?['value'], 'fe80:'), startsWith(item()?['value'], 'fc'), startsWith(item()?['value'], 'fd'))), greaterOrEquals(length(split(item()?['value'], '.')), 2)))"
+              }
+            },
+            "Usable_entities": {
+              "type": "Query",
+              "runAfter": {
+                "All_entities": [
+                  "Succeeded"
+                ]
+              },
+              "inputs": {
+                "from": "@take(body('All_entities'), parameters('MaxIndicators'))",
+                "where": "@not(empty(item()?['value']))"
+              }
+            },
+            "Something_to_do": {
+              "type": "If",
+              "runAfter": {
+                "Usable_entities": [
+                  "Succeeded"
+                ],
+                "Init_Approver": [
+                  "Succeeded"
+                ],
+                "Incident_Malanta_alerts": [
+                  "Succeeded"
+                ],
+                "Init_Decisions": [
+                  "Succeeded"
+                ],
+                "Init_DecisionHtml": [
+                  "Succeeded"
+                ],
+                "Init_ActionHtml": [
+                  "Succeeded"
+                ],
+                "Init_AuditRows": [
+                  "Succeeded"
+                ]
+              },
+              "expression": {
+                "and": [
+                  {
+                    "not": {
+                      "equals": [
+                        "@outputs('Intent')",
+                        "none"
+                      ]
+                    }
+                  },
+                  {
+                    "greater": [
+                      "@length(body('Usable_entities'))",
+                      0
+                    ]
+                  }
+                ]
+              },
+              "actions": {
+                "For_each_indicator": {
+                  "type": "Foreach",
+                  "foreach": "@if(equals(outputs('Intent'), 'rollback'), json('[]'), body('Usable_entities'))",
+                  "runAfter": {},
+                  "runtimeConfiguration": {
+                    "concurrency": {
+                      "repetitions": 1
+                    }
+                  },
+                  "actions": {
+                    "Decide_indicator": {
+                      "type": "Http",
+                      "inputs": {
+                        "method": "POST",
+                        "uri": "@{parameters('LogQueryEndpoint')}",
+                        "headers": {
+                          "Content-Type": "application/json"
+                        },
+                        "body": {
+                          "query": "@{concat('MalantaResponseDecision(tostring(dynamic(', string(createArray(items('For_each_indicator')?['value'])), ')[0]), ', string(int(parameters('MaxAgeDays'))), ', ', string(float(parameters('MinScore'))), ', ', 'tostring(dynamic(', string(createArray(parameters('AllowedClasses'))), ')[0]), ', 'tostring(dynamic(', string(createArray(parameters('AllowedTlp'))), ')[0]), ', if(parameters('RequireInternalMatch'), 'true', 'false'), ', ', string(int(parameters('DailyActionCap'))), ', ', if(greater(length(body('Incident_Malanta_alerts')), 0), 'true', 'false'), ')')}"
+                        },
+                        "authentication": {
+                          "type": "ManagedServiceIdentity",
+                          "audience": "@{parameters('ResourceManagerAudience')}"
+                        }
+                      },
+                      "runAfter": {}
+                    },
+                    "Append_decision": {
+                      "type": "AppendToArrayVariable",
+                      "runAfter": {
+                        "Decide_indicator": [
+                          "Succeeded",
+                          "Failed"
+                        ]
+                      },
+                      "inputs": {
+                        "name": "Decisions",
+                        "value": {
+                          "value": "@{coalesce(body('Decide_indicator')?['Tables']?[0]?['Rows']?[0]?[0], items('For_each_indicator')?['value'])}",
+                          "type": "@{if(contains(createArray('ipv4', 'ipv6'), coalesce(body('Decide_indicator')?['Tables']?[0]?['Rows']?[0]?[9], '')), 'ip', if(equals(coalesce(body('Decide_indicator')?['Tables']?[0]?['Rows']?[0]?[9], ''), 'domain'), 'domain', items('For_each_indicator')?['type']))}",
+                          "decision": "@{coalesce(body('Decide_indicator')?['Tables']?[0]?['Rows']?[0]?[1], 'skip')}",
+                          "reasons": "@{if(empty(body('Decide_indicator')?['Tables']?[0]?['Rows']?[0]), 'decision query failed', string(body('Decide_indicator')?['Tables']?[0]?['Rows']?[0]?[2]))}",
+                          "classification": "@{coalesce(body('Decide_indicator')?['Tables']?[0]?['Rows']?[0]?[3], '')}",
+                          "score": "@{string(coalesce(body('Decide_indicator')?['Tables']?[0]?['Rows']?[0]?[4], ''))}",
+                          "freshness": "@{coalesce(body('Decide_indicator')?['Tables']?[0]?['Rows']?[0]?[5], '')}",
+                          "tlp": "@{coalesce(body('Decide_indicator')?['Tables']?[0]?['Rows']?[0]?[8], '')}"
+                        }
+                      }
+                    }
+                  }
+                },
+                "For_each_decision": {
+                  "type": "Foreach",
+                  "foreach": "@variables('Decisions')",
+                  "runAfter": {
+                    "For_each_indicator": [
+                      "Succeeded",
+                      "Failed"
+                    ]
+                  },
+                  "runtimeConfiguration": {
+                    "concurrency": {
+                      "repetitions": 1
+                    }
+                  },
+                  "actions": {
+                    "Append_decision_html": {
+                      "type": "AppendToArrayVariable",
+                      "runAfter": {},
+                      "inputs": {
+                        "name": "DecisionHtml",
+                        "value": "<li>@{replace(replace(replace(string(items('For_each_decision')?['value']), '&', '&amp;'), '<', '&lt;'), '>', '&gt;')}: <b>@{replace(replace(replace(string(items('For_each_decision')?['decision']), '&', '&amp;'), '<', '&lt;'), '>', '&gt;')}</b>@{if(empty(items('For_each_decision')?['classification']), '', concat(' (', replace(replace(replace(string(items('For_each_decision')?['classification']), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), ', score ', replace(replace(replace(string(items('For_each_decision')?['score']), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), ', freshness ', replace(replace(replace(string(items('For_each_decision')?['freshness']), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), ', TLP ', replace(replace(replace(string(items('For_each_decision')?['tlp']), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), ')'))}@{if(equals(items('For_each_decision')?['decision'], 'act'), '', concat(' - ', replace(replace(replace(string(items('For_each_decision')?['reasons']), '&', '&amp;'), '<', '&lt;'), '>', '&gt;')))}</li>"
+                      }
+                    },
+                    "Append_decision_row": {
+                      "type": "AppendToArrayVariable",
+                      "runAfter": {
+                        "Append_decision_html": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": {
+                        "name": "AuditRows",
+                        "value": {
+                          "TimeGenerated": "@{utcNow()}",
+                          "Playbook": "@{workflow()?['name']}",
+                          "RunId": "@{workflow()?['run']?['name']}",
+                          "IncidentArmId": "@triggerBody()?['object']?['id']",
+                          "IncidentNumber": "@triggerBody()?['object']?['properties']?['incidentNumber']",
+                          "Action": "decision",
+                          "Entity": "@{items('For_each_decision')?['value']}",
+                          "EntityType": "@{items('For_each_decision')?['type']}",
+                          "Result": "@{items('For_each_decision')?['decision']}",
+                          "Detail": {
+                            "reasons": "@{items('For_each_decision')?['reasons']}",
+                            "intent": "@{outputs('Intent')}"
+                          },
+                          "Mode": "@{parameters('Mode')}",
+                          "DryRun": "@parameters('DryRun')",
+                          "Approver": "@{variables('Approver')}"
+                        }
+                      }
+                    }
+                  }
+                },
+                "By_intent": {
+                  "type": "Switch",
+                  "expression": "@outputs('Intent')",
+                  "runAfter": {
+                    "For_each_decision": [
+                      "Succeeded",
+                      "Failed"
+                    ]
+                  },
+                  "cases": {
+                    "Act": {
+                      "case": "approved",
+                      "actions": {
+                        "Act_decisions": {
+                          "type": "Query",
+                          "runAfter": {},
+                          "inputs": {
+                            "from": "@variables('Decisions')",
+                            "where": "@equals(item()?['decision'], 'act')"
+                          }
+                        },
+                        "For_each_action": {
+                          "type": "Foreach",
+                          "foreach": "@body('Act_decisions')",
+                          "runAfter": {
+                            "Act_decisions": [
+                              "Succeeded"
+                            ]
+                          },
+                          "runtimeConfiguration": {
+                            "concurrency": {
+                              "repetitions": 1
+                            }
+                          },
+                          "actions": {
+                            "Dry_run": {
+                              "type": "If",
+                              "runAfter": {},
+                              "expression": {
+                                "and": [
+                                  {
+                                    "equals": [
+                                      "@parameters('DryRun')",
+                                      true
+                                    ]
+                                  }
+                                ]
+                              },
+                              "actions": {
+                                "Append_dry_html": {
+                                  "type": "AppendToArrayVariable",
+                                  "runAfter": {},
+                                  "inputs": {
+                                    "name": "ActionHtml",
+                                    "value": "<li>DRY RUN: would create a Defender for Endpoint indicator for @{replace(replace(replace(string(items('For_each_action')?['value']), '&', '&amp;'), '<', '&lt;'), '>', '&gt;')} (action @{parameters('MdeAction')}, alert severity @{parameters('MdeAlertSeverity')}, expires @{addDays(utcNow(), parameters('ExpirationDays'))})</li>"
+                                  }
+                                },
+                                "Append_dry_row": {
+                                  "type": "AppendToArrayVariable",
+                                  "runAfter": {
+                                    "Append_dry_html": [
+                                      "Succeeded"
+                                    ]
+                                  },
+                                  "inputs": {
+                                    "name": "AuditRows",
+                                    "value": {
+                                      "TimeGenerated": "@{utcNow()}",
+                                      "Playbook": "@{workflow()?['name']}",
+                                      "RunId": "@{workflow()?['run']?['name']}",
+                                      "IncidentArmId": "@triggerBody()?['object']?['id']",
+                                      "IncidentNumber": "@triggerBody()?['object']?['properties']?['incidentNumber']",
+                                      "Action": "mde-create",
+                                      "Entity": "@{items('For_each_action')?['value']}",
+                                      "EntityType": "@{items('For_each_action')?['type']}",
+                                      "Result": "dry-run",
+                                      "Detail": {
+                                        "mdeAction": "@{parameters('MdeAction')}",
+                                        "mdeAlertSeverity": "@{parameters('MdeAlertSeverity')}",
+                                        "classification": "@{items('For_each_action')?['classification']}"
+                                      },
+                                      "Mode": "@{parameters('Mode')}",
+                                      "DryRun": true,
+                                      "Approver": "@{variables('Approver')}"
+                                    }
+                                  }
+                                }
+                              },
+                              "else": {
+                                "actions": {
+                                  "Mde_filter": {
+                                    "type": "Compose",
+                                    "runAfter": {},
+                                    "inputs": "@{concat('indicatorValue eq ''', replace(items('For_each_action')?['value'], '''', ''''''), '''')}"
+                                  },
+                                  "Find_existing_MDE_indicator": {
+                                    "type": "Http",
+                                    "inputs": {
+                                      "method": "GET",
+                                      "uri": "@{parameters('MdeApiUrl')}/api/indicators?$filter=@{encodeUriComponent(outputs('Mde_filter'))}",
+                                      "authentication": {
+                                        "type": "ManagedServiceIdentity",
+                                        "audience": "@{parameters('MdeAudience')}"
+                                      }
+                                    },
+                                    "runAfter": {
+                                      "Mde_filter": [
+                                        "Succeeded"
+                                      ]
+                                    },
+                                    "limit": {
+                                      "timeout": "PT1M"
+                                    }
+                                  },
+                                  "Already_exists": {
+                                    "type": "If",
+                                    "runAfter": {
+                                      "Find_existing_MDE_indicator": [
+                                        "Succeeded"
+                                      ]
+                                    },
+                                    "expression": {
+                                      "and": [
+                                        {
+                                          "equals": [
+                                            "@length(coalesce(body('Find_existing_MDE_indicator')?['value'], json('[]')))",
+                                            0
+                                          ]
+                                        }
+                                      ]
+                                    },
+                                    "actions": {
+                                      "Create_MDE_indicator": {
+                                        "type": "Http",
+                                        "inputs": {
+                                          "method": "POST",
+                                          "uri": "@{parameters('MdeApiUrl')}/api/indicators",
+                                          "headers": {
+                                            "Content-Type": "application/json"
+                                          },
+                                          "body": {
+                                            "indicatorValue": "@{items('For_each_action')?['value']}",
+                                            "indicatorType": "@{if(equals(items('For_each_action')?['type'], 'ip'), 'IpAddress', 'DomainName')}",
+                                            "action": "@{parameters('MdeAction')}",
+                                            "title": "@{concat('Malanta ', items('For_each_action')?['classification'], ' infrastructure: ', items('For_each_action')?['value'])}",
+                                            "description": "@{concat('TLP:', toUpper(coalesce(items('For_each_action')?['tlp'], parameters('TlpLevel'))), '. Malanta pre-attack intelligence (', items('For_each_action')?['classification'], ', score ', items('For_each_action')?['score'], ', freshness ', items('For_each_action')?['freshness'], '). Incident: ', coalesce(triggerBody()?['object']?['properties']?['additionalData']?['providerIncidentUrl'], if(and(contains(createArray('Microsoft XDR', 'Microsoft 365 Defender'), coalesce(triggerBody()?['object']?['properties']?['providerName'], '')), not(empty(triggerBody()?['object']?['properties']?['providerIncidentId']))), concat(parameters('DefenderPortalUrl'), '/incident2/', string(triggerBody()?['object']?['properties']?['providerIncidentId']), '/overview?tid=', parameters('TenantId')), triggerBody()?['object']?['properties']?['incidentUrl'])))}",
+                                            "expirationTime": "@{addDays(utcNow(), parameters('ExpirationDays'))}",
+                                            "severity": "@{parameters('MdeAlertSeverity')}",
+                                            "generateAlert": true,
+                                            "recommendedActions": "Investigate devices that contacted this infrastructure. Created by the Malanta preventive response playbook.",
+                                            "rbacGroupNames": "@if(empty(parameters('RbacGroupNames')), json('[]'), split(parameters('RbacGroupNames'), ','))"
+                                          },
+                                          "authentication": {
+                                            "type": "ManagedServiceIdentity",
+                                            "audience": "@{parameters('MdeAudience')}"
+                                          }
+                                        },
+                                        "runAfter": {},
+                                        "limit": {
+                                          "timeout": "PT1M"
+                                        }
+                                      },
+                                      "Append_created_row": {
+                                        "type": "AppendToArrayVariable",
+                                        "runAfter": {
+                                          "Create_MDE_indicator": [
+                                            "Succeeded",
+                                            "Failed",
+                                            "TimedOut"
+                                          ]
+                                        },
+                                        "inputs": {
+                                          "name": "AuditRows",
+                                          "value": {
+                                            "TimeGenerated": "@{utcNow()}",
+                                            "Playbook": "@{workflow()?['name']}",
+                                            "RunId": "@{workflow()?['run']?['name']}",
+                                            "IncidentArmId": "@triggerBody()?['object']?['id']",
+                                            "IncidentNumber": "@triggerBody()?['object']?['properties']?['incidentNumber']",
+                                            "Action": "@{if(and(greaterOrEquals(coalesce(outputs('Create_MDE_indicator')?['statusCode'], 0), 200), less(coalesce(outputs('Create_MDE_indicator')?['statusCode'], 0), 300)), 'mde-create', 'mde-create-failed')}",
+                                            "Entity": "@{items('For_each_action')?['value']}",
+                                            "EntityType": "@{items('For_each_action')?['type']}",
+                                            "Result": "@{if(and(greaterOrEquals(coalesce(outputs('Create_MDE_indicator')?['statusCode'], 0), 200), less(coalesce(outputs('Create_MDE_indicator')?['statusCode'], 0), 300)), 'created', concat('HTTP ', string(coalesce(outputs('Create_MDE_indicator')?['statusCode'], 'none'))))}",
+                                            "Detail": {
+                                              "mdeAction": "@{parameters('MdeAction')}",
+                                              "mdeAlertSeverity": "@{parameters('MdeAlertSeverity')}",
+                                              "classification": "@{items('For_each_action')?['classification']}"
+                                            },
+                                            "Mode": "@{parameters('Mode')}",
+                                            "DryRun": false,
+                                            "Approver": "@{variables('Approver')}",
+                                            "ExternalId": "@{string(body('Create_MDE_indicator')?['id'])}",
+                                            "ExpiresOn": "@{body('Create_MDE_indicator')?['expirationTime']}"
+                                          }
+                                        }
+                                      }
+                                    },
+                                    "else": {
+                                      "actions": {}
+                                    }
+                                  },
+                                  "Append_live_html": {
+                                    "type": "AppendToArrayVariable",
+                                    "runAfter": {
+                                      "Already_exists": [
+                                        "Succeeded",
+                                        "Failed",
+                                        "Skipped"
+                                      ]
+                                    },
+                                    "inputs": {
+                                      "name": "ActionHtml",
+                                      "value": "<li>@{replace(replace(replace(string(items('For_each_action')?['value']), '&', '&amp;'), '<', '&lt;'), '>', '&gt;')}: @{if(greater(length(coalesce(body('Find_existing_MDE_indicator')?['value'], json('[]'))), 0), concat('Defender for Endpoint indicator already exists (id ', string(first(body('Find_existing_MDE_indicator')?['value'])?['id']), '), not changed'), if(and(greaterOrEquals(coalesce(outputs('Create_MDE_indicator')?['statusCode'], 0), 200), less(coalesce(outputs('Create_MDE_indicator')?['statusCode'], 0), 300)), concat('created Defender for Endpoint indicator ', string(body('Create_MDE_indicator')?['id']), ' (action ', parameters('MdeAction'), ', alert severity ', parameters('MdeAlertSeverity'), ')'), concat('Defender for Endpoint request failed (HTTP ', string(coalesce(outputs('Create_MDE_indicator')?['statusCode'], outputs('Find_existing_MDE_indicator')?['statusCode'], 0)), if(empty(body('Find_existing_MDE_indicator')?['error']?['message']), '', concat(': ', replace(replace(replace(string(body('Find_existing_MDE_indicator')?['error']?['message']), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'))), ')')))}</li>"
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "Act_auto": {
+                      "case": "auto",
+                      "actions": {
+                        "Act_decisions_auto": {
+                          "type": "Query",
+                          "runAfter": {},
+                          "inputs": {
+                            "from": "@variables('Decisions')",
+                            "where": "@equals(item()?['decision'], 'act')"
+                          }
+                        },
+                        "For_each_action_auto": {
+                          "type": "Foreach",
+                          "foreach": "@body('Act_decisions_auto')",
+                          "runAfter": {
+                            "Act_decisions_auto": [
+                              "Succeeded"
+                            ]
+                          },
+                          "runtimeConfiguration": {
+                            "concurrency": {
+                              "repetitions": 1
+                            }
+                          },
+                          "actions": {
+                            "Dry_run_auto": {
+                              "type": "If",
+                              "runAfter": {},
+                              "expression": {
+                                "and": [
+                                  {
+                                    "equals": [
+                                      "@parameters('DryRun')",
+                                      true
+                                    ]
+                                  }
+                                ]
+                              },
+                              "actions": {
+                                "Append_dry_html_auto": {
+                                  "type": "AppendToArrayVariable",
+                                  "runAfter": {},
+                                  "inputs": {
+                                    "name": "ActionHtml",
+                                    "value": "<li>DRY RUN: would create a Defender for Endpoint indicator for @{replace(replace(replace(string(items('For_each_action_auto')?['value']), '&', '&amp;'), '<', '&lt;'), '>', '&gt;')} (action @{parameters('MdeAction')}, alert severity @{parameters('MdeAlertSeverity')}, expires @{addDays(utcNow(), parameters('ExpirationDays'))})</li>"
+                                  }
+                                },
+                                "Append_dry_row_auto": {
+                                  "type": "AppendToArrayVariable",
+                                  "runAfter": {
+                                    "Append_dry_html_auto": [
+                                      "Succeeded"
+                                    ]
+                                  },
+                                  "inputs": {
+                                    "name": "AuditRows",
+                                    "value": {
+                                      "TimeGenerated": "@{utcNow()}",
+                                      "Playbook": "@{workflow()?['name']}",
+                                      "RunId": "@{workflow()?['run']?['name']}",
+                                      "IncidentArmId": "@triggerBody()?['object']?['id']",
+                                      "IncidentNumber": "@triggerBody()?['object']?['properties']?['incidentNumber']",
+                                      "Action": "mde-create",
+                                      "Entity": "@{items('For_each_action_auto')?['value']}",
+                                      "EntityType": "@{items('For_each_action_auto')?['type']}",
+                                      "Result": "dry-run",
+                                      "Detail": {
+                                        "mdeAction": "@{parameters('MdeAction')}",
+                                        "mdeAlertSeverity": "@{parameters('MdeAlertSeverity')}",
+                                        "classification": "@{items('For_each_action_auto')?['classification']}"
+                                      },
+                                      "Mode": "@{parameters('Mode')}",
+                                      "DryRun": true,
+                                      "Approver": "@{variables('Approver')}"
+                                    }
+                                  }
+                                }
+                              },
+                              "else": {
+                                "actions": {
+                                  "Mde_filter_auto": {
+                                    "type": "Compose",
+                                    "runAfter": {},
+                                    "inputs": "@{concat('indicatorValue eq ''', replace(items('For_each_action_auto')?['value'], '''', ''''''), '''')}"
+                                  },
+                                  "Find_existing_MDE_indicator_auto": {
+                                    "type": "Http",
+                                    "inputs": {
+                                      "method": "GET",
+                                      "uri": "@{parameters('MdeApiUrl')}/api/indicators?$filter=@{encodeUriComponent(outputs('Mde_filter_auto'))}",
+                                      "authentication": {
+                                        "type": "ManagedServiceIdentity",
+                                        "audience": "@{parameters('MdeAudience')}"
+                                      }
+                                    },
+                                    "runAfter": {
+                                      "Mde_filter_auto": [
+                                        "Succeeded"
+                                      ]
+                                    },
+                                    "limit": {
+                                      "timeout": "PT1M"
+                                    }
+                                  },
+                                  "Already_exists_auto": {
+                                    "type": "If",
+                                    "runAfter": {
+                                      "Find_existing_MDE_indicator_auto": [
+                                        "Succeeded"
+                                      ]
+                                    },
+                                    "expression": {
+                                      "and": [
+                                        {
+                                          "equals": [
+                                            "@length(coalesce(body('Find_existing_MDE_indicator_auto')?['value'], json('[]')))",
+                                            0
+                                          ]
+                                        }
+                                      ]
+                                    },
+                                    "actions": {
+                                      "Create_MDE_indicator_auto": {
+                                        "type": "Http",
+                                        "inputs": {
+                                          "method": "POST",
+                                          "uri": "@{parameters('MdeApiUrl')}/api/indicators",
+                                          "headers": {
+                                            "Content-Type": "application/json"
+                                          },
+                                          "body": {
+                                            "indicatorValue": "@{items('For_each_action_auto')?['value']}",
+                                            "indicatorType": "@{if(equals(items('For_each_action_auto')?['type'], 'ip'), 'IpAddress', 'DomainName')}",
+                                            "action": "@{parameters('MdeAction')}",
+                                            "title": "@{concat('Malanta ', items('For_each_action_auto')?['classification'], ' infrastructure: ', items('For_each_action_auto')?['value'])}",
+                                            "description": "@{concat('TLP:', toUpper(coalesce(items('For_each_action_auto')?['tlp'], parameters('TlpLevel'))), '. Malanta pre-attack intelligence (', items('For_each_action_auto')?['classification'], ', score ', items('For_each_action_auto')?['score'], ', freshness ', items('For_each_action_auto')?['freshness'], '). Incident: ', coalesce(triggerBody()?['object']?['properties']?['additionalData']?['providerIncidentUrl'], if(and(contains(createArray('Microsoft XDR', 'Microsoft 365 Defender'), coalesce(triggerBody()?['object']?['properties']?['providerName'], '')), not(empty(triggerBody()?['object']?['properties']?['providerIncidentId']))), concat(parameters('DefenderPortalUrl'), '/incident2/', string(triggerBody()?['object']?['properties']?['providerIncidentId']), '/overview?tid=', parameters('TenantId')), triggerBody()?['object']?['properties']?['incidentUrl'])))}",
+                                            "expirationTime": "@{addDays(utcNow(), parameters('ExpirationDays'))}",
+                                            "severity": "@{parameters('MdeAlertSeverity')}",
+                                            "generateAlert": true,
+                                            "recommendedActions": "Investigate devices that contacted this infrastructure. Created by the Malanta preventive response playbook.",
+                                            "rbacGroupNames": "@if(empty(parameters('RbacGroupNames')), json('[]'), split(parameters('RbacGroupNames'), ','))"
+                                          },
+                                          "authentication": {
+                                            "type": "ManagedServiceIdentity",
+                                            "audience": "@{parameters('MdeAudience')}"
+                                          }
+                                        },
+                                        "runAfter": {},
+                                        "limit": {
+                                          "timeout": "PT1M"
+                                        }
+                                      },
+                                      "Append_created_row_auto": {
+                                        "type": "AppendToArrayVariable",
+                                        "runAfter": {
+                                          "Create_MDE_indicator_auto": [
+                                            "Succeeded",
+                                            "Failed",
+                                            "TimedOut"
+                                          ]
+                                        },
+                                        "inputs": {
+                                          "name": "AuditRows",
+                                          "value": {
+                                            "TimeGenerated": "@{utcNow()}",
+                                            "Playbook": "@{workflow()?['name']}",
+                                            "RunId": "@{workflow()?['run']?['name']}",
+                                            "IncidentArmId": "@triggerBody()?['object']?['id']",
+                                            "IncidentNumber": "@triggerBody()?['object']?['properties']?['incidentNumber']",
+                                            "Action": "@{if(and(greaterOrEquals(coalesce(outputs('Create_MDE_indicator_auto')?['statusCode'], 0), 200), less(coalesce(outputs('Create_MDE_indicator_auto')?['statusCode'], 0), 300)), 'mde-create', 'mde-create-failed')}",
+                                            "Entity": "@{items('For_each_action_auto')?['value']}",
+                                            "EntityType": "@{items('For_each_action_auto')?['type']}",
+                                            "Result": "@{if(and(greaterOrEquals(coalesce(outputs('Create_MDE_indicator_auto')?['statusCode'], 0), 200), less(coalesce(outputs('Create_MDE_indicator_auto')?['statusCode'], 0), 300)), 'created', concat('HTTP ', string(coalesce(outputs('Create_MDE_indicator_auto')?['statusCode'], 'none'))))}",
+                                            "Detail": {
+                                              "mdeAction": "@{parameters('MdeAction')}",
+                                              "mdeAlertSeverity": "@{parameters('MdeAlertSeverity')}",
+                                              "classification": "@{items('For_each_action_auto')?['classification']}"
+                                            },
+                                            "Mode": "@{parameters('Mode')}",
+                                            "DryRun": false,
+                                            "Approver": "@{variables('Approver')}",
+                                            "ExternalId": "@{string(body('Create_MDE_indicator_auto')?['id'])}",
+                                            "ExpiresOn": "@{body('Create_MDE_indicator_auto')?['expirationTime']}"
+                                          }
+                                        }
+                                      }
+                                    },
+                                    "else": {
+                                      "actions": {}
+                                    }
+                                  },
+                                  "Append_live_html_auto": {
+                                    "type": "AppendToArrayVariable",
+                                    "runAfter": {
+                                      "Already_exists_auto": [
+                                        "Succeeded",
+                                        "Failed",
+                                        "Skipped"
+                                      ]
+                                    },
+                                    "inputs": {
+                                      "name": "ActionHtml",
+                                      "value": "<li>@{replace(replace(replace(string(items('For_each_action_auto')?['value']), '&', '&amp;'), '<', '&lt;'), '>', '&gt;')}: @{if(greater(length(coalesce(body('Find_existing_MDE_indicator_auto')?['value'], json('[]'))), 0), concat('Defender for Endpoint indicator already exists (id ', string(first(body('Find_existing_MDE_indicator_auto')?['value'])?['id']), '), not changed'), if(and(greaterOrEquals(coalesce(outputs('Create_MDE_indicator_auto')?['statusCode'], 0), 200), less(coalesce(outputs('Create_MDE_indicator_auto')?['statusCode'], 0), 300)), concat('created Defender for Endpoint indicator ', string(body('Create_MDE_indicator_auto')?['id']), ' (action ', parameters('MdeAction'), ', alert severity ', parameters('MdeAlertSeverity'), ')'), concat('Defender for Endpoint request failed (HTTP ', string(coalesce(outputs('Create_MDE_indicator_auto')?['statusCode'], outputs('Find_existing_MDE_indicator_auto')?['statusCode'], 0)), if(empty(body('Find_existing_MDE_indicator_auto')?['error']?['message']), '', concat(': ', replace(replace(replace(string(body('Find_existing_MDE_indicator_auto')?['error']?['message']), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'))), ')')))}</li>"
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "Rollback": {
+                      "case": "rollback",
+                      "actions": {
+                        "Indicator_values": {
+                          "type": "Select",
+                          "runAfter": {},
+                          "inputs": {
+                            "from": "@body('Usable_entities')",
+                            "select": "@item()?['value']"
+                          }
+                        },
+                        "Active_actions": {
+                          "type": "Http",
+                          "inputs": {
+                            "method": "POST",
+                            "uri": "@{parameters('LogQueryEndpoint')}",
+                            "headers": {
+                              "Content-Type": "application/json"
+                            },
+                            "body": {
+                              "query": "@{concat('let v = dynamic(', string(body('Indicator_values')), '); MalantaPlaybookAudit_CL | where TimeGenerated > ago(400d) | where DryRun == false and ((Action == \"mde-create\" and Result == \"created\") or Action == \"mde-delete\") | where Entity in (v) | summarize arg_max(TimeGenerated, *) by Entity | where Action == \"mde-create\" and isnotempty(ExternalId) | project Entity, ExternalId')}"
+                            },
+                            "authentication": {
+                              "type": "ManagedServiceIdentity",
+                              "audience": "@{parameters('ResourceManagerAudience')}"
+                            }
+                          },
+                          "runAfter": {
+                            "Indicator_values": [
+                              "Succeeded"
+                            ]
+                          }
+                        },
+                        "For_each_rollback": {
+                          "type": "Foreach",
+                          "foreach": "@coalesce(body('Active_actions')?['Tables']?[0]?['Rows'], json('[]'))",
+                          "runAfter": {
+                            "Active_actions": [
+                              "Succeeded",
+                              "Failed"
+                            ]
+                          },
+                          "runtimeConfiguration": {
+                            "concurrency": {
+                              "repetitions": 1
+                            }
+                          },
+                          "actions": {
+                            "Rollback_dry_run": {
+                              "type": "If",
+                              "runAfter": {},
+                              "expression": {
+                                "and": [
+                                  {
+                                    "equals": [
+                                      "@parameters('DryRun')",
+                                      true
+                                    ]
+                                  }
+                                ]
+                              },
+                              "actions": {
+                                "Append_rollback_dry": {
+                                  "type": "AppendToArrayVariable",
+                                  "runAfter": {},
+                                  "inputs": {
+                                    "name": "ActionHtml",
+                                    "value": "<li>DRY RUN: would delete Defender for Endpoint indicator @{replace(replace(replace(string(items('For_each_rollback')?[1]), '&', '&amp;'), '<', '&lt;'), '>', '&gt;')} for @{replace(replace(replace(string(items('For_each_rollback')?[0]), '&', '&amp;'), '<', '&lt;'), '>', '&gt;')}</li>"
+                                  }
+                                }
+                              },
+                              "else": {
+                                "actions": {
+                                  "Delete_MDE_indicator": {
+                                    "type": "Http",
+                                    "inputs": {
+                                      "method": "DELETE",
+                                      "uri": "@{parameters('MdeApiUrl')}/api/indicators/@{encodeUriComponent(string(items('For_each_rollback')?[1]))}",
+                                      "authentication": {
+                                        "type": "ManagedServiceIdentity",
+                                        "audience": "@{parameters('MdeAudience')}"
+                                      }
+                                    },
+                                    "runAfter": {},
+                                    "limit": {
+                                      "timeout": "PT1M"
+                                    }
+                                  },
+                                  "Append_rollback_html": {
+                                    "type": "AppendToArrayVariable",
+                                    "runAfter": {
+                                      "Delete_MDE_indicator": [
+                                        "Succeeded",
+                                        "Failed",
+                                        "TimedOut"
+                                      ]
+                                    },
+                                    "inputs": {
+                                      "name": "ActionHtml",
+                                      "value": "<li>@{replace(replace(replace(string(items('For_each_rollback')?[0]), '&', '&amp;'), '<', '&lt;'), '>', '&gt;')}: Defender for Endpoint indicator @{replace(replace(replace(string(items('For_each_rollback')?[1]), '&', '&amp;'), '<', '&lt;'), '>', '&gt;')} @{if(or(equals(coalesce(outputs('Delete_MDE_indicator')?['statusCode'], 0), 404), and(greaterOrEquals(coalesce(outputs('Delete_MDE_indicator')?['statusCode'], 0), 200), less(coalesce(outputs('Delete_MDE_indicator')?['statusCode'], 0), 300))), 'deleted', concat('delete failed (HTTP ', string(coalesce(outputs('Delete_MDE_indicator')?['statusCode'], 'none')), '); it is still active'))}</li>"
+                                    }
+                                  },
+                                  "Append_rollback_row": {
+                                    "type": "AppendToArrayVariable",
+                                    "runAfter": {
+                                      "Append_rollback_html": [
+                                        "Succeeded"
+                                      ]
+                                    },
+                                    "inputs": {
+                                      "name": "AuditRows",
+                                      "value": {
+                                        "TimeGenerated": "@{utcNow()}",
+                                        "Playbook": "@{workflow()?['name']}",
+                                        "RunId": "@{workflow()?['run']?['name']}",
+                                        "IncidentArmId": "@triggerBody()?['object']?['id']",
+                                        "IncidentNumber": "@triggerBody()?['object']?['properties']?['incidentNumber']",
+                                        "Action": "@{if(or(equals(coalesce(outputs('Delete_MDE_indicator')?['statusCode'], 0), 404), and(greaterOrEquals(coalesce(outputs('Delete_MDE_indicator')?['statusCode'], 0), 200), less(coalesce(outputs('Delete_MDE_indicator')?['statusCode'], 0), 300))), 'mde-delete', 'mde-delete-failed')}",
+                                        "Entity": "@{items('For_each_rollback')?[0]}",
+                                        "EntityType": "indicator",
+                                        "Result": "@{concat('HTTP ', string(coalesce(outputs('Delete_MDE_indicator')?['statusCode'], 'none')))}",
+                                        "Detail": {
+                                          "rollbackTag": "@{parameters('RollbackTag')}"
+                                        },
+                                        "DryRun": false,
+                                        "Approver": "@{variables('Approver')}",
+                                        "ExternalId": "@{string(items('For_each_rollback')?[1])}"
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "default": {
+                    "actions": {}
+                  }
+                },
+                "Comment_full": {
+                  "type": "Compose",
+                  "runAfter": {
+                    "By_intent": [
+                      "Succeeded",
+                      "Failed"
+                    ]
+                  },
+                  "inputs": "<p><b>TLP:@{toUpper(parameters('TlpLevel'))}</b> - Malanta threat intelligence. Share only within the limits of this TLP level.</p><p><b>Malanta preventive response</b> - mode @{parameters('Mode')}@{if(parameters('DryRun'), ', DRY RUN (no change outside Microsoft Sentinel)', '')}@{if(empty(variables('Approver')), '', concat(if(equals(outputs('Intent'), 'rollback'), ', rollback requested by ', ', approved by '), replace(replace(replace(string(variables('Approver')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;')))}. Intent: @{outputs('Intent')}.</p>@{if(equals(outputs('Intent'), 'rollback'), '', concat('<p>Decisions:</p><ul>', join(variables('DecisionHtml'), ''), '</ul>'))}@{if(empty(variables('ActionHtml')), if(equals(outputs('Intent'), 'recommend'), concat('<p>No action taken. ', if(equals(parameters('Mode'), 'Approval'), concat('To act on the indicators marked act, add the tag ', parameters('ApproveTag'), ' to this incident.'), 'To act, use Approval or Auto mode.'), '</p>'), if(equals(outputs('Intent'), 'rollback'), '<p>No Defender for Endpoint indicators created by this playbook were found for this incident.</p>', if(equals(outputs('Intent'), 'approval-ignored'), concat('<p>The ', parameters('ApproveTag'), ' tag was ignored: the playbook is in Recommend mode. Set its Mode parameter to Approval to act on approval.</p>'), '<p>No indicator passed every check; nothing was done.</p>'))), concat('<p>Actions:</p><ul>', join(variables('ActionHtml'), ''), '</ul>'))}@{if(equals(outputs('Intent'), 'rollback'), '', concat('<p>Rollback: add the tag ', parameters('RollbackTag'), ' to this incident.</p>'))}"
+                },
+                "Comment_html": {
+                  "type": "Compose",
+                  "runAfter": {
+                    "Comment_full": [
+                      "Succeeded"
+                    ]
+                  },
+                  "inputs": "@{substring(outputs('Comment_full'), 0, min(30000, length(outputs('Comment_full'))))}"
+                },
+                "Add_comment": {
+                  "type": "If",
+                  "runAfter": {
+                    "Comment_html": [
+                      "Succeeded"
+                    ]
+                  },
+                  "expression": {
+                    "and": [
+                      {
+                        "less": [
+                          "@coalesce(triggerBody()?['object']?['properties']?['additionalData']?['commentsCount'], 0)",
+                          98
+                        ]
+                      }
+                    ]
+                  },
+                  "actions": {
+                    "Post_comment": {
+                      "type": "ApiConnection",
+                      "runAfter": {},
+                      "inputs": {
+                        "host": {
+                          "connection": {
+                            "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                          }
+                        },
+                        "method": "post",
+                        "path": "/Incidents/Comment",
+                        "body": {
+                          "incidentArmId": "@triggerBody()?['object']?['id']",
+                          "message": "@{outputs('Comment_html')}"
+                        }
+                      }
+                    }
+                  },
+                  "else": {
+                    "actions": {}
+                  }
+                },
+                "Add_tag": {
+                  "type": "ApiConnection",
+                  "runAfter": {
+                    "Add_comment": [
+                      "Succeeded"
+                    ]
+                  },
+                  "inputs": {
+                    "host": {
+                      "connection": {
+                        "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                      }
+                    },
+                    "method": "put",
+                    "path": "/Incidents",
+                    "body": {
+                      "incidentArmId": "@triggerBody()?['object']?['id']",
+                      "tagsToAdd": {
+                        "TagsToAdd": [
+                          {
+                            "Tag": "@{concat('Malanta-Response-', if(equals(outputs('Intent'), 'recommend'), 'Recommended', if(equals(outputs('Intent'), 'approval-ignored'), 'ApprovalIgnored', if(equals(outputs('Intent'), 'rollback'), 'RolledBack', if(empty(variables('ActionHtml')), 'NoAction', if(parameters('DryRun'), 'DryRun', 'Actioned'))))))}"
+                          }
+                        ]
+                      }
+                    }
+                  }
+                },
+                "Write_audit": {
+                  "type": "Http",
+                  "inputs": {
+                    "method": "POST",
+                    "uri": "@{parameters('AuditEndpoint')}",
+                    "headers": {
+                      "Content-Type": "application/json"
+                    },
+                    "body": "@variables('AuditRows')",
+                    "authentication": {
+                      "type": "ManagedServiceIdentity",
+                      "audience": "@{parameters('LogsIngestionAudience')}"
+                    }
+                  },
+                  "runAfter": {
+                    "Add_comment": [
+                      "Succeeded",
+                      "Failed",
+                      "Skipped",
+                      "TimedOut"
+                    ]
+                  }
+                }
+              },
+              "else": {
+                "actions": {}
+              }
+            }
+          },
+          "outputs": {}
+        },
+        "parameters": {
+          "TlpLevel": {
+            "value": "[parameters('TlpLevel')]"
+          },
+          "LogsIngestionAudience": {
+            "value": "[parameters('LogsIngestionAudience')]"
+          },
+          "Mode": {
+            "value": "[parameters('Mode')]"
+          },
+          "DryRun": {
+            "value": "[parameters('DryRun')]"
+          },
+          "MdeAction": {
+            "value": "[parameters('MdeAction')]"
+          },
+          "MdeAlertSeverity": {
+            "value": "[parameters('MdeAlertSeverity')]"
+          },
+          "ExpirationDays": {
+            "value": "[parameters('ExpirationDays')]"
+          },
+          "RbacGroupNames": {
+            "value": "[parameters('RbacGroupNames')]"
+          },
+          "MaxIndicators": {
+            "value": "[parameters('MaxIndicators')]"
+          },
+          "IncludeHostNames": {
+            "value": "[parameters('IncludeHostNames')]"
+          },
+          "MaxAgeDays": {
+            "value": "[parameters('MaxAgeDays')]"
+          },
+          "MinScore": {
+            "value": "[parameters('MinScore')]"
+          },
+          "AllowedClasses": {
+            "value": "[parameters('AllowedClasses')]"
+          },
+          "AllowedTlp": {
+            "value": "[parameters('AllowedTlp')]"
+          },
+          "RequireInternalMatch": {
+            "value": "[parameters('RequireInternalMatch')]"
+          },
+          "DailyActionCap": {
+            "value": "[parameters('DailyActionCap')]"
+          },
+          "ApproveTag": {
+            "value": "[parameters('ApproveTag')]"
+          },
+          "RollbackTag": {
+            "value": "[parameters('RollbackTag')]"
+          },
+          "MdeApiUrl": {
+            "value": "[parameters('MdeApiUrl')]"
+          },
+          "MdeAudience": {
+            "value": "[parameters('MdeAudience')]"
+          },
+          "DefenderPortalUrl": {
+            "value": "[parameters('DefenderPortalUrl')]"
+          },
+          "LogQueryEndpoint": {
+            "value": "[concat(environment().resourceManager, 'subscriptions/', subscription().subscriptionId, '/resourceGroups/', resourceGroup().name, '/providers/Microsoft.OperationalInsights/workspaces/', parameters('WorkspaceName'), '/api/query?api-version=2020-08-01')]"
+          },
+          "ResourceManagerAudience": {
+            "value": "[environment().resourceManager]"
+          },
+          "AuditEndpoint": {
+            "value": "[concat(reference(resourceId('Microsoft.Insights/dataCollectionRules', variables('auditDcrName')), '2024-03-11').endpoints.logsIngestion, '/dataCollectionRules/', reference(resourceId('Microsoft.Insights/dataCollectionRules', variables('auditDcrName')), '2024-03-11').immutableId, '/streams/Custom-MalantaPlaybookAudit_CL?api-version=2023-01-01')]"
+          },
+          "TenantId": {
+            "value": "[subscription().tenantId]"
+          },
+          "$connections": {
+            "value": {
+              "azuresentinel": {
+                "connectionId": "[resourceId('Microsoft.Web/connections', variables('connectionName'))]",
+                "connectionName": "[variables('connectionName')]",
+                "id": "[subscriptionResourceId('Microsoft.Web/locations/managedApis', resourceGroup().location, 'azuresentinel')]",
+                "connectionProperties": {
+                  "authentication": {
+                    "type": "ManagedServiceIdentity"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "name": "[guid(resourceGroup().id, parameters('PlaybookName'), '3e150937-b8fe-4cfb-8069-0eaf05ecd056')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Logic/workflows', parameters('PlaybookName'))]"
+      ],
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '3e150937-b8fe-4cfb-8069-0eaf05ecd056')]",
+        "principalId": "[reference(resourceId('Microsoft.Logic/workflows', parameters('PlaybookName')), '2019-05-01', 'full').identity.principalId]",
+        "principalType": "ServicePrincipal"
+      }
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "name": "[guid(resourceGroup().id, parameters('PlaybookName'), '73c42c96-874c-492b-b04d-ab87d138a893')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Logic/workflows', parameters('PlaybookName'))]"
+      ],
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '73c42c96-874c-492b-b04d-ab87d138a893')]",
+        "principalId": "[reference(resourceId('Microsoft.Logic/workflows', parameters('PlaybookName')), '2019-05-01', 'full').identity.principalId]",
+        "principalType": "ServicePrincipal"
+      },
+      "scope": "[format('Microsoft.OperationalInsights/workspaces/{0}', parameters('WorkspaceName'))]"
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "name": "[guid(resourceGroup().id, parameters('PlaybookName'), '3913510d-42f4-4e42-8a64-420c390055eb')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Logic/workflows', parameters('PlaybookName'))]",
+        "[resourceId('Microsoft.Insights/dataCollectionRules', variables('auditDcrName'))]"
+      ],
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '3913510d-42f4-4e42-8a64-420c390055eb')]",
+        "principalId": "[reference(resourceId('Microsoft.Logic/workflows', parameters('PlaybookName')), '2019-05-01', 'full').identity.principalId]",
+        "principalType": "ServicePrincipal"
+      },
+      "scope": "[format('Microsoft.Insights/dataCollectionRules/{0}', variables('auditDcrName'))]"
+    }
+  ]
+}

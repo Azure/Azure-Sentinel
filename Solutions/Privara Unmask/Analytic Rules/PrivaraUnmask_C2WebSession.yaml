@@ -1,0 +1,104 @@
+id: ce8bf310-7738-4ff2-89dd-a056335c54b8
+name: Privara Unmask - Web request to a recovered Android C2 host (ASIM Web Session)
+description: |
+  'Detects web requests (proxy, web gateway or firewall URL logs) to a host name that Privara Unmask recovered as the command-and-control (C2) server of an Android malware sample analysed by your organization in the last 14 days. The requested host must match exactly; the custom detail ExactUrlMatch says whether the full C2 URL was requested.
+  C2 servers that the liveness check found unreachable are only matched for 7 days after the analysis. A C2 that was live at the check raises a High severity alert; any other matching C2 raises a Medium severity alert. C2 servers given as an IP address are covered by the network session rule.
+  This rule uses [ASIM](https://aka.ms/AboutASIM) and supports any built-in or custom source that supports the ASIM Web Session schema. Without ASIM, replace _Im_WebSession with a source table such as CommonSecurityLog (RequestURL) or DeviceNetworkEvents (RemoteUrl).'
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: PrivaraUnmaskCCFDefinition
+    dataTypes:
+      - PrivaraUnmaskIndicators_CL
+  - connectorId: Zscaler
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: SquidProxy
+    dataTypes:
+      - SquidProxy_CL
+  - connectorId: PaloAltoNetworks
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: Fortinet
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: AzureFirewall
+    dataTypes:
+      - AzureDiagnostics
+queryFrequency: 1h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - CommandAndControl
+relevantTechniques:
+  - T1071
+query: |
+  let ioc_lookBack = 14d;
+  let unreachable_lookBack = 7d;
+  let dt_lookBack = 1h;
+  let UnmaskC2 = PrivaraUnmaskIndicators_CL
+      | where TimeGenerated > ago(ioc_lookBack)
+      | summarize arg_max(TimeGenerated, *) by IndicatorId
+      | where HostType == "domain"
+      | where LivenessState != "unreachable" or TimeGenerated > ago(unreachable_lookBack)
+      | extend C2Host = tolower(trim_end(@"\.", Host)), C2Url = iff(Kind == "url", trim_start(@"[a-z][a-z0-9+.-]*://", tolower(Value)), "")
+      | project RecoveredAt = TimeGenerated, C2Host, C2Url, Defanged, Kind, IsLive, LivenessState, Confidence, Family, SampleSHA256, FileName, JobId, WebUrl;
+  let C2HostList = toscalar(UnmaskC2 | summarize make_set(C2Host, 10000));
+  _Im_WebSession(starttime = ago(dt_lookBack), url_has_any = C2HostList)
+  | where isnotempty(Url)
+  | extend RequestedUrl = tolower(Url)
+  | extend C2Host = tolower(trim_end(@"\.", extract(@"^(?:[a-z][a-z0-9+.-]*://)?(?:[^@/]*@)?([^/:?#]+)", 1, RequestedUrl)))
+  | where C2Host in (C2HostList)
+  | join kind=inner UnmaskC2 on C2Host
+  | extend ExactUrlMatch = isnotempty(C2Url) and trim_start(@"[a-z][a-z0-9+.-]*://", RequestedUrl) startswith C2Url
+  // A URL C2 (often a dead-drop page on a shared site such as t.me) alerts only on that exact URL, never on the host.
+  | where Kind != "url" or ExactUrlMatch
+  | summarize EventStartTime = min(TimeGenerated), EventEndTime = max(TimeGenerated), RequestCount = count(), ExactUrlMatch = max(toint(ExactUrlMatch)), arg_max(TimeGenerated, RequestedUrl, Defanged, Kind, IsLive, LivenessState, Confidence, Family, SampleSHA256, FileName, JobId, WebUrl, RecoveredAt) by SrcIpAddr, SrcHostname, C2Host
+  | extend ExactUrlMatch = ExactUrlMatch == 1
+  | extend AlertSeverity = iff(IsLive, "High", "Medium")
+  | extend FamilyText = iff(isempty(Family), "an unidentified family", Family)
+  | project EventStartTime, EventEndTime, RequestCount, SrcIpAddr, SrcHostname, C2Host, RequestedUrl, ExactUrlMatch, Defanged, Kind, LivenessState, Confidence, Family, FamilyText, SampleSHA256, FileName, JobId, WebUrl, RecoveredAt, AlertSeverity
+entityMappings:
+  - entityType: URL
+    fieldMappings:
+      - identifier: Url
+        columnName: RequestedUrl
+  - entityType: DNS
+    fieldMappings:
+      - identifier: DomainName
+        columnName: C2Host
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: SrcIpAddr
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: SrcHostname
+customDetails:
+  C2Defanged: Defanged
+  C2Kind: Kind
+  C2Liveness: LivenessState
+  C2Confidence: Confidence
+  ExactUrlMatch: ExactUrlMatch
+  MalwareFamily: Family
+  SampleSHA256: SampleSHA256
+  SampleFileName: FileName
+  UnmaskJobId: JobId
+  UnmaskAnalysis: WebUrl
+  RequestCount: RequestCount
+  EventStartTime: EventStartTime
+  EventEndTime: EventEndTime
+alertDetailsOverride:
+  alertDisplayNameFormat: Web request from {{SrcIpAddr}} to Android malware C2 {{Defanged}}
+  alertDescriptionFormat: |
+    {{SrcIpAddr}} sent web requests to the host of {{Defanged}}, which Privara Unmask recovered as the C2 server of an Android malware sample ({{FamilyText}}). Open the analysis from the UnmaskAnalysis custom detail (sign-in required) to see the evidence and liveness check.
+  alertSeverityColumnName: AlertSeverity
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+tags:
+  - Schema: ASIMWebSession
+    SchemaVersion: 0.2.7
+version: 1.0.0
+kind: Scheduled

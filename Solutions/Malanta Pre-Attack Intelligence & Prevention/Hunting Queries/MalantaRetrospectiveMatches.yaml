@@ -1,0 +1,48 @@
+id: 376fc0e3-45b9-44e6-8385-ef2450c764af
+name: Malanta - Retrospective matches for newly delivered indicators
+description: |
+  'Matches indicators Malanta's feed delivered for the first time in the last 3 days against the last 30 days of DNS telemetry, and marks whether each internal query happened before or after Malanta delivered the indicator. Queries before delivery are candidates for past exposure. DNS telemetry comes from the ASIM DNS parser (_Im_Dns).'
+requiredDataConnectors:
+  - connectorId: ThreatIntelligenceTaxii
+    dataTypes:
+      - ThreatIntelIndicators
+tactics:
+  - ResourceDevelopment
+relevantTechniques:
+  - T1583.001
+query: |
+  let dnsMatches = (lookback:timespan) {
+        _Im_Dns(starttime = ago(lookback), endtime = now())
+        | where isnotempty(DnsQuery)
+        | extend QueryName = trim_end(@"\.", tolower(DnsQuery))
+        // Match the name and each parent (a.b.example.com -> b.example.com -> example.com); a bare TLD is skipped.
+        | extend NameLabels = split(QueryName, ".")
+        | mv-expand with_itemindex = LabelIndex NameLabel = NameLabels to typeof(string)
+        | where LabelIndex < array_length(NameLabels) - 1
+        | extend Candidate = strcat_array(array_slice(NameLabels, LabelIndex, -1), ".")
+        | join kind=inner (MalantaIndicators() | where ObservableType == "domain" and not(Revoked) and not(IsDeleted)
+            | project Candidate = NormalizedObservable, StixId, Classification, Active, Freshness, FirstObserved, LastObserved, ActorLabels) on Candidate
+    };
+  let newWithin = 3d;
+  let telemetryLookback = 30d;
+  let MalantaIdentity = "identity--8c3c7b63-3f48-4a4a-8f11-2f3f7de9b0a1";
+  // indicators the workspace first received in the last <newWithin>
+  let firstDelivered = ThreatIntelIndicators
+      | where TimeGenerated > ago(180d) and tostring(Data.created_by_ref) == MalantaIdentity
+      | summarize FirstDelivered = min(TimeGenerated) by StixId = tostring(Data.id)
+      | where FirstDelivered > ago(newWithin);
+  dnsMatches(telemetryLookback)
+  | join kind=inner firstDelivered on StixId
+  | summarize FirstQueried = min(TimeGenerated), LastQueried = max(TimeGenerated), Queries = count()
+      by Indicator = Candidate, SrcHostname, SrcIpAddr, Classification, FirstObserved, FirstDelivered
+  | extend Timing = iff(FirstQueried < FirstDelivered, "queried before Malanta delivered it", "queried after delivery")
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: SrcHostname
+  - entityType: DNS
+    fieldMappings:
+      - identifier: DomainName
+        columnName: Indicator
+version: 1.0.2

@@ -14,7 +14,7 @@ When asked to **build**, **package**, **validate**, or **qualify** a Microsoft S
 | Solution content | Packaging route |
 |------------------|-----------------|
 | Legacy Sentinel-only content, with no XDR content to package | `Tools/Create-Azure-Sentinel-Solution/V3/createSolutionV3.ps1`, through the combined build script |
-| Hybrid content containing Custom Detections (`XDR Detections`) and/or Defender Workbooks (`XDR Workbooks`), including workbook-only solutions | `Tools/Create-Azure-Sentinel-Solution/V3/createSolutionV3_1.ps1`; use `sentinel-xdr-migration package-v3-1` for a migration workflow |
+| Hybrid or standalone XDR content containing Custom Detections (`XDR Detections`) and/or Defender Workbooks (`XDR Workbooks`), including native XDR-only and workbook-only solutions | `Tools/Create-Azure-Sentinel-Solution/V3/createSolutionV3_1.ps1`; use `sentinel-xdr-migration package-v3-1` for a migration workflow |
 | Historical V4 packages/reports | **Never use V4 for this workflow.** Retain historical evidence and rebuild with V3.1; never relabel it |
 
 V3.1 also packages the solution's selected Sentinel content. Legacy V3
@@ -22,7 +22,9 @@ intentionally skips XDR Detections and is not a hybrid packaging route. The loca
 build runner still calls legacy V3; it does **not** auto-select V3.1.
 For migration workflow stages, selections, approvals, and acceptance gates, follow
 `Tools/SentinelToXDRMigration/agent-workflows/end-to-end-migration.md` and the
-toolkit README. These instructions do not replace those gates.
+toolkit README. These instructions cover local repository packaging and validation
+execution rules; for general solution authoring and Partner Center publishing
+guidance, refer to [Microsoft Learn — Develop Microsoft Sentinel solutions](https://learn.microsoft.com/azure/sentinel/develop-siem-solutions-overview).
 
 ## Agentic-First Workflow (Default)
 
@@ -237,21 +239,31 @@ through the supported selection workflow before packaging.
 
 **Custom Detections:**
 - Select deployable YAML under `XDR Detections`, with `kind: CustomDetection`,
-  `resourceType: Microsoft.Security/detectionRules`, valid IDs, independent
-  content versions, and reviewed workload/connector dependencies.
-- Each selected detection must match exactly one packaged originating Sentinel
-  AnalyticsRule content template. Do not drop that source selection or invent
-  an originating rule. Workbook-only solutions need no invented detections.
+  `resourceType: Microsoft.Security/detectionRules`, `xdr-<GUID>` for
+  `properties.id`, independent content versions, and reviewed
+  `requiredWorkloads` / `requiredDataConnectors` under `contentProvenance`.
+- **Sentinel-derived (converted) detections** must include both
+  `contentProvenance.source` (including `querySha256`) and
+  `contentProvenance.conversion`, and match exactly one packaged originating
+  Sentinel `AnalyticsRule` content template. Do not drop that source selection
+  or invent an originating rule.
+- **Standalone / directly authored detections** (`XDR Detections/*.yaml` with no
+  paired `Analytic Rules/*.yaml`) must omit `contentProvenance.source` and
+  `contentProvenance.conversion` (all-or-nothing provenance). V3.1 packages and
+  registers them standalone without requiring `"Analytic Rules"` in
+  `Data/Solution_*.json` or `conversion-report.json` / AR-to-CD parity gates.
+  Workbook-only solutions also need no invented detections.
 - V3.1 emits disabled detection installation through the `MicrosoftSecurity`
   extension and Content Hub `CustomDetection` registration together under
   `DeployCustomDetection`. The old `Include XDR Content Registration` property
   is deprecated and ignored, including when set to `false`.
-- Preserve the generated `E5Flavor`/content-selection conditions, source IDs,
-  unique canonical target IDs, and disabled status. Verify counts against the
-  reviewed selections, not all files present in the folders.
-- Package projection uses the first authored tactic and compatible techniques;
-  retain complete authored YAML/provenance and disclose the classification
-  loss. Package generation does not establish alert or classification parity.
+- Preserve the generated `E5Flavor`/content-selection conditions, source IDs
+  (when converted), unique canonical target IDs, and disabled status. Verify
+  counts against the reviewed selections, not all files present in the folders.
+- V3.1 packaging preserves all authored `tactics[]` and nested `techniques`
+  across both ARM Custom Detection resources (`savedSearches` and
+  `contentTemplates`) and Graph deployment payloads (`omittedTactics = []`).
+  Package generation does not establish alert or runtime parity.
 
 **Defender Workbooks:**
 - Select complete `Notebook/1.0` JSON under `XDR Workbooks`; retain the source
@@ -381,7 +393,7 @@ The script first runs `npm run tsc` to regenerate the ignored JavaScript runtime
 |-----------|---------------|
 | **JSON syntax** | All JSON files parse correctly |
 | **YAML syntax** | All YAML files parse correctly |
-| **Data connector schema** | Connectors match their category schema (26 types) |
+| **Data connector schema** | Connectors match their category schema (26 types) and AI-ready custom-log (`*_CL`) table/column descriptions (`VAL-TBL-01/02/03`) |
 | **Content branding** | No "Azure Sentinel" text (must be "Microsoft Sentinel") |
 | **Logo validation** | SVG format, ≤5KB, valid content |
 | **Sample data** | Emails sanitized to `sanitized@sanitized.com` |
@@ -389,9 +401,13 @@ The script first runs `npm run tsc` to regenerate the ignored JavaScript runtime
 | **Workbook template** | Schema URI, version, template ID, resource info |
 | **Workbook metadata** | Schema, unique keys, image existence, version increment |
 | **Documents link** | No locale codes in Microsoft documentation URLs |
-| **Solution validation** | Domains/verticals, support object, branding, solution ID |
+| **Solution validation** | Domains/verticals, support object, branding, solution ID, and `Package/mainTemplate.json` custom-log (`*_CL`) table/column description preservation (`VAL-TBL-01/02/03`) |
 | **ID change detection** | Template IDs must not change (uses local `git diff`) |
 | **ARM-TTK** | ARM template best-practice testing (PowerShell — runs in Step 3) |
+
+**Additional local checks in Step 2:**
+- **AI-ready custom-log (`*_CL`) table schemas (`VAL-TBL-01/02/03`):** The Data Connector and Solution validators check `Microsoft.OperationalInsights/workspaces/tables` resources for valid, non-placeholder, non-name-repeating `properties.schema.description` and declared column descriptions (`schema.columns` / `schema.customColumns`), and verify `Package/mainTemplate.json` preserves authored descriptions without conflicting duplicates. In `sentinel-xdr-migration` PR/qualification runs, `VAL-TBL-01..03` and `QUAL-TBL-01..03` default to minimum-blocking mode unless `SENTINEL_XDR_ENFORCE_TABLE_SCHEMA_DESCRIPTIONS=true` is set.
+- **XDR content (`xdr-detection`, `xdr-workbook`):** When XDR content is present, `validate.js` invokes `.script/local-validation/validate-xdr-content.py` to validate both Sentinel-derived and standalone `XDR Detections/*.yaml` provenance/packaging rules and Defender Workbook packaging integrity.
 
 ### Step 3: .NET Validators & ARM-TTK (Detection Schema, Non-ASCII, KQL, ARM-TTK)
 

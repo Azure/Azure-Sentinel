@@ -50,11 +50,11 @@ This option uses Snowflake as the authorization server, with the `authorization_
      ENABLED = TRUE
      OAUTH_CLIENT = CUSTOM
      OAUTH_CLIENT_TYPE = 'CONFIDENTIAL'
-     OAUTH_REDIRECT_URI = 'https://ms.portal.azure.com/TokenAuthorize/ExtensionName/Microsoft_Azure_Security_Insights'
+     OAUTH_REDIRECT_URI = 'https://portal.azure.com/TokenAuthorize/ExtensionName/Microsoft_Azure_Security_Insights'
      OAUTH_ISSUE_REFRESH_TOKENS = TRUE;
    ```
 
-   For an existing integration, register the same callback using `OAUTH_REDIRECT_URI` or `OAUTH_ALTERNATE_REDIRECT_URIS`. The callback must match exactly, including its hostname and path. This connector is configured only for the `ms.portal.azure.com` callback; callbacks for other Azure or Defender portal hosts are not interchangeable.
+   For an existing integration, register the same callback using `OAUTH_REDIRECT_URI` or `OAUTH_ALTERNATE_REDIRECT_URIS`. The callback must match exactly, including its hostname and path. This connector is configured only for the `portal.azure.com` callback; callbacks for other Azure or Defender portal hosts are not interchangeable.
 
 2. Obtain the integration's client ID and client secret securely:
 

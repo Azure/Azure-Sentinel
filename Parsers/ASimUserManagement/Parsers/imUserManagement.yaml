@@ -1,12 +1,12 @@
 Parser:
   Title: User Management ASIM filtering parser
-  Version: '0.1.7'
-  LastUpdated: Oct 30, 2026
+  Version: '0.1.8'
+  LastUpdated: Dec 03, 2026
 Product:
   Name: Source agnostic
 Normalization:
   Schema: UserManagement
-  Version: '0.1.0'
+  Version: '1.0.0'
 References:
 - Title: ASIM UserManagement Schema
   Link: https://aka.ms/ASimUserManagementDoc
@@ -51,11 +51,16 @@ ParserParams:
     Type: bool
     Default: false
 ParserQuery: |
-  let DisabledParsers=materialize(_GetWatchlist('ASimDisabledParsers')
+  let ParserExclusions=materialize(_GetWatchlist('ASimDisabledParsers')
     | where SearchKey in ('Any', 'ExcludevimUserManagement')
-    | extend SourceSpecificParser=column_ifexists('SourceSpecificParser', '')
-    | distinct SourceSpecificParser
+    | extend SourceSpecificParser=tostring(column_ifexists('SourceSpecificParser','')),
+        CutoffTimeUtc=todatetime(tostring(column_ifexists('CutoffTimeUtc','')))
+    | extend IsCutoff=isnotnull(CutoffTimeUtc) and SourceSpecificParser in ('ExcludevimUserManagementAWSCloudTrail', 'ExcludevimUserManagementCrowdStrikeFalconDataReplicator', 'ExcludevimUserManagementSalesforceRealTimeEventMonitoring'));
+  let DisabledParsers=materialize(ParserExclusions | where not(IsCutoff) | distinct SourceSpecificParser
     | where isnotempty(SourceSpecificParser));
+  let GetParserCutoff = (source: string) {
+    toscalar(ParserExclusions | where IsCutoff and SourceSpecificParser == source | summarize min(CutoffTimeUtc))
+  };
   let ASimBuiltInDisabled=toscalar('ExcludevimUserManagement' in (DisabledParsers) or 'Any' in (DisabledParsers));
   let parser=(
       starttime: datetime=datetime(null),
@@ -73,10 +78,10 @@ ParserQuery: |
           vimUserManagementSentinelOne(starttime=starttime, endtime=endtime, srcipaddr_has_any_prefix=srcipaddr_has_any_prefix, targetusername_has_any=targetusername_has_any, actorusername_has_any=actorusername_has_any, eventtype_in=eventtype_in, disabled = (ASimBuiltInDisabled or ('ExcludevimUserManagementSentinelOne'      in (DisabledParsers)))),
           vimUserManagementLinuxAuthpriv(starttime=starttime, endtime=endtime, srcipaddr_has_any_prefix=srcipaddr_has_any_prefix, targetusername_has_any=targetusername_has_any, actorusername_has_any=actorusername_has_any, eventtype_in=eventtype_in, disabled = (ASimBuiltInDisabled or ('ExcludevimUserManagementLinuxAuthpriv'      in (DisabledParsers)))),
           vimUserManagementNative(starttime=starttime, endtime=endtime, srcipaddr_has_any_prefix=srcipaddr_has_any_prefix, targetusername_has_any=targetusername_has_any, actorusername_has_any=actorusername_has_any, eventtype_in=eventtype_in, disabled = (ASimBuiltInDisabled or ('ExcludevimUserManagementNative'      in (DisabledParsers)))),
-          vimUserManagementAWSCloudTrail(starttime=starttime, endtime=endtime, srcipaddr_has_any_prefix=srcipaddr_has_any_prefix, targetusername_has_any=targetusername_has_any, actorusername_has_any=actorusername_has_any, eventtype_in=eventtype_in, disabled = (ASimBuiltInDisabled or ('ExcludevimUserManagementAWSCloudTrail'      in (DisabledParsers))), pack=pack),
+          vimUserManagementAWSCloudTrail(starttime=starttime, endtime=endtime, srcipaddr_has_any_prefix=srcipaddr_has_any_prefix, targetusername_has_any=targetusername_has_any, actorusername_has_any=actorusername_has_any, eventtype_in=eventtype_in, disabled = (ASimBuiltInDisabled or ('ExcludevimUserManagementAWSCloudTrail'      in (DisabledParsers))), pack=pack, cutofftime=GetParserCutoff('ExcludevimUserManagementAWSCloudTrail')),
           vimUserManagementAlibabaCloudActionTrail(starttime=starttime, endtime=endtime, srcipaddr_has_any_prefix=srcipaddr_has_any_prefix, targetusername_has_any=targetusername_has_any, actorusername_has_any=actorusername_has_any, eventtype_in=eventtype_in, disabled = (ASimBuiltInDisabled or ('ExcludevimUserManagementAlibabaCloudActionTrail'      in (DisabledParsers))), pack=pack),
-          vimUserManagementCrowdStrikeFalconDataReplicator(starttime=starttime, endtime=endtime, srcipaddr_has_any_prefix=srcipaddr_has_any_prefix, targetusername_has_any=targetusername_has_any, actorusername_has_any=actorusername_has_any, eventtype_in=eventtype_in, disabled=(ASimBuiltInDisabled or ('ExcludevimUserManagementCrowdStrikeFalconDataReplicator' in (DisabledParsers))), pack=pack),
-          vimUserManagementSalesforceRealTimeEventMonitoring (starttime=starttime, endtime=endtime, srcipaddr_has_any_prefix=srcipaddr_has_any_prefix, targetusername_has_any=targetusername_has_any, actorusername_has_any=actorusername_has_any, eventtype_in=eventtype_in, disabled=(ASimBuiltInDisabled or ('ExcludevimUserManagementSalesforceRealTimeEventMonitoring' in (DisabledParsers))), pack=pack)
+          vimUserManagementCrowdStrikeFalconDataReplicator(starttime=starttime, endtime=endtime, srcipaddr_has_any_prefix=srcipaddr_has_any_prefix, targetusername_has_any=targetusername_has_any, actorusername_has_any=actorusername_has_any, eventtype_in=eventtype_in, disabled=(ASimBuiltInDisabled or ('ExcludevimUserManagementCrowdStrikeFalconDataReplicator' in (DisabledParsers))), pack=pack, cutofftime=GetParserCutoff('ExcludevimUserManagementCrowdStrikeFalconDataReplicator')),
+          vimUserManagementSalesforceRealTimeEventMonitoring (starttime=starttime, endtime=endtime, srcipaddr_has_any_prefix=srcipaddr_has_any_prefix, targetusername_has_any=targetusername_has_any, actorusername_has_any=actorusername_has_any, eventtype_in=eventtype_in, disabled=(ASimBuiltInDisabled or ('ExcludevimUserManagementSalesforceRealTimeEventMonitoring' in (DisabledParsers))), pack=pack, cutofftime=GetParserCutoff('ExcludevimUserManagementSalesforceRealTimeEventMonitoring'))
   };
   parser (
       starttime=starttime,

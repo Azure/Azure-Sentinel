@@ -1,8 +1,8 @@
 id: 69a45b05-71f5-45ca-8944-2e038747fb39
 name: RDP Nesting
 description: |
-  'Query detects potential lateral movement within a network by identifying when an RDP connection (EventID 4624, LogonType 10) is made to an initial system, followed by a subsequent RDP connection from that system to another, using the same account within a 60-minute window.
-   To reduce false positives, it excludes scenarios where the same account has made 5 or more connections to the same set of computers in the previous 7 days. This approach focuses on highlighting unusual RDP behaviour that suggests lateral movement, which is often associated with attacker tactics during a network breach.'
+  'Identifies potential lateral movement within a network by detecting when an RDP connection (EventID 4624, LogonType 10) is made to an initial system, followed by a subsequent RDP connection from that system to another, using the same account within a 30-minute window.
+   This approach focuses on highlighting unusual RDP behaviour that suggests lateral movement, which is often associated with attacker tactics during a network breach.'
 severity: Medium
 requiredDataConnectors:
   - connectorId: SecurityEvents
@@ -15,7 +15,7 @@ requiredDataConnectors:
     dataTypes:
       - WindowsEvent
 queryFrequency: 1d
-queryPeriod: 8d
+queryPeriod: 1d
 triggerOperator: gt
 triggerThreshold: 0
 tactics:
@@ -44,7 +44,7 @@ query: |
   | where EventID == 4624 and EventData has ("10")
   | extend LogonType = tostring(EventData.LogonType)
   | where LogonType == 10 // Labeling the first RDP connection time, computer and ip
-  | extend Account = strcat(tostring(EventData.TargetDomainName), "", tostring(EventData.TargetUserName))
+  | extend Account = strcat(tostring(EventData.TargetDomainName), "\\", tostring(EventData.TargetUserName))
   | extend IpAddress = tostring(EventData.IpAddress)
   | extend
   FirstHop = bin(TimeGenerated, 1m),
@@ -71,7 +71,7 @@ query: |
   | where EventID == 4624 and EventData has ("10")
   | extend LogonType = toint(EventData.LogonType)
   | where LogonType == 10 // Labeling the second RDP connection time, computer and ip
-  | extend Account = strcat(tostring(EventData.TargetDomainName), "", tostring(EventData.TargetUserName))
+  | extend Account = strcat(tostring(EventData.TargetDomainName), "\\", tostring(EventData.TargetUserName))
   | extend IpAddress = tostring(EventData.IpAddress)
   | extend
   SecondHop = bin(TimeGenerated, 1m),
@@ -148,8 +148,8 @@ query: |
   LogonTypeName,
   ProcessName
   | extend
-  AccountName = tostring(split(Account, @"")[1]),
-  AccountNTDomain = tostring(split(Account, @"")[0])
+  AccountName = tostring(split(Account, @"\")[1]),
+  AccountNTDomain = tostring(split(Account, @"\")[0])
   | extend
   HostName1 = tostring(split(FirstComputer, ".")[0]),
   DomainIndex = toint(indexof(FirstComputer, '.'))
@@ -187,8 +187,8 @@ entityMappings:
   - entityType: IP
     fieldMappings:
       - identifier: Address
-        columnName: FirstIPAddress
-version: 1.2.8
+        columnName: FirstRemoteIPAddress
+version: 1.2.10
 kind: Scheduled
 metadata:
     source:

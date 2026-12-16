@@ -1,0 +1,50 @@
+id: 2e6b9d41-7c35-4a8f-9e12-5d0c3b7a6f19
+Function:
+  Title: Contacts with Malanta domains in your logs
+  Version: '1.1.0'
+  LastUpdated: '2026-11-29'
+Category: Microsoft Sentinel Parser
+FunctionName: MalantaMatches
+FunctionAlias: MalantaMatches
+FunctionParams:
+  - Name: lookback
+    Type: timespan
+    Default: 7d
+  - Name: activeOnly
+    Type: bool
+    Default: true
+FunctionQuery: |
+  // The same query as the workbook's Matches tab; change both together.
+  // Contacts with Malanta domains (active ones unless activeOnly is false), or their subdomains, found directly in
+  // DNS (ASIM), web sessions (ASIM), Defender for Endpoint network events and email URLs in the last <lookback>,
+  // whether or not a rule is enabled.
+  let names = union isfuzzy=true
+      (_Im_Dns(starttime = ago(lookback), endtime = now()) | where TimeGenerated > ago(lookback) | where isnotempty(DnsQuery)
+          | summarize Events = count(), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated),
+              Hosts = make_set(tostring(coalesce(SrcHostname, SrcIpAddr)), 20) by Name = tolower(trim_end(@"\.", DnsQuery)), Source = "DNS"),
+      (_Im_WebSession(starttime = ago(lookback), endtime = now()) | where TimeGenerated > ago(lookback)
+          | extend Name = tolower(trim_end(@"\.", tostring(parse_url(Url).Host))) | where isnotempty(Name)
+          | summarize Events = count(), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated),
+              Hosts = make_set(tostring(coalesce(SrcHostname, SrcIpAddr)), 20) by Name, Source = "Web"),
+      (DeviceNetworkEvents | where TimeGenerated > ago(lookback) | where isnotempty(RemoteUrl)
+          | extend Name = tolower(trim_end(@"\.", iff(RemoteUrl contains "://", tostring(parse_url(RemoteUrl).Host), tostring(split(RemoteUrl, "/")[0]))))
+          | summarize Events = count(), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated),
+              Hosts = make_set(tostring(DeviceName), 20) by Name, Source = "Defender"),
+      (EmailUrlInfo | where TimeGenerated > ago(lookback)
+          | extend Name = tolower(trim_end(@"\.", coalesce(UrlDomain, tostring(parse_url(Url).Host)))) | where isnotempty(Name)
+          | summarize Events = count(), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Name, Source = "Email"
+          | extend Hosts = dynamic([]));  // email URLs have no host
+  // Match the name and each parent (a.b.example.com -> b.example.com -> example.com); a bare TLD is skipped.
+  let contacts = names
+      | extend NameLabels = split(Name, ".")
+      | mv-expand with_itemindex = LabelIndex NameLabel = NameLabels to typeof(string)
+      | where LabelIndex < array_length(NameLabels) - 1
+      | extend Candidate = strcat_array(array_slice(NameLabels, LabelIndex, -1), ".");
+  contacts
+  | join kind=inner (MalantaIndicators() | where (Active or not(activeOnly)) and ObservableType == "domain"
+      | project Indicator = NormalizedObservable, Classification, Freshness, LastObserved) on $left.Candidate == $right.Indicator
+  | summarize Events = sum(Events), FirstSeen = min(FirstSeen), LastSeen = max(LastSeen), HostSet = make_set(Hosts, 20),
+      Sources = make_set(Source), Names = make_set(Name, 5) by Indicator, Classification, Freshness, LastObserved
+  | project Indicator, Classification, Freshness, Hosts = array_length(HostSet), Events, Sources, Names, FirstSeen, LastSeen,
+      MalantaLastObserved = LastObserved, HostList = HostSet
+  | order by LastSeen desc

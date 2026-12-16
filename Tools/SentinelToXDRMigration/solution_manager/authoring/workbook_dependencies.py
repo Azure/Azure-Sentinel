@@ -153,16 +153,19 @@ def plan_workbook_dependencies(solution, *, results_path=None, workspace_id=None
         helper_entries, removed, _ = workbook._scope_parameters(doc)
         removed_prefixes = [path + "/" for path, parameter in helper_entries if parameter["name"] in removed]
         for surface in workbook.query_surfaces(doc):
-            template = surface["node"]["query"]
+            template = workbook.surface_query_value(surface)
             blockers = []
             raw_valid = True
-            try:
-                raw = workbook._raw_query(template, surface["queryType"])
-            except ValueError as exc:
-                raw = template
-                raw_valid = False
-                blockers.append(str(exc))
             preserved_provider = workbook.is_preserved_provider_surface(surface)
+            if preserved_provider:
+                raw = template
+            else:
+                try:
+                    raw = workbook._raw_query(template, surface["queryType"])
+                except ValueError as exc:
+                    raw = template if isinstance(template, str) else ""
+                    raw_valid = False
+                    blockers.append(str(exc))
             provider_supported = preserved_provider or (
                 surface["queryType"] in (0, None, workbook.AH) and (
                     surface["queryType"] == workbook.AH or
@@ -171,8 +174,13 @@ def plan_workbook_dependencies(solution, *, results_path=None, workspace_id=None
             is_helper = any(surface["path"].startswith(prefix) for prefix in removed_prefixes)
             if not provider_supported and not is_helper:
                 blockers.append("Unsupported provider requires a separately reviewed source migration.")
-            code = "".join(text if kind == "code" else " " * len(text) for kind, text in rewrite._segments(raw))
-            if re.search(r"\b(?:workspace|app|resource|cluster|database)\s*\(", code, re.I):
+            raw_str = raw if isinstance(raw, str) else ""
+            code = (
+                ""
+                if preserved_provider
+                else "".join(text if kind == "code" else " " * len(text) for kind, text in rewrite._segments(raw_str))
+            )
+            if code and re.search(r"\b(?:workspace|app|resource|cluster|database)\s*\(", code, re.I):
                 blockers.append("Explicit cross-resource/scope function cannot be converted by dependency acceptance.")
             entry = entries.get((row["path"], surface["path"]))
             metadata = None
@@ -185,7 +193,7 @@ def plan_workbook_dependencies(solution, *, results_path=None, workspace_id=None
                         or entry.get("workbookSha256") != row["sha256"]
                         or not provider_supported or not raw_valid):
                     raise ValueError("Metadata has failed/partial/stale/cross-workspace scope or unsupported provider.")
-                _binding(raw, entry)
+                _binding(raw_str, entry)
                 metadata = entry.get("dataSources")
                 if not isinstance(metadata, list):
                     raise ValueError("Metadata requires a dataSources array from Prefer: include-dataSources=true.")
@@ -198,12 +206,19 @@ def plan_workbook_dependencies(solution, *, results_path=None, workspace_id=None
                         raise ValueError("Metadata dataSources contains cross-workspace input.")
             lab_tables = set(data_source_tables(metadata)) if metadata is not None else set()
             aliases = (
-                sorted(workbook.opaque_functions(raw, allowed_tables=connector_tables | lab_tables))
+                sorted(workbook.opaque_functions(raw_str, allowed_tables=connector_tables | lab_tables))
                 if (provider_supported and not preserved_provider) else []
             )
-            proposal = dependency_plan(
-                raw, metadata=metadata, table_mappings=mappings,
-                sentinel_tables=connector_tables | lab_tables,
+            proposal = (
+                dependency_plan(
+                    "", metadata=metadata, table_mappings=mappings,
+                    sentinel_tables=connector_tables | lab_tables,
+                )
+                if preserved_provider
+                else dependency_plan(
+                    raw_str, metadata=metadata, table_mappings=mappings,
+                    sentinel_tables=connector_tables | lab_tables,
+                )
             )
             if aliases and metadata is None:
                 proposal["reviewReasons"].append("Underlying function tables need distinct exact-query or manual evidence.")
@@ -223,10 +238,14 @@ def plan_workbook_dependencies(solution, *, results_path=None, workspace_id=None
                 "workspaceFunctions": aliases, "functionPrerequisites": proposals,
                 "externalSourceWarnings": (
                     ["Query uses externaldata; review exact external source binding and availability separately."]
-                    if re.search(r"\bexternaldata\s*[\[(]", code) else []),
+                    if (code and re.search(r"\bexternaldata\s*[\[(]", code)) else []),
                 "technicalBlockers": blockers, "gapExplanations": reasons,
                 "labBindingRequirements": {
-                    "placeholders": sorted({m.group(0)[1:-1] for m in workbook.TOKEN.finditer(raw)}),
+                    "placeholders": (
+                        sorted({m.group(0)[1:-1] for m in workbook.TOKEN.finditer(raw_str)})
+                        if isinstance(raw, str)
+                        else sorted(workbook.references(raw))
+                    ),
                     "requiredFields": ["workspaceId", "workbookSha256", "querySha256", "bindings",
                                        "renderedQuery", "renderedQuerySha256", "timeRange", "dataSources"],
                     "prefer": "include-dataSources=true",
