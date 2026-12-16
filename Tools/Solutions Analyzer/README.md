@@ -213,6 +213,10 @@ See the script documentation for details:
 - Match only full parsed-JSON-identical ordinary workbooks across top-level and solution locations, retain every matching solution record, attach every alternative top-level GitHub source to those records, and keep renamed nonidentical, query-equivalent-only, and Defender-platform artifacts separate.
 - Render legacy catalog metadata, alternative source links, and the correct table mappings on static workbook pages; source-file identity now remains stable when GitHub-only items receive synthetic display labels.
 
+**Content and ASIM subnavigation:**
+- Add data-driven second-level Content type and ASIM schema tabs, defaulting to **All** and composing with global, column, and click-to-filter state. Hybrid `custom_detection` and `defender_workbook` records remain visible when present.
+- Generate and link the ASIM schema browser from the normal interactive-docs pipeline; restore canonical field, schema, entity, logical-type, and Microsoft Learn reference access from the CSV-backed browser and expose it from both HTML and Markdown navigation.
+
 ### v9.12 - Published documentation endpoints and schema compatibility
 
 **Documentation collector recovery:**

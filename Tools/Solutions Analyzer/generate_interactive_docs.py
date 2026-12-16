@@ -716,6 +716,44 @@ def generate_html_page(
     print(f"  Interactive docs generated: {output_dir / 'index.html'}")
 
 
+def _write_subfilter_tabs(
+    table_id: str,
+    row_attribute: str,
+    aria_label: str,
+    options: List[Tuple[str, str]],
+    link_href: str = "",
+) -> str:
+    """Build a second-level tab list that filters rows in an existing table."""
+    all_href = f' data-filter-href="{esc(link_href)}"' if link_href else ""
+    tabs = [
+        '<li class="nav-item" role="presentation">'
+        f'<button class="nav-link active" type="button" data-filter-value="" '
+        f'aria-pressed="true"{all_href}>'
+        'All</button></li>'
+    ]
+    for value, label in options:
+        href = f' data-filter-href="{esc(link_href)}#{esc(sanitize_filename(value))}"' if link_href else ""
+        tabs.append(
+            '<li class="nav-item" role="presentation">'
+            f'<button class="nav-link" type="button" data-filter-value="{esc(value)}" '
+            f'aria-pressed="false"{href}>{esc(label)}</button></li>'
+        )
+
+    link = ""
+    if link_href:
+        link = (
+            f'<a href="{esc(link_href)}" class="subfilter-doc-link" '
+            'data-subfilter-doc-link>📖 Schema fields and definitions</a>'
+        )
+    return (
+        '<div class="subfilter-toolbar">'
+        f'<ul class="nav nav-tabs subfilter-tabs" data-table-id="{esc(table_id)}" '
+        f'data-row-attribute="{esc(row_attribute)}" role="group" aria-label="{esc(aria_label)}">'
+        f'{"".join(tabs)}</ul>'
+        f'{link}</div>'
+    )
+
+
 def _write_css(path: Path) -> None:
     """Write the custom CSS file."""
     path.write_text("""\
@@ -780,6 +818,40 @@ body {
 .nav-tabs .nav-link:hover:not(.active) {
     color: var(--ms-dark);
     border-bottom: 3px solid var(--ms-border);
+}
+
+/* Second-level table filters */
+.subfilter-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    margin: 0.15rem 0 0.5rem;
+}
+
+.subfilter-tabs {
+    flex: 1 1 auto;
+    border-bottom: 1px solid var(--ms-border);
+    overflow-x: auto;
+    flex-wrap: wrap;
+}
+
+.subfilter-tabs .nav-link {
+    padding: 0.45rem 0.8rem;
+    font-size: 0.82rem;
+    white-space: nowrap;
+}
+
+.subfilter-doc-link {
+    flex: 0 0 auto;
+    color: var(--ms-blue);
+    font-size: 0.82rem;
+    font-weight: 500;
+    text-decoration: none;
+}
+
+.subfilter-doc-link:hover {
+    text-decoration: underline;
 }
 
 /* Badge counts in tabs */
@@ -987,6 +1059,34 @@ def _write_js(path: Path) -> None:
 /* Solutions Analyzer Interactive Docs */
 
 $(document).ready(function() {
+    var subFilters = {};
+
+    $.fn.dataTable.ext.search.push(function(settings, data, dataIndex) {
+        var tableId = settings.nTable && settings.nTable.id;
+        var filter = subFilters[tableId];
+        if (!filter || !filter.value) return true;
+        var row = settings.aoData[dataIndex] && settings.aoData[dataIndex].nTr;
+        return !!(row && row.getAttribute(filter.attribute) === filter.value);
+    });
+
+    function hasSubfilter(tableId) {
+        return !!(subFilters[tableId] && subFilters[tableId].value);
+    }
+
+    function resetSubfilter(tableId) {
+        var group = $('.subfilter-tabs[data-table-id="' + tableId + '"]');
+        if (!group.length) return;
+        group.find('.nav-link').removeClass('active').attr('aria-pressed', 'false');
+        group.find('[data-filter-value=""]').addClass('active').attr('aria-pressed', 'true');
+        subFilters[tableId] = {
+            attribute: 'data-' + group.data('row-attribute'),
+            value: ''
+        };
+        var docsLink = group.closest('.subfilter-toolbar').find('[data-subfilter-doc-link]');
+        var allHref = group.find('[data-filter-value=""]').attr('data-filter-href');
+        if (docsLink.length && allHref) docsLink.attr('href', allHref);
+    }
+
     // Common DataTable config
     var dtDefaults = {
         pageLength: 50,
@@ -1037,6 +1137,7 @@ $(document).ready(function() {
                 api.columns().every(function() { this.search(''); });
                 $('#' + tableId + ' thead tr.filters input.column-filter').val('');
                 $(api.table().container()).find('.dataTables_filter input').val('');
+                resetSubfilter(tableId);
                 api.draw();
                 clearBar.removeClass('visible');
             });
@@ -1058,7 +1159,7 @@ $(document).ready(function() {
 
     // Show/hide the Clear All Filters bar based on whether any filters are active
     function updateClearBtn(tableId, api) {
-        var hasFilter = !!api.search();
+        var hasFilter = !!api.search() || hasSubfilter(tableId);
         if (!hasFilter) {
             api.columns().every(function() { if (this.search()) hasFilter = true; });
         }
@@ -1118,6 +1219,24 @@ $(document).ready(function() {
             order: [[1, 'asc'], [2, 'asc'], [0, 'asc']],
         });
     }
+
+    // Second-level Content/ASIM filters are composed alongside DataTables searches.
+    $(document).on('click', '.subfilter-tabs .nav-link', function() {
+        var group = $(this).closest('.subfilter-tabs');
+        var tableId = group.data('table-id');
+        group.find('.nav-link').removeClass('active').attr('aria-pressed', 'false');
+        $(this).addClass('active').attr('aria-pressed', 'true');
+        subFilters[tableId] = {
+            attribute: 'data-' + group.data('row-attribute'),
+            value: String($(this).attr('data-filter-value') || '')
+        };
+        var docsLink = group.closest('.subfilter-toolbar').find('[data-subfilter-doc-link]');
+        var filterHref = $(this).attr('data-filter-href');
+        if (docsLink.length && filterHref) docsLink.attr('href', filterHref);
+        var table = $('#' + tableId).DataTable();
+        table.draw();
+        updateClearBtn(tableId, table);
+    });
 
     // Tab switching - use Bootstrap's tab events
     $('button[data-bs-toggle="tab"]').on('shown.bs.tab', function(e) {
@@ -1434,8 +1553,23 @@ def _write_index_html(
     html_parts.append("</div>\n")
 
     # ---- Content Tab ----
-    html_parts.append("""\
-<div class="tab-pane fade" id="content-pane" role="tabpanel">
+    content_types = sorted(
+        {
+            (item.get('raw_type', ''), item.get('type', ''))
+            for item in content_data
+            if item.get('raw_type')
+        },
+        key=lambda value: (value[1].casefold(), value[0].casefold()),
+    )
+    html_parts.append(
+        '<div class="tab-pane fade" id="content-pane" role="tabpanel">\n'
+        + _write_subfilter_tabs(
+            'content-table',
+            'content-type',
+            'Filter content by type',
+            content_types,
+        )
+        + """\
 <table id="content-table" class="table table-striped table-hover" style="width:100%">
 <thead>
 <tr>
@@ -1446,7 +1580,8 @@ def _write_index_html(
 </tr>
 </thead>
 <tbody>
-""")
+"""
+    )
     for item in content_data:
         name_link = _content_link(item)
         discovered = f" {DISCOVERED_ICON}" if item.get('is_discovered') else ""
@@ -1468,7 +1603,8 @@ def _write_index_html(
         else:
             sol_link = esc(sol_name)
         html_parts.append(
-            f"<tr><td>{name_link}</td><td>{esc(item['type'])}</td>"
+            f'<tr data-content-type="{esc(item.get("raw_type", ""))}">'
+            f"<td>{name_link}</td><td>{esc(item['type'])}</td>"
             f"<td>{source_html}</td><td>{sol_link}</td><td>{esc(item['description'])}</td></tr>\n"
         )
     html_parts.append("</tbody></table>\n")
@@ -1520,8 +1656,20 @@ def _write_index_html(
     html_parts.append("</div>\n")
 
     # ---- ASIM Tab ----
-    html_parts.append("""\
-<div class="tab-pane fade" id="asim-pane" role="tabpanel">
+    asim_schemas = sorted(
+        {item.get('schema', '') for item in asim_data if item.get('schema')},
+        key=str.casefold,
+    )
+    html_parts.append(
+        '<div class="tab-pane fade" id="asim-pane" role="tabpanel">\n'
+        + _write_subfilter_tabs(
+            'asim-table',
+            'asim-schema',
+            'Filter ASIM parsers by schema',
+            [(schema, schema) for schema in asim_schemas],
+            'asim-browser.html',
+        )
+        + """\
 <table id="asim-table" class="table table-striped table-hover" style="width:100%">
 <thead>
 <tr>
@@ -1532,7 +1680,8 @@ def _write_index_html(
 </tr>
 </thead>
 <tbody>
-""")
+"""
+    )
     for a in asim_data:
         name_link = f'<a href="{_docs_base_path}asim/{sanitize_filename(a["name"])}{_link_extension}">{esc(a["name"])}</a>'
         # Build solution links (comma-separated)
@@ -1542,7 +1691,8 @@ def _write_index_html(
                 sol_parts.append(_md_link(sol, 'solutions'))
         sols_html = ', '.join(sol_parts) if sol_parts else ''
         html_parts.append(
-            f"<tr><td>{name_link}</td><td>{esc(a['schema'])}</td>"
+            f'<tr data-asim-schema="{esc(a["schema"])}">'
+            f"<td>{name_link}</td><td>{esc(a['schema'])}</td>"
             f"<td>{esc(a['type'])}</td><td>{esc(a['product'])}</td>"
             f"<td>{esc(a['version'])}</td><td>{sols_html}</td></tr>\n"
         )
@@ -2103,6 +2253,7 @@ def generate_interactive(
     table_schemas_csv: Path = None,
     parsers_csv: Path = None,
     asim_parsers_csv: Path = None,
+    asim_fields_csv: Path = None,
     html_output_dir: Path = None,
     html_docs_path: str = '',
     html_index_url: str = '',
@@ -2163,6 +2314,8 @@ def generate_interactive(
         parsers_csv = script_dir / "parsers.csv"
     if asim_parsers_csv is None:
         asim_parsers_csv = script_dir / "asim_parsers.csv"
+    if asim_fields_csv is None:
+        asim_fields_csv = script_dir / "asim_fields.csv"
 
     print("  Loading data...")
     by_solution = load_mapping_data(mapping_csv)
@@ -2226,6 +2379,27 @@ def generate_interactive(
 
     generate_html_page(html_output_dir, solutions_data, connectors_data, tables_data,
                        content_data, parsers_data, asim_data)
+
+    if asim_fields_csv.exists() and asim_parsers_csv.exists():
+        from generate_asim_browser import generate_asim_browser
+
+        browser_index_url = html_index_url or 'index.html'
+        if '#asim' not in browser_index_url:
+            browser_index_url += '#asim'
+        generate_asim_browser(
+            fields_csv=asim_fields_csv,
+            parsers_csv=asim_parsers_csv,
+            output_dir=html_output_dir,
+            docs_base_path=_docs_base_path,
+            index_url=browser_index_url,
+            link_extension=_link_extension,
+        )
+    else:
+        missing = [
+            str(path) for path in (asim_fields_csv, asim_parsers_csv)
+            if not path.exists()
+        ]
+        print(f"  Warning: ASIM Schema Browser not generated; missing: {', '.join(missing)}")
 
     # Generate HTML entity pages alongside the markdown docs
     if _wants_html_pages:
@@ -2299,6 +2473,12 @@ def main() -> None:
         help="Path to ASIM parsers CSV",
     )
     parser.add_argument(
+        "--asim-fields-csv",
+        type=Path,
+        default=Path(__file__).parent / "asim_fields.csv",
+        help="Path to ASIM fields CSV",
+    )
+    parser.add_argument(
         "--output-dir",
         type=Path,
         default=Path(__file__).parent / "interactive-docs",
@@ -2340,6 +2520,7 @@ def main() -> None:
         table_schemas_csv=args.table_schemas_csv,
         parsers_csv=args.parsers_csv,
         asim_parsers_csv=args.asim_parsers_csv,
+        asim_fields_csv=args.asim_fields_csv,
         html_output_dir=args.html_output_dir,
         html_docs_path=args.html_docs_path,
         html_index_url=args.html_index_url,

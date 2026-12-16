@@ -53,6 +53,7 @@ ASIM_PRODUCT_TO_SOLUTIONS: Dict[str, Set[str]] = {}
 # this becomes "../index.html" so that markdown pages link up to the repo root.
 # When --html-index-url is set, this is an absolute URL (e.g., "https://oshezaf.github.io/sentinelninja/index.html").
 _INTERACTIVE_INDEX_PATH: str = "index.html"
+_ASIM_BROWSER_PATH: str = "asim-browser.html"
 
 # ASIM graphics files (source in graphics/ folder)
 ASIM_BADGE_LARGE_FILE = "Large ASIM badge.png"
@@ -1766,6 +1767,11 @@ def write_browse_section(f, page_type: str, relative_to_root: str = "", **kwargs
         ('Parsers', f'{relative_to_root}parsers/parsers-index.md', None),
         ('ASIM Parsers', f'{relative_to_root}asim/asim-index.md', None),
         ('ASIM Products', f'{relative_to_root}asim/asim-products-index.md', None),
+        ('ASIM Schemas', (
+            _ASIM_BROWSER_PATH
+            if _ASIM_BROWSER_PATH.startswith(('http://', 'https://'))
+            else f'{relative_to_root}{_ASIM_BROWSER_PATH}'
+        ), None),
         ('Logic Apps', f'{relative_to_root}logic-apps/logic-apps-index.md', None),
         ('📊', f'{relative_to_root}statistics.md', 'Statistics'),
     ]
@@ -7466,6 +7472,12 @@ def generate_asim_index(parsers: List[Dict[str, str]], output_dir: Path,
         f.write("to a common schema, enabling queries that work across multiple data sources.\n\n")
         
         f.write("📚 **Learn more:** [ASIM-based domain solutions for Microsoft Sentinel](https://learn.microsoft.com/azure/sentinel/domain-based-essential-solutions)\n\n")
+        schema_browser_path = (
+            _ASIM_BROWSER_PATH
+            if _ASIM_BROWSER_PATH.startswith(('http://', 'https://'))
+            else f"../{_ASIM_BROWSER_PATH}"
+        )
+        f.write(f"🔎 **Explore the schemas:** [ASIM field definitions and parser coverage]({schema_browser_path})\n\n")
         
         # Navigation at top
         write_browse_section(f, 'asim-index', "../")
@@ -9425,6 +9437,10 @@ def generate_docs_readme(
             f.write(f"| [ASIM Parsers](asim/asim-index.md) | {asim_total} pairs | Normalized schema parsers |\n")
         if asim_products_count > 0:
             f.write(f"| [ASIM Products](asim/asim-products-index.md) | {asim_products_count} | Products with ASIM support |\n")
+        f.write(
+            f"| [ASIM Schemas]({_ASIM_BROWSER_PATH}) | - | "
+            "Field definitions, entity and logical types, and parser coverage |\n"
+        )
         f.write(f"| [Statistics](statistics.md) | - | Comprehensive statistics and metrics |\n")
         f.write(f"| [Interactive Index]({_INTERACTIVE_INDEX_PATH}) | - | Sortable/filterable HTML view |\n")
         f.write("\n")
@@ -9457,11 +9473,14 @@ def generate_docs_readme(
         f.write("│   ├── asim-products-index.md  # ASIM parsers index by product\n")
         f.write("│   └── *.md                # Individual parser pages\n")
         if _INTERACTIVE_INDEX_PATH == "index.html":
-            f.write("└── index.html              # Interactive index (sortable/filterable)\n")
+            f.write("├── index.html              # Interactive index (sortable/filterable)\n")
+            f.write("└── asim-browser.html       # ASIM schema fields and parser coverage\n")
         elif _INTERACTIVE_INDEX_PATH.startswith(('http://', 'https://')):
-            f.write("└── index.html              # Interactive index (on GitHub Pages)\n")
+            f.write("├── index.html              # Interactive index (on GitHub Pages)\n")
+            f.write("└── asim-browser.html       # ASIM schemas (on GitHub Pages)\n")
         else:
-            f.write("└── ../index.html           # Interactive index (at site root)\n")
+            f.write("├── ../index.html           # Interactive index (at site root)\n")
+            f.write("└── ../asim-browser.html    # ASIM schemas (at site root)\n")
         f.write("```\n\n")
         
         f.write("## Source\n\n")
@@ -9645,6 +9664,12 @@ def main() -> None:
         help="Path to ASIM parsers CSV file (default: asim_parsers.csv)",
     )
     parser.add_argument(
+        "--asim-fields-csv",
+        type=Path,
+        default=Path(__file__).parent / "asim_fields.csv",
+        help="Path to ASIM fields CSV file (default: asim_fields.csv)",
+    )
+    parser.add_argument(
         "--parsers-csv",
         type=Path,
         default=Path(__file__).parent / "parsers.csv",
@@ -9699,14 +9724,18 @@ def main() -> None:
     args = parser.parse_args()
     
     # Compute the relative path from docs root to index.html
-    global _INTERACTIVE_INDEX_PATH
+    global _INTERACTIVE_INDEX_PATH, _ASIM_BROWSER_PATH
     if args.html_index_url:
         # Absolute URL for index.html (used when docs are on GitHub blob view, index on Pages)
         _INTERACTIVE_INDEX_PATH = args.html_index_url
+        _ASIM_BROWSER_PATH = (
+            args.html_index_url.rsplit('/', 1)[0] + '/asim-browser.html'
+        )
     elif args.html_docs_path and not args.html_docs_path.startswith(('http://', 'https://')):
         # Count directory levels in html_docs_path (e.g., "Solutions Docs/" -> 1 level -> "../")
         levels = len([s for s in args.html_docs_path.replace('\\', '/').split('/') if s])
         _INTERACTIVE_INDEX_PATH = '../' * levels + 'index.html'
+        _ASIM_BROWSER_PATH = '../' * levels + 'asim-browser.html'
     
     # Run input CSV generation scripts if not skipped
     script_dir = Path(__file__).parent
@@ -10439,6 +10468,7 @@ def main() -> None:
         table_schemas_csv=args.table_schemas_csv,
         parsers_csv=args.parsers_csv,
         asim_parsers_csv=args.asim_parsers_csv,
+        asim_fields_csv=args.asim_fields_csv,
         html_output_dir=args.html_output_dir,
         html_docs_path=args.html_docs_path,
         html_index_url=getattr(args, 'html_index_url', ''),

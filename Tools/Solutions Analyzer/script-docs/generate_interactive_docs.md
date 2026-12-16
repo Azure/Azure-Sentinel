@@ -63,6 +63,7 @@ The script reads the same CSV files as `generate_connector_docs.py`:
 | `table_schemas.csv` | `map_solutions_connectors_tables.py` | Table column schemas |
 | `parsers.csv` | `map_solutions_connectors_tables.py` | Non-ASIM parser metadata |
 | `asim_parsers.csv` | `map_solutions_connectors_tables.py` | ASIM parser metadata |
+| `asim_fields.csv` | `collect_asim_fields.py` | ASIM schema field definitions used by the generated schema browser |
 | `tables_reference.csv` | `collect_table_info.py` | Azure Monitor table reference data |
 
 ### Input Markdown Files
@@ -97,7 +98,8 @@ python generate_interactive_docs.py \
     --content-tables-csv content_tables_mapping.csv \
     --table-schemas-csv table_schemas.csv \
     --parsers-csv parsers.csv \
-    --asim-parsers-csv asim_parsers.csv
+    --asim-parsers-csv asim_parsers.csv \
+    --asim-fields-csv asim_fields.csv
 ```
 
 To place `index.html` at a different location from the docs (e.g. for GitHub Pages):
@@ -129,6 +131,7 @@ python generate_interactive_docs.py \
 | `--table-schemas-csv` | `table_schemas.csv` | Path to table schemas CSV |
 | `--parsers-csv` | `parsers.csv` | Path to parsers CSV |
 | `--asim-parsers-csv` | `asim_parsers.csv` | Path to ASIM parsers CSV |
+| `--asim-fields-csv` | `asim_fields.csv` | Path to ASIM schema fields CSV; also locates sibling entity and logical-type reference CSVs |
 | `--output-dir` | `interactive-docs/` | Output directory for markdown docs (used as source for HTML entity page conversion) |
 | `--html-output-dir` | Same as `--output-dir` | Where to write `index.html`, `css/`, `js/`, `.nojekyll`. When set with a relative `--html-docs-path`, also triggers HTML entity page generation. |
 | `--html-docs-path` | `''` (empty) | URL path prefix from `index.html` to the docs directory. Must end with `/` if non-empty. When relative and `--html-output-dir` is set, HTML entity pages are generated and `index.html` links use `.html` extension. |
@@ -139,6 +142,7 @@ python generate_interactive_docs.py \
 ```
 <html-output-dir>/
 ├── index.html            # Interactive single-page application
+├── asim-browser.html     # ASIM schema field and parser browser
 ├── .nojekyll             # Disables Jekyll on GitHub Pages
 ├── css/
 │   ├── style.css         # Styles for index.html (interactive index)
@@ -190,6 +194,14 @@ The interactive index has six tabs:
 | **Parsers** | Parser, Source, Solution, Tables | Source: Solution or Legacy. Tables show first 2 + "..." |
 | **ASIM** | Parser, Schema, Type, Product, Version, Solutions | Type: Unifying or Source. Empty parsers excluded. Unifying parsers are deduplicated to the `ASim` (parameter-less) variant; the `im`/`vim` (filtering) variant is omitted from the list and documented on the parser's page. |
 
+The **Content** and **ASIM** tabs each have a second-level tab strip. Content options
+come from the actual `raw_type` values in `content_items.csv` and ASIM options come
+from parser schemas. **All** is selected initially; selecting another value applies a
+filter independently of global, column, and click-to-filter searches. The Content
+strip retains additive types such as `custom_detection` and `defender_workbook`.
+The ASIM strip links to the generated schema browser, including a schema-specific
+hash target for the selected schema.
+
 ### Summary Cards
 
 A row of summary cards at the top displays:
@@ -224,6 +236,7 @@ Each tab includes a legend at the bottom. Icons used across tabs:
 - **Click-to-filter**: Click any cell value to filter that column by the clicked text
 - **Global search**: Quick filter input for full-text search across all columns
 - **Clear All Filters**: A yellow notification bar appears when any filter is active, with a button to clear all filters at once
+- **Composable second-level filters**: Content type and ASIM schema tabs preserve DataTables search state and are reset by **Clear All Filters**
 
 ### Marketplace Fields in the Solutions Tab
 
@@ -244,6 +257,14 @@ Other `mp_*` fields (summary, categories, keywords, ratings, pricing model, Micr
 - **Pagination**: Configurable rows per page (25, 50, 100, All) with 50 as default
 - **Tab hash linking**: URL hash fragments (e.g. `index.html#connectors`) activate the corresponding tab. Supported on page load, hash change, and back/forward navigation (bfcache via `pageshow` event).
 - **Loading overlay**: Displayed while data loads and DataTables initializes
+
+## ASIM Schema Browser
+
+Every interactive generation also writes `asim-browser.html` beside `index.html`.
+The browser consumes `asim_fields.csv` and `asim_parsers.csv`, and locates
+`asim_entity_fields.csv` and `asim_logical_types.csv` beside the fields CSV. In
+addition to schema fields and parsers, it exposes the canonical schema, entity,
+and logical-type Microsoft Learn links from those datasets.
 
 ## HTML Entity Pages
 
