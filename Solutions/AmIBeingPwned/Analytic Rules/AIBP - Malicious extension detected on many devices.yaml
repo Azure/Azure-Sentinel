@@ -2,8 +2,9 @@ id: c5b7c243-690c-410f-93d9-b891aafb72fe
 name: AIBP - Malicious extension detected on many devices
 version: 1.2.1
 kind: Scheduled
+status: Available
 description: |-
-  Fires when Am I Being Pwned reports a malicious or unanalyzable browser extension with at least 10 installs across the fleet, either when it is first detected or when a later alert about it shows the higher count. A widely installed bad extension is a fleet-wide exposure rather than a single-device problem. Adjust InstallThreshold to suit the size of your fleet.
+  Identifies malicious or unanalyzable browser extensions that reach 10 installs across the fleet at first detection or in a later alert. Adjust InstallThreshold to suit the size of your fleet.
 severity: High
 requiredDataConnectors:
   - connectorId: AmIBeingPwnedEventsConnector
@@ -37,11 +38,11 @@ query: |-
   | join kind=leftouter (WhoAndWhere | project ThreatId, Affected1 = Affected, AffectedMachines1 = AffectedMachines) on ThreatId
   | extend Affected = iif(isnull(Affected) or array_length(Affected) == 0, Affected1, Affected)
   | extend AffectedMachines = iif(isnull(AffectedMachines), AffectedMachines1, AffectedMachines)
-  | extend MalwareName = iif(isnotempty(ExtensionName), ExtensionName, ExtensionId), FlaggedReason = tostring(Data.threats[0].flaggedReason)
+  | extend MalwareName = iif(isnotempty(ExtensionName), ExtensionName, ExtensionId), FlaggedReason = iif(array_length(Data.threats) > 0, tostring(Data.threats[0].flaggedReason), "")
   // The first two machines and their users, as Host and Account entities
   // (a rule maps at most five entities; the extension is the fifth).
-  | extend Host1 = tostring(Affected[0].machineName), Host2 = tostring(Affected[1].machineName)
-  | extend User1 = tostring(Affected[0].userEmail), User2 = tostring(Affected[1].userEmail)
+  | extend Host1 = iif(array_length(Affected) > 0, tostring(Affected[0].machineName), ""), Host2 = iif(array_length(Affected) > 1, tostring(Affected[1].machineName), "")
+  | extend User1 = iif(array_length(Affected) > 0, tostring(Affected[0].userEmail), ""), User2 = iif(array_length(Affected) > 1, tostring(Affected[1].userEmail), "")
   | project TimeGenerated, EventId, ThreatId, ExtensionId, ExtensionName, MalwareName, Severity, InstallCount, AffectedMachines, FlaggedReason, DashboardUrl, Host1, Host2, User1, User2
 entityMappings:
   - entityType: Malware

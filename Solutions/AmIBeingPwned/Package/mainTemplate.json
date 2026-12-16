@@ -49,17 +49,45 @@
       "metadata": {
         "description": "Name for the workbook"
       }
+    },
+    "DeployAnalyticsRule": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the Microsoft Sentinel analytic rules carried by this solution (ContentKind AnalyticsRule and its AnalyticsRuleTemplate registration face)."
+      }
+    },
+    "DeployWorkbook": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the Microsoft Sentinel workbook content and its Content Hub registration carried by this solution (ContentKind Workbook and WorkbookTemplate)."
+      }
+    },
+    "DeployDataConnector": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the data connectors carried by this solution, together with their metadata and catalog entries (ContentKind DataConnector, ResourceDataConnector and DataType)."
+      }
+    },
+    "DeployHuntingQuery": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the Microsoft Sentinel hunting queries carried by this solution."
+      }
     }
   },
   "variables": {
     "email": "support@amibeingpwned.com",
     "_email": "[variables('email')]",
     "_solutionName": "AmIBeingPwned",
-    "_solutionVersion": "3.0.0",
+    "_solutionVersion": "3.2.2",
     "solutionId": "bay-area-labs.azure-sentinel-solution-amibeingpwned",
     "_solutionId": "[variables('solutionId')]",
     "workspaceResourceId": "[resourceId('microsoft.OperationalInsights/Workspaces', parameters('workspace'))]",
-    "dataConnectorCCPVersion": "3.0.0",
+    "dataConnectorCCPVersion": "3.2.2",
     "_dataConnectorContentIdConnectorDefinition1": "AmIBeingPwnedEventsConnector",
     "dataConnectorTemplateNameConnectorDefinition1": "[concat(parameters('workspace'),'-dc-',uniquestring(variables('_dataConnectorContentIdConnectorDefinition1')))]",
     "_dataConnectorContentIdConnections1": "AmIBeingPwnedEventsConnectorConnections",
@@ -251,7 +279,8 @@
                     }
                   ]
                 }
-              }
+              },
+              "condition": "[parameters('DeployDataConnector')]"
             },
             {
               "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnectorDefinition1')))]",
@@ -332,8 +361,12 @@
                 },
                 "dataFlows": [
                   {
-                    "streams": ["Custom-AIBPEvents_CL"],
-                    "destinations": ["clv2ws1"],
+                    "streams": [
+                      "Custom-AIBPEvents_CL"
+                    ],
+                    "destinations": [
+                      "clv2ws1"
+                    ],
                     "transformKql": "source | extend EventType = tostring(['type']) | extend TimeGenerated = iif(isnotnull(todatetime(occurredAt)), todatetime(occurredAt), now()), EventId = tostring(id), Data = data | extend AlertId = tostring(data['alertId']), AlertTier = tostring(data['tier']), AlertReason = tostring(data['reason']), IssueKind = tostring(data['issue']['kind']), IssueState = tostring(data['issue']['state']), StealsLogins = tobool(data['issue']['stealsLogins']), RemoteCode = tobool(data['issue']['remoteCode']) | extend ThreatId = iif(EventType == \"alert.raised\", tostring(data['issue']['threatId']), tostring(data['threatId'])), ExtensionId = iif(EventType == \"threat.detected\", tostring(data['threats'][0]['chromeExtensionId']), iif(EventType == \"threat.resolved\", tostring(data['chromeExtensionId']), tostring(data['issue']['chromeExtensionId']))), ExtensionName = iif(EventType == \"threat.detected\", tostring(data['threats'][0]['extensionName']), tostring(data['issue']['extensionName'])), Severity = iif(EventType == \"threat.detected\", tostring(data['threats'][0]['riskLevel']), tostring(data['issue']['severity'])), InstallCount = iif(EventType == \"threat.detected\", toint(data['installCount']), toint(data['issue']['installCount'])) | extend SchemaVersion = toint(schemaVersion), AffectedMachines = toint(data['affectedMachines']), Affected = data['affected'], DashboardUrl = tostring(data['dashboardUrl']), Resolution = tostring(data['resolution']) | extend DeviceId = tostring(data['deviceId']), MachineName = tostring(data['machineName']), IdentityEmail = tostring(data['identityEmail']), Platform = tostring(data['platform']) | project TimeGenerated, EventId, EventType, SchemaVersion, AlertId, AlertTier, AlertReason, ThreatId, ExtensionId, ExtensionName, IssueKind, Severity, IssueState, StealsLogins, RemoteCode, InstallCount, AffectedMachines, Affected, DashboardUrl, Resolution, DeviceId, MachineName, IdentityEmail, Platform, Data",
                     "outputStream": "Custom-AIBPEvents_CL"
                   }
@@ -349,6 +382,7 @@
               "properties": {
                 "schema": {
                   "name": "AIBPEvents_CL",
+                  "description": "Browser extension alerts, threat detections and resolutions, and browser agent removals reported by Am I Being Pwned.",
                   "columns": [
                     {
                       "name": "TimeGenerated",
@@ -488,7 +522,8 @@
         "packageId": "[variables('_solutionId')]",
         "contentSchemaVersion": "3.0.0",
         "version": "[variables('dataConnectorCCPVersion')]"
-      }
+      },
+      "condition": "[parameters('DeployDataConnector')]"
     },
     {
       "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',variables('_dataConnectorContentIdConnectorDefinition1'))]",
@@ -607,7 +642,8 @@
             }
           ]
         }
-      }
+      },
+      "condition": "[parameters('DeployDataConnector')]"
     },
     {
       "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnectorDefinition1')))]",
@@ -642,7 +678,8 @@
             }
           ]
         }
-      }
+      },
+      "condition": "[parameters('DeployDataConnector')]"
     },
     {
       "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
@@ -758,7 +795,9 @@
                   "queryParametersTemplate": "{\"from\":\"{_QueryWindowStartTime}\",\"to\":\"{_QueryWindowEndTime}\",\"limit\":500}"
                 },
                 "response": {
-                  "eventsJsonPaths": ["$.data.events"],
+                  "eventsJsonPaths": [
+                    "$.data.events"
+                  ],
                   "format": "json"
                 },
                 "paging": {
@@ -778,7 +817,8 @@
         "packageId": "[variables('_solutionId')]",
         "contentSchemaVersion": "3.0.0",
         "version": "[variables('dataConnectorCCPVersion')]"
-      }
+      },
+      "condition": "[parameters('DeployDataConnector')]"
     },
     {
       "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
@@ -789,7 +829,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "AIBP - Urgent extension alert_AnalyticalRules Analytics Rule with template version 3.0.0",
+        "description": "AIBP - Urgent extension alert_AnalyticalRules Analytics Rule with template version 3.2.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('analyticRuleObject1').analyticRuleVersion1]",
@@ -803,10 +843,10 @@
               "kind": "Scheduled",
               "location": "[parameters('workspace-location')]",
               "properties": {
-                "description": "Raises an incident for every urgent issue alert from Am I Being Pwned. An urgent alert means a risky browser extension needs attention now, for example an extension that can steal logins is still running in the fleet, or a block that was sent is not taking effect. Each alert id produces one Microsoft Sentinel alert.",
+                "description": "Identifies urgent browser extension alerts from Am I Being Pwned. An urgent alert means a risky browser extension needs attention now, for example an extension that can steal logins is still running in the fleet, or a block that was sent is not taking effect. Each alert id produces one Microsoft Sentinel alert.",
                 "displayName": "AIBP - Urgent extension alert",
                 "enabled": false,
-                "query": "AIBPEvents_CL\n// Arrival time, not event time: events land minutes after they happen.\n| where ingestion_time() > ago(15m)\n| where EventType == \"alert.raised\" and AlertTier == \"urgent\"\n| summarize arg_max(TimeGenerated, *) by AlertId\n| extend MalwareName = iif(isnotempty(ExtensionName), ExtensionName, ExtensionId)\n// The first two machines and their users, as Host and Account entities\n// (a rule maps at most five entities; the extension is the fifth).\n| extend Host1 = tostring(Affected[0].machineName), Host2 = tostring(Affected[1].machineName)\n| extend User1 = tostring(Affected[0].userEmail), User2 = tostring(Affected[1].userEmail)\n| project TimeGenerated, AlertId, AlertReason, ThreatId, ExtensionId, ExtensionName, MalwareName, IssueKind, Severity, IssueState, StealsLogins, RemoteCode, InstallCount, AffectedMachines, DashboardUrl, Host1, Host2, User1, User2",
+                "query": "AIBPEvents_CL\n// Arrival time, not event time: events land minutes after they happen.\n| where ingestion_time() > ago(15m)\n| where EventType == \"alert.raised\" and AlertTier == \"urgent\"\n| summarize arg_max(TimeGenerated, *) by AlertId\n| extend MalwareName = iif(isnotempty(ExtensionName), ExtensionName, ExtensionId)\n// The first two machines and their users, as Host and Account entities\n// (a rule maps at most five entities; the extension is the fifth).\n| extend Host1 = iif(array_length(Affected) > 0, tostring(Affected[0].machineName), \"\"), Host2 = iif(array_length(Affected) > 1, tostring(Affected[1].machineName), \"\")\n| extend User1 = iif(array_length(Affected) > 0, tostring(Affected[0].userEmail), \"\"), User2 = iif(array_length(Affected) > 1, tostring(Affected[1].userEmail), \"\")\n| project TimeGenerated, AlertId, AlertReason, ThreatId, ExtensionId, ExtensionName, MalwareName, IssueKind, Severity, IssueState, StealsLogins, RemoteCode, InstallCount, AffectedMachines, DashboardUrl, Host1, Host2, User1, User2",
                 "queryFrequency": "PT15M",
                 "queryPeriod": "P1D",
                 "severity": "High",
@@ -818,74 +858,82 @@
                 "requiredDataConnectors": [
                   {
                     "connectorId": "AmIBeingPwnedEventsConnector",
-                    "dataTypes": ["AIBPEvents_CL"]
+                    "dataTypes": [
+                      "AIBPEvents_CL"
+                    ]
                   }
                 ],
-                "tactics": ["CredentialAccess", "Persistence"],
-                "techniques": ["T1176", "T1555"],
+                "tactics": [
+                  "CredentialAccess",
+                  "Persistence"
+                ],
+                "techniques": [
+                  "T1176",
+                  "T1555"
+                ],
                 "entityMappings": [
                   {
-                    "entityType": "Malware",
                     "fieldMappings": [
                       {
-                        "identifier": "Name",
-                        "columnName": "MalwareName"
+                        "columnName": "MalwareName",
+                        "identifier": "Name"
                       },
                       {
-                        "identifier": "Category",
-                        "columnName": "IssueKind"
+                        "columnName": "IssueKind",
+                        "identifier": "Category"
                       }
-                    ]
+                    ],
+                    "entityType": "Malware"
                   },
                   {
-                    "entityType": "Host",
                     "fieldMappings": [
                       {
-                        "identifier": "HostName",
-                        "columnName": "Host1"
+                        "columnName": "Host1",
+                        "identifier": "HostName"
                       }
-                    ]
+                    ],
+                    "entityType": "Host"
                   },
                   {
-                    "entityType": "Host",
                     "fieldMappings": [
                       {
-                        "identifier": "HostName",
-                        "columnName": "Host2"
+                        "columnName": "Host2",
+                        "identifier": "HostName"
                       }
-                    ]
+                    ],
+                    "entityType": "Host"
                   },
                   {
-                    "entityType": "Account",
                     "fieldMappings": [
                       {
-                        "identifier": "FullName",
-                        "columnName": "User1"
+                        "columnName": "User1",
+                        "identifier": "FullName"
                       }
-                    ]
+                    ],
+                    "entityType": "Account"
                   },
                   {
-                    "entityType": "Account",
                     "fieldMappings": [
                       {
-                        "identifier": "FullName",
-                        "columnName": "User2"
+                        "columnName": "User2",
+                        "identifier": "FullName"
                       }
-                    ]
+                    ],
+                    "entityType": "Account"
                   }
                 ],
                 "eventGroupingSettings": {
                   "aggregationKind": "AlertPerResult"
                 },
                 "customDetails": {
-                  "AlertReason": "AlertReason",
-                  "AffectedMachines": "AffectedMachines",
-                  "ExtensionId": "[if(true(), 'ExtensionId', 'ExtensionId')]",
                   "InstallCount": "InstallCount",
-                  "RemoteCode": "RemoteCode",
                   "StealsLogins": "StealsLogins",
+                  "AffectedMachines": "AffectedMachines",
+                  "ThreatId": "[if(true(), 'ThreatId', 'ThreatId')]",
                   "IssueState": "IssueState",
-                  "ThreatId": "[if(true(), 'ThreatId', 'ThreatId')]"
+                  "AlertReason": "AlertReason",
+                  "ExtensionId": "[if(true(), 'ExtensionId', 'ExtensionId')]",
+                  "RemoteCode": "RemoteCode"
                 },
                 "alertDetailsOverride": {
                   "alertDynamicProperties": [
@@ -894,15 +942,15 @@
                       "value": "DashboardUrl"
                     }
                   ],
-                  "alertDisplayNameFormat": "AIBP urgent alert - {{MalwareName}} ({{AlertReason}})",
-                  "alertDescriptionFormat": "Am I Being Pwned raised an urgent alert for the browser extension {{MalwareName}} ({{ExtensionId}}) on {{InstallCount}} installs. The reason and state are in the custom details."
+                  "alertDescriptionFormat": "Am I Being Pwned raised an urgent alert for the browser extension {{MalwareName}} ({{ExtensionId}}) on {{InstallCount}} installs. The reason and state are in the custom details.",
+                  "alertDisplayNameFormat": "AIBP urgent alert - {{MalwareName}} ({{AlertReason}})"
                 },
                 "incidentConfiguration": {
                   "groupingConfiguration": {
-                    "reopenClosedIncident": false,
+                    "matchingMethod": "AllEntities",
                     "enabled": true,
-                    "lookbackDuration": "1d",
-                    "matchingMethod": "AllEntities"
+                    "reopenClosedIncident": false,
+                    "lookbackDuration": "1d"
                   },
                   "createIncident": true
                 }
@@ -948,7 +996,8 @@
         "contentProductId": "[variables('analyticRuleObject1')._analyticRulecontentProductId1]",
         "id": "[variables('analyticRuleObject1')._analyticRulecontentProductId1]",
         "version": "[variables('analyticRuleObject1').analyticRuleVersion1]"
-      }
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
     },
     {
       "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
@@ -959,7 +1008,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "AIBP - Browser agent removed from device_AnalyticalRules Analytics Rule with template version 3.0.0",
+        "description": "AIBP - Browser agent removed from device_AnalyticalRules Analytics Rule with template version 3.2.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('analyticRuleObject2').analyticRuleVersion2]",
@@ -973,7 +1022,7 @@
               "kind": "Scheduled",
               "location": "[parameters('workspace-location')]",
               "properties": {
-                "description": "Fires when the Am I Being Pwned browser agent is removed from a device. Once the agent is gone, the browser extensions on that device are no longer inventoried or rated, so a removal can hide a malicious extension. Confirm the removal was expected (device retired or reimaged) with the device owner.",
+                "description": "Identifies devices where the Am I Being Pwned browser agent was removed. Once the agent is gone, the browser extensions on that device are no longer inventoried or rated, so a removal can hide a malicious extension. Confirm the removal was expected (device retired or reimaged) with the device owner.",
                 "displayName": "AIBP - Browser agent removed from device",
                 "enabled": false,
                 "query": "AIBPEvents_CL\n// Arrival time, not event time: events land minutes after they happen.\n| where ingestion_time() > ago(1h)\n| where EventType == \"device.uninstalled\"\n| summarize arg_max(TimeGenerated, *) by EventId\n| extend EnrolledDays = toint(Data.enrolledDays), LastSeenAt = todatetime(Data.lastSeenAt)\n// The computer's name when the agent knew it, else our device id.\n| extend DeviceLabel = iif(isempty(MachineName), DeviceId, MachineName)\n| project TimeGenerated, DeviceId, DeviceLabel, MachineName, IdentityEmail, Platform, EnrolledDays, LastSeenAt",
@@ -988,49 +1037,55 @@
                 "requiredDataConnectors": [
                   {
                     "connectorId": "AmIBeingPwnedEventsConnector",
-                    "dataTypes": ["AIBPEvents_CL"]
+                    "dataTypes": [
+                      "AIBPEvents_CL"
+                    ]
                   }
                 ],
-                "tactics": ["DefenseEvasion"],
-                "techniques": ["T1562"],
+                "tactics": [
+                  "DefenseEvasion"
+                ],
+                "techniques": [
+                  "T1562"
+                ],
                 "entityMappings": [
                   {
-                    "entityType": "Account",
                     "fieldMappings": [
                       {
-                        "identifier": "FullName",
-                        "columnName": "IdentityEmail"
+                        "columnName": "IdentityEmail",
+                        "identifier": "FullName"
                       }
-                    ]
+                    ],
+                    "entityType": "Account"
                   },
                   {
-                    "entityType": "Host",
                     "fieldMappings": [
                       {
-                        "identifier": "HostName",
-                        "columnName": "MachineName"
+                        "columnName": "MachineName",
+                        "identifier": "HostName"
                       }
-                    ]
+                    ],
+                    "entityType": "Host"
                   }
                 ],
                 "eventGroupingSettings": {
                   "aggregationKind": "AlertPerResult"
                 },
                 "customDetails": {
-                  "DeviceId": "[if(true(), 'DeviceId', 'DeviceId')]",
                   "Platform": "Platform",
+                  "DeviceId": "[if(true(), 'DeviceId', 'DeviceId')]",
                   "EnrolledDays": "EnrolledDays"
                 },
                 "alertDetailsOverride": {
-                  "alertDescriptionFormat": "The Am I Being Pwned agent was removed from the {{Platform}} browser on {{DeviceLabel}}, used by {{IdentityEmail}}.",
-                  "alertDisplayNameFormat": "AIBP browser agent removed from {{DeviceLabel}}"
+                  "alertDisplayNameFormat": "AIBP browser agent removed from {{DeviceLabel}}",
+                  "alertDescriptionFormat": "The Am I Being Pwned agent was removed from the {{Platform}} browser on {{DeviceLabel}}, used by {{IdentityEmail}}."
                 },
                 "incidentConfiguration": {
                   "groupingConfiguration": {
-                    "reopenClosedIncident": false,
+                    "matchingMethod": "AllEntities",
                     "enabled": true,
-                    "lookbackDuration": "1d",
-                    "matchingMethod": "AllEntities"
+                    "reopenClosedIncident": false,
+                    "lookbackDuration": "1d"
                   },
                   "createIncident": true
                 }
@@ -1076,7 +1131,8 @@
         "contentProductId": "[variables('analyticRuleObject2')._analyticRulecontentProductId2]",
         "id": "[variables('analyticRuleObject2')._analyticRulecontentProductId2]",
         "version": "[variables('analyticRuleObject2').analyticRuleVersion2]"
-      }
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
     },
     {
       "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
@@ -1087,7 +1143,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "AIBP - Malicious extension detected on many devices_AnalyticalRules Analytics Rule with template version 3.0.0",
+        "description": "AIBP - Malicious extension detected on many devices_AnalyticalRules Analytics Rule with template version 3.2.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('analyticRuleObject3').analyticRuleVersion3]",
@@ -1101,10 +1157,10 @@
               "kind": "Scheduled",
               "location": "[parameters('workspace-location')]",
               "properties": {
-                "description": "Fires when Am I Being Pwned reports a malicious or unanalyzable browser extension with at least 10 installs across the fleet, either when it is first detected or when a later alert about it shows the higher count. A widely installed bad extension is a fleet-wide exposure rather than a single-device problem. Adjust InstallThreshold to suit the size of your fleet.",
+                "description": "Identifies malicious or unanalyzable browser extensions that reach 10 installs across the fleet at first detection or in a later alert. Adjust InstallThreshold to suit the size of your fleet.",
                 "displayName": "AIBP - Malicious extension detected on many devices",
                 "enabled": false,
-                "query": "let InstallThreshold = 10;\n// Who and where ride on the threat's alert.raised (the same ThreatId).\nlet WhoAndWhere = AIBPEvents_CL\n| where EventType == \"alert.raised\"\n| summarize arg_max(TimeGenerated, Affected, AffectedMachines) by ThreatId;\nAIBPEvents_CL\n// Arrival time, not event time: events land minutes after they happen.\n// The 1d query period lets rows that arrive late after an outage count.\n| where ingestion_time() > ago(1h)\n// A detection carries the count when found; a later alert carries it\n// again, so an extension that spreads after detection still fires.\n| where EventType == \"threat.detected\" or (EventType == \"alert.raised\" and IssueKind == \"malicious\")\n| where InstallCount >= InstallThreshold\n| summarize arg_max(InstallCount, *) by ExtensionId\n| join kind=leftouter (WhoAndWhere | project ThreatId, Affected1 = Affected, AffectedMachines1 = AffectedMachines) on ThreatId\n| extend Affected = iif(isnull(Affected) or array_length(Affected) == 0, Affected1, Affected)\n| extend AffectedMachines = iif(isnull(AffectedMachines), AffectedMachines1, AffectedMachines)\n| extend MalwareName = iif(isnotempty(ExtensionName), ExtensionName, ExtensionId), FlaggedReason = tostring(Data.threats[0].flaggedReason)\n// The first two machines and their users, as Host and Account entities\n// (a rule maps at most five entities; the extension is the fifth).\n| extend Host1 = tostring(Affected[0].machineName), Host2 = tostring(Affected[1].machineName)\n| extend User1 = tostring(Affected[0].userEmail), User2 = tostring(Affected[1].userEmail)\n| project TimeGenerated, EventId, ThreatId, ExtensionId, ExtensionName, MalwareName, Severity, InstallCount, AffectedMachines, FlaggedReason, DashboardUrl, Host1, Host2, User1, User2",
+                "query": "let InstallThreshold = 10;\n// Who and where ride on the threat's alert.raised (the same ThreatId).\nlet WhoAndWhere = AIBPEvents_CL\n| where EventType == \"alert.raised\"\n| summarize arg_max(TimeGenerated, Affected, AffectedMachines) by ThreatId;\nAIBPEvents_CL\n// Arrival time, not event time: events land minutes after they happen.\n// The 1d query period lets rows that arrive late after an outage count.\n| where ingestion_time() > ago(1h)\n// A detection carries the count when found; a later alert carries it\n// again, so an extension that spreads after detection still fires.\n| where EventType == \"threat.detected\" or (EventType == \"alert.raised\" and IssueKind == \"malicious\")\n| where InstallCount >= InstallThreshold\n| summarize arg_max(InstallCount, *) by ExtensionId\n| join kind=leftouter (WhoAndWhere | project ThreatId, Affected1 = Affected, AffectedMachines1 = AffectedMachines) on ThreatId\n| extend Affected = iif(isnull(Affected) or array_length(Affected) == 0, Affected1, Affected)\n| extend AffectedMachines = iif(isnull(AffectedMachines), AffectedMachines1, AffectedMachines)\n| extend MalwareName = iif(isnotempty(ExtensionName), ExtensionName, ExtensionId), FlaggedReason = iif(array_length(Data.threats) > 0, tostring(Data.threats[0].flaggedReason), \"\")\n// The first two machines and their users, as Host and Account entities\n// (a rule maps at most five entities; the extension is the fifth).\n| extend Host1 = iif(array_length(Affected) > 0, tostring(Affected[0].machineName), \"\"), Host2 = iif(array_length(Affected) > 1, tostring(Affected[1].machineName), \"\")\n| extend User1 = iif(array_length(Affected) > 0, tostring(Affected[0].userEmail), \"\"), User2 = iif(array_length(Affected) > 1, tostring(Affected[1].userEmail), \"\")\n| project TimeGenerated, EventId, ThreatId, ExtensionId, ExtensionName, MalwareName, Severity, InstallCount, AffectedMachines, FlaggedReason, DashboardUrl, Host1, Host2, User1, User2",
                 "queryFrequency": "PT1H",
                 "queryPeriod": "P1D",
                 "severity": "High",
@@ -1116,68 +1172,76 @@
                 "requiredDataConnectors": [
                   {
                     "connectorId": "AmIBeingPwnedEventsConnector",
-                    "dataTypes": ["AIBPEvents_CL"]
+                    "dataTypes": [
+                      "AIBPEvents_CL"
+                    ]
                   }
                 ],
-                "tactics": ["Persistence", "Collection"],
-                "techniques": ["T1176", "T1185"],
+                "tactics": [
+                  "Persistence",
+                  "Collection"
+                ],
+                "techniques": [
+                  "T1176",
+                  "T1185"
+                ],
                 "entityMappings": [
                   {
-                    "entityType": "Malware",
                     "fieldMappings": [
                       {
-                        "identifier": "Name",
-                        "columnName": "MalwareName"
+                        "columnName": "MalwareName",
+                        "identifier": "Name"
                       }
-                    ]
+                    ],
+                    "entityType": "Malware"
                   },
                   {
-                    "entityType": "Host",
                     "fieldMappings": [
                       {
-                        "identifier": "HostName",
-                        "columnName": "Host1"
+                        "columnName": "Host1",
+                        "identifier": "HostName"
                       }
-                    ]
+                    ],
+                    "entityType": "Host"
                   },
                   {
-                    "entityType": "Host",
                     "fieldMappings": [
                       {
-                        "identifier": "HostName",
-                        "columnName": "Host2"
+                        "columnName": "Host2",
+                        "identifier": "HostName"
                       }
-                    ]
+                    ],
+                    "entityType": "Host"
                   },
                   {
-                    "entityType": "Account",
                     "fieldMappings": [
                       {
-                        "identifier": "FullName",
-                        "columnName": "User1"
+                        "columnName": "User1",
+                        "identifier": "FullName"
                       }
-                    ]
+                    ],
+                    "entityType": "Account"
                   },
                   {
-                    "entityType": "Account",
                     "fieldMappings": [
                       {
-                        "identifier": "FullName",
-                        "columnName": "User2"
+                        "columnName": "User2",
+                        "identifier": "FullName"
                       }
-                    ]
+                    ],
+                    "entityType": "Account"
                   }
                 ],
                 "eventGroupingSettings": {
                   "aggregationKind": "AlertPerResult"
                 },
                 "customDetails": {
-                  "RiskRating": "Severity",
-                  "AffectedMachines": "AffectedMachines",
-                  "ExtensionId": "[if(true(), 'ExtensionId', 'ExtensionId')]",
                   "InstallCount": "InstallCount",
+                  "FlaggedReason": "FlaggedReason",
+                  "AffectedMachines": "AffectedMachines",
                   "ThreatId": "[if(true(), 'ThreatId', 'ThreatId')]",
-                  "FlaggedReason": "FlaggedReason"
+                  "RiskRating": "Severity",
+                  "ExtensionId": "[if(true(), 'ExtensionId', 'ExtensionId')]"
                 },
                 "alertDetailsOverride": {
                   "alertDynamicProperties": [
@@ -1186,15 +1250,15 @@
                       "value": "DashboardUrl"
                     }
                   ],
-                  "alertDisplayNameFormat": "AIBP - {{MalwareName}} detected on {{InstallCount}} installs",
-                  "alertDescriptionFormat": "Am I Being Pwned detected the browser extension {{MalwareName}} ({{ExtensionId}}) on {{InstallCount}} installs. The risk rating and flagged reason are in the custom details."
+                  "alertDescriptionFormat": "Am I Being Pwned detected the browser extension {{MalwareName}} ({{ExtensionId}}) on {{InstallCount}} installs. The risk rating and flagged reason are in the custom details.",
+                  "alertDisplayNameFormat": "AIBP - {{MalwareName}} detected on {{InstallCount}} installs"
                 },
                 "incidentConfiguration": {
                   "groupingConfiguration": {
-                    "reopenClosedIncident": false,
+                    "matchingMethod": "AllEntities",
                     "enabled": true,
-                    "lookbackDuration": "1d",
-                    "matchingMethod": "AllEntities"
+                    "reopenClosedIncident": false,
+                    "lookbackDuration": "1d"
                   },
                   "createIncident": true
                 }
@@ -1240,7 +1304,8 @@
         "contentProductId": "[variables('analyticRuleObject3')._analyticRulecontentProductId3]",
         "id": "[variables('analyticRuleObject3')._analyticRulecontentProductId3]",
         "version": "[variables('analyticRuleObject3').analyticRuleVersion3]"
-      }
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
     },
     {
       "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
@@ -1251,7 +1316,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "AIBP - Extensions that steal logins or run remote code_HuntingQueries Hunting Query with template version 3.0.0",
+        "description": "AIBP - Extensions that steal logins or run remote code_HuntingQueries Hunting Query with template version 3.2.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('huntingQueryObject1').huntingQueryVersion1]",
@@ -1325,7 +1390,8 @@
         "contentProductId": "[concat(take(variables('_solutionId'),50),'-','hq','-', uniqueString(concat(variables('_solutionId'),'-','HuntingQuery','-',variables('huntingQueryObject1')._huntingQuerycontentId1,'-', '1.0.1')))]",
         "id": "[concat(take(variables('_solutionId'),50),'-','hq','-', uniqueString(concat(variables('_solutionId'),'-','HuntingQuery','-',variables('huntingQueryObject1')._huntingQuerycontentId1,'-', '1.0.1')))]",
         "version": "1.0.1"
-      }
+      },
+      "condition": "[parameters('DeployHuntingQuery')]"
     },
     {
       "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
@@ -1336,7 +1402,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "AIBP - Browser agent removed soon after enrollment_HuntingQueries Hunting Query with template version 3.0.0",
+        "description": "AIBP - Browser agent removed soon after enrollment_HuntingQueries Hunting Query with template version 3.2.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('huntingQueryObject2').huntingQueryVersion2]",
@@ -1410,7 +1476,8 @@
         "contentProductId": "[concat(take(variables('_solutionId'),50),'-','hq','-', uniqueString(concat(variables('_solutionId'),'-','HuntingQuery','-',variables('huntingQueryObject2')._huntingQuerycontentId2,'-', '1.0.0')))]",
         "id": "[concat(take(variables('_solutionId'),50),'-','hq','-', uniqueString(concat(variables('_solutionId'),'-','HuntingQuery','-',variables('huntingQueryObject2')._huntingQuerycontentId2,'-', '1.0.0')))]",
         "version": "1.0.0"
-      }
+      },
+      "condition": "[parameters('DeployHuntingQuery')]"
     },
     {
       "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
@@ -1421,7 +1488,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "AIBP - Extension spreading across users_HuntingQueries Hunting Query with template version 3.0.0",
+        "description": "AIBP - Extension spreading across users_HuntingQueries Hunting Query with template version 3.2.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('huntingQueryObject3').huntingQueryVersion3]",
@@ -1495,7 +1562,8 @@
         "contentProductId": "[concat(take(variables('_solutionId'),50),'-','hq','-', uniqueString(concat(variables('_solutionId'),'-','HuntingQuery','-',variables('huntingQueryObject3')._huntingQuerycontentId3,'-', '1.0.1')))]",
         "id": "[concat(take(variables('_solutionId'),50),'-','hq','-', uniqueString(concat(variables('_solutionId'),'-','HuntingQuery','-',variables('huntingQueryObject3')._huntingQuerycontentId3,'-', '1.0.1')))]",
         "version": "1.0.1"
-      }
+      },
+      "condition": "[parameters('DeployHuntingQuery')]"
     },
     {
       "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
@@ -1506,7 +1574,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "AIBP - Browser agent removed after an alert_HuntingQueries Hunting Query with template version 3.0.0",
+        "description": "AIBP - Browser agent removed after an alert_HuntingQueries Hunting Query with template version 3.2.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('huntingQueryObject4').huntingQueryVersion4]",
@@ -1580,7 +1648,8 @@
         "contentProductId": "[concat(take(variables('_solutionId'),50),'-','hq','-', uniqueString(concat(variables('_solutionId'),'-','HuntingQuery','-',variables('huntingQueryObject4')._huntingQuerycontentId4,'-', '1.0.1')))]",
         "id": "[concat(take(variables('_solutionId'),50),'-','hq','-', uniqueString(concat(variables('_solutionId'),'-','HuntingQuery','-',variables('huntingQueryObject4')._huntingQuerycontentId4,'-', '1.0.1')))]",
         "version": "1.0.1"
-      }
+      },
+      "condition": "[parameters('DeployHuntingQuery')]"
     },
     {
       "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
@@ -1591,7 +1660,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "AmIBeingPwned Workbook with template version 3.0.0",
+        "description": "AmIBeingPwned Workbook with template version 3.2.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('workbookVersion1')]",
@@ -1620,7 +1689,7 @@
               "apiVersion": "2022-01-01-preview",
               "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('Workbook-', last(split(variables('workbookId1'),'/'))))]",
               "properties": {
-                "description": "@{workbookKey=AmIBeingPwnedWorkbook; logoFileName=AmIBeingPwned.svg; description=Alerts over time by tier, the extensions with the most alerts and recent browser agent removals from Am I Being Pwned.; dataTypesDependencies=System.Object[]; dataConnectorsDependencies=System.Object[]; previewImagesFileNames=System.Object[]; version=1.0.0; title=Am I Being Pwned; templateRelativePath=AmIBeingPwned.json; subtitle=; provider=Bay Area Labs Inc}.description",
+                "description": "Alerts over time by tier, the extensions with the most alerts and recent browser agent removals from Am I Being Pwned.",
                 "parentId": "[variables('workbookId1')]",
                 "contentId": "[variables('_workbookContentId1')]",
                 "kind": "Workbook",
@@ -1669,14 +1738,15 @@
         "contentProductId": "[variables('_workbookcontentProductId1')]",
         "id": "[variables('_workbookcontentProductId1')]",
         "version": "[variables('workbookVersion1')]"
-      }
+      },
+      "condition": "[parameters('DeployWorkbook')]"
     },
     {
       "type": "Microsoft.OperationalInsights/workspaces/providers/contentPackages",
       "apiVersion": "2023-04-01-preview",
       "location": "[parameters('workspace-location')]",
       "properties": {
-        "version": "3.0.0",
+        "version": "3.2.2",
         "kind": "Solution",
         "contentSchemaVersion": "3.0.0",
         "displayName": "AmIBeingPwned",
@@ -1753,13 +1823,31 @@
             }
           ]
         },
-        "firstPublishDate": "2026-11-13",
-        "providers": ["Bay Area Labs Inc"],
+        "firstPublishDate": "2026-12-15",
+        "providers": [
+          "Bay Area Labs Inc"
+        ],
         "categories": {
-          "domains": ["Security - Threat Protection", "Security - Others"]
+          "domains": [
+            "Security - Threat Protection",
+            "Security - Others"
+          ]
         }
       },
       "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('_solutionId'))]"
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "pid-1e84ac6b-ab73-4090-a4f4-0d4ca78ab690-partnercenter",
+      "properties": {
+        "mode": "Incremental",
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "resources": []
+        }
+      }
     }
   ],
   "outputs": {}
