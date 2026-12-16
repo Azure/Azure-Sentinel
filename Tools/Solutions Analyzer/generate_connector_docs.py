@@ -1043,14 +1043,24 @@ def format_content_description(description: str, max_length: int = 160) -> str:
     return rendered or "-"
 
 
+def format_display_list(value: str, separator: str = ',') -> str:
+    """Normalize separators for fields whose source contract is a delimited list."""
+    if not value or value == '-':
+        return value
+    return ', '.join(
+        item.strip()
+        for item in value.split(separator)
+        if item.strip()
+    )
+
+
 def format_tactics(tactics: str) -> str:
     """
     Format a tactics string with spaces after commas for better wrapping in tables.
     """
     if not tactics or tactics == '-':
         return '-'
-    # Split by comma, strip whitespace, and rejoin with comma-space
-    return ', '.join(t.strip() for t in tactics.split(',') if t.strip())
+    return format_display_list(tactics)
 
 
 def normalize_selection_criteria(criteria: str) -> str:
@@ -6217,7 +6227,7 @@ def generate_solution_page(solution_name: str, connectors: List[Dict[str, str]],
         
         categories = metadata.get('solution_categories', '')
         if categories:
-            f.write(f"| **Categories** | {categories} |\n")
+            f.write(f"| **Categories** | {format_display_list(categories)} |\n")
         
         version = metadata.get('solution_version', '')
         if version:

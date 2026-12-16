@@ -209,6 +209,9 @@ See the script documentation for details:
 **Content type labels:**
 - Use plural labels for all Content subtabs and display the two Defender-sourced categories as **ISOC Customer Detections** and **ISOC Workbooks**, while retaining the stable raw `custom_detection` / `defender_workbook` identifiers used by filtering and data contracts.
 
+**Display list separators:**
+- Normalize whitespace for known list-valued Markdown/HTML fields such as solution categories and MITRE tactics at render time, producing readable comma-space separators without changing the raw CSV/source values.
+
 ### v9.14 - Workbook counterparts and listing descriptions
 
 **Workbook relationships and descriptions:**

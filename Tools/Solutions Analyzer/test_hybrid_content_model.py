@@ -774,6 +774,37 @@ kind: Scheduled
         self.assertIn("| Name | Description | Tables Used |", solution_page)
         self.assertIn("Gain insights into 1Password events.", solution_page)
 
+    def test_solution_categories_use_readable_display_separators(self):
+        categories = "Security - Automation (SOAR),Security - Threat Protection"
+        connector = {
+            "solution_name": "ProofPointTap",
+            "solution_categories": categories,
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output = Path(temp_dir)
+            docs.generate_solution_page(
+                "ProofPointTap",
+                [connector],
+                output,
+            )
+            page = (output / "solutions" / "proofpointtap.md").read_text(
+                encoding="utf-8"
+            )
+
+        self.assertIn(
+            "| **Categories** | "
+            "Security - Automation (SOAR), Security - Threat Protection |",
+            page,
+        )
+        self.assertEqual(
+            connector["solution_categories"],
+            categories,
+        )
+        self.assertEqual(
+            docs.format_tactics("Discovery,Credential Access"),
+            "Discovery, Credential Access",
+        )
+
     def test_related_workbook_does_not_replace_explicit_solution_description(self):
         query = ["ExampleTable_CL | take 1"]
         solution = {
