@@ -1,0 +1,129 @@
+id: ff85acda-55d9-4b5f-a186-f43a70ff5cb1
+name: Malanta - DNS query for an active Malanta domain
+description: |
+  'Detects DNS queries (ASIM DNS) for a domain, or a subdomain of a domain, that Malanta flags as attack infrastructure. IoPA (Indicator of Pre-Attack, label IOPA) domains are infrastructure Malanta observed while an adversary was preparing it, before any attack is known; IOC domains are known malicious infrastructure.
+  Severity follows freshness: High for an IOPA domain Malanta observed in the last 30 days, Low for indicators not observed for more than 180 days, Medium otherwise.
+  MITRE ATT&CK: every alert carries the pre-attack origin, Acquire or Compromise Infrastructure (T1583/T1584). For an IOC domain (known malicious), the alert also carries Stage Capabilities (T1608) and Application Layer Protocol (T1071, Command and Control).
+  Incidents: alerts for domains of the same Malanta cluster are grouped into one incident (custom detail ClusterKey; an indicator without a cluster groups by itself), so the incident shows every host and domain involved. The addresses the domain resolved to in your DNS logs are attached as IP entities.
+  Investigation: check which process or user on the host made the query, whether the host connected to the resolved address, and the indicator's clusters and source-provided actor labels in the custom details. Actor labels are Malanta source labels, not an attribution of this event. Contact with the domain is not by itself proof of command and control.'
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: ThreatIntelligenceTaxii
+    dataTypes:
+      - ThreatIntelIndicators
+queryFrequency: 1h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - ResourceDevelopment
+  - CommandAndControl
+relevantTechniques:
+  - T1583.001
+  - T1584.001
+  - T1608
+  - T1071
+query: |
+  let telemetryWindow = 1h;
+  // Events are matched by when they reached the workspace (ingestion_time()), so one logged late is still matched, once;
+  // TimeGenerated only bounds the scan to events up to <ingestionDelay> late.
+  let ingestionDelay = 1h;
+  let excludeStale = false;
+  // Indicator values are normalized like MalantaIndicators: lowercase, no trailing dot, IPv4-mapped IPv6 (how Defender
+  // for Endpoint logs IPv4 on dual-stack sockets) as IPv4, other IPv6 expanded.
+  let normalize = (v:string) {
+      let s = replace_regex(tolower(trim_end(@"\.", trim(@"\s", v))), @"^::ffff:(\d+\.\d+\.\d+\.\d+)$", @"\1");
+      iff(s contains ":", tostring(parse_ipv6(s)), s)
+  };
+  let allow = _GetWatchlist('MalantaAllowlist')
+      | where isempty(tostring(column_ifexists('ExpiresOn', ''))) or todatetime(tostring(column_ifexists('ExpiresOn', ''))) > now()
+      | project Allowed = normalize(tostring(column_ifexists('Indicator', '')));
+  let indicators = MalantaIndicators(14d)
+      | where Active and ObservableType == "domain"
+      | where not(excludeStale and Freshness == "stale")
+      | where NormalizedObservable !in (allow)
+      | project Indicator = NormalizedObservable, StixId, Classification, MaliciousScore, Freshness, LastObserved, ActorLabels, TLP;
+  let clusters = MalantaClusterMembership(14d)
+      | where MembershipActive
+      | summarize ClusterIds = make_set(ClusterId, 20), ClusterNames = make_set(ClusterName, 20) by StixId = IndicatorStixId;
+  _Im_Dns(starttime = ago(telemetryWindow + ingestionDelay), endtime = now())
+  | where ingestion_time() > ago(telemetryWindow)
+  | where isnotempty(DnsQuery)
+  | extend QueryName = trim_end(@"\.", tolower(DnsQuery))
+  // Match the name and each parent (a.b.example.com -> b.example.com -> example.com); a bare TLD is skipped.
+  | extend NameLabels = split(QueryName, ".")
+  | mv-expand with_itemindex = LabelIndex NameLabel = NameLabels to typeof(string)
+  | where LabelIndex < array_length(NameLabels) - 1
+  | extend Candidate = strcat_array(array_slice(NameLabels, LabelIndex, -1), ".")
+  | join kind=inner indicators on $left.Candidate == $right.Indicator
+  | join kind=leftouter clusters on StixId
+  | extend ClusterKey = iff(array_length(ClusterIds) > 0, tostring(array_sort_asc(ClusterIds)[0]), strcat("indicator:", Indicator)),
+           // answers other than sinkholes (0.0.0.0, 127.0.0.1 would link unrelated incidents through one IP entity)
+           ResolvedIps = set_difference(extract_all(@"((?:\d{1,3}\.){3}\d{1,3})", tostring(column_ifexists("DnsResponseName", ""))),
+                                        dynamic(["0.0.0.0", "127.0.0.1"]))
+  | summarize FirstQueried = min(TimeGenerated), LastQueried = max(TimeGenerated), QueryCount = count(), Queries = make_set(DnsQuery, 10),
+      ResolvedIpSet = make_set(ResolvedIps, 10)
+      by SrcIpAddr, SrcHostname, Indicator, StixId, Classification, MaliciousScore, Freshness, LastObserved,
+         Actors = tostring(ActorLabels), Clusters = tostring(ClusterNames), ClusterIds = tostring(ClusterIds), ClusterKey, TLP
+  | extend ResolvedIp1 = tostring(ResolvedIpSet[0]), ResolvedIp2 = tostring(ResolvedIpSet[1]), ResolvedIps = tostring(ResolvedIpSet)
+  | extend AlertSeverity = case(Freshness == "fresh" and Classification has "IOPA", "High", Freshness == "stale", "Low", "Medium")
+  | extend AlertTactics = iff(Classification has "IOC", "ResourceDevelopment,CommandAndControl", "ResourceDevelopment"),
+           AlertTechniques = iff(Classification has "IOC", '["T1583","T1584","T1608","T1071"]', '["T1583","T1584"]')
+  // Alert start = the first matching event (without TimeGenerated, Sentinel uses the start of the query period).
+  | extend TimeGenerated = FirstQueried
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: SrcHostname
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: SrcIpAddr
+  - entityType: DNS
+    fieldMappings:
+      - identifier: DomainName
+        columnName: Indicator
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: ResolvedIp1
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: ResolvedIp2
+customDetails:
+  Classification: Classification
+  MaliciousScore: MaliciousScore
+  Freshness: Freshness
+  LastObserved: LastObserved
+  ActorLabels: Actors
+  Clusters: Clusters
+  ClusterIds: ClusterIds
+  ClusterKey: ClusterKey
+  ResolvedIps: ResolvedIps
+  TLP: TLP
+  IndicatorId: StixId
+alertDetailsOverride:
+  alertDisplayNameFormat: Malanta {{Classification}} domain {{Indicator}} queried from {{SrcIpAddr}}
+  alertDescriptionFormat: |-
+    {{SrcIpAddr}} queried {{Indicator}}, a Malanta {{Classification}} domain. Freshness, score, clusters and actor labels are in the custom details.
+  alertSeverityColumnName: AlertSeverity
+  alertTacticsColumnName: AlertTactics
+  alertDynamicProperties:
+    - alertProperty: Techniques
+      value: AlertTechniques
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: P1D
+    matchingMethod: Selected
+    groupByCustomDetails:
+      - ClusterKey
+version: 1.0.4
+kind: Scheduled

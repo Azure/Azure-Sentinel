@@ -7,12 +7,17 @@ import sys
 from pathlib import Path
 
 ADDITIONAL_UNION_PARSERS = {
+    "AuditEvent": (
+        "ASimAuditEventAWSCloudTrail.yaml",
+        "vimAuditEventAWSCloudTrail.yaml",
+    ),
     "ProcessEvent": (
         "ASimProcessEventCreate.yaml",
         "ASimProcessEventTerminate.yaml",
         "imProcessCreate.yaml",
         "imProcessTerminate.yaml",
-    )
+    ),
+    "UserManagement": ("ASimUserManagementAWSCloudTrail.yaml",),
 }
 FIXTURE_NAME_COMPONENT_RE = re.compile(
     r"^[A-Za-z0-9](?:[A-Za-z0-9 _-]{0,126}[A-Za-z0-9])?$"
@@ -229,7 +234,7 @@ def get_query_time_modified_files():
     ).splitlines()
 
 def resolve_sample_data_path(sample_data_dir, event_vendor, event_product, schema, parser_query):
-    """Keep matching legacy data; use source-specific data for target collisions."""
+    """Keep legacy priority; use pipeline lookup when union resolution is incomplete."""
     event_vendor = _validate_fixture_component(
         event_vendor, "EventVendor", FIXTURE_NAME_COMPONENT_RE
     )
@@ -265,8 +270,15 @@ def resolve_sample_data_path(sample_data_dir, event_vendor, event_product, schem
         masked_query,
         flags=re.IGNORECASE,
     ))
-    for union in resolved_unions:
-        source_tables.update(table.strip() for table in union.group(1).split(","))
+    if len(unions) == len(resolved_unions):
+        for union in resolved_unions:
+            source_tables.update(table.strip() for table in union.group(1).split(","))
+    else:
+        print(
+            "::warning::Cannot resolve all union sources; falling back to "
+            "legacy pipeline-based sample fixture lookup for "
+            f"{event_vendor}/{event_product}/{schema}."
+        )
 
     sample_data_dir = Path(sample_data_dir)
     prefix = f"{event_vendor}_{event_product}_{schema}"
@@ -292,18 +304,6 @@ def resolve_sample_data_path(sample_data_dir, event_vendor, event_product, schem
             f"Multiple source-specific sample fixtures match the parser: "
             f"{[path.name for path, _ in candidates]}"
         )
-    if len(unions) != len(resolved_unions):
-        source_fixture_pattern = re.compile(
-            rf"{re.escape(prefix)}_[A-Za-z_][A-Za-z0-9_]*_IngestedLogs\.csv"
-        )
-        if any(
-            path.is_file() and source_fixture_pattern.fullmatch(path.name)
-            for path in sample_data_dir.iterdir()
-        ):
-            raise ValueError(
-                "Cannot resolve union source tables safely for source-specific "
-                "sample selection"
-            )
     if candidates:
         sample_path, source_table = candidates[0]
         with sample_path.open(newline="", encoding="utf-8-sig") as sample_file:

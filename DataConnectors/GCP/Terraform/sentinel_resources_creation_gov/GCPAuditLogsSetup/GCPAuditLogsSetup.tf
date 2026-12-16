@@ -13,8 +13,8 @@ data "google_project" "project" {}
 
 variable "topic-name" {
   type    = string
-  default = "sentinel-topic"
-  description = "Name of existing topic"
+  default = "sentinel-auditlogs-topic"
+  description = "Pub/Sub topic name. This script manages sentinel-auditlogs-topic or the legacy sentinel-topic; any other name must already exist."
 }
 
 variable "organization-id" {
@@ -23,8 +23,18 @@ variable "organization-id" {
   description = "Organization id"
 }
 
+locals {
+  audit_log_filter = <<-EOT
+    (log_id("cloudaudit.googleapis.com/activity") OR
+     log_id("cloudaudit.googleapis.com/data_access") OR
+     log_id("cloudaudit.googleapis.com/system_event") OR
+     log_id("cloudaudit.googleapis.com/policy") OR
+     log_id("cloudaudit.googleapis.com/access_transparency"))
+  EOT
+}
+
 resource "google_pubsub_topic" "sentinel-topic" {
-  count = "${var.topic-name != "sentinel-topic" ? 0 : 1}"
+  count = contains(["sentinel-auditlogs-topic", "sentinel-topic"], var.topic-name) ? 1 : 0
   name = var.topic-name
   project = data.google_project.project.project_id
 }
@@ -41,6 +51,7 @@ resource "google_logging_project_sink" "sentinel-sink" {
   count = var.organization-id == "" ? 1 : 0
   name = "audit-logs-sentinel-sink"
   destination = "pubsub.googleapis.com/projects/${data.google_project.project.project_id}/topics/${var.topic-name}"
+  filter = local.audit_log_filter
   depends_on = [google_pubsub_topic.sentinel-topic]
   unique_writer_identity = true
 }
@@ -50,6 +61,8 @@ resource "google_logging_organization_sink" "sentinel-organization-sink" {
   name   = "audit-logs-organization-sentinel-sink"
   org_id = var.organization-id
   destination = "pubsub.googleapis.com/projects/${data.google_project.project.project_id}/topics/${var.topic-name}"
+  filter = local.audit_log_filter
+  depends_on = [google_pubsub_topic.sentinel-topic]
   include_children = true
 }
 

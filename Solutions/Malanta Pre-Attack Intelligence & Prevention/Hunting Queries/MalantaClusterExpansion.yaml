@@ -1,0 +1,41 @@
+id: cd749ace-1d50-4b9c-8a53-ea742e28bd93
+name: Malanta - Cluster expansion from an indicator seen internally
+description: |
+  'Starts from Malanta domains queried internally in the last 7 days, follows their infrastructure clusters to the other domains in the same clusters, and shows whether those were also queried. A cluster is infrastructure grouped by Malanta, not a threat actor; shared membership is a lead to investigate, not attribution. DNS telemetry comes from the ASIM DNS parser (_Im_Dns).'
+requiredDataConnectors:
+  - connectorId: ThreatIntelligenceTaxii
+    dataTypes:
+      - ThreatIntelIndicators
+tactics:
+  - ResourceDevelopment
+relevantTechniques:
+  - T1583.001
+query: |
+  let dnsMatches = (lookback:timespan) {
+        _Im_Dns(starttime = ago(lookback), endtime = now())
+        | where isnotempty(DnsQuery)
+        | extend QueryName = trim_end(@"\.", tolower(DnsQuery))
+        // Match the name and each parent (a.b.example.com -> b.example.com -> example.com); a bare TLD is skipped.
+        | extend NameLabels = split(QueryName, ".")
+        | mv-expand with_itemindex = LabelIndex NameLabel = NameLabels to typeof(string)
+        | where LabelIndex < array_length(NameLabels) - 1
+        | extend Candidate = strcat_array(array_slice(NameLabels, LabelIndex, -1), ".")
+        | join kind=inner (MalantaIndicators() | where ObservableType == "domain" and not(Revoked) and not(IsDeleted)
+            | project Candidate = NormalizedObservable, StixId, Classification, Active, Freshness, FirstObserved, LastObserved, ActorLabels) on Candidate
+    };
+  let lookback = 7d;
+  let edges = MalantaClusterMembership() | where MembershipActive | project IndicatorStixId, ClusterStixId, ClusterId, ClusterName;
+  let indicators = MalantaIndicators() | project SiblingStixId = StixId, SiblingIndicator = NormalizedObservable, SiblingClassification = Classification, SiblingActive = Active, SiblingFreshness = Freshness;
+  let matches = dnsMatches(lookback);
+  let siblingSightings = matches | summarize SiblingHosts = make_set(SrcHostname, 20) by SiblingIndicator = Candidate;
+  matches
+  | summarize Hosts = make_set(SrcHostname, 20), FirstSeen = min(TimeGenerated) by StixId, SeenIndicator = Candidate
+  | join kind=inner edges on $left.StixId == $right.IndicatorStixId
+  | project SeenIndicator, Hosts, FirstSeen, ClusterStixId, ClusterId, ClusterName
+  | join kind=inner (edges | project ClusterStixId, SiblingStixId = IndicatorStixId) on ClusterStixId
+  | join kind=inner indicators on SiblingStixId
+  | where SiblingIndicator != SeenIndicator
+  | join kind=leftouter siblingSightings on SiblingIndicator
+  | project ClusterName, ClusterId, SeenIndicator, Hosts, FirstSeen, SiblingIndicator, SiblingClassification, SiblingActive, SiblingFreshness,
+            SiblingSeenInternally = isnotempty(SiblingHosts), SiblingHosts
+version: 1.0.1

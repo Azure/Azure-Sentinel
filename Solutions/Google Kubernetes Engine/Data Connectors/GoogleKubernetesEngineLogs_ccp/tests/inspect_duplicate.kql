@@ -1,0 +1,14 @@
+// Set these to the suspect InsertId and the verify.kql time window.
+let TargetInsertId = "paste-suspect-insert-id";
+let Start = ago(1h);
+let End = now();
+union
+    (GKEAudit
+     | where TimeGenerated between (Start .. End) and InsertId == TargetInsertId
+     | project Table="GKEAudit", TimeGenerated, ReceiveTimestamp, IngestedAt=ingestion_time(),
+               InsertId, LogName=logName, Operation),
+    (union withsource=Table GKEAPIServer, GKEScheduler, GKEControllerManager, GKEHPADecision, GKEApplication
+     | where TimeGenerated between (Start .. End) and InsertId == TargetInsertId
+     | project Table, TimeGenerated, ReceiveTimestamp, IngestedAt=ingestion_time(),
+               InsertId, LogName, Operation=dynamic(null))
+| order by TimeGenerated asc, IngestedAt asc

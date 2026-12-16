@@ -1,0 +1,80 @@
+id: 25348092-6772-56bf-9dc3-663ab2800d0f
+name: HexStrike - tool server on a host
+description: |
+  Identifies the HexStrike tool server on a host: hexstrike_server.py and its child processes, the burst of which lookups from its health check, a Python listener on port 8888 and its working files under /tmp.
+description-detailed: |
+  HexStrike is an MCP tool server that lets an AI client run a large set of offensive tools. The server is one Python
+  script, hexstrike_server.py, with no installer or container. Signals from its source code:
+  - It listens on 0.0.0.0:8888 with no authentication. /api/command runs any shell command, so an exposed HexStrike
+    server is remote code execution for anyone who finds it.
+  - Every tool runs through /bin/sh -c with the Python server as parent.
+  - Each /health call runs "which <tool>" for about 100 tools in a row, cached for 30 minutes.
+  - Files: hexstrike.log in its working folder, /tmp/hexstrike_files, /tmp/hexstrike_envs,
+    /tmp/hexstrike_screenshot_<epoch>.png and /tmp/mcp_msf_resource.rc.
+  Script and file names can be changed by renaming; the which burst and the shell parentage need a code change.
+  Jupyter and TensorBoard also listen on 8888 and are excluded.
+  Reference: https://github.com/ThreatDefence/agentic-attack-detections/tree/main/frameworks/hexstrike
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceProcessEvents
+      - DeviceNetworkEvents
+      - DeviceFileEvents
+tactics:
+  - ResourceDevelopment
+  - Execution
+relevantTechniques:
+  - T1588.002
+  - T1059.004
+query: |
+  let timeframe = 14d;
+  let NotebookServers = dynamic(["jupyter", "ipykernel", "notebook", "jupyterlab", "voila", "tensorboard"]);
+  union isfuzzy=true
+    (DeviceProcessEvents
+      | where TimeGenerated > ago(timeframe)
+      | where ProcessCommandLine has_any ("hexstrike_server.py", "hexstrike_mcp.py") or InitiatingProcessCommandLine has "hexstrike_server.py"
+      | summarize Events = count(), Children = make_set(FileName, 30), Commands = make_set(substring(ProcessCommandLine, 0, 200), 15),
+          FirstSeen = min(TimeGenerated), AccountName = take_any(AccountName) by DeviceName, Parent = InitiatingProcessCommandLine
+      | project TimeGenerated = FirstSeen, DeviceName, AccountName, Signal = "HexStrike process or child",
+          Detail = strcat(tostring(Children), " ", tostring(Commands)), Parent),
+    (DeviceProcessEvents
+      | where TimeGenerated > ago(timeframe)
+      | where FileName in~ ("sh", "dash", "bash") and InitiatingProcessFileName startswith "python"
+      | where ProcessCommandLine matches regex @"^(/bin/)?(sh|dash|bash) -c which [\w.+-]+$"
+      | summarize Lookups = dcount(ProcessCommandLine), Sample = make_set(ProcessCommandLine, 10), FirstSeen = min(TimeGenerated),
+          AccountName = take_any(AccountName) by DeviceName, Parent = InitiatingProcessCommandLine, Minute = bin(TimeGenerated, 1m)
+      | where Lookups >= 40
+      | project TimeGenerated = FirstSeen, DeviceName, AccountName, Signal = "Burst of which lookups from a Python server",
+          Detail = strcat(Lookups, " tools: ", tostring(Sample)), Parent),
+    (DeviceNetworkEvents
+      | where TimeGenerated > ago(timeframe)
+      | where ActionType == "ListeningConnectionCreated" and LocalPort == 8888 and InitiatingProcessFileName startswith "python"
+      | where not(InitiatingProcessCommandLine has_any (NotebookServers))
+      | project TimeGenerated, DeviceName, AccountName = InitiatingProcessAccountName, Signal = "Python listening on 8888",
+          Detail = LocalIP, Parent = InitiatingProcessCommandLine),
+    (DeviceFileEvents
+      | where TimeGenerated > ago(timeframe)
+      | where FolderPath contains "/tmp/hexstrike_" or FileName == "hexstrike.log" or FolderPath endswith "/tmp/mcp_msf_resource.rc"
+      | project TimeGenerated, DeviceName, AccountName = InitiatingProcessAccountName, Signal = "HexStrike file",
+          Detail = FolderPath, Parent = InitiatingProcessCommandLine)
+  | extend HostCustomEntity = DeviceName, AccountCustomEntity = AccountName
+  | order by TimeGenerated desc
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: FullName
+        columnName: HostCustomEntity
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountCustomEntity
+version: 1.0.0
+metadata:
+  source:
+    kind: Community
+  author:
+    name: Anton Guzhevskiy
+  support:
+    tier: Community
+  categories:
+    domains: [ "Security - Threat Protection" ]
