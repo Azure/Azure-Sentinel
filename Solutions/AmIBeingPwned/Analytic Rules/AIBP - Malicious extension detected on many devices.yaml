@@ -1,10 +1,10 @@
 id: c5b7c243-690c-410f-93d9-b891aafb72fe
 name: AIBP - Malicious extension detected on many devices
-version: 1.2.1
+version: 1.2.2
 kind: Scheduled
 status: Available
 description: |-
-  Identifies malicious or unanalyzable browser extensions that reach 10 installs across the fleet at first detection or in a later alert. Adjust InstallThreshold to suit the size of your fleet.
+  Identifies malicious or unanalyzable browser extensions reported on at least 10 distinct devices in an alert. Adjust DeviceThreshold to suit the size of your fleet.
 severity: High
 requiredDataConnectors:
   - connectorId: AmIBeingPwnedEventsConnector
@@ -21,24 +21,19 @@ relevantTechniques:
   - T1176
   - T1185
 query: |-
-  let InstallThreshold = 10;
-  // Who and where ride on the threat's alert.raised (the same ThreatId).
-  let WhoAndWhere = AIBPEvents_CL
-  | where EventType == "alert.raised"
-  | summarize arg_max(TimeGenerated, Affected, AffectedMachines) by ThreatId;
+  let DeviceThreshold = 10;
+  // Alerts carry the full distinct machine count. The affected array lists at most 50.
+  let Reasons = AIBPEvents_CL
+  | where EventType == "threat.detected" and isnotempty(ThreatId)
+  | summarize arg_max(TimeGenerated, Data) by ThreatId
+  | project ThreatId, FlaggedReason = iif(array_length(Data.threats) > 0, tostring(Data.threats[0].flaggedReason), "");
   AIBPEvents_CL
-  // Arrival time, not event time: events land minutes after they happen.
-  // The 1d query period lets rows that arrive late after an outage count.
   | where ingestion_time() > ago(1h)
-  // A detection carries the count when found; a later alert carries it
-  // again, so an extension that spreads after detection still fires.
-  | where EventType == "threat.detected" or (EventType == "alert.raised" and IssueKind == "malicious")
-  | where InstallCount >= InstallThreshold
-  | summarize arg_max(InstallCount, *) by ExtensionId
-  | join kind=leftouter (WhoAndWhere | project ThreatId, Affected1 = Affected, AffectedMachines1 = AffectedMachines) on ThreatId
-  | extend Affected = iif(isnull(Affected) or array_length(Affected) == 0, Affected1, Affected)
-  | extend AffectedMachines = iif(isnull(AffectedMachines), AffectedMachines1, AffectedMachines)
-  | extend MalwareName = iif(isnotempty(ExtensionName), ExtensionName, ExtensionId), FlaggedReason = iif(array_length(Data.threats) > 0, tostring(Data.threats[0].flaggedReason), "")
+  | where EventType == "alert.raised" and IssueKind in ("malicious", "unanalyzable")
+  | where isnotnull(AffectedMachines) and AffectedMachines >= DeviceThreshold
+  | summarize arg_max(TimeGenerated, *) by ThreatId
+  | join kind=leftouter Reasons on ThreatId
+  | extend MalwareName = iif(isnotempty(ExtensionName), ExtensionName, ExtensionId)
   // The first two machines and their users, as Host and Account entities
   // (a rule maps at most five entities; the extension is the fifth).
   | extend Host1 = iif(array_length(Affected) > 0, tostring(Affected[0].machineName), ""), Host2 = iif(array_length(Affected) > 1, tostring(Affected[1].machineName), "")
@@ -73,8 +68,8 @@ customDetails:
   AffectedMachines: AffectedMachines
   ThreatId: ThreatId
 alertDetailsOverride:
-  alertDisplayNameFormat: AIBP - {{MalwareName}} detected on {{InstallCount}} installs
-  alertDescriptionFormat: Am I Being Pwned detected the browser extension {{MalwareName}} ({{ExtensionId}}) on {{InstallCount}} installs. The risk rating and flagged reason are in the custom details.
+  alertDisplayNameFormat: AIBP - {{MalwareName}} detected on {{AffectedMachines}} devices
+  alertDescriptionFormat: Am I Being Pwned detected the browser extension {{MalwareName}} ({{ExtensionId}}) on {{AffectedMachines}} devices. See custom details for the risk rating and the installation count across inventory sources.
   alertDynamicProperties:
     - alertProperty: AlertLink
       value: DashboardUrl

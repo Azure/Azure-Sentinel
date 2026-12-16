@@ -1,7 +1,7 @@
 id: 32f6f758-e8a2-459f-82e4-2d75d1a08eb9
 name: AIBP - Browser agent removed soon after enrollment
 description: |
-  'Finds users whose Am I Being Pwned browser agent was removed within 7 days of enrolling, or removed more than once. A user who keeps removing the agent may be avoiding extension monitoring.'
+  'Finds users whose Am I Being Pwned browser agent was removed within 7 days of enrolling, or removed more than once. When the user is unknown, removals are grouped by device.'
 requiredDataConnectors:
   - connectorId: AmIBeingPwnedEventsConnector
     dataTypes:
@@ -14,8 +14,10 @@ query: |-
   AIBPEvents_CL
   | where TimeGenerated > ago(30d)
   | where EventType == "device.uninstalled"
-  | extend EnrolledDays = toint(Data.enrolledDays)
-  | summarize Removals = dcount(EventId), MinEnrolledDays = min(EnrolledDays), Devices = make_set(DeviceId), Platforms = make_set(Platform), LastRemoval = max(TimeGenerated) by IdentityEmail
+  | summarize arg_max(TimeGenerated, *) by EventId
+  | extend EnrolledDays = toint(Data.enrolledDays), IdentityEmail = tolower(trim(@"\s+", IdentityEmail))
+  | extend UnknownUserDevice = case(isnotempty(IdentityEmail), "", isnotempty(DeviceId), DeviceId, EventId)
+  | summarize Removals = count(), MinEnrolledDays = min(EnrolledDays), Devices = make_set(DeviceId), Platforms = make_set(Platform), LastRemoval = max(TimeGenerated) by IdentityEmail, UnknownUserDevice
   | where Removals > 1 or MinEnrolledDays < 7
   | extend AccountCustomEntity = IdentityEmail
   | sort by Removals desc
@@ -24,4 +26,4 @@ entityMappings:
     fieldMappings:
       - identifier: FullName
         columnName: AccountCustomEntity
-version: 1.0.0
+version: 1.0.1
