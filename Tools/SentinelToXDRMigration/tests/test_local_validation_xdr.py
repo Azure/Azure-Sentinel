@@ -646,6 +646,43 @@ class LocalValidationXdrTests(unittest.TestCase):
         )
         self.assertIn("DefenderWorkbook", standalone_msgs)
 
+    def test_packaged_defender_workbook_id_alignment_and_non_guid_no_duplicate_error(self) -> None:
+        paths = self._populate_valid_hybrid_solution(with_package=True)
+        main_template_path = paths["main_template"]
+        original = json.loads(main_template_path.read_text(encoding="utf-8"))
+
+        def run_with_wb_id(new_wb_id: str) -> str:
+            template = copy.deepcopy(original)
+            install = next(
+                res
+                for res in template["resources"]
+                if res.get("type") == "Microsoft.Resources/deployments"
+                and str(res.get("name", "")).startswith("DefenderWorkbook-")
+            )
+            install["properties"]["template"]["resources"]["workbook"]["properties"]["id"] = new_wb_id
+            main_template_path.write_text(json.dumps(template, indent=2), encoding="utf-8")
+            report = VALIDATE_XDR.run_validation(
+                content_root=self.root,
+                solution_paths=[self.solution],
+                family="workbooks",
+            )
+            self.assertGreaterEqual(report["summary"]["failed"], 1)
+            return "\n".join(
+                res.get("error") or ""
+                for res in report["results"]
+                if not res.get("passed", True)
+            )
+
+        # Case 1: Valid GUID that differs from contentProvenance.contentId
+        mismatch_msgs = run_with_wb_id(str(uuid4()))
+        self.assertIn("must equal inner contentProvenance.contentId", mismatch_msgs)
+        self.assertNotIn("properties.id must be a GUID", mismatch_msgs)
+
+        # Case 2: Non-GUID string emits only the GUID format error (no duplicate mismatch error)
+        non_guid_msgs = run_with_wb_id("not-a-guid")
+        self.assertIn("properties.id must be a GUID", non_guid_msgs)
+        self.assertNotIn("must equal inner contentProvenance.contentId", non_guid_msgs)
+
     def test_validate_js_runs_xdr_validators_and_skips_legacy_workbook_template_on_xdr_workbooks(self) -> None:
         self._populate_valid_hybrid_solution(with_package=True)
         out_json = self.root / "validate-results.json"

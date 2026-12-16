@@ -1,0 +1,72 @@
+id: 533042e3-ce3e-5e0f-ac10-88facbc7ac39
+name: Strix - AI penetration testing agent on a host
+description: |
+  Identifies hosts running the Strix agent: strix commands with a target or scan mode, installs of the strix-agent package, its Docker sandbox and caido-cli proxy, its strix_runs result folders and its telemetry endpoint.
+description-detailed: |
+  Strix is a Python CLI (pip package strix-agent) that runs its agents' commands in a Docker sandbox. It has been
+  reported in deep-mode runs against many hosts during a card-theft campaign. Signals from its source code:
+  - The operator runs: strix --target <url> [--scan-mode quick|standard|deep] [--non-interactive].
+  - It pulls the usestrix/strix-sandbox image (Kali with nmap, nuclei, sqlmap, ffuf, katana, httpx and
+    interactsh-client). Inside, caido-cli --listen 0.0.0.0:48080 --allow-guests proxies every tool.
+  - Results land in ./strix_runs/<run>/: run.json, agents.json, vulnerabilities.json, vulnerabilities.csv,
+    findings.sarif and penetration_test_report.md.
+  - Telemetry is on by default and goes to strix.gateway.scarf.sh on every scan.
+  Names and paths need a code change to remove, apart from the image tag and the run folder location.
+  Reference: https://github.com/ThreatDefence/agentic-attack-detections/tree/main/frameworks/strix
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceProcessEvents
+      - DeviceFileEvents
+      - DeviceNetworkEvents
+tactics:
+  - ResourceDevelopment
+  - Reconnaissance
+relevantTechniques:
+  - T1588.002
+  - T1595.002
+query: |
+  let timeframe = 14d;
+  let RunFiles = dynamic(["run.json", "agents.json", "vulnerabilities.json", "vulnerabilities.csv", "findings.sarif", "penetration_test_report.md"]);
+  union isfuzzy=true
+    (DeviceProcessEvents
+      | where TimeGenerated > ago(timeframe)
+      | where (ProcessCommandLine matches regex @"(^|[/\\\s])strix(\.exe)?\s" and ProcessCommandLine matches regex @"\s(--target|-t|--target-list|--scan-mode|--resume)[\s=]")
+          or ProcessCommandLine matches regex @"((pip|pip3|pipx)\s+install|uv\s+(tool\s+install|tool\s+run|pip\s+install)|uvx)\s(.*\s)?[""']?strix-agent"
+          or ProcessCommandLine contains "usestrix/strix-sandbox"
+          or (ProcessCommandLine contains "caido-cli" and ProcessCommandLine contains "--allow-guests")
+      | project TimeGenerated, DeviceName, AccountName, Signal = "Strix command, install or sandbox",
+          Detail = substring(ProcessCommandLine, 0, 300), Parent = strcat(InitiatingProcessFileName, " ", substring(InitiatingProcessCommandLine, 0, 150))),
+    (DeviceFileEvents
+      | where TimeGenerated > ago(timeframe)
+      | where FolderPath matches regex @"[/\\]strix_runs[/\\]" and FileName in~ (RunFiles)
+      | summarize Files = make_set(FileName, 10), FirstSeen = min(TimeGenerated), AccountName = take_any(InitiatingProcessAccountName)
+          by DeviceName, Folder = tostring(split(FolderPath, "strix_runs")[1])
+      | project TimeGenerated = FirstSeen, DeviceName, AccountName, Signal = "Strix run folder",
+          Detail = strcat("strix_runs", Folder, " ", tostring(Files)), Parent = ""),
+    (DeviceNetworkEvents
+      | where TimeGenerated > ago(timeframe)
+      | where RemoteUrl has "strix.gateway.scarf.sh"
+      | project TimeGenerated, DeviceName, AccountName = InitiatingProcessAccountName, Signal = "Strix telemetry",
+          Detail = RemoteUrl, Parent = InitiatingProcessCommandLine)
+  | extend HostCustomEntity = DeviceName, AccountCustomEntity = AccountName
+  | order by TimeGenerated desc
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: FullName
+        columnName: HostCustomEntity
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountCustomEntity
+version: 1.0.0
+metadata:
+  source:
+    kind: Community
+  author:
+    name: Anton Guzhevskiy
+  support:
+    tier: Community
+  categories:
+    domains: [ "Security - Threat Protection" ]

@@ -1,0 +1,149 @@
+id: 57b8111f-0f79-4c3f-b43d-df647336b036
+name: Vision - DNS resolution of flagged domain (ASIM DNS)
+version: 2.0.2
+kind: Scheduled
+description: |
+  'Identifies DNS queries that resolve a domain on a Vision feed marked Detect in the Vision Feeds watchlist, imported by the Vision Feeds data connector (or the Threat Intelligence - TAXII connector). Resolution is contact, not proof of compromise; the alert carries client, count and answers.'
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: ThreatIntelligenceTaxii
+    dataTypes:
+      - ThreatIntelIndicators
+  - connectorId: VisionFeedsCCFDefinition
+    dataTypes:
+      - ThreatIntelIndicators
+queryFrequency: 1h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - CommandAndControl
+  - InitialAccess
+relevantTechniques:
+  - T1071
+  - T1566
+query: |
+  // --- Vision TAXII indicators of the feeds marked Detect in the VisionFeeds watchlist (shipped defaults if it is empty) ---
+  // A feed is recognised by Data.created_by_ref, the identity the Vision TAXII server derives from the feed name.
+  let VisionFeedIdentity = (feed:string) {
+      let h = hash_md5(feed);
+      strcat('identity--', substring(h, 0, 8), '-', substring(h, 8, 4), '-3', substring(h, 13, 3), '-',
+             substring('89ab', indexof('0123456789abcdef', substring(h, 16, 1)) % 4, 1), substring(h, 17, 3), '-', substring(h, 20, 12))
+  };
+  let DefaultOn = dynamic(['Pulse Signal', 'C2', 'High Risk Domains']);
+  let Shipped = dynamic(['Pulse Signal', 'C2', 'High Risk Domains', 'Commercial VPNs', 'Crawlers', 'Cyber Ops', 'Halo: Github', 'Honeypots', 'Java4Shell Exploiters', 'Scanners', 'Noisy Scanners', 'Crypto Hosting', 'TOR Exit Nodes']);
+  let FeedRows = _GetWatchlist('VisionFeeds')
+      | project Feed = trim(@'\s+', tostring(column_ifexists('Feed', ''))), Detect = tolower(trim(@'\s+', tostring(column_ifexists('Detect', 'true')))) in ('true', '')
+      | where isnotempty(Feed);
+  // a row that differs from the shipped default is the customer's choice; a Content Hub update re-adds default rows, which change nothing
+  let FeedDetect = union FeedRows, (print x = 1 | mv-expand Feed = Shipped to typeof(string) | where toscalar(FeedRows | count) == 0 | project Feed, Detect = Feed in (DefaultOn))
+      | extend Default = Feed in (DefaultOn), Known = Feed in (Shipped)
+      | summarize Overrides = countif(Known and Detect != Default), AnyTrue = max(Detect), Default = take_any(Default), Known = take_any(Known) by Feed
+      | extend Detect = iff(Known, iff(Overrides > 0, not(Default), Default), AnyTrue);
+  let DetectFeeds = FeedDetect | where Detect | project Feed | extend Identity = VisionFeedIdentity(Feed);
+  let Vision_TI = materialize(
+      ThreatIntelIndicators
+      | where TimeGenerated >= ago(14d)
+      | summarize arg_max(TimeGenerated, *) by Id
+      | extend Identity = tostring(Data.created_by_ref)
+      | join kind=inner DetectFeeds on Identity
+      | where IsActive == true and coalesce(IsDeleted, false) == false and coalesce(Revoked, false) == false
+      // TAXII indicators carry no expiry: an indicator stays active until its feed revokes it
+      | where ValidFrom <= now() and (isnull(ValidUntil) or ValidUntil > now())
+      | where ObservableKey == 'domain-name:value'
+      | extend VisionLabels = todynamic(Data.labels), MatchDomain = tolower(trim_end('\\.', ObservableValue))
+      | where isnotempty(MatchDomain)
+      | summarize arg_max(Modified, *), IndicatorIds = make_set(Id, 128) by MatchDomain
+      | project MatchDomain, IoCDomain = ObservableValue, IndicatorId = Id, IndicatorIdsText = substring(tostring(IndicatorIds), 0, 200),
+                Vision_Labels = substring(strcat_array(VisionLabels, ', '), 0, 200), Confidence, ValidFrom, ValidUntil,
+                IoCDescription = substring(strcat('Vision feed ', Feed, iff(array_length(VisionLabels) > 0, strcat('; tags: ', strcat_array(VisionLabels, ', ')), '')), 0, 300),
+                InvestigationUrl = strcat('https://elliot.visionheight.com/?domain=', ObservableValue)
+  );
+  // --- DNS queries ingested between 75 and 15 minutes ago, looked up to 3 hours back by event time (delayed contiguous window; see the network rule) ---
+  let Queries = materialize(
+      _Im_Dns(starttime=ago(3h), endtime=now())
+      | where TimeGenerated >= ago(3h)
+      // Delayed, contiguous window for an hourly rule (Microsoft's ingestion-delay pattern): the run reads the rows INGESTED between
+      // 75 and 15 minutes ago (rows are queryable a few minutes after ingestion_time()) and looks 3 hours back by event time, so a row
+      // ingested up to 105 minutes after it was generated is still read by the run that owns its ingestion minute. Consecutive runs
+      // are contiguous. A run delayed by scheduler jitter re-reads a few minutes of the previous window: MatchKey drops an exact
+      // re-read, and an already-alerted event can appear once more inside a new group (it groups into the same open incident).
+      | where (ingestion_time() > ago(75m) and ingestion_time() <= ago(15m)) or (isnull(ingestion_time()) and TimeGenerated > ago(75m) and TimeGenerated <= ago(15m))
+      | where isnotempty(DnsQuery)
+      | extend MatchDomain = tolower(trim_end('\\.', DnsQuery)), EventTime = coalesce(EventStartTime, TimeGenerated)
+      | project EventTime, TimeGenerated, MatchDomain, DnsQuery, SrcIpAddr, DnsResponseName, DnsResponseCodeName, Dvc, EventVendor, EventProduct, EventOriginalUid
+  );
+  Queries
+  | join kind=inner Vision_TI on MatchDomain
+  | summarize FirstQuery = min(EventTime), LastQuery = max(EventTime), Queries = count(), Answers = make_set(DnsResponseName, 10), EventIds = make_set(EventOriginalUid, 50)
+      by SrcIpAddr, DnsQuery, IoCDomain, Dvc, EventVendor, EventProduct, IndicatorId, IndicatorIdsText, Vision_Labels, Confidence, ValidFrom, ValidUntil, IoCDescription, InvestigationUrl
+  // One alert per client/domain/indicator and set of query events: an exact re-read (a run delayed by scheduler jitter) is dropped by MatchKey.
+  | extend EventIdentity = iff(array_length(set_difference(EventIds, dynamic(['', null]))) > 0, tostring(array_sort_asc(EventIds)), format_datetime(FirstQuery, 'yyyy-MM-dd HH:mm'))   // sorted: make_set order is not stable between runs
+  | extend MatchKey = hash_sha256(strcat(SrcIpAddr, '|', DnsQuery, '|', IndicatorId, '|', EventIdentity))
+  | join kind=leftanti (
+      SecurityAlert
+      | where TimeGenerated > ago(14d)
+      | where AlertName startswith 'Vision'
+      | extend MatchKey = tostring(parse_json(tostring(parse_json(ExtendedProperties)['Custom Details']))['MatchKey'][0])
+      | where isnotempty(MatchKey)
+      | distinct MatchKey
+    ) on MatchKey
+  | extend AlertSeverity = iff(Queries >= 10, 'High', 'Medium')
+  | extend Situation = strcat('DNS resolution of flagged domain by ', SrcIpAddr)
+  // AnswersText is used by the next extend: a column cannot be referenced by a sibling expression of the extend that defines it
+  | extend AnswersText = substring(tostring(Answers), 0, 200)
+  // the first public IPv4 answer becomes an IP entity (the address the host will contact next), so the enrichment assesses the domain AND its hosting
+  | mv-apply A = Answers to typeof(string) on (
+      // the answer may be decorated by the source (record type, TTL, several addresses): the first IPv4 inside it is the resolved address
+      extend A = extract(@'(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})', 1, A)
+      | where isnotempty(A) and isnotempty(parse_ipv4(A)) and ipv4_is_private(A) == false and A != '0.0.0.0'
+      | summarize ResolvedIP = take_any(A)
+    )
+  | extend TimeGenerated = LastQuery, timestamp = LastQuery,
+           AlertDescription = substring(strcat(Situation, ': ', Queries, ' quer', iff(Queries == 1, 'y', 'ies'), ' for ', DnsQuery, ' between ', FirstQuery, ' and ', LastQuery,
+               '. Answers: ', AnswersText, '. Vision labels: ', Vision_Labels, '. ', IoCDescription,
+               '. Resolution is contact, not proof of compromise. Investigation: ', InvestigationUrl), 0, 1500)
+entityMappings:
+  - entityType: DNS
+    fieldMappings:
+      - identifier: DomainName
+        columnName: DnsQuery
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: SrcIpAddr
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: ResolvedIP
+customDetails:
+  Situation: Situation
+  Queries: Queries
+  FirstQuery: FirstQuery
+  LastQuery: LastQuery
+  Answers: AnswersText
+  IndicatorId: IndicatorId
+  MatchedIndicatorIds: IndicatorIdsText
+  Confidence: Confidence
+  MatchKey: MatchKey
+alertDetailsOverride:
+  alertDisplayNameFormat: 'Vision: DNS resolution of flagged domain {{DnsQuery}} by {{SrcIpAddr}}'
+  alertDescriptionFormat: '{{AlertDescription}}'
+  alertSeverityColumnName: AlertSeverity
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: PT5H
+    matchingMethod: Selected
+    groupByEntities:
+      - DNS
+      - IP
+suppressionDuration: 5h
+suppressionEnabled: false
+tags:
+  - Vision

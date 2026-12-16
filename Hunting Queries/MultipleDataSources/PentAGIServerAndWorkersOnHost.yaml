@@ -1,0 +1,73 @@
+id: ec414546-9949-5a2a-aaaf-46f5640df6db
+name: PentAGI - server and worker containers on a host
+description: |
+  Identifies hosts running the PentAGI agentic attack framework: its agent command wrapper, pentagi-terminal worker containers, worker ports published from 28000 and the update check to update.pentagi.com.
+description-detailed: |
+  PentAGI is an agentic attack framework that has been reported in live intrusions. Someone running it on your own
+  hosts is an authorized tester, an insider or an intruder staging from your network. Signals from its source code:
+  - Every agent command runs in the flow's Kali container through a wrapper that ignores hangups and raises its own
+    oom_score_adj: sh -c 'trap "" HUP; read -r adj 2>/dev/null </proc/self/oom_score_adj && echo $((adj + 1))
+    2>/dev/null >/proc/self/oom_score_adj; exec sh -c "$0"' <command>.
+  - Worker containers are named pentagi-terminal-<flow id> and run vxcontrol/kali-linux by default.
+  - Each flow publishes two ports from 28000 on every interface.
+  - The server calls update.pentagi.com every three hours.
+  The wrapper, container prefix and update check need a code change to remove; ports and images are configuration.
+  Reference: https://github.com/ThreatDefence/agentic-attack-detections/tree/main/frameworks/pentagi
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceProcessEvents
+      - DeviceNetworkEvents
+tactics:
+  - ResourceDevelopment
+  - Execution
+relevantTechniques:
+  - T1588.002
+  - T1059.004
+query: |
+  let timeframe = 14d;
+  let PortsBase = 28000;
+  union isfuzzy=true
+    (DeviceProcessEvents
+      | where TimeGenerated > ago(timeframe)
+      | where (ProcessCommandLine contains "/proc/self/oom_score_adj" and ProcessCommandLine contains "exec sh -c")
+          or ProcessCommandLine has_any ("pentagi-terminal-", "vxcontrol/kali-linux", "vxcontrol/pentagi", "vxcontrol/scraper")
+      | project TimeGenerated, DeviceName, AccountName, Signal = "PentAGI agent command or container",
+          Detail = substring(ProcessCommandLine, 0, 300), Actor = InitiatingProcessFileName),
+    (DeviceNetworkEvents
+      | where TimeGenerated > ago(timeframe)
+      | where ActionType == "ListeningConnectionCreated" and LocalPort between (PortsBase .. PortsBase + 1999)
+      | where InitiatingProcessFileName in~ ("docker-proxy", "dockerd", "containerd")
+      | summarize Ports = make_set(LocalPort, 20), Listeners = dcount(LocalPort), FirstSeen = min(TimeGenerated),
+          AccountName = take_any(InitiatingProcessAccountName) by DeviceName
+      | where Listeners >= 2
+      | project TimeGenerated = FirstSeen, DeviceName, AccountName, Signal = "Worker ports published in 28000-29999",
+          Detail = tostring(Ports), Actor = "docker"),
+    (DeviceNetworkEvents
+      | where TimeGenerated > ago(timeframe)
+      | where RemoteUrl has_any ("update.pentagi.com", "support.pentagi.com")
+      | summarize Calls = count(), FirstSeen = min(TimeGenerated), Actor = take_any(InitiatingProcessFileName),
+          AccountName = take_any(InitiatingProcessAccountName) by DeviceName, RemoteUrl
+      | project TimeGenerated = FirstSeen, DeviceName, AccountName, Signal = "PentAGI update check",
+          Detail = strcat(RemoteUrl, " x", Calls), Actor)
+  | extend HostCustomEntity = DeviceName, AccountCustomEntity = AccountName
+  | order by TimeGenerated desc
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: FullName
+        columnName: HostCustomEntity
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountCustomEntity
+version: 1.0.0
+metadata:
+  source:
+    kind: Community
+  author:
+    name: Anton Guzhevskiy
+  support:
+    tier: Community
+  categories:
+    domains: [ "Security - Threat Protection" ]
