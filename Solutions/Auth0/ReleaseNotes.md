@@ -1,5 +1,6 @@
 | **Version** | **Date Modified (DD-MM-YYYY)** | **Change History**                                     |
 |-------------|--------------------------------|--------------------------------------------------------|
+| 3.2.3       | 08-12-2026                     | Fixed duplicate ingestion on initial connection and reconnection, and improved rate-limit handling |
 | 3.2.2       | 20-04-2026                     | Repackaged the **Solution** to V3.1 version 3.2.2 and updated **Data Connector** documentation link. |
 | 3.2.1       | 23-09-2026                     | Added OrganizationId, OrganizationName, and SecurityContext fields to the Auth0 Logs (via Codeless Connector Framework) **Data Connector**. |
 | 3.2.0       | 20-07-2026                     | Auth0 Logs (via Codeless Connector Framework) **Data Connector** now supports collecting from multiple Auth0 hosts (multi-domain) and tags each record with the **Auth0Domain** column |

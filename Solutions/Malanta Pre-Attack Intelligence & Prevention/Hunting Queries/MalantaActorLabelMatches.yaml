@@ -1,0 +1,34 @@
+id: 97ab0a73-4bf0-4c5b-9ca8-eaee927c5a72
+name: Malanta - Internal matches by source-provided actor label
+description: |
+  'Groups internal DNS matches of the last 7 days by the apt: actor labels Malanta attaches to individual indicators. These labels are source-provided, indicator-level attribution; nothing here is inferred from cluster membership or co-hosting. DNS telemetry comes from the ASIM DNS parser (_Im_Dns).'
+requiredDataConnectors:
+  - connectorId: ThreatIntelligenceTaxii
+    dataTypes:
+      - ThreatIntelIndicators
+tactics:
+  - ResourceDevelopment
+relevantTechniques:
+  - T1583.001
+query: |
+  let dnsMatches = (lookback:timespan) {
+        _Im_Dns(starttime = ago(lookback), endtime = now())
+        | where isnotempty(DnsQuery)
+        | extend QueryName = trim_end(@"\.", tolower(DnsQuery))
+        // Match the name and each parent (a.b.example.com -> b.example.com -> example.com); a bare TLD is skipped.
+        | extend NameLabels = split(QueryName, ".")
+        | mv-expand with_itemindex = LabelIndex NameLabel = NameLabels to typeof(string)
+        | where LabelIndex < array_length(NameLabels) - 1
+        | extend Candidate = strcat_array(array_slice(NameLabels, LabelIndex, -1), ".")
+        | join kind=inner (MalantaIndicators() | where ObservableType == "domain" and not(Revoked) and not(IsDeleted)
+            | project Candidate = NormalizedObservable, StixId, Classification, Active, Freshness, FirstObserved, LastObserved, ActorLabels) on Candidate
+    };
+  let lookback = 7d;
+  dnsMatches(lookback)
+  | where array_length(ActorLabels) > 0
+  | mv-expand Actor = ActorLabels to typeof(string)
+  | summarize Hosts = dcount(SrcHostname), HostSample = make_set(SrcHostname, 10), Indicators = make_set(Candidate, 20),
+      FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by Actor
+  | extend AttributionSource = "Malanta apt: label on the indicator (source-provided)"
+  | order by Hosts desc
+version: 1.0.1

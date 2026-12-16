@@ -1,0 +1,93 @@
+id: c80729fd-e3ca-4af4-9e67-52e48f4f5790
+name: Copilot - Cross-prompt injection (XPIA) from a shared file and the users it reached
+description: |
+  Identifies Microsoft 365 Copilot interactions where a cross-prompt injection attack (XPIA) was found in a file Copilot read. Lists every user the same file reached, showing the blast radius of a poisoned shared file.
+description-detailed: |
+  Identifies Microsoft 365 Copilot interactions where Microsoft's prompt shields flagged a cross-prompt injection attack
+  (XPIA) inside a resource that Copilot read to answer the user. In an XPIA, also called indirect prompt injection
+  (MITRE ATLAS AML.T0051.001), an attacker plants hidden instructions in a document, email or page. Any user who later
+  asks Copilot about that content can trigger them, for example to leak data or to show a phishing link.
+  The existing "Copilot - Jailbreak Attempt Detected" rule covers prompts typed by the user. This query covers the other
+  path: malicious content waiting in shared storage (T1080, Taint Shared Content).
+  For each flagged resource the query returns one row per affected user, together with UsersReached: the number of
+  distinct users whose Copilot interactions read the same resource AND had XPIA flagged on it. Users who opened the file
+  without Copilot, or whose interaction was not flagged, are not counted. This shows the blast radius and which users to contact.
+  Resources are grouped by the resource ID from the audit record (for example the OneDrive or SharePoint file ID). If no
+  ID is present, SiteUrl plus file name is used, because SiteUrl can be a site URL shared by many files rather than the file path.
+  Severity reflects exposure, not confirmed malicious intent:
+  - High: the same flagged resource reached 2 or more users, so the content is shared and more people were exposed.
+  - Medium: the flagged resource reached 1 user.
+  A High result still needs review of the file content to confirm whether the injected instructions are malicious.
+  Next steps: find who created or last modified the file (OfficeActivity, Operation FileUploaded or FileModified on the
+  same SiteUrl), remove or quarantine it, and review what the affected users did after the interaction.
+  False positives: prompt shields can occasionally flag documents that contain instructions written for people, such as
+  runbooks or prompt libraries. Add the resource ID (or file URL) of reviewed files to ExcludedResources.
+requiredDataConnectors:
+  - connectorId: MicrosoftCopilot
+    dataTypes:
+      - CopilotActivity
+tactics:
+  - LateralMovement
+  - InitialAccess
+relevantTechniques:
+  - T1080
+query: |
+  let lookback = 7d;
+  // Resource IDs or file URLs of resources reviewed and confirmed safe
+  let ExcludedResources = dynamic([]);
+  let XpiaHits = CopilotActivity
+      | where TimeGenerated > ago(lookback)
+      | where RecordType == "CopilotInteraction"
+      | mv-expand Resource = LLMEventData.AccessedResources
+      | where tobool(Resource.XPIADetected) == true
+      | extend
+          ResourceName = tostring(Resource.Name),
+          ResourceUrl = tostring(Resource.SiteUrl),
+          ResourceType = tostring(Resource.Type),
+          ResourceId = tostring(Resource.ID)
+      | where ResourceId !in (ExcludedResources) and ResourceUrl !in (ExcludedResources)
+      // Group by the resource ID; SiteUrl alone can be a site URL shared by many files
+      | extend ResourceKey = iff(isnotempty(ResourceId), ResourceId, strcat(ResourceUrl, "|", ResourceName));
+  let ResourceSpread = XpiaHits
+      | summarize UsersReached = dcount(ActorName) by ResourceKey;
+  XpiaHits
+  | summarize
+      FirstSeen = min(TimeGenerated),
+      LastSeen = max(TimeGenerated),
+      Interactions = count(),
+      AppHosts = make_set(AppHost, 10),
+      SourceIPs = make_set(SrcIpAddr, 10),
+      ResourceName = take_any(ResourceName),
+      ResourceUrl = take_any(ResourceUrl),
+      ResourceType = take_any(ResourceType),
+      ResourceId = take_any(ResourceId)
+      by ActorName, ResourceKey
+  | join kind=inner ResourceSpread on ResourceKey
+  | extend Severity = iff(UsersReached >= 2, "High", "Medium")
+  | extend AccountCustomEntity = ActorName, IPCustomEntity = tostring(SourceIPs[0])
+  | project FirstSeen, LastSeen, Severity, ActorName, ResourceName, ResourceUrl, ResourceType, ResourceId, UsersReached,
+      Interactions, AppHosts, SourceIPs, AccountCustomEntity, IPCustomEntity
+  | order by UsersReached desc, FirstSeen asc
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountCustomEntity
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPCustomEntity
+  - entityType: URL
+    fieldMappings:
+      - identifier: Url
+        columnName: ResourceUrl
+version: 1.0.1
+metadata:
+    source:
+        kind: Community
+    author:
+        name: Syed Ishrar Ali
+    support:
+        tier: Community
+    categories:
+        domains: [ "Security - Threat Protection" ]

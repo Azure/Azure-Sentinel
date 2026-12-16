@@ -1,8 +1,18 @@
 # Changelog for imAuthentication.yaml
 
+## Version 0.3.28
+
+- (2026-12-16) Preserve upstream provider routing and cutoff handling while registering the Cato Cloud source parser. - [PR #15671](https://github.com/Azure/Azure-Sentinel/pull/15671)
+
+## Version 0.4.1
+
+- (2024-06-07) ASimAuthenticationCiscoMeraki.yaml-9 - [PR #10613](https://github.com/Azure/Azure-Sentinel/pull/10613)
+
 ## Version 0.3.27
 
 - (2026-11-25) Add Cato Cloud Authentication filtering parser - [PR #15671](https://github.com/Azure/Azure-Sentinel/pull/15671)
+- (2026-12-03) Honor exact workspace watchlist keys and forward raw-event cutoffs without converting built-in identities. - [PR #15982](https://github.com/Azure/Azure-Sentinel/pull/15982)
+- Set the declared schema version to `1.0.0`.
 
 ## Version 0.3.26
 
@@ -110,10 +120,6 @@
 
 - (2024-06-19) april entity mapping updates diana p3 - [PR #10342](https://github.com/Azure/Azure-Sentinel/pull/10342)
 - (2024-04-19) Authentication parser filter update - [PR #10243](https://github.com/Azure/Azure-Sentinel/pull/10243)
-
-## Version 0.4.1
-
-- (2024-06-07) ASimAuthenticationCiscoMeraki.yaml-9 - [PR #10613](https://github.com/Azure/Azure-Sentinel/pull/10613)
 
 ## Version 0.3.0
 

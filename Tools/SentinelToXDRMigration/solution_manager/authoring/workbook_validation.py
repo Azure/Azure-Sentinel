@@ -485,8 +485,8 @@ def _expected_workbook_contracts(template: Mapping[str, Any], selected: bool) ->
         if not isinstance(provenance, dict) or any(provenance.get(key) != value for key, value in installation["contentProvenance"].items()):
             raise ValueError("workbook registration provenance mismatches installation")
         iid = installation["instanceId"]
-        if not isinstance(iid, str) or iid == cid or str(uuid.UUID(iid)) != iid or str(uuid.UUID(cid)) != cid:
-            raise ValueError("installed workbook identity must be distinct")
+        if not isinstance(iid, str) or not isinstance(cid, str) or str(uuid.UUID(iid)) != iid or str(uuid.UUID(cid)) != cid or iid != cid:
+            raise ValueError("installed workbook identity must match canonical content identity")
         if _canonical_sha256(registration.get("mainTemplate")) != install_templates[cid]:
             raise ValueError("registered workbook installation template differs from candidate install")
         quartet = installation["contentProvenance"]
@@ -840,8 +840,12 @@ def verify_workbook_readback(plan: Mapping[str, Any], evidence: Mapping[str, Any
         seen_operations: set[str] = set()
         seen_writes: set[str] = set()
         for wanted, observed in zip(expected, observations):
-            if wanted.get("contentId") == wanted.get("instanceId") or not wanted.get("contentId") or not wanted.get("instanceId"):
-                reasons.append("distinct canonical content/installation identity required")
+            if (
+                not wanted.get("contentId")
+                or not wanted.get("instanceId")
+                or str(wanted.get("contentId")).casefold() != str(wanted.get("instanceId")).casefold()
+            ):
+                reasons.append("matching canonical content/installation identity required")
             for phase in ("installation", "registration", "repeatInstallation", "update"):
                 result = observed.get(phase) or {}
                 expected_phase = wanted.get(phase)

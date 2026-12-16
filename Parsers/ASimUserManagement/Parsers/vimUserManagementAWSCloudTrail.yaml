@@ -1,12 +1,12 @@
 Parser:
   Title: User Management ASIM filtering parser for AWS Cloud Trail
-  Version: '0.1.1'
-  LastUpdated: Oct 23, 2026
+  Version: '0.1.2'
+  LastUpdated: Dec 09, 2026
 Product:
   Name: AWS Cloud Trail
 Normalization:
   Schema: UserManagement
-  Version: '0.1.2'
+  Version: '1.0.0'
 References:
 - Title: ASIM User Management Schema
   Link: https://aka.ms/ASimUserManagementDoc
@@ -43,6 +43,9 @@ ParserParams:
   - Name: pack
     Type: bool
     Default: false
+  - Name: cutofftime
+    Type: datetime
+    Default: datetime(null)
 ParserQuery: |
   let ParseIAMEvents = (T: (EventSource: string, EventName: string, RequestParameters: dynamic, ResponseElements: dynamic)) {
     let IAMEventNameLookup = datatable(EventName: string, EventType: string)
@@ -210,6 +213,7 @@ ParserQuery: |
         "iam.amazonaws.com", "IAM"
     ];
     let SupportedEvents = AWSCloudTrail
+        | where isnull(cutofftime) or TimeGenerated < cutofftime
         | where not(disabled)
         | where EventSource in (SupportedEventSources)
         | where (isnull(starttime) or TimeGenerated >= starttime)
@@ -229,7 +233,7 @@ ParserQuery: |
         EventEndTime = TimeGenerated,
         EventSeverity = "Informational",
         EventSchema = "UserManagement",
-        EventSchemaVersion = "0.1.2",
+        EventSchemaVersion = "1.0.0",
         EventVendor = "AWS",
         EventProduct = "CloudTrail",
         Dvc = "CloudTrail",
@@ -263,8 +267,8 @@ ParserQuery: |
         "ReadOnly", ReadOnly,
         "RequestParameters", RequestParameters,
         "ResponseElements", ResponseElements
-    ), dynamic([]))
-    | extend AdditionalFields = iff(pack, bag_merge(AdditionalFields, AdditionalData), dynamic([]))
+    ), dynamic({}))
+    | extend AdditionalFields = iff(pack, bag_merge(AdditionalFields, AdditionalData), dynamic({}))
     // Alias
     | extend
         User = ActorUsername,

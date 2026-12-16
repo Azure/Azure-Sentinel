@@ -1,0 +1,78 @@
+id: 37912a95-3760-43ff-8f29-a0d781fb2218
+name: DugganUSA - device reached a domain or URL indicator (Defender for Endpoint)
+description: |
+  'Devices whose network connections reached a DugganUSA domain (exact host or subdomain) or URL indicator, from Defender for Endpoint DeviceNetworkEvents.RemoteUrl.'
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceNetworkEvents
+  - connectorId: ThreatIntelligenceTaxii
+    dataTypes:
+      - ThreatIntelIndicators
+tactics:
+  - CommandAndControl
+relevantTechniques:
+  - T1071
+  - T1568
+query: |
+  let dugganusa_identity = "identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d";
+  let confidence_floor = 80;
+  let lookback = 1d;
+  // URL key: scheme and host lowercased (case-insensitive), path and query kept as written (case-sensitive);
+  // only a bare "/" path is dropped, so http://a.com/ and http://a.com match but /Payload and /payload do not.
+  let urlkey = (u:string) {
+      let pre = iff(u has "://", extract(@"^([^:/?#]+://[^/?#]*)", 1, u), extract(@"^([^/?#]*)", 1, u));
+      let rest = substring(u, strlen(pre));
+      strcat(tolower(trim_end(@"\.", pre)), iff(rest == "/", "", rest))
+  };
+  let DugganUSA =
+      ThreatIntelIndicators
+      | where TimeGenerated > ago(14d)
+      | where SourceSystem has "DugganUSA" or tostring(Data.created_by_ref) == dugganusa_identity
+      | summarize arg_max(TimeGenerated, *) by Id
+      | where IsActive == true and IsDeleted == false
+      | where isempty(ValidUntil) or ValidUntil > now()
+      | where Confidence >= confidence_floor
+      | where ObservableKey in ("domain-name:value", "url:value")
+      | extend Key = iff(ObservableKey == "url:value",
+          strcat("url|", urlkey(tostring(ObservableValue))),
+          strcat("dom|", tolower(trim_end(@"\.", tostring(ObservableValue)))))
+      | where not(Key matches regex @"^dom\|\d{1,3}(\.\d{1,3}){3}$")
+      | project Key, Confidence, IndicatorType = ObservableKey,
+          IndicatorName = tostring(Data.name), IndicatorDescription = tostring(Data.description),
+          IndicatorStixId = tostring(Data.id), IndicatorTags = Tags
+      | summarize arg_max(Confidence, *) by Key;
+  let Traffic =
+      DeviceNetworkEvents
+      | where Timestamp > ago(lookback)
+      | where isnotempty(RemoteUrl)
+      | extend Host = tolower(trim_end(@"\.", tostring(parse_url(iff(RemoteUrl has "://", RemoteUrl, strcat("http://", RemoteUrl))).Host)))
+      | where isnotempty(Host)
+      // Every parent of the host down to two labels, so x.a.b.example.co.uk can match a.b.example.co.uk.
+      | extend Labels = split(Host, ".")
+      | extend Candidates = array_concat(pack_array(strcat("url|", urlkey(RemoteUrl))),
+          iff(array_length(Labels) >= 2, range(0, array_length(Labels) - 2, 1), dynamic([])))
+      | mv-expand Candidate = Candidates
+      | extend Key = iff(tostring(Candidate) startswith "url|", tostring(Candidate), strcat("dom|", strcat_array(array_slice(Labels, toint(Candidate), -1), ".")))
+      | distinct Timestamp, DeviceId, DeviceName, ReportId, ActionType, RemoteIP, RemotePort, RemoteUrl, Host, Key,
+          InitiatingProcessFileName, InitiatingProcessCommandLine, InitiatingProcessAccountUpn;
+  DugganUSA
+  | join kind=inner Traffic on Key
+  | extend MatchType = case(IndicatorType == "url:value", "exact URL",
+                            Key == strcat("dom|", Host), "exact host", "parent domain")
+  // ReportId repeats over time on a device: Timestamp is part of the event identity.
+  | summarize arg_max(Confidence, *) by Timestamp, ReportId, DeviceId
+  | project Timestamp, DeviceId, DeviceName, ReportId, ActionType, RemoteUrl, RemoteIP, RemotePort, MatchType,
+      MatchedIndicator = substring(Key, 4), IndicatorType, Confidence, IndicatorName, IndicatorDescription,
+      IndicatorStixId, IndicatorTags, InitiatingProcessFileName, InitiatingProcessCommandLine, InitiatingProcessAccountUpn
+  | order by Confidence desc, Timestamp desc
+entityMappings:
+  - entityType: URL
+    fieldMappings:
+      - identifier: Url
+        columnName: RemoteUrl
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: DeviceName
+version: 1.0.0

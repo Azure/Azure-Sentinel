@@ -1,0 +1,578 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "title": "Enrich incident with Privara Unmask",
+    "description": "When an incident is created, looks up every SHA-256 file hash on the incident in your Privara Unmask account (GET /jobs?sha256=, free) and adds a comment with the newest analysis: outcome, malware family, the recovered C2 servers (defanged) with their liveness check and confidence, and a link to the analysis. Says clearly when a sample has not been analysed yet or is still running. Optionally tags the incident when a C2 was found. Never submits samples, so it never causes a charge.",
+    "prerequisites": [
+      "1. A Privara Unmask account and an Unmask API key with the read scope, created at https://app.tajapps.com/dashboard/unmask/api.",
+      "2. An Azure Key Vault (Azure RBAC permission model) holding that key as a secret, by default named PrivaraUnmaskApiKey. Store the key itself (pvu_...), without 'Bearer'."
+    ],
+    "postDeployment": [
+      "1. Give the playbook's system-assigned managed identity the 'Key Vault Secrets User' role on the Key Vault (Key Vault > Access control (IAM) > Add role assignment > Managed identity > Logic app).",
+      "2. Give the same managed identity the 'Microsoft Sentinel Responder' role on the workspace's resource group, so it can read entities, add comments and tags.",
+      "3. Create an automation rule that runs this playbook when an incident is created (Microsoft Sentinel > Automation > Create > Automation rule), or run it by hand from an incident. The Microsoft Sentinel service account also needs the 'Microsoft Sentinel Automation Contributor' role on the playbook's resource group to run playbooks from automation rules."
+    ],
+    "lastUpdateTime": "2026-11-28T00:00:00.000Z",
+    "entities": [
+      "FileHash"
+    ],
+    "tags": [
+      "Enrichment"
+    ],
+    "support": {
+      "tier": "Partner",
+      "name": "TAJ APPS",
+      "email": "support@tajapps.com",
+      "link": "https://tajapps.com/unmask/"
+    },
+    "author": {
+      "name": "TAJ APPS"
+    }
+  },
+  "parameters": {
+    "PlaybookName": {
+      "type": "string",
+      "defaultValue": "PrivaraUnmask-EnrichIncident",
+      "metadata": {
+        "description": "Name of the playbook (Logic App)."
+      }
+    },
+    "KeyVaultName": {
+      "type": "string",
+      "metadata": {
+        "description": "Name of the Azure Key Vault that holds your Unmask API key. The vault must be in the same subscription. After deployment, give this playbook's managed identity the 'Key Vault Secrets User' role on it."
+      }
+    },
+    "KeyVaultSecretName": {
+      "type": "string",
+      "defaultValue": "PrivaraUnmaskApiKey",
+      "metadata": {
+        "description": "Name of the Key Vault secret that holds the Unmask API key (the whole key, starting with pvu_, without 'Bearer')."
+      }
+    },
+    "UnmaskApiBaseUrl": {
+      "type": "string",
+      "defaultValue": "https://unmask-api.tajapps.com/api/unmask/v1",
+      "metadata": {
+        "description": "Privara Unmask API address, without a trailing slash. Leave the default unless Privara Unmask support gave you another one."
+      }
+    },
+    "AddIncidentTag": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Add a tag to the incident when Privara Unmask found a C2 (live or dead) for one of its file hashes."
+      }
+    },
+    "IncidentTag": {
+      "type": "string",
+      "defaultValue": "Privara Unmask: C2 found",
+      "metadata": {
+        "description": "Tag to add when AddIncidentTag is true."
+      }
+    }
+  },
+  "variables": {
+    "MicrosoftSentinelConnectionName": "[concat('MicrosoftSentinel-', parameters('PlaybookName'))]",
+    "KeyVaultConnectionName": "[concat('KeyVault-', parameters('PlaybookName'))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Web/connections",
+      "apiVersion": "2016-06-01",
+      "name": "[variables('MicrosoftSentinelConnectionName')]",
+      "location": "[resourceGroup().location]",
+      "kind": "V1",
+      "properties": {
+        "displayName": "[variables('MicrosoftSentinelConnectionName')]",
+        "customParameterValues": {},
+        "parameterValueType": "Alternative",
+        "api": {
+          "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/azuresentinel')]"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Web/connections",
+      "apiVersion": "2016-06-01",
+      "name": "[variables('KeyVaultConnectionName')]",
+      "location": "[resourceGroup().location]",
+      "kind": "V1",
+      "properties": {
+        "displayName": "[variables('KeyVaultConnectionName')]",
+        "customParameterValues": {},
+        "parameterValueType": "Alternative",
+        "api": {
+          "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/keyvault')]"
+        },
+        "alternativeParameterValues": {
+          "vaultName": "[parameters('KeyVaultName')]"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Logic/workflows",
+      "apiVersion": "2017-07-01",
+      "name": "[parameters('PlaybookName')]",
+      "location": "[resourceGroup().location]",
+      "tags": {
+        "LogicAppsCategory": "security",
+        "hidden-SentinelTemplateName": "PrivaraUnmask-EnrichIncident",
+        "hidden-SentinelTemplateVersion": "1.0"
+      },
+      "identity": {
+        "type": "SystemAssigned"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/connections', variables('MicrosoftSentinelConnectionName'))]",
+        "[resourceId('Microsoft.Web/connections', variables('KeyVaultConnectionName'))]"
+      ],
+      "properties": {
+        "state": "Enabled",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "UnmaskApiBaseUrl": {
+              "defaultValue": "https://unmask-api.tajapps.com/api/unmask/v1",
+              "type": "String"
+            },
+            "AddIncidentTag": {
+              "defaultValue": true,
+              "type": "Bool"
+            },
+            "IncidentTag": {
+              "defaultValue": "Privara Unmask: C2 found",
+              "type": "String"
+            }
+          },
+          "triggers": {
+            "Microsoft_Sentinel_incident": {
+              "type": "ApiConnectionWebhook",
+              "inputs": {
+                "body": {
+                  "callback_url": "@{listCallbackUrl()}"
+                },
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                  }
+                },
+                "path": "/incident-creation"
+              }
+            }
+          },
+          "actions": {
+            "Entities_-_Get_FileHashes": {
+              "type": "ApiConnection",
+              "runAfter": {},
+              "inputs": {
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                  }
+                },
+                "method": "post",
+                "path": "/entities/filehash",
+                "body": "@triggerBody()?['object']?['properties']?['relatedEntities']"
+              }
+            },
+            "Filter_SHA-256_hashes": {
+              "type": "Query",
+              "runAfter": {
+                "Entities_-_Get_FileHashes": [
+                  "Succeeded"
+                ]
+              },
+              "inputs": {
+                "from": "@coalesce(body('Entities_-_Get_FileHashes')?['Filehashes'], json('[]'))",
+                "where": "@equals(length(trim(string(item()?['Value']))), 64)"
+              }
+            },
+            "Any_SHA-256_on_the_incident": {
+              "type": "If",
+              "runAfter": {
+                "Filter_SHA-256_hashes": [
+                  "Succeeded"
+                ]
+              },
+              "description": "Privara Unmask identifies samples by SHA-256. Incidents without a SHA-256 file hash entity are left unchanged.",
+              "expression": {
+                "and": [
+                  {
+                    "greater": [
+                      "@length(body('Filter_SHA-256_hashes'))",
+                      0
+                    ]
+                  }
+                ]
+              },
+              "actions": {
+                "Get_Unmask_API_key": {
+                  "type": "ApiConnection",
+                  "description": "Reads the Unmask API key from Key Vault with this playbook's managed identity (role 'Key Vault Secrets User' on the vault). Inputs and outputs are hidden in run history.",
+                  "inputs": {
+                    "host": {
+                      "connection": {
+                        "name": "@parameters('$connections')['keyvault']['connectionId']"
+                      }
+                    },
+                    "method": "get",
+                    "path": "[concat('/secrets/@{encodeURIComponent(''', parameters('KeyVaultSecretName'), ''')}/value')]"
+                  },
+                  "runtimeConfiguration": {
+                    "secureData": {
+                      "properties": [
+                        "inputs",
+                        "outputs"
+                      ]
+                    }
+                  },
+                  "runAfter": {}
+                },
+                "For_each_SHA-256": {
+                  "type": "Foreach",
+                  "foreach": "@take(body('Filter_SHA-256_hashes'), 10)",
+                  "runAfter": {
+                    "Get_Unmask_API_key": [
+                      "Succeeded"
+                    ]
+                  },
+                  "runtimeConfiguration": {
+                    "concurrency": {
+                      "repetitions": 1
+                    }
+                  },
+                  "actions": {
+                    "Look_up_sample": {
+                      "type": "Http",
+                      "description": "GET /jobs?sha256= : finds this account's analyses of the sample (free, never submits anything).",
+                      "inputs": {
+                        "method": "GET",
+                        "uri": "@{parameters('UnmaskApiBaseUrl')}/jobs",
+                        "queries": {
+                          "sha256": "@{toLower(trim(string(items('For_each_SHA-256')?['Value'])))}",
+                          "limit": "10"
+                        },
+                        "headers": {
+                          "Authorization": "Bearer @{body('Get_Unmask_API_key')?['value']}",
+                          "Accept": "application/json",
+                          "User-Agent": "PrivaraUnmask-MicrosoftSentinel/3.2.2 (EnrichIncident)"
+                        },
+                        "retryPolicy": {
+                          "type": "Exponential",
+                          "count": 3,
+                          "interval": "PT15S"
+                        }
+                      },
+                      "runtimeConfiguration": {
+                        "secureData": {
+                          "properties": [
+                            "inputs"
+                          ]
+                        }
+                      },
+                      "runAfter": {}
+                    },
+                    "Filter_finished_jobs": {
+                      "type": "Query",
+                      "runAfter": {
+                        "Look_up_sample": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": {
+                        "from": "@coalesce(body('Look_up_sample')?['jobs'], json('[]'))",
+                        "where": "@equals(item()?['status'], 'done')"
+                      }
+                    },
+                    "Filter_jobs_in_progress": {
+                      "type": "Query",
+                      "runAfter": {
+                        "Filter_finished_jobs": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": {
+                        "from": "@coalesce(body('Look_up_sample')?['jobs'], json('[]'))",
+                        "where": "@or(equals(item()?['status'], 'queued'), equals(item()?['status'], 'running'))"
+                      }
+                    },
+                    "Has_a_finished_analysis": {
+                      "type": "If",
+                      "runAfter": {
+                        "Filter_jobs_in_progress": [
+                          "Succeeded"
+                        ]
+                      },
+                      "expression": {
+                        "and": [
+                          {
+                            "greater": [
+                              "@length(body('Filter_finished_jobs'))",
+                              0
+                            ]
+                          }
+                        ]
+                      },
+                      "actions": {
+                        "Compose_job": {
+                          "type": "Compose",
+                          "description": "Newest finished analysis (GET /jobs lists newest first).",
+                          "inputs": "@first(body('Filter_finished_jobs'))",
+                          "runAfter": {}
+                        },
+                        "Format_C2_rows": {
+                          "type": "Select",
+                          "runAfter": {
+                            "Compose_job": [
+                              "Succeeded"
+                            ]
+                          },
+                          "inputs": {
+                            "from": "@take(coalesce(outputs('Compose_job')?['c2'], json('[]')), 25)",
+                            "select": "@concat('<tr><td><code>', replace(replace(replace(string(item()?['defanged']), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '</code></td><td>', replace(replace(replace(string(coalesce(item()?['kind'], '-')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), if(equals(item()?['port'], null), '', concat(' (port ', string(item()?['port']), ')')), '</td><td><b>', replace(replace(replace(string(coalesce(item()?['liveness']?['state'], if(equals(item()?['live'], true), 'live', 'unknown'))), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '</b>', if(empty(item()?['liveness']?['explain']), '', concat('<br/>', replace(replace(replace(string(item()?['liveness']?['explain']), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'))), '</td><td>', if(equals(item()?['confidence'], null), '-', concat(formatNumber(mul(float(coalesce(item()?['confidence'], 0)), 100), '0'), '%')), '</td><td>', replace(replace(replace(string(coalesce(item()?['source'], '-')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '</td><td>', if(equals(item()?['intel']?['known'], true), 'yes', 'no'), '</td></tr>')"
+                          }
+                        },
+                        "Add_analysis_comment": {
+                          "type": "ApiConnection",
+                          "runAfter": {
+                            "Format_C2_rows": [
+                              "Succeeded"
+                            ]
+                          },
+                          "inputs": {
+                            "host": {
+                              "connection": {
+                                "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                              }
+                            },
+                            "method": "post",
+                            "path": "/Incidents/Comment",
+                            "body": {
+                              "incidentArmId": "@triggerBody()?['object']?['id']",
+                              "message": "@{concat('<p><b>Privara Unmask</b>: analysis of SHA-256 <code>', replace(replace(replace(string(toLower(trim(string(items('For_each_SHA-256')?['Value'])))), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '</code></p>', '<p>', if(equals(outputs('Compose_job')?['outcome'], 'live'), '<b>Live C2 found</b>: a C2 server answered as the C2 of this sample at the liveness check.', if(equals(outputs('Compose_job')?['outcome'], 'dead'), '<b>C2 found, not answering</b> (dead): the C2 server did not answer at the liveness check.', if(equals(outputs('Compose_job')?['outcome'], 'none'), '<b>No C2 found</b>. This is not a clean verdict: no C2 server was recovered.', if(equals(outputs('Compose_job')?['outcome'], 'void'), '<b>Analysis could not complete</b> (platform fault, not charged).', 'Unknown outcome.')))), '<br/>', '<b>Malware family:</b> ', if(empty(outputs('Compose_job')?['family']?['name']), 'not identified', concat(replace(replace(replace(string(outputs('Compose_job')?['family']?['name']), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), if(equals(outputs('Compose_job')?['family']?['confidence'], null), '', concat(' (confidence ', formatNumber(mul(float(coalesce(outputs('Compose_job')?['family']?['confidence'], 0)), 100), '0'), '%)')))), '<br/>', '<b>Sample:</b> ', replace(replace(replace(string(coalesce(outputs('Compose_job')?['filename'], '-')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), if(empty(outputs('Compose_job')?['package']), '', concat(' (package ', replace(replace(replace(string(outputs('Compose_job')?['package']), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), ')')), '<br/>', '<b>Analysis finished:</b> ', addSeconds('1970-01-01T00:00:00Z', int(coalesce(outputs('Compose_job')?['completed_at'], outputs('Compose_job')?['finished_at'], 0)), 'yyyy-MM-dd HH:mm'), ' UTC', if(empty(outputs('Compose_job')?['android']?['ran_on']), '', concat(' on Android ', replace(replace(replace(string(outputs('Compose_job')?['android']?['ran_on']), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'))), if(empty(outputs('Compose_job')?['duplicate_of']), '', '<br/>This result reuses an earlier analysis of the same sample.'), '</p>', if(equals(length(coalesce(outputs('Compose_job')?['c2'], json('[]'))), 0), '', concat('<p><b>C2 servers (', string(length(coalesce(outputs('Compose_job')?['c2'], json('[]')))), ', defanged)</b></p><table><tr><th>C2</th><th>Kind</th><th>Liveness</th><th>Confidence</th><th>Found in</th><th>Known to abuse.ch</th></tr>', join(body('Format_C2_rows'), ''), '</table>', if(greater(length(coalesce(outputs('Compose_job')?['c2'], json('[]'))), 25), '<p>Only the first 25 are listed; open the analysis for all of them.</p>', ''))), if(equals(length(coalesce(outputs('Compose_job')?['rejected_candidates'], json('[]'))), 0), '', concat('<p>', string(length(coalesce(outputs('Compose_job')?['rejected_candidates'], json('[]')))), ' candidate(s) were rejected by the Privara Unmask verifier (for example SDK, CDN or analytics hosts) and are not listed.</p>')), '<p><a href=\"', replace(replace(replace(string(coalesce(outputs('Compose_job')?['web_url'], 'https://app.tajapps.com/dashboard/unmask')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '\">Open the analysis on tajapps.com</a> (sign-in required). C2 values are defanged: do not visit them.</p>')}"
+                            }
+                          }
+                        },
+                        "Tag_incident_when_C2_found": {
+                          "type": "If",
+                          "runAfter": {
+                            "Add_analysis_comment": [
+                              "Succeeded",
+                              "Failed"
+                            ]
+                          },
+                          "expression": {
+                            "and": [
+                              {
+                                "equals": [
+                                  "@parameters('AddIncidentTag')",
+                                  true
+                                ]
+                              },
+                              {
+                                "or": [
+                                  {
+                                    "equals": [
+                                      "@outputs('Compose_job')?['outcome']",
+                                      "live"
+                                    ]
+                                  },
+                                  {
+                                    "equals": [
+                                      "@outputs('Compose_job')?['outcome']",
+                                      "dead"
+                                    ]
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          "actions": {
+                            "Add_incident_tag": {
+                              "type": "ApiConnection",
+                              "runAfter": {},
+                              "inputs": {
+                                "host": {
+                                  "connection": {
+                                    "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                                  }
+                                },
+                                "method": "put",
+                                "path": "/Incidents",
+                                "body": {
+                                  "incidentArmId": "@triggerBody()?['object']?['id']",
+                                  "tagsToAdd": {
+                                    "TagsToAdd": [
+                                      {
+                                        "Tag": "@parameters('IncidentTag')"
+                                      }
+                                    ]
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "else": {
+                            "actions": {}
+                          }
+                        }
+                      },
+                      "else": {
+                        "actions": {
+                          "Is_an_analysis_in_progress": {
+                            "type": "If",
+                            "runAfter": {},
+                            "expression": {
+                              "and": [
+                                {
+                                  "greater": [
+                                    "@length(body('Filter_jobs_in_progress'))",
+                                    0
+                                  ]
+                                }
+                              ]
+                            },
+                            "actions": {
+                              "Add_in_progress_comment": {
+                                "type": "ApiConnection",
+                                "runAfter": {},
+                                "inputs": {
+                                  "host": {
+                                    "connection": {
+                                      "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                                    }
+                                  },
+                                  "method": "post",
+                                  "path": "/Incidents/Comment",
+                                  "body": {
+                                    "incidentArmId": "@triggerBody()?['object']?['id']",
+                                    "message": "@{concat('<p><b>Privara Unmask</b>: SHA-256 <code>', replace(replace(replace(string(toLower(trim(string(items('For_each_SHA-256')?['Value'])))), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '</code></p><p>An analysis of this sample is <b>in progress</b> (', replace(replace(replace(string(first(body('Filter_jobs_in_progress'))?['status']), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '). It usually takes 20 to 60 minutes. Run this playbook again on the incident later to add the result.</p>')}"
+                                  }
+                                }
+                              }
+                            },
+                            "else": {
+                              "actions": {
+                                "Add_not_analysed_comment": {
+                                  "type": "ApiConnection",
+                                  "runAfter": {},
+                                  "inputs": {
+                                    "host": {
+                                      "connection": {
+                                        "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                                      }
+                                    },
+                                    "method": "post",
+                                    "path": "/Incidents/Comment",
+                                    "body": {
+                                      "incidentArmId": "@triggerBody()?['object']?['id']",
+                                      "message": "@{concat('<p><b>Privara Unmask</b>: SHA-256 <code>', replace(replace(replace(string(toLower(trim(string(items('For_each_SHA-256')?['Value'])))), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '</code></p><p><b>Not analysed yet</b> by your Privara Unmask account. If you have the file, submit it in the <a href=\"https://app.tajapps.com/dashboard/unmask\">Privara Unmask dashboard</a> (APK, XAPK, APKM or .apks; you pay only for a result: $25 live C2, $9 dead C2, nothing when no C2 is found), then run this playbook again.</p>')}"
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "Add_lookup_failed_comment": {
+                      "type": "ApiConnection",
+                      "runAfter": {
+                        "Look_up_sample": [
+                          "Failed",
+                          "TimedOut"
+                        ]
+                      },
+                      "inputs": {
+                        "host": {
+                          "connection": {
+                            "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                          }
+                        },
+                        "method": "post",
+                        "path": "/Incidents/Comment",
+                        "body": {
+                          "incidentArmId": "@triggerBody()?['object']?['id']",
+                          "message": "@{concat('<p><b>Privara Unmask</b>: SHA-256 <code>', replace(replace(replace(string(toLower(trim(string(items('For_each_SHA-256')?['Value'])))), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '</code></p><p>The lookup failed: ', if(equals(outputs('Look_up_sample')?['statusCode'], 401), 'the Unmask API key in Key Vault is invalid or revoked. Create a new key with the read scope and update the secret.', if(equals(outputs('Look_up_sample')?['statusCode'], 403), 'the Unmask API key does not have the read scope.', if(equals(outputs('Look_up_sample')?['statusCode'], 429), 'the Unmask API asked to slow down (rate limit). Run the playbook again in a few minutes.', concat('the Unmask API answered HTTP ', string(coalesce(outputs('Look_up_sample')?['statusCode'], 'no answer')), '. ', replace(replace(replace(string(coalesce(body('Look_up_sample')?['error']?['message'], 'Try again later or contact support@tajapps.com.')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'))))), '</p>')}"
+                        }
+                      }
+                    }
+                  }
+                },
+                "Add_key_failed_comment": {
+                  "type": "ApiConnection",
+                  "runAfter": {
+                    "Get_Unmask_API_key": [
+                      "Failed",
+                      "TimedOut"
+                    ]
+                  },
+                  "inputs": {
+                    "host": {
+                      "connection": {
+                        "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                      }
+                    },
+                    "method": "post",
+                    "path": "/Incidents/Comment",
+                    "body": {
+                      "incidentArmId": "@triggerBody()?['object']?['id']",
+                      "message": "<p><b>Privara Unmask</b>: the playbook could not read the Unmask API key from Key Vault. Give the playbook's managed identity the 'Key Vault Secrets User' role on the vault and check the secret name.</p>"
+                    }
+                  }
+                }
+              },
+              "else": {
+                "actions": {}
+              }
+            }
+          },
+          "outputs": {}
+        },
+        "parameters": {
+          "$connections": {
+            "value": {
+              "azuresentinel": {
+                "connectionId": "[resourceId('Microsoft.Web/connections', variables('MicrosoftSentinelConnectionName'))]",
+                "connectionName": "[variables('MicrosoftSentinelConnectionName')]",
+                "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/azuresentinel')]",
+                "connectionProperties": {
+                  "authentication": {
+                    "type": "ManagedServiceIdentity"
+                  }
+                }
+              },
+              "keyvault": {
+                "connectionId": "[resourceId('Microsoft.Web/connections', variables('KeyVaultConnectionName'))]",
+                "connectionName": "[variables('KeyVaultConnectionName')]",
+                "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/keyvault')]",
+                "connectionProperties": {
+                  "authentication": {
+                    "type": "ManagedServiceIdentity"
+                  }
+                }
+              }
+            }
+          },
+          "UnmaskApiBaseUrl": {
+            "value": "[parameters('UnmaskApiBaseUrl')]"
+          },
+          "AddIncidentTag": {
+            "value": "[parameters('AddIncidentTag')]"
+          },
+          "IncidentTag": {
+            "value": "[parameters('IncidentTag')]"
+          }
+        }
+      }
+    }
+  ]
+}

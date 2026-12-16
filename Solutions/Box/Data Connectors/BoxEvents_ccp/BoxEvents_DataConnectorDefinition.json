@@ -23,6 +23,10 @@
                 {
                     "description": "All Box events",
                     "query": "BoxEvents\n| sort by TimeGenerated desc"
+                },
+                {
+                    "description": "Events by Box enterprise",
+                    "query": "BoxEventsV2_CL\n| extend EnterpriseId = tostring(column_ifexists('boxEnterpriseId', ''))\n| summarize Records = count(), LastEvent = max(TimeGenerated) by EnterpriseId"
                 }
             ],
             "dataTypes": [
@@ -78,28 +82,105 @@
                     "description": "**STEP 3 - Grab Box Enterprise ID from Box Admin Console**\n\nSee documentation to [find Enterprise ID](https://developer.box.com/platform/appendix/locating-values/)\n"
                 },
                 {
-                    "description": "Provide the required values below:\n",
+                    "description": "Add one connection per Box enterprise, using that enterprise's authorized application credentials and a unique connection name. Each connection collects events independently.",
                     "instructions": [
                         {
-                            "type": "Textbox",
+                            "type": "DataConnectorsGrid",
                             "parameters": {
-                                "label": "Box Enterprise ID",
-                                "placeholder": "123456",
-                                "type": "text",
-                                "name": "boxEnterpriseId"
+                                "mapping": [
+                                    {
+                                        "columnName": "Connection name",
+                                        "columnValue": "properties.addOnAttributes.friendlyName"
+                                    },
+                                    {
+                                        "columnName": "Box Enterprise ID",
+                                        "columnValue": "properties.addOnAttributes.boxEnterpriseId"
+                                    },
+                                    {
+                                        "columnName": "Token endpoint",
+                                        "columnValue": "properties.auth.tokenEndpoint"
+                                    },
+                                    {
+                                        "columnName": "DCR",
+                                        "columnValue": "properties.dcrConfig.dataCollectionRuleImmutableId"
+                                    }
+                                ],
+                                "menuItems": [
+                                    "DeleteConnector"
+                                ]
                             }
                         },
                         {
-                            "type": "OAuthForm",
+                            "type": "ContextPane",
                             "parameters": {
-                                "clientIdLabel": "Client ID",
-                                "clientSecretLabel": "Client Secret",
-                                "connectButtonLabel": "Connect",
-                                "disconnectButtonLabel": "Disconnect"
+                                "isPrimary": true,
+                                "label": "Add connection",
+                                "title": "Connect a Box enterprise",
+                                "subtitle": "Collect Box enterprise events",
+                                "contextPaneType": "DataConnectorsContextPane",
+                                "instructionSteps": [
+                                    {
+                                        "title": "Connection settings",
+                                        "instructions": [
+                                            {
+                                                "type": "Textbox",
+                                                "parameters": {
+                                                    "label": "Connection name",
+                                                    "placeholder": "A unique name for this Box enterprise",
+                                                    "type": "text",
+                                                    "name": "friendlyName",
+                                                    "validations": {
+                                                        "required": true
+                                                    }
+                                                }
+                                            },
+                                            {
+                                                "type": "Textbox",
+                                                "parameters": {
+                                                    "label": "Box Enterprise ID",
+                                                    "placeholder": "123456",
+                                                    "type": "text",
+                                                    "name": "boxEnterpriseId",
+                                                    "validations": {
+                                                        "required": true
+                                                    }
+                                                }
+                                            },
+                                            {
+                                                "type": "Textbox",
+                                                "parameters": {
+                                                    "label": "Client ID",
+                                                    "placeholder": "Box App Client ID",
+                                                    "type": "text",
+                                                    "name": "clientId",
+                                                    "validations": {
+                                                        "required": true
+                                                    }
+                                                }
+                                            },
+                                            {
+                                                "type": "Textbox",
+                                                "parameters": {
+                                                    "label": "Client Secret",
+                                                    "placeholder": "Box App Client Secret",
+                                                    "type": "password",
+                                                    "name": "clientSecret",
+                                                    "validations": {
+                                                        "required": true
+                                                    }
+                                                }
+                                            }
+                                        ]
+                                    }
+                                ]
                             }
                         }
                     ],
                     "title": "Connect to Box to start collecting event logs to Microsoft Sentinel"
+                },
+                {
+                    "title": "Existing connections and upgrades",
+                    "description": "Existing connections continue collecting without reconfiguration and can have blank connection-name and Enterprise ID columns. Identify them by the Enterprise ID in their token endpoint and their DCR. New connections populate boxEnterpriseId and friendlyName in BoxEventsV2_CL; historical events and existing pollers are not backfilled. Do not add an already-connected enterprise just to upgrade: parallel legacy and new pollers can ingest duplicate events. To intentionally replace a legacy connection, delete only its connector row before adding the replacement; this resets its polling position and can replay events. Do not delete the shared table, DCR, or endpoint. New connections are identified by Enterprise ID, so reconnecting the same enterprise uses the same poller even if its credentials or connection name change."
                 }
             ]
         }

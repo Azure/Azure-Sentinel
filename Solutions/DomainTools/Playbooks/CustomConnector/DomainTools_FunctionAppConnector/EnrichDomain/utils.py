@@ -1,109 +1,51 @@
-import hmac
-import hashlib
-import requests
 import logging
-from base64 import b64decode, b64encode
+import re
+from os import environ
+
+from azure.core.exceptions import HttpResponseError
+from azure.identity import DefaultAzureCredential
+from azure.monitor.ingestion import LogsIngestionClient
+
+DEFAULT_STREAM_NAME = "Custom-DomainToolsDomainEnrichment"
 
 
-def build_signature(
-    customer_id: str,
-    shared_key: str,
-    date: str,
-    content_length: str,
-    method: str,
-    content_type: str,
-    resource: str,
-):
+def legacy_column_name(title: str, key_type: type) -> str:
     """
-    Builds the signature for authenticating requests to Azure Sentinel.
+    Builds the column name the retired HTTP Data Collector API gave a field, so the
+    DomainToolsDomainEnrichment_CL columns (and the DomainToolsDNSActivity parser) stay the same.
 
     Args:
-        customer_id (str): The customer ID or workspace ID for Azure Sentinel.
-        shared_key (str): The shared key for authentication with Azure Sentinel.
-        date (str): The date and time of the request in RFC1123 format.
-        content_length (int): The length of the request body in bytes.
-        method (str): The HTTP method of the request.
-        content_type (str): The content type of the request.
-        resource (str): The resource being accessed.
+        title (str): The field title, e.g. "Risk Score".
+        key_type (type): The field type from custom_tuple.
 
     Returns:
-        str: The authorization header value for the request.
+        str: The column name, e.g. "Risk_Score_d".
     """
-
-    x_headers = "x-ms-date:" + date
-    string_to_hash = (
-        method
-        + "\n"
-        + content_length
-        + "\n"
-        + content_type
-        + "\n"
-        + x_headers
-        + "\n"
-        + resource
-    )
-    bytes_to_hash = bytes(string_to_hash, encoding="utf-8")
-    decoded_key = b64decode(shared_key)
-    encoded_hash = b64encode(
-        hmac.new(decoded_key, bytes_to_hash, digestmod=hashlib.sha256).digest()
-    ).decode()
-    authorization = "SharedKey {}:{}".format(customer_id, encoded_hash)
-    return authorization
+    suffix = {int: "_d", bool: "_b"}.get(key_type, "_s")
+    return re.sub(r"[^A-Za-z0-9_]", "_", title) + suffix
 
 
-def save_to_sentinel(
-    log_analytics_uri: str,
-    customer_id: str,
-    shared_key: str,
-    logs_obj: str,
-    table_name: str,
-):
+def save_to_sentinel(logs: list) -> bool:
     """
-    Saves logs to Azure Sentinel using the specified log_analytics_uri, customer_id, shared_key, and logs_obj.
+    Saves rows to the DomainToolsDomainEnrichment_CL table with the Logs Ingestion API, using the
+    Function App's managed identity. The data collection rule is set in the app settings
+    DCR_ENDPOINT, DCR_IMMUTABLE_ID and DCR_STREAM_NAME.
 
     Args:
-        log_analytics_uri (str): The URI for the Azure Log Analytics workspace.
-        customer_id (str): The customer ID or workspace ID for Azure Sentinel.
-        shared_key (str): The shared key for authentication with Azure Sentinel.
-        logs_obj (str): The logs to be sent to Azure Sentinel in JSON format.
-        table_name (str): The table which will be created in sentinel.
+        logs (list): The rows to save, one dict per domain.
 
     Returns:
-        int: The HTTP response status code if successful, or if there was an error.
+        bool: True if all rows were accepted, False otherwise.
     """
-    from email.utils import formatdate
+    endpoint = environ["DCR_ENDPOINT"]
+    rule_id = environ["DCR_IMMUTABLE_ID"]
+    stream_name = environ.get("DCR_STREAM_NAME") or DEFAULT_STREAM_NAME
 
-    rfc1123date = formatdate(timeval=None, localtime=False, usegmt=True)
-    signature = build_signature(
-        customer_id,
-        shared_key,
-        rfc1123date,
-        str(len(logs_obj)),
-        "POST",
-        "application/json",
-        "/api/logs",
-    )
-    headers = {
-        "content-type": "application/json",
-        "Authorization": signature,
-        "Log-Type": table_name,
-        "x-ms-date": rfc1123date,
-        "time-generated-field": "date",
-    }
     try:
-        response = requests.post(log_analytics_uri, data=logs_obj, headers=headers)
-    except Exception as ex:
-        logging.error(str(ex))
-        logging.error("Invalid Workspace ID")
-        return 500
-
-    if response.status_code in range(200, 299):
-        return response.status_code
-    else:
-        logging.info(response.content)
-        logging.info(
-            "Events are not processed into Azure. Response code: {}".format(
-                response.status_code
-            )
-        )
-        return 500
+        client = LogsIngestionClient(endpoint=endpoint, credential=DefaultAzureCredential())
+        with client:
+            client.upload(rule_id=rule_id, stream_name=stream_name, logs=logs)
+    except HttpResponseError as ex:
+        logging.error(f"Events are not processed into Azure: {ex}")
+        return False
+    return True

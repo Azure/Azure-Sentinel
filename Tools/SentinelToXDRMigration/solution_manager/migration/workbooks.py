@@ -213,8 +213,8 @@ def inventory_workbooks(solution) -> list[dict]:
         identities.add(identity)
         queries = []
         for surface in workbook.query_surfaces(document):
-            raw = surface["node"]["query"]
-            if not isinstance(raw, str):
+            raw = workbook.surface_query_value(surface)
+            if not isinstance(raw, str) and not workbook.is_preserved_provider_surface(surface):
                 raise ValueError(f"Nonstring workbook query at {surface['path']}")
             queries.append({
                 "path": surface["path"], "querySha256": workbook.query_hash(raw),
@@ -468,7 +468,7 @@ def convert_workbooks(solution, *, config=None, report_directory=None, overwrite
         for query in report["queries"]:
             query["sourceSha256"] = originals[query["sourcePath"]]
             query["targetSha256"] = (workbook.query_hash(
-                output_surfaces[query["outputPath"]]["node"]["query"])
+                workbook.surface_query_value(output_surfaces[query["outputPath"]]))
                 if query.get("outputPath") else None)
         dependency = _dependencies(report["queries"], dependencies.get(row["path"]), reviewed_sources)
         if version is None:
@@ -476,7 +476,7 @@ def convert_workbooks(solution, *, config=None, report_directory=None, overwrite
                 "path": "/xdrMetadata/version", "code": "release-version-required",
                 "message": "Select targetVersion >=3.2.2 and <4.0.0; source release is unchanged."})
         canonical = row["identity"]
-        instance = str(uuid5(NAMESPACE_URL, f"xdr-workbook-instance:{root.name}:{canonical}"))
+        instance = canonical
         target["xdrMetadata"] = {
             "contentId": canonical, "instanceId": instance, "version": version,
             "schemaVersion": "1.0.0",
@@ -592,8 +592,8 @@ def validate_workbooks(solution, *, selected_only=False, _documents=None) -> dic
             validated_functions = []
         approved_aliases = {record["functionAlias"] for record in validated_functions}
         identity, instance = _guid(metadata.get("contentId")), _guid(metadata.get("instanceId"))
-        if not identity or not instance or identity == instance:
-            errors.append("Canonical and instance identities must be distinct GUIDs.")
+        if not identity or not instance or identity != instance:
+            errors.append("Canonical and instance identities must be matching GUIDs.")
         if identity in identities or instance in instances or identity in instances or instance in identities:
             errors.append("Duplicate authored workbook identity.")
         identities.add(identity)
@@ -629,7 +629,7 @@ def validate_workbooks(solution, *, selected_only=False, _documents=None) -> dic
         if not row or row["sha256"] != source.get("sha256"):
             errors.append("Source provenance is missing or stale.")
         if row:
-            expected_instance = str(uuid5(NAMESPACE_URL, f"xdr-workbook-instance:{root.name}:{row['identity']}"))
+            expected_instance = row["identity"]
             if identity != row["identity"] or instance != expected_instance:
                 errors.append("Authored workbook identities do not match the stable source assignment.")
         if source.get("path") in source_paths:
@@ -676,13 +676,15 @@ def validate_workbooks(solution, *, selected_only=False, _documents=None) -> dic
                     and workbook.is_preserved_provider_surface(output_query)
                 )
                 try:
-                    raw_source = workbook._raw_query(
-                        source_query["node"]["query"], source_query["queryType"]) if source_query else ""
-                    raw_target = workbook._raw_query(
-                        output_query["node"]["query"], output_query["queryType"]) if output_query else ""
                     if preserved_provider:
+                        raw_source = workbook.surface_query_value(source_query) if source_query else ""
+                        raw_target = workbook.surface_query_value(output_query) if output_query else ""
                         source_aliases, target_aliases, explicit_calls = set(), set(), set()
                     else:
+                        raw_source = workbook._raw_query(
+                            source_query["node"]["query"], source_query["queryType"]) if source_query else ""
+                        raw_target = workbook._raw_query(
+                            output_query["node"]["query"], output_query["queryType"]) if output_query else ""
                         allowed_for_opaque = (
                             sorted({
                                 t
@@ -737,20 +739,20 @@ def validate_workbooks(solution, *, selected_only=False, _documents=None) -> dic
                         or not source_aliases <= approved_aliases):
                     errors.append("Workspace function aliases must exactly match current source, target and prerequisites.")
                 used_aliases.update(source_aliases)
-                if output_pointer in recorded_output or not output_query or query.get("targetSha256") != workbook.query_hash(output_query["node"]["query"]):
+                if output_pointer in recorded_output or not output_query or query.get("targetSha256") != workbook.query_hash(workbook.surface_query_value(output_query)):
                     errors.append("Output query provenance is missing, duplicate or stale.")
                 if output_query and not preserved_provider and output_query["queryType"] != workbook.AH:
                     errors.append("Converted query must use Advanced Hunting.")
                 if preserved_provider and (
                     output_query["queryType"] != source_query["queryType"]
                     or (output_query.get("resourceType") or "").lower() != (source_query.get("resourceType") or "").lower()
-                    or output_query["node"]["query"] != source_query["node"]["query"]
+                    or workbook.surface_query_value(output_query) != workbook.surface_query_value(source_query)
                 ):
                     errors.append("Preserved provider query must retain its original queryType, resourceType, and query.")
                 if (not query.get("resolutionEvidence") or contract.get("status") != "converted"
                         or contract.get("sourceId") != source_pointer
                         or not output_query
-                        or contract.get("convertedKql") != output_query["node"]["query"]):
+                        or contract.get("convertedKql") != workbook.surface_query_value(output_query)):
                     errors.append("Current reviewed shared-converter query evidence is required.")
                 if source_query and not preserved_provider:
                     preserve_sentinel_tables = any(

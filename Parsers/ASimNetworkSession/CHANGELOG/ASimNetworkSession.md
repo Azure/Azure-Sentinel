@@ -1,5 +1,9 @@
 # Changelog for ASimNetworkSession.yaml
 
+## Version 0.7.11
+
+- (2026-12-16) Preserve upstream provider routing and cutoff handling while registering the Cato Cloud source parser. - [PR #15671](https://github.com/Azure/Azure-Sentinel/pull/15671)
+
 ## Version 0.7.10
 
 - (2026-12-01) Pass ASIM disable settings to the Cato source parser. - [PR #15671](https://github.com/Azure/Azure-Sentinel/pull/15671)
@@ -7,6 +11,8 @@
 ## Version 0.7.9
 
 - (2026-11-30) Add Cato Cloud Network Session parser to the source-agnostic parser - [PR #15671](https://github.com/Azure/Azure-Sentinel/pull/15671)
+- (2026-12-03) Honor exact workspace watchlist keys and forward raw-event cutoffs without converting built-in identities. - [PR #15979](https://github.com/Azure/Azure-Sentinel/pull/15979)
+- Set the declared schema version to `1.0.0`.
 
 ## Version 0.7.8
 
@@ -36,14 +42,11 @@
 ## Version 0.7.2
 
 - (2026-03-30) Add Check Point - Smart Defense parser to NetworkSession schema - [PR #13950](https://github.com/Azure/Azure-Sentinel/pull/13950)
+- (2024-06-04) ASimNetworkSessionMicrosoftWindowsEventFirewall.yaml-43 - [PR #10581](https://github.com/Azure/Azure-Sentinel/pull/10581)
 
 ## Version 0.7.1
 
 - (2024-08-21) M2: ASIM Parsers, connector optimizations/enhancements - [PR #10994](https://github.com/Azure/Azure-Sentinel/pull/10994)
-
-## Version 0.7.2
-
-- (2024-06-04) ASimNetworkSessionMicrosoftWindowsEventFirewall.yaml-43 - [PR #10581](https://github.com/Azure/Azure-Sentinel/pull/10581)
 
 ## Version 0.7
 

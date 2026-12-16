@@ -26,7 +26,7 @@ TARGET = {
 }
 PRINCIPAL = "cccccccc-1111-2222-3333-444444444444"
 CONTENT = "aaaaaaaa-1111-2222-3333-444444444444"
-INSTANCE = "bbbbbbbb-1111-2222-3333-444444444444"
+INSTANCE = CONTENT
 CONTEXT = {
     "runId": "preflight-fixture", "workflowProfile": "authoring", "profileSelectionConfirmed": True,
     "workbookCapabilityVersion": 1, "armValidationMethod": "lab-deployment",
@@ -322,9 +322,16 @@ def test_same_read_scope_reuses_consent_for_fresh_same_id_candidate(case):
 
 def test_new_instance_url_requires_renewed_exact_metadata_scope_consent(case):
     current = template()
+    new_id = str(uuid.uuid4())
     inner = current["resources"][0]["properties"]["template"]
-    inner["resources"]["workbook"]["properties"]["id"] = str(uuid.uuid4())
-    current["resources"][1]["properties"]["mainTemplate"] = copy.deepcopy(inner)
+    wb_props = inner["resources"]["workbook"]["properties"]
+    wb_props["id"] = new_id
+    wb_props["content"]["contentProvenance"]["contentId"] = new_id
+    reg_props = current["resources"][1]["properties"]
+    reg_props["contentId"] = new_id
+    reg_props["contentProvenance"]["contentId"] = new_id
+    reg_props["mainTemplate"] = copy.deepcopy(inner)
+    current["resources"][2]["properties"]["dependencies"]["criteria"][0]["contentId"] = new_id
     arm = refresh_arm(case, current)
     old_scope = case["plan"]["preflightScopeSha256"]
     case["plan"] = preflight.plan_arm_preflight(arm)
