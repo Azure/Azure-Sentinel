@@ -6,7 +6,7 @@ This directory contains seven complementary tools for analyzing Microsoft Sentin
 |--------|---------|------------|
 | [`collect_table_info.py`](script-docs/collect_table_info.md) | Fetch table metadata from Azure Monitor docs | `tables_reference.csv`, `la_table_schemas.csv` |
 | [`collect_asim_fields.py`](script-docs/collect_asim_fields.md) | Collect ASIM field definitions from docs, tester, and physical tables | `asim_fields.csv`, `asim_entity_fields.csv`, `asim_logical_types.csv` |
-| [`map_solutions_connectors_tables.py`](script-docs/map_solutions_connectors_tables.md) | Map connectors and content items to tables | `connectors.csv`, `tables.csv`, `solutions.csv`, `content_items.csv`, `content_tables_mapping.csv`, `parsers.csv`, `asim_parsers.csv`, `solution_dependencies.csv`, `table_schemas.csv` |
+| [`map_solutions_connectors_tables.py`](script-docs/map_solutions_connectors_tables.md) | Map connectors and content items to tables | `connectors.csv`, `tables.csv`, `solutions.csv`, `content_items.csv`, `content_tables_mapping.csv`, `content_dependencies.csv`, `parsers.csv`, `asim_parsers.csv`, `solution_dependencies.csv`, `table_schemas.csv` |
 | [`generate_connector_docs.py`](script-docs/generate_connector_docs.md) | Generate markdown and HTML documentation | Markdown docs directory + `index.html`, HTML entity pages, `artifact_doc_links.csv` |
 | [`generate_interactive_docs.py`](script-docs/generate_interactive_docs.md) | Generate interactive HTML index and HTML entity pages | `index.html`, `css/`, `js/`, HTML entity pages |
 | [`generate_asim_browser.py`](script-docs/generate_asim_browser.md) | Generate interactive ASIM Schema Browser | `asim-browser.html` |
@@ -52,6 +52,7 @@ pip install azure-kusto-data azure-kusto-ingest azure-identity
   - [`solutions.csv`](solutions.csv) - All solutions with metadata
   - [`tables.csv`](tables.csv) - All tables with solution/connector references
   - [`content_items.csv`](content_items.csv) - All content items (analytics rules, hunting queries, playbooks, etc.) with metadata
+  - [`content_dependencies.csv`](content_dependencies.csv) - Normalized content requirements and provenance relationships
   - [`parsers.csv`](parsers.csv) - All non-ASIM parsers with source tables, solution references, and discovered status
   - [`asim_parsers.csv`](asim_parsers.csv) - ASIM parsers with metadata, source tables, selection criteria, and sub-parser references
   - [`tables_reference.csv`](tables_reference.csv) - Comprehensive table metadata from Azure Monitor and Sentinel documentation
@@ -199,6 +200,13 @@ See the script documentation for details:
 ---
 
 ## Version History
+
+### v9.13 - Hybrid Sentinel and Defender content modeling
+
+**Additive XDR inventory and evidence:**
+- Inventory `custom_detection` and `defender_workbook` source artifacts with logical/instance identities, versions, tenant query/resource scope, recursive KQL extraction, conversion provenance, and explicit repository/manifest/package/catalog evidence states while preserving the original `content_items.csv` column-order prefix and `is_published` semantics.
+- Emit `content_dependencies.csv` for normalized connector, data type, workload, workspace-function, and source-content edges; reconcile package installation payloads and content-template registrations without double-counting.
+- Render Defender content types and evidence in static/interactive documentation and register the new CSV with the uploader contract. Adding columns and the new table still requires a deliberate additive server schema/mapping rollout; the existing strict weekly publication path must not be used to bypass that migration.
 
 ### v9.12 - Published documentation endpoints and schema compatibility
 

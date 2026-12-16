@@ -33,7 +33,7 @@ The script generates the **Microsoft Sentinel Data Connector Reference** documen
    - The Tables Index includes an inline explanation of the discovery sources and their priority hierarchy.
    - 📖 icon for tables with schema information
    - 🔶 icon for Custom Log V1 (CLv1) tables with type-suffixed columns
-- **[Content Index](../connector-docs/content/content-index.md)** - All content items organized by type
+- **[Content Index](../connector-docs/content/content-index.md)** - All content items organized by type, including Defender custom detections and Defender workbooks
 - **[Parsers Index](../connector-docs/parsers/parsers-index.md)** - All non-ASIM parsers organized by solution
 - **[ASIM Index](../connector-docs/asim/asim-index.md)** - All ASIM parsers organized by schema. Unifying parsers are deduplicated to the `ASim` (parameter-less) variant; the paired `im`/`vim` (filtering) variant is documented on the parser's own page.
 - **[Collection Methods Index](../connector-docs/collection-methods/collection-methods-index.md)** - Connectors grouped by data collection method
@@ -155,6 +155,8 @@ connector-docs/
 │   ├── hunting-queries.md       # Hunting queries index
 │   ├── playbooks.md             # Playbooks index
 │   ├── workbooks.md             # Workbooks index
+│   ├── defender-custom-detections.md # Defender XDR detections index
+│   ├── defender-workbooks.md    # Defender XDR workbooks index
 │   ├── watchlists.md            # Watchlists index
 │   ├── summary-rules.md         # Summary rules index
 │   └── {solution}-{name}-*.md   # Individual content item pages
@@ -205,7 +207,8 @@ In addition to the documentation tree, the script writes `artifact_doc_links.csv
 - **Supported Products** section for solutions using ASIM parsers
 - **Data Connectors** section with connector details, plus dependency connectors marked with "(dependency on solution X)"
 - **Tables Used** section showing tables from content items and dependency connectors (with ASIM parsers separated, dependency connectors marked with "(dependency)")
-- **Content Items** section organized by type (analytics rules, hunting queries, workbooks, playbooks, parsers, watchlists, summary rules) with ⚠️ indicators for items not in Solution JSON
+- **Content Items** section organized by type (analytics rules, Defender custom detections, hunting queries, workbooks, Defender workbooks, playbooks, parsers, watchlists, summary rules) with ⚠️ indicators for items not in Solution JSON
+- **Content Provenance/Evidence State** sections for Defender items, showing source relationships, per-item scope, manifest selection, package serialization, and explicit unqueried catalog state
 - **Additional Documentation** from README.md files in the solution directory
 - **Release Notes** from `ReleaseNotes.md` (if present in solution directory)
 

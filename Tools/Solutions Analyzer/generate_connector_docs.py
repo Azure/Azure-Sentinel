@@ -1307,11 +1307,14 @@ def write_content_items_section(f, items: List[Dict[str, str]], section_header: 
 # Mapping from content type to possible folder names in the Solutions directory
 CONTENT_TYPE_FOLDER_MAP = {
     'analytic_rule': ['Analytic Rules', 'Analytical Rules', 'Analytics Rules'],
+    'custom_detection': ['XDR Detections', 'Custom Detections'],
     'hunting_query': ['Hunting Queries'],
     'workbook': ['Workbooks', 'Workbook'],
+    'defender_workbook': ['XDR Workbooks'],
     'playbook': ['Playbooks', 'Playbook'],
     'parser': ['Parsers', 'Parser'],
     'watchlist': ['Watchlists'],
+    'summary_rule': ['Summary Rules', 'Summary rules'],
 }
 
 
@@ -2716,8 +2719,10 @@ def format_permissions(permissions_json: str) -> str:
 # Display friendly names for content types
 CONTENT_TYPE_DISPLAY_NAMES = {
     'analytic_rule': 'Analytic Rule',
+    'custom_detection': 'Defender Custom Detection',
     'hunting_query': 'Hunting Query',
     'workbook': 'Workbook',
+    'defender_workbook': 'Defender Workbook',
     'playbook': 'Playbook',
     'parser': 'Parser',
     'watchlist': 'Watchlist',
@@ -2726,8 +2731,10 @@ CONTENT_TYPE_DISPLAY_NAMES = {
 # Plural display names for content types
 CONTENT_TYPE_PLURAL_NAMES = {
     'analytic_rule': 'Analytic Rules',
+    'custom_detection': 'Defender Custom Detections',
     'hunting_query': 'Hunting Queries',
     'workbook': 'Workbooks',
+    'defender_workbook': 'Defender Workbooks',
     'playbook': 'Playbooks',
     'parser': 'Parsers',
     'watchlist': 'Watchlists',
@@ -2737,8 +2744,10 @@ CONTENT_TYPE_PLURAL_NAMES = {
 # URL-safe slugs for content type index files
 CONTENT_TYPE_SLUGS = {
     'analytic_rule': 'analytic-rules',
+    'custom_detection': 'defender-custom-detections',
     'hunting_query': 'hunting-queries',
     'workbook': 'workbooks',
+    'defender_workbook': 'defender-workbooks',
     'playbook': 'playbooks',
     'parser': 'parsers',
     'watchlist': 'watchlists',
@@ -2921,6 +2930,13 @@ def generate_content_item_pages(content_items_by_solution: Dict[str, List[Dict[s
             content_techniques = item.get('content_techniques', '')
             content_required_connectors = item.get('content_required_connectors', '')
             content_query_status = item.get('content_query_status', '')
+            content_version = item.get('content_version', '')
+            content_instance_id = item.get('content_instance_id', '')
+            content_schema_version = item.get('content_schema_version', '')
+            resource_type = item.get('resource_type', '')
+            api_version = item.get('api_version', '')
+            deployment_scope = item.get('deployment_scope', '')
+            query_surface = item.get('query_surface', '')
             solution_folder = item.get('solution_folder', '')
             
             # Generate filename and handle collisions
@@ -2985,6 +3001,20 @@ def generate_content_item_pages(content_items_by_solution: Dict[str, List[Dict[s
                 
                 if content_id:
                     f.write(f"| **ID** | `{content_id}` |\n")
+                if content_instance_id:
+                    f.write(f"| **Instance ID** | `{content_instance_id}` |\n")
+                if content_version:
+                    f.write(f"| **Content Version** | `{content_version}` |\n")
+                if content_schema_version:
+                    f.write(f"| **Schema Version** | `{content_schema_version}` |\n")
+                if resource_type:
+                    f.write(f"| **Resource Type** | `{resource_type}` |\n")
+                if api_version:
+                    f.write(f"| **API Version** | `{api_version}` |\n")
+                if deployment_scope:
+                    f.write(f"| **Deployment Scope** | {deployment_scope} |\n")
+                if query_surface:
+                    f.write(f"| **Query Surface** | {query_surface} |\n")
                 
                 if content_severity:
                     f.write(f"| **Severity** | {content_severity} |\n")
@@ -3017,6 +3047,43 @@ def generate_content_item_pages(content_items_by_solution: Dict[str, List[Dict[s
                     f.write(f"| **Source** | [View on GitHub]({github_url}) |\n")
                 
                 f.write("\n")
+
+                source_content_path = item.get('source_content_path', '')
+                provenance_kind = item.get('provenance_kind', '')
+                if provenance_kind or source_content_path:
+                    f.write("## Content Provenance\n\n")
+                    f.write("| Evidence | Value |\n")
+                    f.write("|:---------|:------|\n")
+                    if provenance_kind:
+                        f.write(f"| **Provenance** | {provenance_kind} |\n")
+                    if source_content_path:
+                        source_type = item.get('source_content_type', '')
+                        source_id = item.get('source_content_id', '')
+                        source_value = f"`{source_content_path}`"
+                        if source_type:
+                            source_value += f" ({source_type})"
+                        if source_id:
+                            source_value += f" — ID `{source_id}`"
+                        f.write(f"| **Source Content** | {source_value} |\n")
+                    f.write("\n")
+
+                evidence_values = [
+                    ("Repository", item.get('repository_state', '')),
+                    ("Manifest Selection", item.get('manifest_selection_state', '')),
+                    ("Package Serialization", item.get('package_state', '')),
+                    ("Catalog", item.get('catalog_state', '')),
+                ]
+                evidence_values = [(label, value) for label, value in evidence_values if value]
+                if evidence_values:
+                    f.write("## Evidence State\n\n")
+                    f.write("| Evidence | State |\n")
+                    f.write("|:---------|:------|\n")
+                    for label, value in evidence_values:
+                        f.write(f"| **{label}** | `{value}` |\n")
+                    catalog_evidence = item.get('catalog_evidence', '')
+                    if catalog_evidence:
+                        f.write(f"\n{catalog_evidence}\n")
+                    f.write("\n")
                 
                 # Add footnote explaining "Not listed" status for items discovered by file scanning only
                 not_in_solution_json = item.get('not_in_solution_json', 'false')
@@ -3529,7 +3596,7 @@ def generate_content_index(content_items_by_solution: Dict[str, List[Dict[str, s
     total_items = sum(len(items) for items in content_by_type.values())
     
     # Generate type-specific index pages
-    type_order = ['analytic_rule', 'hunting_query', 'playbook', 'workbook', 'parser', 'watchlist', 'summary_rule']
+    type_order = ['analytic_rule', 'custom_detection', 'hunting_query', 'playbook', 'workbook', 'defender_workbook', 'parser', 'watchlist', 'summary_rule']
     
     for content_type in type_order:
         items = content_by_type.get(content_type, [])
@@ -3571,9 +3638,11 @@ def generate_content_index(content_items_by_solution: Dict[str, List[Dict[str, s
         
         type_descriptions = {
             'analytic_rule': 'Detection rules for identifying security threats. [Learn more](https://learn.microsoft.com/azure/sentinel/detect-threats-built-in)',
+            'custom_detection': 'Defender XDR custom detection rules inventoried from XDR source payloads; authored status and source conversion evidence are shown per item.',
             'hunting_query': 'Proactive threat hunting queries. [Learn more](https://learn.microsoft.com/azure/sentinel/hunting)',
             'playbook': 'Automated response and remediation workflows. [Learn more](https://learn.microsoft.com/azure/sentinel/automate-responses-with-playbooks)',
             'workbook': 'Interactive dashboards and reports. [Learn more](https://learn.microsoft.com/azure/sentinel/monitor-your-data)',
+            'defender_workbook': 'Defender XDR workbooks with tenant-scoped identity, nested advanced-hunting queries, and package evidence.',
             'parser': 'Data normalization and transformation functions. [Learn more](https://learn.microsoft.com/azure/sentinel/normalization)',
             'watchlist': 'Reference data lists for enrichment and filtering. [Learn more](https://learn.microsoft.com/azure/sentinel/watchlists)',
             'summary_rule': 'Rules for aggregating and summarizing data. [Learn more](https://learn.microsoft.com/azure/sentinel/summary-rules)',
@@ -5245,8 +5314,10 @@ def generate_table_pages(tables_map: Dict[str, Dict[str, any]], output_dir: Path
                 
                 content_type_names = {
                     'analytic_rule': 'Analytic Rules',
+                    'custom_detection': 'Defender Custom Detections',
                     'hunting_query': 'Hunting Queries',
                     'workbook': 'Workbooks',
+                    'defender_workbook': 'Defender Workbooks',
                     'playbook': 'Playbooks',
                     'parser': 'Parsers',
                     'watchlist': 'Watchlists',
@@ -5254,7 +5325,7 @@ def generate_table_pages(tables_map: Dict[str, Dict[str, any]], output_dir: Path
                 
                 f.write(f"## Content Items Using This Table ({len(table_content_items)})\n\n")
                 
-                for content_type in ['analytic_rule', 'hunting_query', 'workbook', 'parser']:
+                for content_type in ['analytic_rule', 'custom_detection', 'hunting_query', 'workbook', 'defender_workbook', 'parser']:
                     items = content_by_type.get(content_type, [])
                     if not items:
                         continue
@@ -6583,7 +6654,7 @@ def generate_solution_page(solution_name: str, connectors: List[Dict[str, str]],
             f.write("\n")
             
             # Detailed sections for each content type
-            for content_type in ['analytic_rule', 'hunting_query', 'workbook', 'playbook', 'parser', 'watchlist', 'summary_rule']:
+            for content_type in ['analytic_rule', 'custom_detection', 'hunting_query', 'workbook', 'defender_workbook', 'playbook', 'parser', 'watchlist', 'summary_rule']:
                 items = content_by_type.get(content_type, [])
                 if not items:
                     continue
@@ -8704,12 +8775,14 @@ def generate_statistics_page(
         f.write(f"| **Content Items** | **{total_content:,}** | {total_in_solution:,} | {total_discovered:,} | {total_unpublished:,} | {total_standalone:,} | {total_github_only:,} |\n")
         f.write("\n")
         
-        type_order = ['analytic_rule', 'hunting_query', 'playbook', 'workbook', 'parser', 'watchlist', 'summary_rule']
+        type_order = ['analytic_rule', 'custom_detection', 'hunting_query', 'playbook', 'workbook', 'defender_workbook', 'parser', 'watchlist', 'summary_rule']
         CONTENT_TYPE_PLURAL_NAMES = {
             'analytic_rule': 'Analytic Rules',
+            'custom_detection': 'Defender Custom Detections',
             'hunting_query': 'Hunting Queries',
             'playbook': 'Playbooks',
             'workbook': 'Workbooks',
+            'defender_workbook': 'Defender Workbooks',
             'parser': 'Parsers',
             'watchlist': 'Watchlists',
             'summary_rule': 'Summary Rules',
@@ -9069,9 +9142,11 @@ def generate_docs_readme(
     # Format content type counts for display
     content_type_display = {
         'analytic_rule': 'Analytic Rules',
+        'custom_detection': 'Defender Custom Detections',
         'hunting_query': 'Hunting Queries',
         'playbook': 'Playbooks',
         'workbook': 'Workbooks',
+        'defender_workbook': 'Defender Workbooks',
         'parser': 'Parsers',
         'watchlist': 'Watchlists',
         'summary_rule': 'Summary Rules',

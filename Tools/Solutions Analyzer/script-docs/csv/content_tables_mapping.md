@@ -23,7 +23,7 @@ Content-item-to-table edge list. For every content item that has a KQL query, li
 | `solution_name` | Solution name (empty for standalone content) | Parent solution folder |
 | `solution_folder` | Solution folder name | File system |
 | `solution_github_url` | GitHub URL to the solution's folder | Computed |
-| `content_type` | `analytic_rule`, `hunting_query`, `playbook`, `workbook`, `watchlist`, `summary_rule` | Inferred from file location/structure |
+| `content_type` | Content type, including `custom_detection` and `defender_workbook` | Inferred from file location/structure |
 | `content_id` | Content item identifier | Content file `id` |
 | `content_name` | Content item name | Content file `name` or filename |
 | `content_file` | Source filename | File system |
@@ -36,5 +36,6 @@ Content-item-to-table edge list. For every content item that has a KQL query, li
 ## Related CSVs
 
 - [`content_items.csv`](content_items.md) — content item metadata; join on `content_id`.
+- [`content_dependencies.csv`](content_dependencies.md) — declared and provenance requirements; distinct from inferred KQL table edges.
 - [`tables.csv`](tables.md) — table metadata; join on `table_name`.
 - [`solutions_connectors_tables_mapping_simplified.csv`](solutions_connectors_tables_mapping_simplified.md) — the parallel edge list for connectors.

@@ -55,7 +55,7 @@ The script reads the same CSV files as `generate_connector_docs.py`:
 | `solutions_connectors_tables_mapping.csv` | `map_solutions_connectors_tables.py` | Solution-connector-table relationships |
 | `connectors.csv` | `map_solutions_connectors_tables.py` | Connector metadata (collection method, ingestion API, CLv1 status) |
 | `solutions.csv` | `map_solutions_connectors_tables.py` | Solution metadata (publisher, marketplace, deprecation) |
-| `content_items.csv` | `map_solutions_connectors_tables.py` | Content items (analytics, hunting queries, workbooks, playbooks, parsers) |
+| `content_items.csv` | `map_solutions_connectors_tables.py` | Content items (analytics, hunting queries, workbooks, Defender custom detections/workbooks, playbooks, parsers) |
 | `tables.csv` | `map_solutions_connectors_tables.py` | Table metadata with CLv1 and category overrides |
 | `content_tables_mapping.csv` | `map_solutions_connectors_tables.py` | Content item to table relationships |
 | `table_schemas.csv` | `map_solutions_connectors_tables.py` | Table column schemas |

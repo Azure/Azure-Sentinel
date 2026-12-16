@@ -1,0 +1,427 @@
+import ast
+import importlib.util
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+
+ANALYZER_DIR = Path(__file__).resolve().parent
+REPO_ROOT = ANALYZER_DIR.parents[1]
+
+
+def load_module(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+analyzer = load_module(
+    "solution_analyzer_hybrid_test_target",
+    ANALYZER_DIR / "map_solutions_connectors_tables.py",
+)
+docs = load_module(
+    "solution_analyzer_hybrid_docs",
+    ANALYZER_DIR / "generate_connector_docs.py",
+)
+
+
+def custom_detection_yaml(*, content_id: str, source: bool = True) -> str:
+    provenance = ""
+    if source:
+        provenance = """
+contentProvenance:
+  source:
+    kind: AnalyticsRule
+    id: source-rule-id
+    path: Analytic Rules/Rule.yaml
+"""
+    return f"""kind: CustomDetection
+version: 1.2.3
+schemaVersion: 1.0.0
+resourceType: Microsoft.Security/detectionRules
+apiVersion: 2026-06-01-preview
+requiredDataConnectors:
+- connectorId: ExampleConnector
+  dataTypes:
+  - ExampleTable_CL
+contentProvenance:
+  requiredWorkloads:
+  - workload: sentinel
+    dataTypes:
+    - ExampleTable_CL
+  requiredDataConnectors:
+  - connectorId: ExampleConnector
+    dataTypes:
+    - ExampleTable_CL
+{provenance.split("contentProvenance:", 1)[1] if provenance else "  conversion:\n    status: native"}
+properties:
+  id: {content_id}
+  displayName: Nested custom detection
+  status: disabled
+  queryCondition:
+    queryText: |
+      ExampleTable_CL
+      | where EventType == "Example"
+  detectionAction:
+    alertTemplate:
+      severity: high
+      description: Detects an example
+      tactics:
+      - tactic: Discovery
+        techniques:
+        - technique: T1010
+"""
+
+
+class HybridContentModelTests(unittest.TestCase):
+    def test_custom_detection_uses_nested_identity_query_status_and_provenance(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "Detection.yaml"
+            path.write_text(
+                custom_detection_yaml(
+                    content_id="xdr-11111111-1111-1111-1111-111111111111"
+                ),
+                encoding="utf-8",
+            )
+            item = analyzer.extract_content_item_from_custom_detection(
+                path, "Example", "Example"
+            )
+
+        self.assertIsNotNone(item)
+        self.assertEqual(item["content_id"], "xdr-11111111-1111-1111-1111-111111111111")
+        self.assertIn("ExampleTable_CL", item["content_query"])
+        self.assertEqual(item["content_status"], "disabled")
+        self.assertEqual(item["deployment_scope"], "tenant")
+        self.assertEqual(item["provenance_kind"], "converted")
+        self.assertEqual(item["source_content_id"], "source-rule-id")
+        dependency_types = {edge["dependency_type"] for edge in item["_content_dependencies"]}
+        self.assertEqual(
+            dependency_types,
+            {"data_connector", "data_type", "workload", "source_content"},
+        )
+        unresolved = analyzer.extract_content_dependencies(
+            {"requiredDataConnectors": [{"dataTypes": ["Unresolved_CL"]}]}
+        )
+        self.assertTrue(
+            any(
+                edge["dependency_type"] == "data_connector"
+                and edge["dependency_id"] == ""
+                and "unresolved" in edge["dependency_evidence"]
+                for edge in unresolved
+            )
+        )
+
+    def test_native_detection_without_source_relation_is_not_fabricated_as_converted(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "Native.yaml"
+            path.write_text(
+                custom_detection_yaml(
+                    content_id="xdr-22222222-2222-2222-2222-222222222222",
+                    source=False,
+                ),
+                encoding="utf-8",
+            )
+            item = analyzer.extract_content_item_from_custom_detection(
+                path, "Example", "Example"
+            )
+
+        self.assertEqual(item["provenance_kind"], "native")
+        self.assertEqual(item["source_content_id"], "")
+        self.assertFalse(
+            any(
+                edge["dependency_type"] == "source_content"
+                for edge in item["_content_dependencies"]
+            )
+        )
+        self.assertEqual(
+            analyzer._extract_content_provenance(
+                {"kind": "CustomDetection"}
+            )["provenance_kind"],
+            "native",
+        )
+
+    def test_recursive_workbook_queries_and_workspace_function_edges(self):
+        data = {
+            "version": "Notebook/1.0",
+            "items": [
+                {
+                    "type": 12,
+                    "content": {
+                        "items": [
+                            {
+                                "content": {
+                                    "query": "DeviceEvents | take 1",
+                                    "queryType": "advancedHunting",
+                                }
+                            }
+                        ]
+                    },
+                },
+                {
+                    "content": {
+                        "query": "EmailEvents | take 1",
+                        "queryType": "advancedHunting",
+                    }
+                },
+            ],
+            "xdrMetadata": {
+                "contentId": "workbook-content-id",
+                "instanceId": "workbook-instance-id",
+                "version": "2.0.0",
+                "schemaVersion": "1.0.0",
+                "displayName": "Example workbook",
+            },
+            "contentProvenance": {
+                "source": {
+                    "path": "Workbooks/Example.json",
+                    "contentId": "sentinel-workbook",
+                },
+                "requiredWorkloads": [{"workload": "sentinel", "dataTypes": ["DeviceEvents"]}],
+                "conversion": {
+                    "queries": [
+                        {"workspaceFunctions": ["ExampleFunction"]}
+                    ]
+                },
+            },
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "Example.json"
+            path.write_text(json.dumps(data), encoding="utf-8")
+            item = analyzer.extract_content_item_from_workbook(
+                path, "Example", "Example", "defender_workbook"
+            )
+
+        self.assertEqual(item["content_id"], "workbook-content-id")
+        self.assertEqual(item["content_instance_id"], "workbook-instance-id")
+        self.assertEqual(item["content_query_count"], 2)
+        self.assertEqual(item["query_surface"], "advanced_hunting")
+        self.assertEqual(item["source_content_path"], "Workbooks/Example.json")
+        self.assertIn(
+            "workspace_function",
+            {edge["dependency_type"] for edge in item["_content_dependencies"]},
+        )
+
+        tables = []
+        for query in item["_content_queries"]:
+            query_tables, _ = analyzer.extract_tables_from_content_query(
+                query, set(), {}, return_rejected=True
+            )
+            tables.extend(query_tables)
+        self.assertEqual(set(tables), {"DeviceEvents", "EmailEvents"})
+
+    def test_manifest_aliases_path_selection_missing_and_catalog_state(self):
+        content_id_a = "xdr-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        content_id_b = "xdr-bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        missing = "XDR Detections/missing.yaml"
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            solution_dir = Path(temp_dir) / "Example"
+            for subdir, content_id in (("a", content_id_a), ("b", content_id_b)):
+                path = solution_dir / "XDR Detections" / subdir / "same.yaml"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(
+                    custom_detection_yaml(content_id=content_id),
+                    encoding="utf-8",
+                )
+            legacy_path = solution_dir / "Analytic Rules" / "nested" / "Legacy.yaml"
+            legacy_path.parent.mkdir(parents=True, exist_ok=True)
+            legacy_path.write_text(
+                """id: legacy-rule
+name: Legacy rule
+description: Existing analytic rule
+query: DeviceEvents | take 1
+severity: Medium
+status: Available
+kind: Scheduled
+""",
+                encoding="utf-8",
+            )
+
+            issues = []
+            items = analyzer.collect_content_items(
+                solution_dir,
+                "Example",
+                "Example",
+                {
+                    "Custom Detections": [
+                        "XDR Detections/a/same.yaml",
+                        missing,
+                    ],
+                    "Analytic Rules": ["Analytic Rules/Legacy.yaml"],
+                    "Future Content": ["Future/Unmodeled.yaml"],
+                },
+                issues,
+            )
+
+        by_path = {item["content_relative_path"]: item for item in items}
+        self.assertEqual(
+            by_path["XDR Detections/a/same.yaml"]["manifest_selection_state"],
+            "selected",
+        )
+        self.assertEqual(
+            by_path["XDR Detections/b/same.yaml"]["manifest_selection_state"],
+            "found_not_selected",
+        )
+        self.assertTrue(all(item["catalog_state"] == "not_checked" for item in items))
+        legacy = next(item for item in items if item["content_type"] == "analytic_rule")
+        self.assertEqual(legacy["not_in_solution_json"], "false")
+        self.assertEqual(legacy["manifest_selection_state"], "selected")
+        self.assertEqual(legacy["content_id"], "legacy-rule")
+        self.assertTrue(
+            any(issue["reason"] == "manifest_unknown_content_kind" for issue in issues)
+        )
+        self.assertTrue(
+            any(
+                issue["reason"] == "manifest_content_missing"
+                and issue["relevant_file"] == missing.lower()
+                for issue in issues
+            )
+        )
+        self.assertTrue(
+            all(
+                "custom_detection"
+                in analyzer.get_manifest_content_paths({key: ["XDR Detections/a.yaml"]})
+                for key in ("XDR Detections", "Custom Detections")
+            )
+        )
+
+    def test_package_payload_registration_dedup_and_unknown_kind_diagnostics(self):
+        content_id = "xdr-cccccccc-cccc-cccc-cccc-cccccccccccc"
+        package = {
+            "resources": [
+                {
+                    "type": "Microsoft.Resources/deployments",
+                    "properties": {
+                        "template": {
+                            "resources": {
+                                "rule": {
+                                    "type": "Microsoft.Security/detectionRules@2026-06-01-preview",
+                                    "properties": {"id": content_id},
+                                }
+                            }
+                        }
+                    },
+                },
+                {
+                    "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+                    "properties": {
+                        "contentKind": "CustomDetection",
+                        "contentId": content_id,
+                        "version": "1.2.3",
+                        "mainTemplate": {
+                            "resources": {
+                                "rule": {
+                                    "type": "Microsoft.Security/detectionRules@2026-06-01-preview",
+                                    "properties": {"id": content_id},
+                                }
+                            }
+                        },
+                    },
+                },
+                {
+                    "type": "Microsoft.Resources/deployments",
+                    "properties": {"contentKind": "FutureContent"},
+                },
+            ]
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "mainTemplate.json"
+            path.write_text(json.dumps(package), encoding="utf-8")
+            issues = []
+            found, records = analyzer.collect_package_content_evidence(
+                path,
+                issues,
+                solution_name="Example",
+                solution_folder="Example",
+            )
+            item = {
+                "content_id": content_id,
+                "content_instance_id": "",
+                "is_published": "false",
+            }
+            analyzer.apply_package_evidence(item, found, records)
+
+        self.assertTrue(found)
+        self.assertEqual(item["package_state"], "payload_and_registration")
+        self.assertEqual(item["package_content_version"], "1.2.3")
+        self.assertEqual(item["is_published"], "false")
+        self.assertEqual(
+            [issue["reason"] for issue in issues],
+            ["package_unknown_content_kind"],
+        )
+
+    def test_csv_contracts_preserve_legacy_prefix_and_mapping(self):
+        expected_legacy = [
+            "content_id", "content_name", "content_type", "content_description",
+            "content_file", "content_readme_file", "content_github_url",
+            "content_severity", "content_status", "content_kind", "content_tactics",
+            "content_techniques", "content_required_connectors",
+            "content_query_status", "content_event_vendor", "content_event_product",
+            "content_filter_fields", "associated_connectors", "associated_solutions",
+            "content_source", "metadata_source_kind", "metadata_author",
+            "metadata_support_tier", "metadata_categories", "not_in_solution_json",
+            "solution_name", "solution_folder", "solution_github_url", "is_published",
+        ]
+        self.assertEqual(
+            analyzer.CONTENT_ITEMS_FIELDNAMES[:len(expected_legacy)],
+            expected_legacy,
+        )
+        self.assertEqual(
+            analyzer.CONTENT_TABLES_MAPPING_FIELDNAMES,
+            [
+                "solution_name", "solution_folder", "solution_github_url",
+                "content_type", "content_id", "content_name", "content_file",
+                "table_name", "table_usage", "source_parser", "is_published",
+            ],
+        )
+        upload_tree = ast.parse(
+            (ANALYZER_DIR / "upload_to_kusto.py").read_text(encoding="utf-8")
+        )
+        files_assignment = next(
+            node
+            for node in upload_tree.body
+            if isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id == "SOLUTION_ANALYZER_FILES"
+        )
+        uploader_contract = dict(ast.literal_eval(files_assignment.value))
+        self.assertEqual(
+            uploader_contract["content_items.csv"],
+            "solution_analyzer_content_items_lookup",
+        )
+        self.assertEqual(
+            uploader_contract["content_tables_mapping.csv"],
+            "solution_analyzer_content_tables_mapping",
+        )
+        self.assertEqual(
+            uploader_contract["content_dependencies.csv"],
+            "solution_analyzer_content_dependencies",
+        )
+
+    def test_docs_accept_rows_without_optional_hybrid_fields(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output = Path(temp_dir)
+            item = {
+                "content_id": "legacy-id",
+                "content_name": "Legacy content",
+                "content_type": "workbook",
+                "content_file": "Legacy.json",
+                "solution_name": "Example",
+                "solution_folder": "Example",
+                "content_query_status": "no_query",
+                "content_source": "Solution",
+            }
+            pages = docs.generate_content_item_pages(
+                {"Example": [item]},
+                {},
+                output,
+            )
+            self.assertEqual(pages, 1)
+            self.assertTrue(any((output / "content").glob("*.md")))
+
+
+if __name__ == "__main__":
+    unittest.main()

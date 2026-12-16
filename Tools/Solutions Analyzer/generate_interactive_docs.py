@@ -65,8 +65,10 @@ _link_extension: str = ".md"
 # Display-friendly names for content types (matches generate_connector_docs.py)
 CONTENT_TYPE_DISPLAY = {
     'analytic_rule': 'Analytic Rule',
+    'custom_detection': 'Defender Custom Detection',
     'hunting_query': 'Hunting Query',
     'workbook': 'Workbook',
+    'defender_workbook': 'Defender Workbook',
     'playbook': 'Playbook',
     'parser': 'Parser',
     'watchlist': 'Watchlist',

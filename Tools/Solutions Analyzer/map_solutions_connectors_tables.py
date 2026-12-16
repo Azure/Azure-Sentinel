@@ -7648,8 +7648,10 @@ def add_issue(
 # Content type folder name variations (within solution directories)
 CONTENT_TYPE_FOLDERS: Dict[str, List[str]] = {
     "analytic_rule": ["Analytic Rules", "Analytical Rules", "Analytics Rules"],
+    "custom_detection": ["XDR Detections", "Custom Detections"],
     "hunting_query": ["Hunting Queries"],
     "workbook": ["Workbooks", "Workbook"],
+    "defender_workbook": ["XDR Workbooks"],
     "playbook": ["Playbooks", "Playbook"],
     "parser": ["Parsers", "Parser"],
     "watchlist": ["Watchlists"],
@@ -7680,14 +7682,489 @@ STUB_FILE_PATTERNS = [
 # so we support multiple keys per content type (case-insensitive matching applied at runtime)
 SOLUTION_JSON_CONTENT_KEYS: Dict[str, List[str]] = {
     "analytic_rule": ["Analytic Rules", "AnalyticsRules", "Analytics Rules", "analyticRules"],
+    "custom_detection": ["XDR Detections", "XDRDetections", "xdrDetections", "Custom Detections", "CustomDetections", "customDetections"],
     "hunting_query": ["Hunting Queries", "HuntingQueries", "huntingQueries"],
     "workbook": ["Workbooks", "WorkBooks", "workbooks"],
+    "defender_workbook": ["XDR Workbooks", "XDRWorkbooks", "xdrWorkbooks"],
     "playbook": ["Playbooks", "playbooks"],
     "parser": ["Parsers", "parsers"],
     "watchlist": ["Watchlists", "watchlists"],
     "data_connector": ["Data Connectors", "DataConnectors", "dataConnectors"],
     "summary_rule": ["SummaryRules", "Summary Rules", "summaryRules"],
 }
+
+PACKAGE_CONTENT_KINDS = {
+    "AnalyticsRule",
+    "AzureFunction",
+    "CustomDetection",
+    "DataConnector",
+    "DefenderWorkbook",
+    "HuntingQuery",
+    "LogicAppsCustomConnector",
+    "Parser",
+    "Playbook",
+    "ResourcesDataConnector",
+    "Solution",
+    "SummaryRule",
+    "Workbook",
+}
+
+XDR_PACKAGE_CONTENT_KINDS = {"CustomDetection", "DefenderWorkbook"}
+XDR_CONTENT_TYPES = {"custom_detection", "defender_workbook"}
+
+CONTENT_CATALOG_STATE_NOT_CHECKED = "not_checked"
+CONTENT_CATALOG_EVIDENCE_NOT_CHECKED = (
+    "No catalog query performed; repository evidence only. "
+    "Marketplace is_published remains a separate legacy solution-level field."
+)
+
+CONTENT_ITEMS_LEGACY_FIELDNAMES = [
+    "content_id",
+    "content_name",
+    "content_type",
+    "content_description",
+    "content_file",
+    "content_readme_file",
+    "content_github_url",
+    "content_severity",
+    "content_status",
+    "content_kind",
+    "content_tactics",
+    "content_techniques",
+    "content_required_connectors",
+    "content_query_status",
+    "content_event_vendor",
+    "content_event_product",
+    "content_filter_fields",
+    "associated_connectors",
+    "associated_solutions",
+    "content_source",
+    "metadata_source_kind",
+    "metadata_author",
+    "metadata_support_tier",
+    "metadata_categories",
+    "not_in_solution_json",
+    "solution_name",
+    "solution_folder",
+    "solution_github_url",
+    "is_published",
+]
+
+CONTENT_ITEMS_ADDITIVE_FIELDNAMES = [
+    "content_version",
+    "content_instance_id",
+    "content_schema_version",
+    "resource_type",
+    "api_version",
+    "deployment_scope",
+    "query_surface",
+    "content_query_count",
+    "content_relative_path",
+    "provenance_kind",
+    "source_content_id",
+    "source_content_type",
+    "source_content_path",
+    "repository_state",
+    "manifest_selection_state",
+    "package_state",
+    "package_content_version",
+    "catalog_state",
+    "catalog_evidence",
+]
+
+CONTENT_ITEMS_FIELDNAMES = (
+    CONTENT_ITEMS_LEGACY_FIELDNAMES + CONTENT_ITEMS_ADDITIVE_FIELDNAMES
+)
+
+CONTENT_TABLES_MAPPING_FIELDNAMES = [
+    "solution_name",
+    "solution_folder",
+    "solution_github_url",
+    "content_type",
+    "content_id",
+    "content_name",
+    "content_file",
+    "table_name",
+    "table_usage",
+    "source_parser",
+    "is_published",
+]
+
+
+def _normalize_manifest_path(path: str) -> str:
+    """Normalize a solution-manifest path for case-insensitive exact matching."""
+    return str(path or "").strip().replace("\\", "/").lstrip("./").lower()
+
+
+def get_manifest_content_paths(solution_json: Optional[Dict[str, Any]]) -> Dict[str, Set[str]]:
+    """Return normalized solution-relative manifest paths by analyzer content type."""
+    result: Dict[str, Set[str]] = {}
+    if not isinstance(solution_json, dict):
+        return result
+
+    for content_type, json_keys in SOLUTION_JSON_CONTENT_KEYS.items():
+        key_lookup = {key.casefold(): key for key in json_keys}
+        paths: Set[str] = set()
+        for actual_key, items in solution_json.items():
+            if actual_key.casefold() not in key_lookup or not isinstance(items, list):
+                continue
+            for item_path in items:
+                if isinstance(item_path, str):
+                    normalized = _normalize_manifest_path(item_path)
+                    if normalized:
+                        paths.add(normalized)
+        if paths:
+            result[content_type] = paths
+    return result
+
+
+def _manifest_selects_path(relative_path: str, manifest_paths: Set[str]) -> bool:
+    """Match exact relative paths while retaining legacy basename-only manifests."""
+    normalized = _normalize_manifest_path(relative_path)
+    if normalized in manifest_paths:
+        return True
+    basename = normalized.rsplit("/", 1)[-1]
+    return any("/" not in candidate and candidate == basename for candidate in manifest_paths)
+
+
+def get_unknown_manifest_content_keys(solution_json: Optional[Dict[str, Any]]) -> Dict[str, List[str]]:
+    """Find path-list manifest keys that the analyzer does not recognize."""
+    unknown: Dict[str, List[str]] = {}
+    if not isinstance(solution_json, dict):
+        return unknown
+
+    known_keys = {
+        key.casefold()
+        for aliases in SOLUTION_JSON_CONTENT_KEYS.values()
+        for key in aliases
+    }
+    for key, value in solution_json.items():
+        if key.casefold() in known_keys or not isinstance(value, list):
+            continue
+        file_paths = [
+            _normalize_manifest_path(item)
+            for item in value
+            if isinstance(item, str)
+            and re.search(r"\.(?:json|ya?ml)$", item, re.IGNORECASE)
+        ]
+        if file_paths:
+            unknown[str(key)] = file_paths
+    return unknown
+
+
+def _extract_arm_string_literal(value: Any, prefix: str = "") -> str:
+    """Extract a stable literal identifier from an ARM expression when present."""
+    if not isinstance(value, str):
+        return ""
+    pattern = re.compile(
+        rf"(?:{re.escape(prefix)})?[0-9a-f]{{8}}-(?:[0-9a-f]{{4}}-){{3}}[0-9a-f]{{12}}",
+        re.IGNORECASE,
+    )
+    match = pattern.search(value)
+    if match:
+        return match.group(0)
+    return value if "[" not in value and "]" not in value else ""
+
+
+def collect_package_content_evidence(
+    main_template_path: Path,
+    issues: Optional[List[Dict[str, str]]] = None,
+    *,
+    solution_name: str = "",
+    solution_folder: str = "",
+) -> Tuple[bool, Dict[str, Dict[str, Any]]]:
+    """Reconcile package payload and registration evidence by logical identity."""
+    if not main_template_path.exists():
+        return False, {}
+
+    data = read_json(main_template_path)
+    if not isinstance(data, dict):
+        return True, {}
+
+    records: Dict[str, Dict[str, Any]] = {}
+    unknown_kinds: Set[str] = set()
+
+    def get_record(identity: str, content_kind: str) -> Optional[Dict[str, Any]]:
+        normalized = str(identity or "").strip().lower()
+        if not normalized:
+            return None
+        record = records.setdefault(normalized, {
+            "content_id": identity,
+            "content_kind": content_kind,
+            "payload": False,
+            "registration": False,
+            "version": "",
+            "resource_type": "",
+            "api_version": "",
+            "aliases": set(),
+        })
+        record["aliases"].add(normalized)
+        if content_kind and not record.get("content_kind"):
+            record["content_kind"] = content_kind
+        return record
+
+    def visit(obj: Any, inherited_identity: str = "", inherited_kind: str = "") -> None:
+        if isinstance(obj, list):
+            for child in obj:
+                visit(child, inherited_identity, inherited_kind)
+            return
+        if not isinstance(obj, dict):
+            return
+
+        properties = obj.get("properties")
+        properties = properties if isinstance(properties, dict) else {}
+        content_kind = str(properties.get("contentKind") or "")
+        registration_identity = ""
+        if content_kind:
+            if content_kind not in PACKAGE_CONTENT_KINDS:
+                unknown_kinds.add(content_kind)
+            if content_kind in XDR_PACKAGE_CONTENT_KINDS:
+                registration_identity = str(properties.get("contentId") or "")
+                record = get_record(registration_identity, content_kind)
+                if record is not None:
+                    record["registration"] = True
+                    record["version"] = str(properties.get("version") or "")
+                    record["resource_type"] = (
+                        "Microsoft.Security/detectionRules"
+                        if content_kind == "CustomDetection"
+                        else "Microsoft.Security/workbooks"
+                    )
+                inherited_identity = registration_identity or inherited_identity
+                inherited_kind = content_kind
+
+        resource_type = str(obj.get("type") or "")
+        base_resource_type, _, api_version = resource_type.partition("@")
+        lowered_type = base_resource_type.lower()
+        payload_kind = ""
+        if lowered_type.endswith("microsoft.security/detectionrules"):
+            payload_kind = "CustomDetection"
+        elif lowered_type.endswith("microsoft.security/workbooks"):
+            payload_kind = "DefenderWorkbook"
+
+        if payload_kind:
+            raw_id = properties.get("id")
+            payload_id = _extract_arm_string_literal(raw_id, "xdr-" if payload_kind == "CustomDetection" else "")
+            identity = inherited_identity or payload_id
+            record = get_record(identity, inherited_kind or payload_kind)
+            if record is not None:
+                record["payload"] = True
+                if payload_id:
+                    record["aliases"].add(payload_id.lower())
+                record["resource_type"] = base_resource_type
+                record["api_version"] = api_version
+                if payload_id:
+                    alias_record = records.setdefault(payload_id.lower(), record)
+                    alias_record["aliases"].add(str(identity).lower())
+
+        for value in obj.values():
+            visit(value, inherited_identity, inherited_kind)
+
+    visit(data)
+
+    if issues is not None:
+        for kind in sorted(unknown_kinds):
+            add_issue(
+                issues,
+                solution_name=solution_name,
+                solution_folder=solution_folder,
+                reason="package_unknown_content_kind",
+                details=f"Package/mainTemplate.json uses unrecognized contentKind '{kind}'.",
+                relevant_file="Package/mainTemplate.json",
+            )
+
+    return True, records
+
+
+def apply_package_evidence(item: Dict[str, Any], package_found: bool, package_records: Dict[str, Dict[str, Any]]) -> None:
+    """Attach package serialization evidence without changing marketplace status."""
+    if not package_found:
+        item["package_state"] = "unknown"
+        item["package_content_version"] = ""
+        return
+
+    candidates = [
+        str(item.get("content_id") or "").lower(),
+        str(item.get("content_instance_id") or "").lower(),
+    ]
+    records = [package_records[candidate] for candidate in candidates if candidate in package_records]
+    record = next((candidate for candidate in records if candidate), None)
+    if record is None:
+        item["package_state"] = "not_found"
+        item["package_content_version"] = ""
+        return
+
+    has_payload = bool(record.get("payload"))
+    has_registration = bool(record.get("registration"))
+    if has_payload and has_registration:
+        item["package_state"] = "payload_and_registration"
+    elif has_payload:
+        item["package_state"] = "payload"
+    elif has_registration:
+        item["package_state"] = "registration"
+    else:
+        item["package_state"] = "unknown"
+    item["package_content_version"] = str(record.get("version") or "")
+    if not item.get("resource_type") and record.get("resource_type"):
+        item["resource_type"] = str(record["resource_type"])
+    if not item.get("api_version") and record.get("api_version"):
+        item["api_version"] = str(record["api_version"])
+
+
+def _normalize_requirement_values(value: Any) -> List[Any]:
+    if isinstance(value, list):
+        return value
+    if isinstance(value, (dict, str)) and value not in (None, ""):
+        return [value]
+    return []
+
+
+def extract_content_dependencies(data: Dict[str, Any]) -> List[Dict[str, str]]:
+    """Normalize declared connector, datatype, workload, function, and provenance edges."""
+    aggregated: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+
+    def add_edge(
+        dependency_type: str,
+        dependency_id: str,
+        *,
+        evidence: str,
+        parent: str = "",
+        data_types: Iterable[str] = (),
+        location: str = "",
+    ) -> None:
+        dependency_id = str(dependency_id or "").strip()
+        unresolved = not dependency_id
+        key = (dependency_type, dependency_id.lower(), parent.lower())
+        edge = aggregated.setdefault(key, {
+            "dependency_type": dependency_type,
+            "dependency_id": dependency_id,
+            "dependency_parent": parent,
+            "dependency_evidence": set(),
+            "dependency_data_types": set(),
+            "dependency_locations": set(),
+            "dependency_required": "true",
+        })
+        edge["dependency_evidence"].add(evidence)
+        if unresolved:
+            edge["dependency_evidence"].add("unresolved")
+        if location:
+            edge["dependency_locations"].add(location)
+        edge["dependency_data_types"].update(
+            str(value).strip() for value in data_types if str(value).strip()
+        )
+
+    def walk(obj: Any, location: str, in_provenance: bool = False) -> None:
+        if isinstance(obj, list):
+            for index, value in enumerate(obj):
+                walk(value, f"{location}/{index}", in_provenance)
+            return
+        if not isinstance(obj, dict):
+            return
+
+        for key, value in obj.items():
+            child_location = f"{location}/{key}".strip("/")
+            lower_key = str(key).lower()
+            next_in_provenance = in_provenance or lower_key == "contentprovenance"
+            evidence = "provenance" if next_in_provenance else "declared"
+            if lower_key == "requireddataconnectors":
+                for index, requirement in enumerate(_normalize_requirement_values(value)):
+                    if not isinstance(requirement, dict):
+                        continue
+                    connector_id = str(requirement.get("connectorId") or "")
+                    data_types = [
+                        str(entry).strip()
+                        for entry in _normalize_requirement_values(requirement.get("dataTypes"))
+                        if isinstance(entry, (str, int))
+                    ]
+                    add_edge(
+                        "data_connector",
+                        connector_id,
+                        evidence=evidence,
+                        data_types=data_types,
+                        location=f"{child_location}/{index}",
+                    )
+                    for data_type in data_types:
+                        add_edge(
+                            "data_type",
+                            data_type,
+                            evidence=evidence,
+                            parent=connector_id,
+                            location=f"{child_location}/{index}/dataTypes",
+                        )
+            elif lower_key == "requiredworkloads":
+                for index, requirement in enumerate(_normalize_requirement_values(value)):
+                    if isinstance(requirement, dict):
+                        workload = str(requirement.get("workload") or requirement.get("name") or "")
+                        data_types = [
+                            str(entry).strip()
+                            for entry in _normalize_requirement_values(requirement.get("dataTypes"))
+                            if isinstance(entry, (str, int))
+                        ]
+                    else:
+                        workload = str(requirement)
+                        data_types = []
+                    add_edge(
+                        "workload",
+                        workload,
+                        evidence=evidence,
+                        data_types=data_types,
+                        location=f"{child_location}/{index}",
+                    )
+                    for data_type in data_types:
+                        add_edge(
+                            "data_type",
+                            data_type,
+                            evidence=evidence,
+                            parent=workload,
+                            location=f"{child_location}/{index}/dataTypes",
+                        )
+            elif lower_key in ("workspacefunctions", "requiredfunctions", "requiredworkspacefunctions"):
+                for index, requirement in enumerate(_normalize_requirement_values(value)):
+                    if isinstance(requirement, dict):
+                        function_name = str(
+                            requirement.get("name")
+                            or requirement.get("function")
+                            or requirement.get("id")
+                            or ""
+                        )
+                    else:
+                        function_name = str(requirement)
+                    add_edge(
+                        "workspace_function",
+                        function_name,
+                        evidence=evidence,
+                        location=f"{child_location}/{index}",
+                    )
+            walk(value, child_location, next_in_provenance)
+
+    walk(data, "")
+
+    provenance = data.get("contentProvenance")
+    if isinstance(provenance, dict):
+        source = provenance.get("source")
+        if isinstance(source, dict):
+            source_id = str(source.get("id") or source.get("contentId") or source.get("path") or "")
+            add_edge(
+                "source_content",
+                source_id,
+                evidence="provenance",
+                parent=str(source.get("kind") or source.get("platform") or ""),
+                data_types=(),
+                location="contentProvenance/source",
+            )
+
+    return [
+        {
+            "dependency_type": edge["dependency_type"],
+            "dependency_id": edge["dependency_id"],
+            "dependency_parent": edge["dependency_parent"],
+            "dependency_data_types": ",".join(sorted(edge["dependency_data_types"])),
+            "dependency_evidence": ";".join(sorted(edge["dependency_evidence"])),
+            "dependency_required": edge["dependency_required"],
+            "source_location": ";".join(sorted(edge["dependency_locations"])),
+        }
+        for edge in aggregated.values()
+    ]
+
 
 def get_content_items_from_solution_json(solution_json: Optional[Dict[str, Any]]) -> Dict[str, Set[str]]:
     """
@@ -7702,27 +8179,13 @@ def get_content_items_from_solution_json(solution_json: Optional[Dict[str, Any]]
     Returns:
         Dictionary mapping content type to set of normalized basenames (lowercase)
     """
-    if not solution_json:
-        return {}
-    
-    result: Dict[str, Set[str]] = {}
-    
-    for content_type, json_keys in SOLUTION_JSON_CONTENT_KEYS.items():
-        basenames: Set[str] = set()
-        # Try each possible key name for this content type
-        for json_key in json_keys:
-            items = solution_json.get(json_key, [])
-            if items and isinstance(items, list):
-                for item_path in items:
-                    if isinstance(item_path, str) and item_path.strip():
-                        # Normalize: extract basename and lowercase for comparison
-                        basename = os.path.basename(item_path.strip()).lower()
-                        if basename:
-                            basenames.add(basename)
-        if basenames:
-            result[content_type] = basenames
-    
-    return result
+    return {
+        content_type: {
+            path.rsplit("/", 1)[-1]
+            for path in paths
+        }
+        for content_type, paths in get_manifest_content_paths(solution_json).items()
+    }
 
 
 def read_yaml_safe(path: Path) -> Optional[Dict[str, Any]]:
@@ -8045,17 +8508,188 @@ def extract_content_item_from_yaml(
     return result
 
 
+def _extract_content_provenance(data: Dict[str, Any]) -> Dict[str, str]:
+    provenance = data.get("contentProvenance")
+    if not isinstance(provenance, dict):
+        return {
+            "provenance_kind": (
+                "native"
+                if data.get("kind") == "CustomDetection" or isinstance(data.get("xdrMetadata"), dict)
+                else "unknown"
+            ),
+            "source_content_id": "",
+            "source_content_type": "",
+            "source_content_path": "",
+        }
+
+    source = provenance.get("source")
+    if not isinstance(source, dict):
+        conversion = provenance.get("conversion")
+        if (
+            isinstance(conversion, dict)
+            and str(conversion.get("status") or "").lower() == "converted"
+        ):
+            return {
+                "provenance_kind": "converted",
+                "source_content_id": "",
+                "source_content_type": "",
+                "source_content_path": "",
+            }
+        return {
+            "provenance_kind": "native",
+            "source_content_id": "",
+            "source_content_type": "",
+            "source_content_path": "",
+        }
+
+    return {
+        "provenance_kind": "converted",
+        "source_content_id": str(source.get("id") or source.get("contentId") or ""),
+        "source_content_type": str(source.get("kind") or source.get("platform") or ""),
+        "source_content_path": str(source.get("path") or ""),
+    }
+
+
+def extract_content_item_from_custom_detection(
+    yaml_path: Path,
+    solution_name: str,
+    solution_folder: str,
+) -> Optional[Dict[str, Any]]:
+    """Extract a Defender custom detection using its nested resource payload."""
+    data = read_yaml_safe(yaml_path)
+    if not isinstance(data, dict):
+        return None
+
+    properties = data.get("properties")
+    properties = properties if isinstance(properties, dict) else {}
+    if data.get("kind") != "CustomDetection" and not properties.get("queryCondition"):
+        return None
+
+    query_condition = properties.get("queryCondition")
+    query_condition = query_condition if isinstance(query_condition, dict) else {}
+    query = query_condition.get("queryText", "")
+    queries = [query.strip()] if isinstance(query, str) and query.strip() else []
+
+    alert_template = properties.get("detectionAction")
+    alert_template = alert_template if isinstance(alert_template, dict) else {}
+    alert_template = alert_template.get("alertTemplate")
+    alert_template = alert_template if isinstance(alert_template, dict) else {}
+
+    tactic_names: List[str] = []
+    technique_names: List[str] = []
+    for tactic in _normalize_requirement_values(alert_template.get("tactics")):
+        if isinstance(tactic, dict):
+            tactic_name = tactic.get("tactic")
+            if tactic_name:
+                tactic_names.append(str(tactic_name))
+            for technique in _normalize_requirement_values(tactic.get("techniques")):
+                technique_name = technique.get("technique") if isinstance(technique, dict) else technique
+                if technique_name:
+                    technique_names.append(str(technique_name))
+        elif tactic:
+            tactic_names.append(str(tactic))
+
+    required_connectors = set()
+    for source in (data, data.get("contentProvenance")):
+        if not isinstance(source, dict):
+            continue
+        for requirement in _normalize_requirement_values(source.get("requiredDataConnectors")):
+            if isinstance(requirement, dict) and requirement.get("connectorId"):
+                required_connectors.add(str(requirement["connectorId"]))
+
+    description = alert_template.get("description", "") or data.get("description", "")
+    if not isinstance(description, str):
+        description = str(description)
+    description = " ".join(description.replace("\r", "").split())
+
+    vp = extract_vendor_product_from_query(queries[0]) if queries else {
+        "vendor": set(),
+        "product": set(),
+    }
+    all_tables: Set[str] = set()
+    filter_fields: Dict[str, Set[str]] = {}
+    if queries:
+        table_pattern = re.compile(r"^\s*(\w+)\s*[\|\n]", re.MULTILINE)
+        for kql in queries:
+            for match in table_pattern.finditer(kql):
+                table_name = match.group(1)
+                if table_name.lower() not in ("let", "union", "print", "range", "datatable"):
+                    all_tables.add(table_name)
+        filter_fields = get_filter_fields_by_table(queries, all_tables)
+
+    result = {
+        "content_id": str(properties.get("id") or data.get("id") or ""),
+        "content_name": str(properties.get("displayName") or data.get("name") or yaml_path.stem),
+        "content_type": "custom_detection",
+        "content_description": description[:500],
+        "content_file": yaml_path.name,
+        "content_readme_file": "",
+        "content_severity": str(alert_template.get("severity") or ""),
+        "content_status": str(properties.get("status") or data.get("status") or ""),
+        "content_kind": str(data.get("kind") or "CustomDetection"),
+        "content_tactics": ",".join(tactic_names),
+        "content_techniques": ",".join(dict.fromkeys(technique_names)),
+        "content_required_connectors": ",".join(sorted(required_connectors)),
+        "content_query": query.strip() if isinstance(query, str) else "",
+        "content_query_status": "has_query" if queries else "missing_query",
+        "content_event_vendor": ";".join(sorted(vp["vendor"])) if vp["vendor"] else "",
+        "content_event_product": ";".join(sorted(vp["product"])) if vp["product"] else "",
+        "content_filter_fields": format_filter_fields(filter_fields),
+        "content_version": str(data.get("version") or ""),
+        "content_instance_id": "",
+        "content_schema_version": str(data.get("schemaVersion") or ""),
+        "resource_type": str(data.get("resourceType") or "Microsoft.Security/detectionRules"),
+        "api_version": str(data.get("apiVersion") or ""),
+        "deployment_scope": "tenant",
+        "query_surface": "advanced_hunting",
+        "content_query_count": len(queries),
+        "solution_name": solution_name,
+        "solution_folder": solution_folder,
+        "solution_github_url": f"{GITHUB_REPO_URL}/Solutions/{quote(solution_folder)}" if solution_folder else "",
+        "_content_queries": queries,
+        "_content_dependencies": extract_content_dependencies(data),
+    }
+    result.update(_extract_content_provenance(data))
+    return result
+
+
+def extract_workbook_query_surface(data: Dict[str, Any]) -> str:
+    """Classify explicit workbook query types without inferring deployment state."""
+    query_types: Set[str] = set()
+
+    def walk(obj: Any) -> None:
+        if isinstance(obj, dict):
+            query_type = obj.get("queryType")
+            if isinstance(query_type, str) and query_type.strip():
+                query_types.add(query_type.strip().lower())
+            for value in obj.values():
+                walk(value)
+        elif isinstance(obj, list):
+            for value in obj:
+                walk(value)
+
+    walk(data)
+    if not query_types:
+        return "unknown"
+    if query_types == {"advancedhunting"}:
+        return "advanced_hunting"
+    if len(query_types) == 1:
+        return next(iter(query_types))
+    return "mixed"
+
+
 def extract_content_item_from_workbook(
     json_path: Path,
     solution_name: str,
     solution_folder: str,
+    content_type: str = "workbook",
 ) -> Optional[Dict[str, Any]]:
     """Extract content item metadata from a workbook JSON file.
     Uses caching to avoid re-processing unchanged files."""
     
     # Check cache first
     cached = get_cached_analysis(json_path, "standalone")
-    if cached is not None:
+    if cached is not None and content_type == "workbook":
         # Update solution info in cached result
         cached["solution_name"] = solution_name
         cached["solution_folder"] = solution_folder
@@ -8086,8 +8720,12 @@ def extract_content_item_from_workbook(
             # Not a valid workbook structure
             return None
     
-    # Use filename as workbook name (workbooks don't have reliable metadata)
-    name = json_path.stem
+    xdr_metadata = data.get("xdrMetadata") if isinstance(data, dict) else None
+    xdr_metadata = xdr_metadata if isinstance(xdr_metadata, dict) else {}
+    is_defender_workbook = content_type == "defender_workbook"
+
+    # Use xdrMetadata for Defender identity; retain legacy workbook behavior otherwise.
+    name = str(xdr_metadata.get("displayName") or json_path.stem) if is_defender_workbook else json_path.stem
     
     # Extract all queries from the workbook
     queries = extract_queries_from_workbook(data) if isinstance(data, dict) else []
@@ -8115,9 +8753,9 @@ def extract_content_item_from_workbook(
     filter_fields_str = format_filter_fields(ff)
     
     result = {
-        "content_id": "",  # Workbooks typically don't have an ID in the JSON
+        "content_id": str(xdr_metadata.get("contentId") or "") if is_defender_workbook else "",
         "content_name": name,
-        "content_type": "workbook",
+        "content_type": content_type,
         "content_description": "",  # Description not used for workbooks
         "content_file": json_path.name,
         "content_readme_file": "",  # Workbooks don't typically have README files
@@ -8132,14 +8770,27 @@ def extract_content_item_from_workbook(
         "content_event_vendor": ";".join(sorted(vp['vendor'])) if vp['vendor'] else "",
         "content_event_product": ";".join(sorted(vp['product'])) if vp['product'] else "",
         "content_filter_fields": filter_fields_str,
+        "content_version": str(xdr_metadata.get("version") or "") if is_defender_workbook else "",
+        "content_instance_id": str(xdr_metadata.get("instanceId") or "") if is_defender_workbook else "",
+        "content_schema_version": str(xdr_metadata.get("schemaVersion") or "") if is_defender_workbook else "",
+        "resource_type": "Microsoft.Security/workbooks" if is_defender_workbook else "",
+        "api_version": "",
+        "deployment_scope": "tenant" if is_defender_workbook else "",
+        "query_surface": extract_workbook_query_surface(data) if is_defender_workbook else "",
+        "content_query_count": len(queries),
         "solution_name": solution_name,
         "solution_folder": solution_folder,
         "solution_github_url": f"{GITHUB_REPO_URL}/Solutions/{quote(solution_folder)}" if solution_folder else "",
+        "_content_queries": queries,
     }
+    if is_defender_workbook:
+        result.update(_extract_content_provenance(data))
+        result["_content_dependencies"] = extract_content_dependencies(data)
     
     # Cache the result (without solution-specific fields that may change)
     cache_record = {k: v for k, v in result.items() if k not in ("solution_name", "solution_folder", "solution_github_url")}
-    set_cached_analysis(json_path, "standalone", cache_record)
+    if not is_defender_workbook:
+        set_cached_analysis(json_path, "standalone", cache_record)
     
     return result
 
@@ -8706,6 +9357,7 @@ def collect_content_items(
     solution_name: str,
     solution_folder: str,
     solution_json: Optional[Dict[str, Any]] = None,
+    issues: Optional[List[Dict[str, str]]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Collect all content items from a solution directory.
@@ -8726,22 +9378,112 @@ def collect_content_items(
     """
     content_items: List[Dict[str, Any]] = []
     
-    # Get the set of items listed in Solution JSON for comparison
-    json_items = get_content_items_from_solution_json(solution_json)
-    
+    manifest_paths = get_manifest_content_paths(solution_json)
+    legacy_manifest_basenames = get_content_items_from_solution_json(solution_json)
+    has_manifest = isinstance(solution_json, dict)
+    package_found, package_records = collect_package_content_evidence(
+        solution_dir / "Package" / "mainTemplate.json",
+        issues,
+        solution_name=solution_name,
+        solution_folder=solution_folder,
+    )
+    found_paths: Dict[str, Set[str]] = defaultdict(set)
+    scanned_paths: Set[str] = set()
+
+    if issues is not None:
+        for key, paths in sorted(get_unknown_manifest_content_keys(solution_json).items()):
+            add_issue(
+                issues,
+                solution_name=solution_name,
+                solution_folder=solution_folder,
+                reason="manifest_unknown_content_kind",
+                details=f"Manifest key '{key}' contains file paths but is not recognized: {', '.join(sorted(paths))}.",
+                relevant_file="Data",
+            )
+
+    def enrich_item(item: Dict[str, Any], content_type: str, source_path: Path) -> None:
+        try:
+            relative_path = source_path.relative_to(solution_dir).as_posix()
+        except ValueError:
+            relative_path = source_path.name
+        normalized_relative_path = _normalize_manifest_path(relative_path)
+        selected_paths = manifest_paths.get(content_type, set())
+        if content_type in XDR_CONTENT_TYPES:
+            selected = _manifest_selects_path(relative_path, selected_paths)
+        else:
+            selected = source_path.name.lower() in legacy_manifest_basenames.get(
+                content_type, set()
+            )
+        item["content_relative_path"] = relative_path
+        item["repository_state"] = "found"
+        if has_manifest:
+            item["manifest_selection_state"] = "selected" if selected else "found_not_selected"
+            item["not_in_solution_json"] = "false" if selected else "true"
+        else:
+            item["manifest_selection_state"] = "unknown"
+            item["not_in_solution_json"] = "true"
+        item["catalog_state"] = CONTENT_CATALOG_STATE_NOT_CHECKED
+        item["catalog_evidence"] = CONTENT_CATALOG_EVIDENCE_NOT_CHECKED
+        item.setdefault("content_version", "")
+        item.setdefault("content_instance_id", "")
+        item.setdefault("content_schema_version", "")
+        item.setdefault("resource_type", "")
+        item.setdefault("api_version", "")
+        item.setdefault("deployment_scope", "")
+        item.setdefault("query_surface", "")
+        item.setdefault("content_query_count", 1 if item.get("content_query") else 0)
+        item.setdefault("provenance_kind", "")
+        item.setdefault("source_content_id", "")
+        item.setdefault("source_content_type", "")
+        item.setdefault("source_content_path", "")
+        item.setdefault("_content_queries", [item["content_query"]] if item.get("content_query") else [])
+        item.setdefault("_content_dependencies", [])
+        if content_type in XDR_CONTENT_TYPES:
+            normalized_kind = (
+                "CustomDetection" if content_type == "custom_detection" else "DefenderWorkbook"
+            )
+            records = dict(package_records)
+            apply_package_evidence(item, package_found, records)
+            package_matches = [
+                record for record in records.values()
+                if record.get("content_kind") == normalized_kind
+                and (
+                    str(item.get("content_id") or "").lower() in record.get("aliases", set())
+                    or str(item.get("content_instance_id") or "").lower() in record.get("aliases", set())
+                )
+            ]
+            if package_matches:
+                item["package_content_version"] = next(
+                    (
+                        str(record.get("version") or "")
+                        for record in package_matches
+                        if record.get("version")
+                    ),
+                    item.get("package_content_version", ""),
+                )
+        else:
+            item["package_state"] = "unknown"
+            item["package_content_version"] = ""
+        found_paths[content_type].add(normalized_relative_path)
+        scanned_paths.add(normalized_relative_path)
+
     for content_type, folder_names in CONTENT_TYPE_FOLDERS.items():
-        # Get the set of basenames for this content type from Solution JSON
-        json_basenames = json_items.get(content_type, set())
-        
         for folder_name in folder_names:
             content_dir = solution_dir / folder_name
             if not content_dir.exists():
                 continue
-            
-            if content_type in ["analytic_rule", "hunting_query", "parser", "summary_rule"]:
+
+            if content_type in ["analytic_rule", "custom_detection", "hunting_query", "parser", "summary_rule"]:
                 # YAML-based content
                 for yaml_path in list(content_dir.rglob("*.yaml")) + list(content_dir.rglob("*.yml")):
-                    item = extract_content_item_from_yaml(yaml_path, content_type, solution_name, solution_folder)
+                    if content_type == "custom_detection":
+                        item = extract_content_item_from_custom_detection(
+                            yaml_path, solution_name, solution_folder
+                        )
+                    else:
+                        item = extract_content_item_from_yaml(
+                            yaml_path, content_type, solution_name, solution_folder
+                        )
                     if item:
                         # Calculate relative path within the content folder
                         try:
@@ -8749,24 +9491,27 @@ def collect_content_items(
                             item["content_file"] = str(rel_path).replace("\\", "/")
                         except ValueError:
                             pass
-                        # Check if item is in Solution JSON
-                        basename_lower = yaml_path.name.lower()
-                        item["not_in_solution_json"] = "true" if basename_lower not in json_basenames else "false"
+                        enrich_item(item, content_type, yaml_path)
                         content_items.append(item)
-                        
-            elif content_type == "workbook":
+
+            elif content_type in ("workbook", "defender_workbook"):
                 # JSON-based content (workbooks)
                 for json_path in content_dir.rglob("*.json"):
                     # Skip ARM templates
                     if json_path.name.lower().startswith("azuredeploy"):
                         continue
-                    item = extract_content_item_from_workbook(json_path, solution_name, solution_folder)
+                    item = extract_content_item_from_workbook(
+                        json_path, solution_name, solution_folder, content_type
+                    )
                     if item:
-                        # Check if item is in Solution JSON
-                        basename_lower = json_path.name.lower()
-                        item["not_in_solution_json"] = "true" if basename_lower not in json_basenames else "false"
+                        if content_type == "defender_workbook":
+                            try:
+                                item["content_file"] = json_path.relative_to(content_dir).as_posix()
+                            except ValueError:
+                                pass
+                        enrich_item(item, content_type, json_path)
                         content_items.append(item)
-                        
+
             elif content_type == "playbook":
                 # JSON-based content (playbooks/Logic Apps)
                 for json_path in content_dir.rglob("*.json"):
@@ -8783,11 +9528,9 @@ def collect_content_items(
                                 item["content_readme_file"] = str(readme_rel).replace("\\", "/")
                         except ValueError:
                             pass
-                        # Check if item is in Solution JSON
-                        basename_lower = json_path.name.lower()
-                        item["not_in_solution_json"] = "true" if basename_lower not in json_basenames else "false"
+                        enrich_item(item, content_type, json_path)
                         content_items.append(item)
-                        
+
             elif content_type == "watchlist":
                 # Watchlists are typically JSON
                 for json_path in content_dir.rglob("*.json"):
@@ -8796,10 +9539,7 @@ def collect_content_items(
                         name = json_path.stem
                         if isinstance(data, dict):
                             name = data.get("name", name) or data.get("displayName", name)
-                        # Check if item is in Solution JSON
-                        basename_lower = json_path.name.lower()
-                        not_in_json = "true" if basename_lower not in json_basenames else "false"
-                        content_items.append({
+                        item = {
                             "content_id": "",
                             "content_name": name,
                             "content_type": "watchlist",
@@ -8817,11 +9557,61 @@ def collect_content_items(
                             "content_event_vendor": "",
                             "content_event_product": "",
                             "content_filter_fields": "",  # Watchlists don't have filter fields
-                            "not_in_solution_json": not_in_json,
                             "solution_name": solution_name,
                             "solution_folder": solution_folder,
-                        })
-    
+                        }
+                        enrich_item(item, content_type, json_path)
+                        content_items.append(item)
+
+    if issues is not None:
+        for content_type, selected_paths in manifest_paths.items():
+            if content_type not in XDR_CONTENT_TYPES:
+                continue
+            for missing_path in sorted(selected_paths - found_paths.get(content_type, set())):
+                add_issue(
+                    issues,
+                    solution_name=solution_name,
+                    solution_folder=solution_folder,
+                    reason="manifest_content_missing",
+                    details=(
+                        f"Manifest references '{missing_path}' as {content_type}, "
+                        "but no matching source file was inventoried."
+                    ),
+                    relevant_file=missing_path,
+                )
+
+        seen_package_records: Set[int] = set()
+        source_identities = {
+            str(item.get("content_id") or "").lower()
+            for item in content_items
+            if item.get("content_type") in XDR_CONTENT_TYPES
+        }
+        source_identities.update(
+            str(item.get("content_instance_id") or "").lower()
+            for item in content_items
+            if item.get("content_type") in XDR_CONTENT_TYPES
+        )
+        for record in package_records.values():
+            record_marker = id(record)
+            if record_marker in seen_package_records:
+                continue
+            seen_package_records.add(record_marker)
+            if not record.get("registration") or record.get("content_kind") not in XDR_PACKAGE_CONTENT_KINDS:
+                continue
+            aliases = record.get("aliases", set())
+            if not aliases.intersection(source_identities):
+                add_issue(
+                    issues,
+                    solution_name=solution_name,
+                    solution_folder=solution_folder,
+                    reason="package_content_missing_source",
+                    details=(
+                        f"Package registers {record.get('content_kind')} "
+                        f"'{record.get('content_id')}' but no matching XDR source file was inventoried."
+                    ),
+                    relevant_file="Package/mainTemplate.json",
+                )
+
     return content_items
 
 
@@ -9260,6 +10050,12 @@ def parse_args(default_repo_root: Path) -> argparse.Namespace:
         help="Path for the content items to tables mapping CSV file (default: %(default)s)",
     )
     parser.add_argument(
+        "--content-dependencies-csv",
+        type=Path,
+        default=default_repo_root / "Tools" / "Solutions Analyzer" / "content_dependencies.csv",
+        help="Path for normalized content dependency and provenance edges (default: %(default)s)",
+    )
+    parser.add_argument(
         "--playbook-connectors-csv",
         type=Path,
         default=default_repo_root / "Tools" / "Solutions Analyzer" / "playbook_connectors.csv",
@@ -9301,6 +10097,11 @@ def parse_args(default_repo_root: Path) -> argparse.Namespace:
             "'tables' also re-runs collect_table_info.py; 'asim' also re-runs collect_asim_fields.py. "
             "Example: --force-refresh=asim,parsers"
         ),
+    )
+    parser.add_argument(
+        "--skip-marketplace",
+        action="store_true",
+        help="Skip Azure Marketplace availability checks (offline generation)",
     )
     return parser.parse_args()
 
@@ -9467,6 +10268,7 @@ def main() -> None:
             solution_info["solution_name"],
             solution_info["solution_folder"],
             solution_json=solution_json,
+            issues=issues,
         )
         
         # Extract tables from content queries and build mappings
@@ -9476,16 +10278,25 @@ def main() -> None:
             item_table_usage: Dict[str, set] = defaultdict(set)
             
             # Extract read tables from queries, also get rejected candidates and parser mappings
-            query = item.get("content_query", "")
+            queries = item.get("_content_queries") or []
+            if not queries:
+                query = item.get("content_query", "")
+                queries = [query] if query else []
             table_to_parser: Dict[str, str] = {}  # Track which parser each table came from
-            if query:
-                tables, rejected_tables, table_to_parser = extract_tables_from_content_query(
-                    query, parser_names, parser_table_map, return_rejected=True, return_parser_map=True
+            rejected_tables: Set[str] = set()
+            for query_index, query in enumerate(queries):
+                tables, query_rejected_tables, query_table_to_parser = extract_tables_from_content_query(
+                    query, parser_names, parser_table_map,
+                    return_rejected=True, return_parser_map=True
                 )
                 for table in tables:
                     if is_valid_table_candidate(table):
                         item_table_usage[table].add("read")
-                
+                for table, parser_name in query_table_to_parser.items():
+                    table_to_parser.setdefault(table, parser_name)
+                rejected_tables.update(query_rejected_tables)
+
+            if queries:
                 # Log rejected table candidates as issues
                 if rejected_tables:
                     # Construct the file path with content type folder for GitHub URL
@@ -9494,8 +10305,10 @@ def main() -> None:
                     # Map content_type to its folder name
                     content_type_folder_map = {
                         "analytic_rule": "Analytic Rules",
-                        "hunting_query": "Hunting Queries", 
+                        "custom_detection": "XDR Detections",
+                        "hunting_query": "Hunting Queries",
                         "workbook": "Workbooks",
+                        "defender_workbook": "XDR Workbooks",
                         "playbook": "Playbooks",
                         "parser": "Parsers",
                         "watchlist": "Watchlists",
@@ -9503,7 +10316,7 @@ def main() -> None:
                     }
                     folder_name = content_type_folder_map.get(content_type, "")
                     if folder_name and content_file:
-                        relevant_file_path = f"{folder_name}/{content_file}"
+                        relevant_file_path = item.get("content_relative_path") or f"{folder_name}/{content_file}"
                     else:
                         relevant_file_path = content_file
                     
@@ -11294,15 +12107,20 @@ def main() -> None:
         for _sol_info in all_solutions_info.values():
             apply_overrides_to_row(_sol_info, overrides, 'solution', 'solution_name')
 
-    # Check marketplace availability (always runs, uses cache by default)
-    # Use --force-refresh=marketplace to refresh the cache
     marketplace_status: Dict[str, Dict[str, str]] = {}
     cache_dir = script_dir / ".cache"
-    marketplace_status = check_all_solutions_marketplace(
-        all_solutions_info, 
-        cache_dir, 
-        force_refresh=("marketplace" in _force_refresh_types)
-    )
+    if args.skip_marketplace:
+        log_print("Skipping marketplace availability checks (--skip-marketplace).")
+        marketplace_status = {
+            solution_name: _empty_marketplace_record(True)
+            for solution_name in all_solutions_info
+        }
+    else:
+        marketplace_status = check_all_solutions_marketplace(
+            all_solutions_info,
+            cache_dir,
+            force_refresh=("marketplace" in _force_refresh_types),
+        )
     
     # Add is_published to content items based on their solution's marketplace status
     _default_mp = _empty_marketplace_record(True)
@@ -12852,48 +13670,63 @@ def main() -> None:
         writer.writerows(mapping_data)
     
     # Write content items CSV
-    content_items_fieldnames = [
-        'content_id',
-        'content_name',
-        'content_type',
-        'content_description',
-        'content_file',
-        'content_readme_file',
-        'content_github_url',
-        'content_severity',
-        'content_status',
-        'content_kind',
-        'content_tactics',
-        'content_techniques',
-        'content_required_connectors',
-        'content_query_status',
-        'content_event_vendor',
-        'content_event_product',
-        'content_filter_fields',
-        'associated_connectors',
-        'associated_solutions',
-        'content_source',
-        'metadata_source_kind',
-        'metadata_author',
-        'metadata_support_tier',
-        'metadata_categories',
-        'not_in_solution_json',
+    content_items_path = args.content_items_csv.resolve()
+    with content_items_path.open("w", encoding="utf-8", newline="") as csvfile:
+        writer = csv.DictWriter(csvfile, fieldnames=CONTENT_ITEMS_FIELDNAMES, quoting=csv.QUOTE_ALL, extrasaction='ignore')
+        writer.writeheader()
+        writer.writerows(all_content_items)
+
+    content_dependencies_fieldnames = [
         'solution_name',
         'solution_folder',
         'solution_github_url',
+        'content_type',
+        'content_id',
+        'content_name',
+        'content_file',
+        'dependency_type',
+        'dependency_id',
+        'dependency_parent',
+        'dependency_data_types',
+        'dependency_evidence',
+        'dependency_required',
+        'source_location',
         'is_published',
     ]
-    content_items_path = args.content_items_csv.resolve()
-    with content_items_path.open("w", encoding="utf-8", newline="") as csvfile:
-        writer = csv.DictWriter(csvfile, fieldnames=content_items_fieldnames, quoting=csv.QUOTE_ALL, extrasaction='ignore')
+    content_dependency_rows: List[Dict[str, Any]] = []
+    for item in all_content_items:
+        for dependency in item.get("_content_dependencies") or []:
+            content_dependency_rows.append({
+                "solution_name": item.get("solution_name", ""),
+                "solution_folder": item.get("solution_folder", ""),
+                "solution_github_url": item.get("solution_github_url", ""),
+                "content_type": item.get("content_type", ""),
+                "content_id": item.get("content_id", ""),
+                "content_name": item.get("content_name", ""),
+                "content_file": item.get("content_file", ""),
+                "dependency_type": dependency.get("dependency_type", ""),
+                "dependency_id": dependency.get("dependency_id", ""),
+                "dependency_parent": dependency.get("dependency_parent", ""),
+                "dependency_data_types": dependency.get("dependency_data_types", ""),
+                "dependency_evidence": dependency.get("dependency_evidence", ""),
+                "dependency_required": dependency.get("dependency_required", ""),
+                "source_location": dependency.get("source_location", ""),
+                "is_published": item.get("is_published", ""),
+            })
+    content_dependencies_path = args.content_dependencies_csv.resolve()
+    with content_dependencies_path.open("w", encoding="utf-8", newline="") as csvfile:
+        writer = csv.DictWriter(
+            csvfile,
+            fieldnames=content_dependencies_fieldnames,
+            quoting=csv.QUOTE_ALL,
+        )
         writer.writeheader()
-        writer.writerows(all_content_items)
-    
+        writer.writerows(content_dependency_rows)
+
     # Write content-to-tables mapping CSV
-    content_tables_fieldnames = ['solution_name', 'solution_folder', 'solution_github_url', 'content_type', 'content_id', 'content_name', 'content_file', 'table_name', 'table_usage', 'source_parser', 'is_published']
     content_tables_path = args.content_tables_mapping_csv.resolve()
     with content_tables_path.open("w", encoding="utf-8", newline="") as csvfile:
-        writer = csv.DictWriter(csvfile, fieldnames=content_tables_fieldnames, quoting=csv.QUOTE_ALL)
+        writer = csv.DictWriter(csvfile, fieldnames=CONTENT_TABLES_MAPPING_FIELDNAMES, quoting=csv.QUOTE_ALL)
         writer.writeheader()
         writer.writerows(content_table_mappings)
 
