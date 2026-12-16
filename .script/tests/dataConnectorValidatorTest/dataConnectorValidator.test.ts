@@ -349,6 +349,38 @@ describe("dataConnectorValidator", () => {
     });
   });
 
+  it("rejects non-array connector lists and malformed encoded arrays on both entry points", () => {
+    for (const connectorFolder of ["Data Connectors", "DataConnectors"]) {
+      for (const entries of [{}, 42, null, false, "["]) {
+        withTableSolution(({ ccfTable, pkg }) => {
+          const manifest = path.join(path.dirname(path.dirname(pkg)), "Data", "Solution_Vendor.json");
+          fs.writeFileSync(manifest, JSON.stringify({ [connectorFolder]: entries }));
+          for (const file of [ccfTable, pkg]) {
+            let message = "";
+            try {
+              isValidCustomTableSchemas(file);
+            } catch (error) {
+              message = error instanceof Error ? error.message : String(error);
+            }
+            expect(message).to.match(/\[VAL-TBL-03\]/);
+            expect(message).to.include(typeof entries === "string" ? "Invalid JSON-encoded" : "must be an array");
+            expect(message).to.include(`'${path.relative(process.cwd(), manifest).replace(/\\/g, "/")}'`);
+            expect(message).not.to.include(`'${manifest}'`);
+          }
+        }, connectorFolder);
+      }
+    }
+  });
+
+  it("allows a manifest without a Data Connectors property", () => {
+    withTableSolution(({ ccfTable, pkg }) => {
+      const manifest = path.join(path.dirname(path.dirname(pkg)), "Data", "Solution_Vendor.json");
+      fs.writeFileSync(manifest, JSON.stringify({ Name: "Vendor" }));
+      expect(() => isValidCustomTableSchemas(ccfTable)).not.to.throw();
+      expect(() => isValidCustomTableSchemas(pkg)).not.to.throw();
+    });
+  });
+
   it("recognizes array-wrapped CCF table files under both connector folder spellings", () => {
     for (const connectorFolder of ["Data Connectors", "DataConnectors"]) {
       withTableSolution(({ ccfTable, pkg }) => {

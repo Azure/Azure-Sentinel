@@ -632,6 +632,7 @@ function collectSolutionSourceTableSchemas(solutionDir: string): SolutionSourceT
   const solutionName = path.basename(solutionDir);
 
   for (const manifestPath of manifestPaths) {
+    const manifestRelPath = path.relative(process.cwd(), manifestPath).replace(/\\/g, "/");
     try {
       const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
       if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
@@ -647,14 +648,11 @@ function collectSolutionSourceTableSchemas(solutionDir: string): SolutionSourceT
           try {
             connectorEntries = JSON.parse(entries);
           } catch {
-            throw new DataConnectorValidationError(`[VAL-TBL-03] Invalid JSON-encoded connector array in '${manifestPath}'.`);
-          }
-          if (!Array.isArray(connectorEntries)) {
-            throw new DataConnectorValidationError(`[VAL-TBL-03] Connector list in '${manifestPath}' must be an array.`);
+            throw new DataConnectorValidationError(`[VAL-TBL-03] Invalid JSON-encoded connector array in '${manifestRelPath}'.`);
           }
         }
         if (!Array.isArray(connectorEntries)) {
-          throw new DataConnectorValidationError(`[VAL-TBL-03] Connector list in '${manifestPath}' must be an array.`);
+          throw new DataConnectorValidationError(`[VAL-TBL-03] Connector list in '${manifestRelPath}' must be an array.`);
         }
         for (const entry of connectorEntries) {
           if (typeof entry !== "string") {
@@ -690,7 +688,7 @@ function collectSolutionSourceTableSchemas(solutionDir: string): SolutionSourceT
         throw error;
       }
       const message = error instanceof Error ? error.message : String(error);
-      throw new DataConnectorValidationError(`[VAL-TBL-03] Failed to inspect solution manifest '${manifestPath}': ${message}`);
+      throw new DataConnectorValidationError(`[VAL-TBL-03] Failed to inspect solution manifest '${manifestRelPath}': ${message}`);
     }
   }
 
