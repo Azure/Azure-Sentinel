@@ -13,6 +13,13 @@ from .upwind_client import (
 # it's renamed before upload. The DCR/table schema uses "title_text".
 _COLUMN_RENAME_MAP = {"title": "title_text"}
 
+# Only failing findings are ingested. A rule that passes is re-evaluated on
+# every sweep and so matches the window again on every run, which for a large
+# org is the overwhelming majority of the dataset (often >99%) while carrying
+# nothing Sentinel can alert on. Dropping them server-side keeps the run inside
+# its time budget rather than spending it re-sending findings already uploaded.
+_FAILED_FINDING_STATUS = "fail"
+
 
 class UpwindConfigurationFindingsClient(UpwindClient):
     """Client for the Upwind configuration findings API."""
@@ -27,7 +34,8 @@ class UpwindConfigurationFindingsClient(UpwindClient):
         self, window_start: datetime, window_end: datetime, on_page
     ) -> int:
         """
-        Fetch configuration findings evaluated within the run's time window.
+        Fetch failing configuration findings evaluated within the run's time
+        window. Passing findings are left behind; see _FAILED_FINDING_STATUS.
 
         :param window_start: Start of the run's time window, shared by every
             dataset in the run.
@@ -44,6 +52,7 @@ class UpwindConfigurationFindingsClient(UpwindClient):
             "conditions": [
                 {"field": "evaluation_time", "operator": "gt", "value": [window_start.strftime(time_fmt)]},
                 {"field": "evaluation_time", "operator": "lt", "value": [window_end.strftime(time_fmt)]},
+                {"field": "status", "operator": "eq", "value": [_FAILED_FINDING_STATUS]},
             ]
         }
 

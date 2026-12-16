@@ -1,10 +1,10 @@
 id: d1a74334-ad63-4b1b-9d92-95440581ad6f
 name: AIBP - Browser agent removed from device
-version: 1.0.3
+version: 1.0.4
 kind: Scheduled
 status: Available
 description: |-
-  Identifies devices where the Am I Being Pwned browser agent was removed. Once the agent is gone, the browser extensions on that device are no longer inventoried or rated, so a removal can hide a malicious extension. Confirm the removal was expected (device retired or reimaged) with the device owner.
+  Identifies removal of the Am I Being Pwned browser agent. Removal stops reporting from that agent. Check whether the device was retired or reimaged and whether another source still reports its extensions.
 severity: Medium
 requiredDataConnectors:
   - connectorId: AmIBeingPwnedEventsConnector
@@ -20,12 +20,11 @@ relevantTechniques:
   - T1562
 query: |-
   AIBPEvents_CL
-  // Arrival time, not event time: events land minutes after they happen.
+  // Use ingestion time to include delayed events.
   | where ingestion_time() > ago(1h)
   | where EventType == "device.uninstalled"
   | summarize arg_max(TimeGenerated, *) by EventId
   | extend EnrolledDays = toint(Data.enrolledDays), LastSeenAt = todatetime(Data.lastSeenAt)
-  // The computer's name when the agent knew it, else our device id.
   | extend DeviceLabel = iif(isempty(MachineName), DeviceId, MachineName)
   | project TimeGenerated, DeviceId, DeviceLabel, MachineName, IdentityEmail, Platform, EnrolledDays, LastSeenAt
 entityMappings:
@@ -43,7 +42,7 @@ customDetails:
   EnrolledDays: EnrolledDays
 alertDetailsOverride:
   alertDisplayNameFormat: AIBP browser agent removed from {{DeviceLabel}}
-  alertDescriptionFormat: The Am I Being Pwned agent was removed from the {{Platform}} browser on {{DeviceLabel}}, used by {{IdentityEmail}}.
+  alertDescriptionFormat: The Am I Being Pwned browser agent was removed from {{DeviceLabel}} ({{Platform}}). Check whether the removal was expected.
 suppressionEnabled: false
 incidentConfiguration:
   createIncident: true

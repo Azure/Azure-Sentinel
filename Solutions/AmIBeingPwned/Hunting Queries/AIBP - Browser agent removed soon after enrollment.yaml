@@ -1,7 +1,7 @@
 id: 32f6f758-e8a2-459f-82e4-2d75d1a08eb9
 name: AIBP - Browser agent removed soon after enrollment
 description: |
-  'Finds users whose Am I Being Pwned browser agent was removed within 7 days of enrolling, or removed more than once. When the user is unknown, removals are grouped by device.'
+  Identifies browser agent removals within seven days of enrollment or repeated removals over 30 days. Known users are grouped by email. Unidentified removals are evaluated separately by device and mapped to a host when its name is known.
 requiredDataConnectors:
   - connectorId: AmIBeingPwnedEventsConnector
     dataTypes:
@@ -11,19 +11,32 @@ tactics:
 relevantTechniques:
   - T1562
 query: |-
-  AIBPEvents_CL
+  let Events = AIBPEvents_CL
   | where TimeGenerated > ago(30d)
   | where EventType == "device.uninstalled"
   | summarize arg_max(TimeGenerated, *) by EventId
-  | extend EnrolledDays = toint(Data.enrolledDays), IdentityEmail = tolower(trim(@"\s+", IdentityEmail))
-  | extend UnknownUserDevice = case(isnotempty(IdentityEmail), "", isnotempty(DeviceId), DeviceId, EventId)
-  | summarize Removals = count(), MinEnrolledDays = min(EnrolledDays), Devices = make_set(DeviceId), Platforms = make_set(Platform), LastRemoval = max(TimeGenerated) by IdentityEmail, UnknownUserDevice
+  | extend EnrolledDays = toint(Data.enrolledDays), IdentityEmail = tolower(trim(@"\s+", IdentityEmail));
+  let KnownUsers = Events
+  | where isnotempty(IdentityEmail)
+  | summarize Removals = count(), MinEnrolledDays = min(EnrolledDays), Devices = make_set(DeviceId), Platforms = make_set(Platform), LastRemoval = max(TimeGenerated) by IdentityEmail
+  | extend GroupedBy = "User", DeviceId = "", MachineName = "";
+  let UnknownUsers = Events
+  | where isempty(IdentityEmail)
+  // Keep records without a device ID separate. Never use an opaque ID as a hostname.
+  | extend MissingDeviceEvent = iif(isempty(DeviceId), EventId, "")
+  | summarize Removals = count(), MinEnrolledDays = min(EnrolledDays), Devices = make_set(DeviceId), Platforms = make_set(Platform), LastRemoval = max(TimeGenerated), arg_max(iif(isnotempty(MachineName), TimeGenerated, datetime(null)), MachineName) by DeviceId, MissingDeviceEvent
+  | project LastRemoval, GroupedBy = "Device", DeviceId, MachineName, IdentityEmail = "", Removals, MinEnrolledDays, Devices, Platforms;
+  union KnownUsers, UnknownUsers
   | where Removals > 1 or MinEnrolledDays < 7
-  | extend AccountCustomEntity = IdentityEmail
+  | project LastRemoval, GroupedBy, IdentityEmail, DeviceId, MachineName, Removals, MinEnrolledDays, Devices, Platforms
   | sort by Removals desc
 entityMappings:
   - entityType: Account
     fieldMappings:
       - identifier: FullName
-        columnName: AccountCustomEntity
-version: 1.0.1
+        columnName: IdentityEmail
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: MachineName
+version: 1.0.3
