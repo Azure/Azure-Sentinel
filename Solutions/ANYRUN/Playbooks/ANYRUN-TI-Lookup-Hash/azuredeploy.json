@@ -269,109 +269,230 @@
                         }
                       }
                     },
-                    "Handle_API_Error": {
-                      "runAfter": {
-                          "HTTP-RunLookup": [
-                              "Failed",
-                              "TimedOut",
-                              "Skipped"
-                          ]
-                      },
-                      "type": "ApiConnection",
-                      "inputs": {
-                          "host": {
-                              "connection": {
-                                  "name": "@parameters('$connections')['azuresentinel']['connectionId']"
-                              }
-                          },
-                          "method": "post",
-                          "body": {
-                              "incidentArmId": "@triggerBody()?['object']?['id']",
-                              "message": "@{concat('<h3>ANY.RUN TI Lookup</h3>','<p><strong>Query:</strong> ',item()?['HashValue'],'</p>','<p><strong>Error:</strong> ANY.RUN API call did not complete successfully.</p>','<p><strong>Status:</strong> ',if(empty(actions('HTTP-RunLookup')?['outputs']), 'Skipped / no response', coalesce(string(actions('HTTP-RunLookup')?['outputs']?['statusCode']), string(body('HTTP-RunLookup')?['statusCode']), 'Unknown')),'</p>','<p><strong>Message:</strong> ',if(empty(body('HTTP-RunLookup')), 'No message available', coalesce(body('HTTP-RunLookup')?['message'], 'No message available')),'</p>','<p><strong>Code:</strong> ',if(empty(body('HTTP-RunLookup')), 'N/A', coalesce(body('HTTP-RunLookup')?['code'], body('HTTP-RunLookup')?['error'], 'N/A')),'</p>',if(empty(body('HTTP-RunLookup')?['validationErrors']), '', concat('<p><strong>Validation Errors:</strong> ',join(body('HTTP-RunLookup')?['validationErrors'],', '),'</p>')))}"
-                          },
-                          "path": "/Incidents/Comment"
-                      }
-                   },
-                    "Parse_JSON_-_Get_TI_Lookup_Results": {
+                    "Check_ANYRUN_HTTP_Result": {
+                      "type": "If",
                       "runAfter": {
                         "HTTP-RunLookup": [
-                          "Succeeded"
+                          "Succeeded",
+                          "Failed",
+                          "TimedOut",
+                          "Skipped"
                         ]
                       },
-                      "type": "ParseJson",
-                      "inputs": {
-                        "content": "@body('HTTP-RunLookup')",
-                        "schema": {
-                          "type": "object",
-                          "properties": {
-                            "industries": {
-                              "type": "array",
-                              "items": {
-                                "type": "object",
-                                "properties": {
-                                  "industryName": {
-                                    "type": "string"
-                                  },
-                                  "confidence": {
-                                    "type": "integer"
-                                  }
-                                }
-                              }
-                            },
-                            "summary": {
+                      "expression": {
+                        "and": [
+                          {
+                            "equals": [
+                              "@actions('HTTP-RunLookup')?['status']",
+                              "Succeeded"
+                            ]
+                          },
+                          {
+                            "equals": [
+                              "@string(coalesce(actions('HTTP-RunLookup')?['outputs']?['statusCode'], ''))",
+                              "200"
+                            ]
+                          }
+                        ]
+                      },
+                      "actions": {
+                        "Parse_JSON_-_Get_TI_Lookup_Results": {
+                          "runAfter": {},
+                          "type": "ParseJson",
+                          "inputs": {
+                            "content": "@body('HTTP-RunLookup')",
+                            "schema": {
                               "type": "object",
                               "properties": {
-                                "threatLevel": {
-                                  "type": "integer"
-                                },
-                                "tags": {
+                                "industries": {
                                   "type": "array",
                                   "items": {
-                                    "type": "string"
+                                    "type": "object",
+                                    "properties": {
+                                      "industryName": {
+                                        "type": "string"
+                                      },
+                                      "confidence": {
+                                        "type": "integer"
+                                      }
+                                    }
+                                  }
+                                },
+                                "summary": {
+                                  "type": "object",
+                                  "properties": {
+                                    "threatLevel": {
+                                      "type": "integer"
+                                    },
+                                    "tags": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    }
                                   }
                                 }
                               }
                             }
                           }
-                        }
-                      }
-                    },
-                    "Check_ThreatLevel": {
-                      "actions": {
-                        "Add_comment_Unknown": {
-                          "type": "ApiConnection",
-                          "inputs": {
-                            "host": {
-                              "connection": {
-                                "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                        },
+                        "Check_ThreatLevel": {
+                          "actions": {
+                            "Add_comment_Unknown": {
+                              "type": "ApiConnection",
+                              "inputs": {
+                                "host": {
+                                  "connection": {
+                                    "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                                  }
+                                },
+                                "method": "post",
+                                "body": {
+                                  "incidentArmId": "@triggerBody()?['object']?['id']",
+                                  "message": "<h3>ANY.RUN TI Lookup</h3><p><strong>Query:</strong> @{replace(replace(replace(item()?['HashValue'], 'http://', 'hxxp://'), 'https://', 'hxxps://'), 'www.', 'www[.]')}</p><p><strong>Reputation:</strong> Unknown</p><p>ANY.RUN Threat Intelligence has no data indicating that the hash is malicious.</p><p>Link to detailed report in ANY.RUN: @{concat('https://intelligence.any.run/analysis/lookup#', encodeUriComponent(concat('{\"query\":\"', item()?['HashValue'], '\",\"dateRange\":', string(variables('Lookup Depth')), '}')))}</p>"
+                                },
+                                "path": "/Incidents/Comment"
                               }
-                            },
-                            "method": "post",
-                            "body": {
-                              "incidentArmId": "@triggerBody()?['object']?['id']",
-                              "message": "<h3>ANY.RUN TI Lookup</h3><p><strong>Query:</strong> @{replace(replace(replace(item()?['HashValue'], 'http://', 'hxxp://'), 'https://', 'hxxps://'), 'www.', 'www[.]')}</p><p><strong>Reputation:</strong> Unknown</p><p>ANY.RUN Threat Intelligence has no data indicating that the hash is malicious.</p><p>Link to detailed report in ANY.RUN: @{concat('https://intelligence.any.run/analysis/lookup#', encodeUriComponent(concat('{\"query\":\"', item()?['HashValue'], '\",\"dateRange\":', string(variables('Lookup Depth')), '}')))}</p>"
-                            },
-                            "path": "/Incidents/Comment"
-                          }
+                            }
+                          },
+                          "runAfter": {
+                            "Parse_JSON_-_Get_TI_Lookup_Results": [
+                              "Succeeded"
+                            ]
+                          },
+                          "else": {
+                            "actions": {
+                              "Format_Industries": {
+                                "type": "Select",
+                                "inputs": {
+                                  "from": "@body('Parse_JSON_-_Get_TI_Lookup_Results')?['industries']",
+                                  "select": "@concat(item()?['industryName'], ' (', string(item()?['confidence']), '%)')"
+                                }
+                              },
+                              "Add_comment_to_incident_-_TI_Lookup_Results": {
+                                "runAfter": {
+                                  "Format_Industries": [
+                                    "Succeeded"
+                                  ]
+                                },
+                                "type": "ApiConnection",
+                                "inputs": {
+                                  "host": {
+                                    "connection": {
+                                      "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                                    }
+                                  },
+                                  "method": "post",
+                                  "body": {
+                                    "incidentArmId": "@triggerBody()?['object']?['id']",
+                                    "message": "<h3>ANY.RUN TI Lookup</h3><p><strong>Query:</strong> @{replace(replace(replace(item()?['HashValue'], 'http://', 'hxxp://'), 'https://', 'hxxps://'), 'www.', 'www[.]')}</p><p><strong>Reputation:</strong> @{if(equals(body('Parse_JSON_-_Get_TI_Lookup_Results')?['summary']?['threatLevel'], 1), 'Suspicious', if(equals(body('Parse_JSON_-_Get_TI_Lookup_Results')?['summary']?['threatLevel'], 2), 'Malicious', if(equals(body('Parse_JSON_-_Get_TI_Lookup_Results')?['summary']?['threatLevel'], 3), 'Whitelisted', 'Unknown')))}</p><p><strong>Tags:</strong> @{join(body('Parse_JSON_-_Get_TI_Lookup_Results')?['summary']?['tags'], ', ')}</p><p><strong>Industries:</strong> @{join(body('Format_Industries'), ', ')}</p><p>Link to detailed report in ANY.RUN: @{concat('https://intelligence.any.run/analysis/lookup#', encodeUriComponent(concat('{\"query\":\"', item()?['HashValue'], '\",\"dateRange\":', string(variables('Lookup Depth')), '}')))}</p>"
+                                  },
+                                  "path": "/Incidents/Comment"
+                                }
+                              }
+                            }
+                          },
+                          "expression": {
+                            "equals": [
+                              "@body('Parse_JSON_-_Get_TI_Lookup_Results')?['summary']?['threatLevel']",
+                              0
+                            ]
+                          },
+                          "type": "If"
                         }
-                      },
-                      "runAfter": {
-                        "Parse_JSON_-_Get_TI_Lookup_Results": [
-                          "Succeeded"
-                        ]
                       },
                       "else": {
                         "actions": {
-                          "Format_Industries": {
-                            "type": "Select",
+                          "Parse_ANYRUN_Error_Body": {
+                            "type": "ParseJson",
                             "inputs": {
-                              "from": "@body('Parse_JSON_-_Get_TI_Lookup_Results')?['industries']",
-                              "select": "@concat(item()?['industryName'], ' (', string(item()?['confidence']), '%)')"
+                              "content": "@string(coalesce(actions('HTTP-RunLookup')?['outputs']?['body'], json('{}')))",
+                              "schema": {
+                                "type": "object"
+                              }
+                            },
+                            "runAfter": {}
+                          },
+                          "Collect_ANYRUN_Error_Details": {
+                            "type": "Compose",
+                            "inputs": [
+                              {
+                                "label": "Action status",
+                                "value": "@coalesce(actions('HTTP-RunLookup')?['status'], 'Unknown')"
+                              },
+                              {
+                                "label": "HTTP status",
+                                "value": "@coalesce(actions('HTTP-RunLookup')?['outputs']?['statusCode'], actions('Parse_ANYRUN_Error_Body')?['outputs']?['body']?['statusCode'], 'N/A')"
+                              },
+                              {
+                                "label": "API status",
+                                "value": "@if(equals(string(actions('Parse_ANYRUN_Error_Body')?['outputs']?['body']?['statusCode']), string(coalesce(actions('HTTP-RunLookup')?['outputs']?['statusCode'], actions('Parse_ANYRUN_Error_Body')?['outputs']?['body']?['statusCode']))), '', actions('Parse_ANYRUN_Error_Body')?['outputs']?['body']?['statusCode'])"
+                              },
+                              {
+                                "label": "API code",
+                                "value": "@actions('Parse_ANYRUN_Error_Body')?['outputs']?['body']?['code']"
+                              },
+                              {
+                                "label": "Message",
+                                "value": "@actions('Parse_ANYRUN_Error_Body')?['outputs']?['body']?['message']"
+                              },
+                              {
+                                "label": "Details",
+                                "value": "@actions('Parse_ANYRUN_Error_Body')?['outputs']?['body']?['details']"
+                              },
+                              {
+                                "label": "Validation errors",
+                                "value": "@actions('Parse_ANYRUN_Error_Body')?['outputs']?['body']?['validationErrors']"
+                              },
+                              {
+                                "label": "Error",
+                                "value": "@actions('Parse_ANYRUN_Error_Body')?['outputs']?['body']?['error']"
+                              },
+                              {
+                                "label": "Errors",
+                                "value": "@actions('Parse_ANYRUN_Error_Body')?['outputs']?['body']?['errors']"
+                              },
+                              {
+                                "label": "Next available request",
+                                "value": "@actions('Parse_ANYRUN_Error_Body')?['outputs']?['body']?['nextAvailableRequestDate']"
+                              },
+                              {
+                                "label": "Additional API details",
+                                "value": "@removeProperty(removeProperty(removeProperty(removeProperty(removeProperty(removeProperty(removeProperty(removeProperty(coalesce(actions('Parse_ANYRUN_Error_Body')?['outputs']?['body'], json('{}')), 'statusCode'), 'code'), 'message'), 'details'), 'validationErrors'), 'error'), 'errors'), 'nextAvailableRequestDate')"
+                              },
+                              {
+                                "label": "Response body",
+                                "value": "@if(equals(actions('Parse_ANYRUN_Error_Body')?['status'], 'Succeeded'), '', string(actions('HTTP-RunLookup')?['outputs']?['body']))"
+                              },
+                              {
+                                "label": "Response",
+                                "value": "@if(empty(actions('HTTP-RunLookup')?['outputs']), 'No HTTP response was available.', if(empty(trim(string(actions('HTTP-RunLookup')?['outputs']?['body']))), 'The HTTP response did not contain a body.', ''))"
+                              }
+                            ],
+                            "runAfter": {
+                              "Parse_ANYRUN_Error_Body": [
+                                "Succeeded",
+                                "Failed",
+                                "TimedOut",
+                                "Skipped"
+                              ]
                             }
                           },
-                          "Add_comment_to_incident_-_TI_Lookup_Results": {
+                          "Format_ANYRUN_Error_Details": {
+                            "type": "Select",
+                            "inputs": {
+                              "from": "@outputs('Collect_ANYRUN_Error_Details')",
+                              "select": "@if(contains(createArray('', '[]', '{}'), string(item()?['value'])), '', concat(item()?['label'], ': ', replace(replace(replace(string(item()?['value']), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), decodeUriComponent('%0A')))"
+                            },
                             "runAfter": {
-                              "Format_Industries": [
+                              "Collect_ANYRUN_Error_Details": [
+                                "Succeeded"
+                              ]
+                            }
+                          },
+                          "Handle_API_Error": {
+                            "runAfter": {
+                              "Format_ANYRUN_Error_Details": [
                                 "Succeeded"
                               ]
                             },
@@ -385,20 +506,13 @@
                               "method": "post",
                               "body": {
                                 "incidentArmId": "@triggerBody()?['object']?['id']",
-                                "message": "<h3>ANY.RUN TI Lookup</h3><p><strong>Query:</strong> @{replace(replace(replace(item()?['HashValue'], 'http://', 'hxxp://'), 'https://', 'hxxps://'), 'www.', 'www[.]')}</p><p><strong>Reputation:</strong> @{if(equals(body('Parse_JSON_-_Get_TI_Lookup_Results')?['summary']?['threatLevel'], 1), 'Suspicious', if(equals(body('Parse_JSON_-_Get_TI_Lookup_Results')?['summary']?['threatLevel'], 2), 'Malicious', if(equals(body('Parse_JSON_-_Get_TI_Lookup_Results')?['summary']?['threatLevel'], 3), 'Whitelisted', 'Unknown')))}</p><p><strong>Tags:</strong> @{join(body('Parse_JSON_-_Get_TI_Lookup_Results')?['summary']?['tags'], ', ')}</p><p><strong>Industries:</strong> @{join(body('Format_Industries'), ', ')}</p><p>Link to detailed report in ANY.RUN: @{concat('https://intelligence.any.run/analysis/lookup#', encodeUriComponent(concat('{\"query\":\"', item()?['HashValue'], '\",\"dateRange\":', string(variables('Lookup Depth')), '}')))}</p>"
+                                "message": "<h3>ANY.RUN TI Lookup</h3><p><strong>Query:</strong> @{take(replace(replace(replace(string(coalesce(item()?['HashValue'], '')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), 2048)}</p><p>ANY.RUN API call did not complete successfully.</p><pre>@{take(join(body('Format_ANYRUN_Error_Details'), ''), 26000)}@{if(greater(length(join(body('Format_ANYRUN_Error_Details'), '')), 26000), ' [diagnostics truncated]', '')}</pre>"
                               },
                               "path": "/Incidents/Comment"
                             }
                           }
                         }
-                      },
-                      "expression": {
-                        "equals": [
-                          "@body('Parse_JSON_-_Get_TI_Lookup_Results')?['summary']?['threatLevel']",
-                          0
-                        ]
-                      },
-                      "type": "If"
+                      }
                     }
                   },
                   "else": {
