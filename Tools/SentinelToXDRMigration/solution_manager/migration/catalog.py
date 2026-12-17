@@ -122,7 +122,16 @@ def query_table_references(
         )
         if lowered in known or is_custom or is_simple_base:
             previous = tokens[index - 1].casefold() if index else ""
-            at_start = index == 0 or previous in {"=", "(", ",", ";", "join", "union", "lookup", "from"}
+            is_make_graph_nodes = (
+                previous == "with"
+                and index + 1 < len(tokens)
+                and tokens[index + 1].casefold() == "on"
+            )
+            at_start = (
+                index == 0
+                or previous in {"=", "(", ",", ";", "join", "union", "lookup", "from"}
+                or is_make_graph_nodes
+            )
             if not at_start:
                 continue
             canonical = known.get(lowered, token)

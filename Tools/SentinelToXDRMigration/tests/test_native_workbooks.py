@@ -402,6 +402,43 @@ def test_cli_roundtrip_and_duplicate_json_keys(solution, capsys, query):
                      "--review", str(review)]) == 2
 
 
+def test_native_workbook_plan_accepts_registered_ah_tables_and_graph_match_without_weakening_match(solution):
+    query = (
+        "let signins = EntraIdSignInEvents | take 1;\n"
+        "let tvm = DeviceTvmSoftwareEvidenceBeta | take 1;\n"
+        "ExposureGraphEdges\n"
+        "| make-graph SourceNodeId --> TargetNodeId with ExposureGraphNodes on NodeId\n"
+        "| graph-match (entry)-[e1]->(target)\n"
+        "  where entry.NodeLabel == 'virtualmachine'\n"
+        "  project EntryName = entry.NodeName, TargetName = target.NodeName\n"
+    )
+    write_source_query(solution, query)
+    plan = native.plan_native_workbook(solution, SOURCE)
+    assert plan["queries"][0]["blockers"] == []
+    assert plan["queries"][0]["tables"] == [
+        "DeviceTvmSoftwareEvidenceBeta",
+        "EntraIdSignInEvents",
+        "ExposureGraphEdges",
+        "ExposureGraphNodes",
+    ]
+    assert plan["requiredWorkloads"] == [
+        {"workload": "entraid", "dataTypes": ["EntraIdSignInEvents"]},
+        {"workload": "mde", "dataTypes": ["DeviceTvmSoftwareEvidenceBeta"]},
+        {"workload": "mtp", "dataTypes": ["ExposureGraphEdges", "ExposureGraphNodes"]},
+    ]
+
+    bad_query = (
+        "ExposureGraphEdges\n"
+        "| make-graph SourceNodeId --> TargetNodeId with ExposureGraphNodes on NodeId\n"
+        "| graph-match (entry)-[e1]->(target)\n"
+        "  where match(entry.NodeName)\n"
+        "  project EntryName = entry.NodeName\n"
+    )
+    write_source_query(solution, bad_query)
+    bad_plan = native.plan_native_workbook(solution, SOURCE)
+    assert any("Unreviewable native functions/sources: match" in b for b in bad_plan["queries"][0]["blockers"])
+
+
 @pytest.mark.skipif(not shutil.which("pwsh"), reason="PowerShell 7 required")
 @pytest.mark.parametrize("query", [
     "EmailEvents | take 1", "_Im_Authentication | take 1", "_ASim_NetworkSession() | count",

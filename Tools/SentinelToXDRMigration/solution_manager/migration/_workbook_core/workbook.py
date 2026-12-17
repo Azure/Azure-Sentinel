@@ -639,6 +639,12 @@ def opaque_functions(query: str, *, include_bare: bool = True,
         code_no_flags,
         flags=re.IGNORECASE,
     )
+    code_no_flags = re.sub(
+        r"(\|\s*)graph-match\b(?:\s+[A-Za-z_][\w.]*\s*=\s*[\w.*-]+)*\s*(?=\()",
+        r"\1 ",
+        code_no_flags,
+        flags=re.IGNORECASE,
+    )
     calls = set(re.findall(r"(?<![.\w])([A-Za-z_]\w*)\s*\(", code_no_flags))
     calls.update(re.findall(r"\binvoke\s+([A-Za-z_]\w*)", code_no_flags))
     calls.update(name for name, is_call in _union_operands(code) if is_call)
