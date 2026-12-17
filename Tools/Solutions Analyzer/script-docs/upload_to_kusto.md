@@ -95,12 +95,15 @@ When using `--solution-analyzer`, files are downloaded from the Azure-Sentinel G
 | `solutions_connectors_tables_mapping_simplified.csv` | `solution_analyzer_mapping` |
 | `solutions_connectors_tables_mapping.csv` | `solution_analyzer_full_mapping` |
 | `content_tables_mapping.csv` | `solution_analyzer_content_tables_mapping` |
+| `content_dependencies.csv` | `solution_analyzer_content_dependencies` |
 | `artifact_doc_links.csv` | `solution_analyzer_artifact_doc_links` |
 | `playbook_connectors.csv` | `solution_analyzer_playbook_connectors` |
 | `parsers.csv` | `solution_analyzer_parsers_lookup` |
 | `asim_parsers.csv` | `solution_analyzer_asim_parsers_lookup` |
 | `solution_dependencies.csv` | `solution_analyzer_solution_dependencies` |
 | `table_schemas.csv` | `solution_analyzer_table_schemas` |
+
+The contract addition is intentionally additive, but publication requires a deliberate Kusto schema/mapping rollout. The uploader's existing replacement mode is strict and must not be used to bypass server-side schema migration; add columns and the new table mapping before enabling the weekly refresh for this CSV set.
 
 ## Authentication
 

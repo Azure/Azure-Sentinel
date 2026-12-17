@@ -41,11 +41,6 @@ except ImportError:
 
 # Default documentation base URLs
 LEARN_BASE_URL = 'https://learn.microsoft.com/en-us/azure/sentinel'
-# The Microsoft Sentinel docs source moved from MicrosoftDocs/azure-docs
-# (articles/sentinel on main) to MicrosoftDocs/defender-docs (sentinel/ on the
-# public branch). The old raw URL now returns 404. Update this if the docs move
-# again — verify by opening the Learn page and checking its "Edit" source link.
-GITHUB_DOCS_RAW_URL = 'https://raw.githubusercontent.com/MicrosoftDocs/defender-docs/public/sentinel'
 
 # Schema list documentation URL (source of truth for available schemas and entities)
 SCHEMA_LIST_DOC = 'normalization-about-schemas.md'
@@ -372,6 +367,10 @@ def fetch_content(path: str, verbose: bool = False) -> str:
             print(f"  [fetching] {path.split('/')[-1]}")
         response = requests.get(path, timeout=30)
         response.raise_for_status()
+        if 'accept=text/markdown' in path:
+            content_type = response.headers.get('Content-Type', '').split(';')[0].strip().lower()
+            if content_type != 'text/markdown':
+                raise ValueError(f"Expected Markdown from {path}, received {content_type!r}")
         content = response.text
         
         # Remove BOM if present (UTF-8 BOM is \ufeff)
@@ -406,10 +405,10 @@ def get_doc_urls(doc_name: str, docs_base_url: str) -> Tuple[str, str]:
         path = os.path.join(docs_base_url, doc_name)
         return (path, path)
     
-    # For learn.microsoft.com, show Learn URL but fetch from GitHub raw
-    doc_name_no_ext = doc_name.replace('.md', '')
-    learn_url = f"{LEARN_BASE_URL}/{doc_name_no_ext}"
-    fetch_url = f"{GITHUB_DOCS_RAW_URL}/{doc_name}"
+    # Learn publishes Markdown directly; public GitHub source mirrors may be unavailable.
+    doc_name_no_ext = doc_name[:-3] if doc_name.endswith('.md') else doc_name
+    learn_url = f"{docs_base_url.rstrip('/')}/{doc_name_no_ext}"
+    fetch_url = f"{learn_url}?accept=text/markdown"
     return (learn_url, fetch_url)
 
 
@@ -450,7 +449,7 @@ def fetch_schema_list(docs_base_url: str, verbose: bool = False) -> Dict[str, Sc
     # Default to 'event'; switch to 'entity' when we hit the Entity Schemas heading.
     current_type = 'event'
     section_pattern = re.compile(r'^#+\s+(.+)', re.IGNORECASE)
-    row_pattern = re.compile(r'^\|\s*\[([^\]]+)\]\(([^)]+\.md)\)\s*\|\s*([^|]+)\s*\|\s*([^|]+)\s*\|')
+    row_pattern = re.compile(r'^\|\s*\[([^\]]+)\]\((normalization-schema[\w-]*(?:\.md)?)\)\s*\|')
     
     for line in content.split('\n'):
         stripped = line.strip()
@@ -472,8 +471,10 @@ def fetch_schema_list(docs_base_url: str, verbose: bool = False) -> Dict[str, Sc
         if match:
             display_name = match.group(1).strip()
             doc_file = match.group(2).strip()
-            version = match.group(3).strip()
-            status = match.group(4).strip()
+            columns = [part.strip() for part in stripped.strip('|').split('|')]
+            if len(columns) not in (3, 4):
+                raise ValueError(f"Unexpected ASIM schema catalog row: {stripped}")
+            version, status = columns[-2:]
             
             schema_name = display_name.replace(' ', '')
             if schema_name == 'DNSActivity':
@@ -484,7 +485,14 @@ def fetch_schema_list(docs_base_url: str, verbose: bool = False) -> Dict[str, Sc
                 schema_name = 'FileEvent'
             elif schema_name == 'AuthenticationEvent':
                 schema_name = 'Authentication'
-            
+
+            if len(columns) == 4:
+                schema_name = columns[1].strip('`')
+                if not re.fullmatch(r'[A-Za-z][A-Za-z0-9]*', schema_name):
+                    raise ValueError(f"Invalid ASIM schema name in catalog: {stripped}")
+
+            if not doc_file.endswith('.md'):
+                doc_file += '.md'
             if doc_file == 'normalization-schema.md':
                 doc_file = 'normalization-schema-network.md'
             
@@ -519,9 +527,9 @@ def fetch_entity_list(docs_base_url: str, verbose: bool = False) -> Dict[str, En
         print(f"Error: Could not fetch entity list from {fetch_url}: {e}")
         return entities
     
-    pattern = r'\[([^\]]+Entity)\]\((normalization-entity-[a-z-]+)(?:\.md)?\)'
+    pattern = r'\[([^\]]+entity)\]\((normalization-entity-[a-z-]+)(?:\.md)?\)'
     
-    for match in re.finditer(pattern, content):
+    for match in re.finditer(pattern, content, re.IGNORECASE):
         display_name = match.group(1).strip()
         doc_file = match.group(2).strip()
         
@@ -532,7 +540,7 @@ def fetch_entity_list(docs_base_url: str, verbose: bool = False) -> Dict[str, En
         if not doc_file.endswith('.md'):
             doc_file = doc_file + '.md'
         
-        entity_name = display_name.replace(' Entity', '').replace('The ', '').strip()
+        entity_name = re.sub(r'^The\s+|\s+entity$', '', display_name, flags=re.IGNORECASE).strip()
         
         if entity_name not in entities:
             entities[entity_name] = EntityInfo(
@@ -1377,7 +1385,19 @@ def extract_aliased_field(description: str) -> Tuple[str, str]:
             for field in field_matches:
                 if field not in aliased_fields:
                     aliased_fields.append(field)
-    
+
+    # Published Markdown removes same-page link formatting from alias targets.
+    if not aliased_fields:
+        plain_patterns = [
+            r'\balias\s+(?:to|for)\s+(?:the\s+)?(?:either\s+)?(.+?)(?=Example:|\.|<br>|,\s*whichever|\s+(?:if|when)\s|$)',
+            r'\b(?:may|can|might)\s+alias\s+(?:the\s+)?(.+?)(?=\s+fields?\.|\.|<br>|$)',
+        ]
+        for pattern in plain_patterns:
+            for match in re.finditer(pattern, description, re.IGNORECASE):
+                for field in re.findall(r'\b[A-Z][a-z0-9_]+[A-Z][A-Za-z0-9_]*\b', match.group(1)):
+                    if field not in aliased_fields:
+                        aliased_fields.append(field)
+
     cleaned_desc = re.sub(r'^[\s,.\-:]+|[\s,.\-:]+$', '', cleaned_desc).strip()
     cleaned_desc = re.sub(r'<br>\s*<br>', '<br>', cleaned_desc)
     cleaned_desc = re.sub(r'^<br>\s*|<br>\s*$', '', cleaned_desc).strip()
@@ -1953,7 +1973,7 @@ def parse_schema_fields(content: str, schema_name: str, common_fields: Dict[str,
                 )
     
     # Handle common field references
-    pattern = r'-\s*\[([A-Za-z0-9_]+)\]\(normalization-common-fields\.md'
+    pattern = r'-\s*\[([A-Za-z0-9_]+)\]\(normalization-common-fields(?:\.md)?(?:#|\))'
     for cmatch in re.finditer(pattern, content):
         field_name = cmatch.group(1).strip()
         if field_name and field_name not in fields:

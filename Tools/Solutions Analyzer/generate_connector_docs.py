@@ -53,6 +53,7 @@ ASIM_PRODUCT_TO_SOLUTIONS: Dict[str, Set[str]] = {}
 # this becomes "../index.html" so that markdown pages link up to the repo root.
 # When --html-index-url is set, this is an absolute URL (e.g., "https://oshezaf.github.io/sentinelninja/index.html").
 _INTERACTIVE_INDEX_PATH: str = "index.html"
+_ASIM_BROWSER_PATH: str = "index.html#asim"
 
 # ASIM graphics files (source in graphics/ folder)
 ASIM_BADGE_LARGE_FILE = "Large ASIM badge.png"
@@ -995,16 +996,62 @@ def convert_relative_images_to_github(content: str, github_base_url: str) -> str
     return content
 
 
-def get_content_key(content_id: str, content_name: str, solution_name: str) -> str:
+def get_content_key(
+    content_id: str,
+    content_name: str,
+    solution_name: str,
+    content_file: str = "",
+    content_type: str = "",
+    solution_folder: str = "",
+) -> str:
     """
     Generate a unique key for content items.
-    Uses content_id if available, otherwise falls back to content_name + solution_name.
-    This handles cases where content_id is empty (e.g., workbooks, playbooks).
+    Source file identity takes precedence when available so display-name
+    enrichment and synthetic solution labels cannot disconnect table mappings.
     """
+    if content_file:
+        owner = solution_folder or solution_name
+        if owner in ("GitHub Only", "Standalone Content"):
+            owner = solution_folder
+        return "::".join((
+            content_type or "content",
+            owner,
+            content_file.replace("\\", "/"),
+        ))
     if content_id:
         return content_id
-    # Fallback: use content_name + solution_name as composite key
     return f"{content_name}::{solution_name}"
+
+
+def get_content_item_key(item: Dict[str, str]) -> str:
+    """Build a stable key directly from a content item or mapping CSV row."""
+    return get_content_key(
+        item.get("content_id", ""),
+        item.get("content_name", ""),
+        item.get("solution_name", ""),
+        item.get("content_file", ""),
+        item.get("content_type", ""),
+        item.get("solution_folder", ""),
+    )
+
+
+def format_content_description(description: str, max_length: int = 160) -> str:
+    """Format a content description for use in a Markdown table."""
+    rendered = " ".join((description or "").split()).replace("|", "\\|")
+    if len(rendered) > max_length:
+        return f"{rendered[:max_length - 3].rstrip()}..."
+    return rendered or "-"
+
+
+def format_display_list(value: str, separator: str = ',') -> str:
+    """Normalize separators for fields whose source contract is a delimited list."""
+    if not value or value == '-':
+        return value
+    return ', '.join(
+        item.strip()
+        for item in value.split(separator)
+        if item.strip()
+    )
 
 
 def format_tactics(tactics: str) -> str:
@@ -1013,8 +1060,7 @@ def format_tactics(tactics: str) -> str:
     """
     if not tactics or tactics == '-':
         return '-'
-    # Split by comma, strip whitespace, and rejoin with comma-space
-    return ', '.join(t.strip() for t in tactics.split(',') if t.strip())
+    return format_display_list(tactics)
 
 
 def normalize_selection_criteria(criteria: str) -> str:
@@ -1227,7 +1273,7 @@ def get_item_selection_criteria(item: Dict[str, str], table: str,
     content_id = item.get('content_id', '')
     content_name = item.get('content_name', '')
     item_solution = item.get('solution_name', '')
-    content_key = get_content_key(content_id, content_name, item_solution)
+    content_key = get_content_item_key(item)
     
     # Try both content_id and content_key for lookup
     filter_fields = content_filter_fields_lookup.get(content_id, '')
@@ -1307,11 +1353,14 @@ def write_content_items_section(f, items: List[Dict[str, str]], section_header: 
 # Mapping from content type to possible folder names in the Solutions directory
 CONTENT_TYPE_FOLDER_MAP = {
     'analytic_rule': ['Analytic Rules', 'Analytical Rules', 'Analytics Rules'],
+    'custom_detection': ['XDR Detections', 'Custom Detections'],
     'hunting_query': ['Hunting Queries'],
     'workbook': ['Workbooks', 'Workbook'],
+    'defender_workbook': ['XDR Workbooks'],
     'playbook': ['Playbooks', 'Playbook'],
     'parser': ['Parsers', 'Parser'],
     'watchlist': ['Watchlists'],
+    'summary_rule': ['Summary Rules', 'Summary rules'],
 }
 
 
@@ -1736,6 +1785,11 @@ def write_browse_section(f, page_type: str, relative_to_root: str = "", **kwargs
         ('Parsers', f'{relative_to_root}parsers/parsers-index.md', None),
         ('ASIM Parsers', f'{relative_to_root}asim/asim-index.md', None),
         ('ASIM Products', f'{relative_to_root}asim/asim-products-index.md', None),
+        ('ASIM Schemas', (
+            _ASIM_BROWSER_PATH
+            if _ASIM_BROWSER_PATH.startswith(('http://', 'https://'))
+            else f'{relative_to_root}{_ASIM_BROWSER_PATH}'
+        ), None),
         ('Logic Apps', f'{relative_to_root}logic-apps/logic-apps-index.md', None),
         ('📊', f'{relative_to_root}statistics.md', 'Statistics'),
     ]
@@ -2716,8 +2770,10 @@ def format_permissions(permissions_json: str) -> str:
 # Display friendly names for content types
 CONTENT_TYPE_DISPLAY_NAMES = {
     'analytic_rule': 'Analytic Rule',
+    'custom_detection': 'ISOC Customer Detection',
     'hunting_query': 'Hunting Query',
     'workbook': 'Workbook',
+    'defender_workbook': 'ISOC Workbook',
     'playbook': 'Playbook',
     'parser': 'Parser',
     'watchlist': 'Watchlist',
@@ -2726,8 +2782,10 @@ CONTENT_TYPE_DISPLAY_NAMES = {
 # Plural display names for content types
 CONTENT_TYPE_PLURAL_NAMES = {
     'analytic_rule': 'Analytic Rules',
+    'custom_detection': 'ISOC Customer Detections',
     'hunting_query': 'Hunting Queries',
     'workbook': 'Workbooks',
+    'defender_workbook': 'ISOC Workbooks',
     'playbook': 'Playbooks',
     'parser': 'Parsers',
     'watchlist': 'Watchlists',
@@ -2737,8 +2795,10 @@ CONTENT_TYPE_PLURAL_NAMES = {
 # URL-safe slugs for content type index files
 CONTENT_TYPE_SLUGS = {
     'analytic_rule': 'analytic-rules',
+    'custom_detection': 'defender-custom-detections',
     'hunting_query': 'hunting-queries',
     'workbook': 'workbooks',
+    'defender_workbook': 'defender-workbooks',
     'playbook': 'playbooks',
     'parser': 'parsers',
     'watchlist': 'watchlists',
@@ -2921,6 +2981,13 @@ def generate_content_item_pages(content_items_by_solution: Dict[str, List[Dict[s
             content_techniques = item.get('content_techniques', '')
             content_required_connectors = item.get('content_required_connectors', '')
             content_query_status = item.get('content_query_status', '')
+            content_version = item.get('content_version', '')
+            content_instance_id = item.get('content_instance_id', '')
+            content_schema_version = item.get('content_schema_version', '')
+            resource_type = item.get('resource_type', '')
+            api_version = item.get('api_version', '')
+            deployment_scope = item.get('deployment_scope', '')
+            query_surface = item.get('query_surface', '')
             solution_folder = item.get('solution_folder', '')
             
             # Generate filename and handle collisions
@@ -2940,7 +3007,7 @@ def generate_content_item_pages(content_items_by_solution: Dict[str, List[Dict[s
             type_display = CONTENT_TYPE_DISPLAY_NAMES.get(content_type, content_type.replace('_', ' ').title())
             
             # Get tables used by this content item
-            content_key = get_content_key(content_id, content_name, solution_name)
+            content_key = get_content_item_key(item)
             tables_with_usage = content_tables_mapping.get(content_key, [])
             
             # Check if this content item uses any ASIM parsers
@@ -2972,6 +3039,17 @@ def generate_content_item_pages(content_items_by_solution: Dict[str, List[Dict[s
                     if desc.startswith('"') and desc.endswith('"'):
                         desc = desc[1:-1]
                     f.write(f"{desc}\n\n")
+                    description_source = item.get('content_description_source', '')
+                    if description_source == 'related_legacy_workbook_catalog':
+                        f.write(
+                            "> *Description source: related legacy workbook catalog entry; "
+                            "the companion workbook JSON is query-equivalent but nonidentical.*\n\n"
+                        )
+                    elif description_source == 'related_workbook_source':
+                        f.write(
+                            "> *Description source: related workbook source; "
+                            "the companion workbook JSON is query-equivalent but nonidentical.*\n\n"
+                        )
                 
                 # Metadata table
                 f.write("| Attribute | Value |\n")
@@ -2985,6 +3063,20 @@ def generate_content_item_pages(content_items_by_solution: Dict[str, List[Dict[s
                 
                 if content_id:
                     f.write(f"| **ID** | `{content_id}` |\n")
+                if content_instance_id:
+                    f.write(f"| **Instance ID** | `{content_instance_id}` |\n")
+                if content_version:
+                    f.write(f"| **Content Version** | `{content_version}` |\n")
+                if content_schema_version:
+                    f.write(f"| **Schema Version** | `{content_schema_version}` |\n")
+                if resource_type:
+                    f.write(f"| **Resource Type** | `{resource_type}` |\n")
+                if api_version:
+                    f.write(f"| **API Version** | `{api_version}` |\n")
+                if deployment_scope:
+                    f.write(f"| **Deployment Scope** | {deployment_scope} |\n")
+                if query_surface:
+                    f.write(f"| **Query Surface** | {query_surface} |\n")
                 
                 if content_severity:
                     f.write(f"| **Severity** | {content_severity} |\n")
@@ -3017,6 +3109,115 @@ def generate_content_item_pages(content_items_by_solution: Dict[str, List[Dict[s
                     f.write(f"| **Source** | [View on GitHub]({github_url}) |\n")
                 
                 f.write("\n")
+
+                legacy_metadata: Dict[str, Any] = {}
+                legacy_metadata_raw = item.get('legacy_workbook_metadata', '')
+                if legacy_metadata_raw:
+                    try:
+                        parsed_legacy_metadata = json.loads(legacy_metadata_raw)
+                        if isinstance(parsed_legacy_metadata, dict):
+                            legacy_metadata = parsed_legacy_metadata
+                    except (TypeError, ValueError):
+                        legacy_metadata = {}
+
+                if legacy_metadata:
+                    f.write("## Workbook Catalog Metadata\n\n")
+                    f.write("| Attribute | Value |\n")
+                    f.write("|:----------|:------|\n")
+                    catalog_fields = [
+                        ("Catalog Key", "workbookKey", False),
+                        ("Title", "title", False),
+                        ("Provider", "provider", False),
+                        ("Version", "version", False),
+                        ("Data Type Dependencies", "dataTypesDependencies", True),
+                        ("Data Connector Dependencies", "dataConnectorsDependencies", True),
+                        ("Logo", "logoFileName", False),
+                        ("Preview Images", "previewImagesFileNames", True),
+                    ]
+                    for label, field, is_list in catalog_fields:
+                        value = legacy_metadata.get(field, '')
+                        if is_list and isinstance(value, list):
+                            value = ", ".join(str(entry) for entry in value if str(entry).strip())
+                        if value:
+                            rendered = str(value).replace("|", "\\|")
+                            f.write(f"| **{label}** | {rendered} |\n")
+                    f.write("\n")
+
+                alternative_sources: List[Dict[str, str]] = []
+                alternative_sources_raw = item.get('alternative_content_sources', '')
+                if alternative_sources_raw:
+                    try:
+                        parsed_sources = json.loads(alternative_sources_raw)
+                        if isinstance(parsed_sources, list):
+                            alternative_sources = [
+                                source for source in parsed_sources
+                                if isinstance(source, dict)
+                            ]
+                    except (TypeError, ValueError):
+                        alternative_sources = []
+                if alternative_sources:
+                    f.write("## Alternative Source Locations\n\n")
+                    for source in sorted(
+                        alternative_sources,
+                        key=lambda entry: (entry.get('path', ''), entry.get('url', '')),
+                    ):
+                        path = str(source.get('path', '') or source.get('url', '')).strip()
+                        url = str(source.get('url', '') or '').strip()
+                        if not path:
+                            continue
+                        relationship = source.get('relationship', '')
+                        if relationship == 'exact_parsed_json':
+                            relationship_label = "Exact parsed-JSON copy"
+                        elif relationship == 'query_equivalent_nonidentical':
+                            relationship_label = "Query-equivalent, nonidentical companion"
+                        else:
+                            relationship_label = "Exact parsed-JSON copy"
+                        detail = str(source.get('evidence', '') or '').strip()
+                        if url:
+                            rendered = f"- [{path}]({url}) — **{relationship_label}**"
+                        else:
+                            rendered = f"- `{path}` — **{relationship_label}**"
+                        if detail:
+                            rendered += f": {detail}"
+                        f.write(f"{rendered}\n")
+                    f.write("\n")
+
+                source_content_path = item.get('source_content_path', '')
+                provenance_kind = item.get('provenance_kind', '')
+                if provenance_kind or source_content_path:
+                    f.write("## Content Provenance\n\n")
+                    f.write("| Evidence | Value |\n")
+                    f.write("|:---------|:------|\n")
+                    if provenance_kind:
+                        f.write(f"| **Provenance** | {provenance_kind} |\n")
+                    if source_content_path:
+                        source_type = item.get('source_content_type', '')
+                        source_id = item.get('source_content_id', '')
+                        source_value = f"`{source_content_path}`"
+                        if source_type:
+                            source_value += f" ({source_type})"
+                        if source_id:
+                            source_value += f" — ID `{source_id}`"
+                        f.write(f"| **Source Content** | {source_value} |\n")
+                    f.write("\n")
+
+                evidence_values = [
+                    ("Repository", item.get('repository_state', '')),
+                    ("Manifest Selection", item.get('manifest_selection_state', '')),
+                    ("Package Serialization", item.get('package_state', '')),
+                    ("Catalog", item.get('catalog_state', '')),
+                ]
+                evidence_values = [(label, value) for label, value in evidence_values if value]
+                if evidence_values:
+                    f.write("## Evidence State\n\n")
+                    f.write("| Evidence | State |\n")
+                    f.write("|:---------|:------|\n")
+                    for label, value in evidence_values:
+                        f.write(f"| **{label}** | `{value}` |\n")
+                    catalog_evidence = item.get('catalog_evidence', '')
+                    if catalog_evidence:
+                        f.write(f"\n{catalog_evidence}\n")
+                    f.write("\n")
                 
                 # Add footnote explaining "Not listed" status for items discovered by file scanning only
                 not_in_solution_json = item.get('not_in_solution_json', 'false')
@@ -3302,6 +3503,9 @@ def generate_content_type_letter_page(content_type: str, letter: str, items: Lis
         elif content_type == 'hunting_query':
             f.write("| Name | Tactics | Source |\n")
             f.write("|:-----|:--------|:-------|\n")
+        elif content_type == 'workbook':
+            f.write("| Name | Description | Source |\n")
+            f.write("|:-----|:------------|:-------|\n")
         else:
             f.write("| Name | Source |\n")
             f.write("|:-----|:-------|\n")
@@ -3335,6 +3539,11 @@ def generate_content_type_letter_page(content_type: str, letter: str, items: Lis
             elif content_type == 'hunting_query':
                 tactics = format_tactics(item.get('content_tactics', '-')) or '-'
                 f.write(f"| {content_link} | {tactics} | {source_display} |\n")
+            elif content_type == 'workbook':
+                description = format_content_description(
+                    item.get('content_description', '')
+                )
+                f.write(f"| {content_link} | {description} | {source_display} |\n")
             else:
                 f.write(f"| {content_link} | {source_display} |\n")
         
@@ -3446,6 +3655,9 @@ def generate_content_type_index(content_type: str, items: List[Dict[str, str]],
                 elif content_type == 'hunting_query':
                     f.write("| Name | Tactics | Source |\n")
                     f.write("|:-----|:--------|:-------|\n")
+                elif content_type == 'workbook':
+                    f.write("| Name | Description | Source |\n")
+                    f.write("|:-----|:------------|:-------|\n")
                 else:
                     f.write("| Name | Source |\n")
                     f.write("|:-----|:-------|\n")
@@ -3479,6 +3691,11 @@ def generate_content_type_index(content_type: str, items: List[Dict[str, str]],
                     elif content_type == 'hunting_query':
                         tactics = format_tactics(item.get('content_tactics', '-')) or '-'
                         f.write(f"| {content_link} | {tactics} | {source_display} |\n")
+                    elif content_type == 'workbook':
+                        description = format_content_description(
+                            item.get('content_description', '')
+                        )
+                        f.write(f"| {content_link} | {description} | {source_display} |\n")
                     else:
                         f.write(f"| {content_link} | {source_display} |\n")
                 
@@ -3529,7 +3746,7 @@ def generate_content_index(content_items_by_solution: Dict[str, List[Dict[str, s
     total_items = sum(len(items) for items in content_by_type.values())
     
     # Generate type-specific index pages
-    type_order = ['analytic_rule', 'hunting_query', 'playbook', 'workbook', 'parser', 'watchlist', 'summary_rule']
+    type_order = ['analytic_rule', 'custom_detection', 'hunting_query', 'playbook', 'workbook', 'defender_workbook', 'parser', 'watchlist', 'summary_rule']
     
     for content_type in type_order:
         items = content_by_type.get(content_type, [])
@@ -3571,9 +3788,11 @@ def generate_content_index(content_items_by_solution: Dict[str, List[Dict[str, s
         
         type_descriptions = {
             'analytic_rule': 'Detection rules for identifying security threats. [Learn more](https://learn.microsoft.com/azure/sentinel/detect-threats-built-in)',
+            'custom_detection': 'Defender XDR custom detection rules inventoried from XDR source payloads; authored status and source conversion evidence are shown per item.',
             'hunting_query': 'Proactive threat hunting queries. [Learn more](https://learn.microsoft.com/azure/sentinel/hunting)',
             'playbook': 'Automated response and remediation workflows. [Learn more](https://learn.microsoft.com/azure/sentinel/automate-responses-with-playbooks)',
             'workbook': 'Interactive dashboards and reports. [Learn more](https://learn.microsoft.com/azure/sentinel/monitor-your-data)',
+            'defender_workbook': 'Defender XDR workbooks with tenant-scoped identity, nested advanced-hunting queries, and package evidence.',
             'parser': 'Data normalization and transformation functions. [Learn more](https://learn.microsoft.com/azure/sentinel/normalization)',
             'watchlist': 'Reference data lists for enrichment and filtering. [Learn more](https://learn.microsoft.com/azure/sentinel/watchlists)',
             'summary_rule': 'Rules for aggregating and summarizing data. [Learn more](https://learn.microsoft.com/azure/sentinel/summary-rules)',
@@ -3737,9 +3956,7 @@ def generate_index_page(solutions: Dict[str, List[Dict[str, str]]], output_dir: 
         solutions_using_asim: Set[str] = set()
         for sol_name, sol_content_items in content_items_by_solution.items():
             for item in sol_content_items:
-                content_name = item.get('content_name', '')
-                content_id = item.get('content_id', '')
-                content_key = get_content_key(content_id, content_name, sol_name)
+                content_key = get_content_item_key(item)
                 tables_with_usage = content_tables_mapping.get(content_key, [])
                 if any(is_asim_parser(t[0]) for t in tables_with_usage):
                     solutions_using_asim.add(sol_name)
@@ -5245,8 +5462,10 @@ def generate_table_pages(tables_map: Dict[str, Dict[str, any]], output_dir: Path
                 
                 content_type_names = {
                     'analytic_rule': 'Analytic Rules',
+                    'custom_detection': 'ISOC Customer Detections',
                     'hunting_query': 'Hunting Queries',
                     'workbook': 'Workbooks',
+                    'defender_workbook': 'ISOC Workbooks',
                     'playbook': 'Playbooks',
                     'parser': 'Parsers',
                     'watchlist': 'Watchlists',
@@ -5254,7 +5473,7 @@ def generate_table_pages(tables_map: Dict[str, Dict[str, any]], output_dir: Path
                 
                 f.write(f"## Content Items Using This Table ({len(table_content_items)})\n\n")
                 
-                for content_type in ['analytic_rule', 'hunting_query', 'workbook', 'parser']:
+                for content_type in ['analytic_rule', 'custom_detection', 'hunting_query', 'workbook', 'defender_workbook', 'parser']:
                     items = content_by_type.get(content_type, [])
                     if not items:
                         continue
@@ -5269,10 +5488,7 @@ def generate_table_pages(tables_map: Dict[str, Dict[str, any]], output_dir: Path
                     
                     for item in items:
                         solution = item.get('solution_name', '')
-                        content_id = item.get('content_id', '')
-                        content_name = item.get('content_name', '')
-                        item_solution = item.get('solution_name', '')
-                        content_key = get_content_key(content_id, content_name, item_solution)
+                        content_key = get_content_item_key(item)
                         content_source = content_source_lookup.get(content_key, 'Solution')
                         
                         if solution and content_source == 'Solution':
@@ -5942,9 +6158,7 @@ def generate_solution_page(solution_name: str, connectors: List[Dict[str, str]],
     # Collect all tables used by content items
     all_content_tables = set()
     for item in content_items:
-        content_name = item.get('content_name', '')
-        content_id = item.get('content_id', '')
-        content_key = get_content_key(content_id, content_name, solution_name)
+        content_key = get_content_item_key(item)
         tables_with_usage = content_tables_mapping.get(content_key, [])
         for table, _ in tables_with_usage:
             all_content_tables.add(table)
@@ -6013,7 +6227,7 @@ def generate_solution_page(solution_name: str, connectors: List[Dict[str, str]],
         
         categories = metadata.get('solution_categories', '')
         if categories:
-            f.write(f"| **Categories** | {categories} |\n")
+            f.write(f"| **Categories** | {format_display_list(categories)} |\n")
         
         version = metadata.get('solution_version', '')
         if version:
@@ -6583,7 +6797,7 @@ def generate_solution_page(solution_name: str, connectors: List[Dict[str, str]],
             f.write("\n")
             
             # Detailed sections for each content type
-            for content_type in ['analytic_rule', 'hunting_query', 'workbook', 'playbook', 'parser', 'watchlist', 'summary_rule']:
+            for content_type in ['analytic_rule', 'custom_detection', 'hunting_query', 'workbook', 'defender_workbook', 'playbook', 'parser', 'watchlist', 'summary_rule']:
                 items = content_by_type.get(content_type, [])
                 if not items:
                     continue
@@ -6611,7 +6825,7 @@ def generate_solution_page(solution_name: str, connectors: List[Dict[str, str]],
                             name = item.get('content_name', 'N/A')
                             severity = item.get('content_severity', '') or '-'
                             tactics = format_tactics(item.get('content_tactics', ''))
-                            content_key = get_content_key(item.get('content_id', ''), name, solution_name)
+                            content_key = get_content_item_key(item)
                             tables_with_usage = content_tables_mapping.get(content_key, [])
                             tables_str = format_tables_simple(tables_with_usage)
                             # Link to content item page, with ASIM icon if it uses ASIM parsers
@@ -6643,7 +6857,7 @@ def generate_solution_page(solution_name: str, connectors: List[Dict[str, str]],
                         for item in sorted(active_items, key=lambda x: x.get('content_name', '')):
                             name = item.get('content_name', 'N/A')
                             tactics = format_tactics(item.get('content_tactics', ''))
-                            content_key = get_content_key(item.get('content_id', ''), name, solution_name)
+                            content_key = get_content_item_key(item)
                             tables_with_usage = content_tables_mapping.get(content_key, [])
                             tables_str = format_tables_simple(tables_with_usage)
                             # Link to content item page, with ASIM icon if it uses ASIM parsers
@@ -6669,13 +6883,16 @@ def generate_solution_page(solution_name: str, connectors: List[Dict[str, str]],
                         f.write("\n")
                 else:
                     # Include tables for other content types
-                    # Workbooks don't have useful descriptions, so omit the Description column
+                    # Workbook descriptions may come from explicit JSON or supported catalog evidence.
                     if content_type == 'workbook':
-                        f.write("| Name | Tables Used |\n")
-                        f.write("|:-----|:------------|\n")
+                        f.write("| Name | Description | Tables Used |\n")
+                        f.write("|:-----|:------------|:------------|\n")
                         for item in sorted(items, key=lambda x: x.get('content_name', '')):
                             name = item.get('content_name', 'N/A')
-                            content_key = get_content_key(item.get('content_id', ''), name, solution_name)
+                            description = format_content_description(
+                                item.get('content_description', '')
+                            )
+                            content_key = get_content_item_key(item)
                             tables_with_usage = content_tables_mapping.get(content_key, [])
                             tables_str = format_tables_simple(tables_with_usage)
                             # Link to content item page, with ASIM icon if it uses ASIM parsers
@@ -6683,7 +6900,7 @@ def generate_solution_page(solution_name: str, connectors: List[Dict[str, str]],
                             uses_asim = any(is_asim_parser(t[0]) for t in tables_with_usage) if tables_with_usage else False
                             if uses_asim:
                                 name_display = f"{ASIM_ICON} {name_display}"
-                            f.write(f"| {name_display} | {tables_str} |\n")
+                            f.write(f"| {name_display} | {description} | {tables_str} |\n")
                         f.write("\n")
                     else:
                         f.write("| Name | Description | Tables Used |\n")
@@ -6691,7 +6908,7 @@ def generate_solution_page(solution_name: str, connectors: List[Dict[str, str]],
                         for item in sorted(items, key=lambda x: x.get('content_name', '')):
                             name = item.get('content_name', 'N/A')
                             desc = item.get('content_description', '')[:100] + '...' if len(item.get('content_description', '')) > 100 else item.get('content_description', '') or '-'
-                            content_key = get_content_key(item.get('content_id', ''), name, solution_name)
+                            content_key = get_content_item_key(item)
                             tables_with_usage = content_tables_mapping.get(content_key, [])
                             
                             # For parsers, use parser_tables if available (enriched from parsers.csv)
@@ -7314,6 +7531,12 @@ def generate_asim_index(parsers: List[Dict[str, str]], output_dir: Path,
         f.write("to a common schema, enabling queries that work across multiple data sources.\n\n")
         
         f.write("📚 **Learn more:** [ASIM-based domain solutions for Microsoft Sentinel](https://learn.microsoft.com/azure/sentinel/domain-based-essential-solutions)\n\n")
+        schema_browser_path = (
+            _ASIM_BROWSER_PATH
+            if _ASIM_BROWSER_PATH.startswith(('http://', 'https://'))
+            else f"../{_ASIM_BROWSER_PATH}"
+        )
+        f.write(f"🔎 **Explore the schemas:** [ASIM field definitions and parser coverage]({schema_browser_path})\n\n")
         
         # Navigation at top
         write_browse_section(f, 'asim-index', "../")
@@ -8704,12 +8927,14 @@ def generate_statistics_page(
         f.write(f"| **Content Items** | **{total_content:,}** | {total_in_solution:,} | {total_discovered:,} | {total_unpublished:,} | {total_standalone:,} | {total_github_only:,} |\n")
         f.write("\n")
         
-        type_order = ['analytic_rule', 'hunting_query', 'playbook', 'workbook', 'parser', 'watchlist', 'summary_rule']
+        type_order = ['analytic_rule', 'custom_detection', 'hunting_query', 'playbook', 'workbook', 'defender_workbook', 'parser', 'watchlist', 'summary_rule']
         CONTENT_TYPE_PLURAL_NAMES = {
             'analytic_rule': 'Analytic Rules',
+            'custom_detection': 'ISOC Customer Detections',
             'hunting_query': 'Hunting Queries',
             'playbook': 'Playbooks',
             'workbook': 'Workbooks',
+            'defender_workbook': 'ISOC Workbooks',
             'parser': 'Parsers',
             'watchlist': 'Watchlists',
             'summary_rule': 'Summary Rules',
@@ -9069,9 +9294,11 @@ def generate_docs_readme(
     # Format content type counts for display
     content_type_display = {
         'analytic_rule': 'Analytic Rules',
+        'custom_detection': 'ISOC Customer Detections',
         'hunting_query': 'Hunting Queries',
         'playbook': 'Playbooks',
         'workbook': 'Workbooks',
+        'defender_workbook': 'ISOC Workbooks',
         'parser': 'Parsers',
         'watchlist': 'Watchlists',
         'summary_rule': 'Summary Rules',
@@ -9269,6 +9496,10 @@ def generate_docs_readme(
             f.write(f"| [ASIM Parsers](asim/asim-index.md) | {asim_total} pairs | Normalized schema parsers |\n")
         if asim_products_count > 0:
             f.write(f"| [ASIM Products](asim/asim-products-index.md) | {asim_products_count} | Products with ASIM support |\n")
+        f.write(
+            f"| [ASIM Schemas]({_ASIM_BROWSER_PATH}) | - | "
+            "Field definitions, entity and logical types, and parser coverage |\n"
+        )
         f.write(f"| [Statistics](statistics.md) | - | Comprehensive statistics and metrics |\n")
         f.write(f"| [Interactive Index]({_INTERACTIVE_INDEX_PATH}) | - | Sortable/filterable HTML view |\n")
         f.write("\n")
@@ -9301,11 +9532,14 @@ def generate_docs_readme(
         f.write("│   ├── asim-products-index.md  # ASIM parsers index by product\n")
         f.write("│   └── *.md                # Individual parser pages\n")
         if _INTERACTIVE_INDEX_PATH == "index.html":
-            f.write("└── index.html              # Interactive index (sortable/filterable)\n")
+            f.write("├── index.html              # Interactive index (sortable/filterable)\n")
+            f.write("└── asim-browser.html       # ASIM schema fields and parser coverage\n")
         elif _INTERACTIVE_INDEX_PATH.startswith(('http://', 'https://')):
-            f.write("└── index.html              # Interactive index (on GitHub Pages)\n")
+            f.write("├── index.html              # Interactive index (on GitHub Pages)\n")
+            f.write("└── asim-browser.html       # ASIM schemas (on GitHub Pages)\n")
         else:
-            f.write("└── ../index.html           # Interactive index (at site root)\n")
+            f.write("├── ../index.html           # Interactive index (at site root)\n")
+            f.write("└── ../asim-browser.html    # ASIM schemas (at site root)\n")
         f.write("```\n\n")
         
         f.write("## Source\n\n")
@@ -9489,6 +9723,12 @@ def main() -> None:
         help="Path to ASIM parsers CSV file (default: asim_parsers.csv)",
     )
     parser.add_argument(
+        "--asim-fields-csv",
+        type=Path,
+        default=Path(__file__).parent / "asim_fields.csv",
+        help="Path to ASIM fields CSV file (default: asim_fields.csv)",
+    )
+    parser.add_argument(
         "--parsers-csv",
         type=Path,
         default=Path(__file__).parent / "parsers.csv",
@@ -9543,14 +9783,16 @@ def main() -> None:
     args = parser.parse_args()
     
     # Compute the relative path from docs root to index.html
-    global _INTERACTIVE_INDEX_PATH
+    global _INTERACTIVE_INDEX_PATH, _ASIM_BROWSER_PATH
     if args.html_index_url:
         # Absolute URL for index.html (used when docs are on GitHub blob view, index on Pages)
         _INTERACTIVE_INDEX_PATH = args.html_index_url
+        _ASIM_BROWSER_PATH = f'{args.html_index_url}#asim'
     elif args.html_docs_path and not args.html_docs_path.startswith(('http://', 'https://')):
         # Count directory levels in html_docs_path (e.g., "Solutions Docs/" -> 1 level -> "../")
         levels = len([s for s in args.html_docs_path.replace('\\', '/').split('/') if s])
         _INTERACTIVE_INDEX_PATH = '../' * levels + 'index.html'
+        _ASIM_BROWSER_PATH = '../' * levels + 'index.html#asim'
     
     # Run input CSV generation scripts if not skipped
     script_dir = Path(__file__).parent
@@ -9776,14 +10018,12 @@ def main() -> None:
         with args.content_tables_csv.open("r", encoding="utf-8") as csvfile:
             reader = csv.DictReader(csvfile)
             for row in reader:
-                content_id = row.get('content_id', '')
-                content_name = row.get('content_name', '')
-                solution_name = row.get('solution_name', '')
                 table_name = row.get('table_name', '')
                 content_type = row.get('content_type', '')
                 table_usage = row.get('table_usage', 'read')
                 source_parser = row.get('source_parser', '')
-                content_key = get_content_key(content_id, content_name, solution_name)
+                solution_name = row.get('solution_name', '')
+                content_key = get_content_item_key(row)
                 if content_key and table_name:
                     # Check if table already in list (to avoid duplicates)
                     existing_tables = [t for t, u in content_tables_mapping[content_key]]
@@ -10071,12 +10311,10 @@ def main() -> None:
     for solution_items in content_items_by_solution.values():
         for item in solution_items:
             content_id = item.get('content_id', '')
-            content_name = item.get('content_name', '')
-            solution_name = item.get('solution_name', '')
             content_filter_fields = item.get('content_filter_fields', '')
             
             # Use get_content_key to match the key used in content_table_parser_mapping
-            content_key = get_content_key(content_id, content_name, solution_name)
+            content_key = get_content_item_key(item)
             
             # Merge parser filter_fields for tables that came from parsers
             # (same logic as in generate_content_item_pages)
@@ -10104,11 +10342,8 @@ def main() -> None:
     content_source_lookup: Dict[str, str] = {}
     for solution_items in content_items_by_solution.values():
         for item in solution_items:
-            content_id = item.get('content_id', '')
-            content_name = item.get('content_name', '')
-            solution_name = item.get('solution_name', '')
             content_source = item.get('content_source', 'Solution')
-            content_key = get_content_key(content_id, content_name, solution_name)
+            content_key = get_content_item_key(item)
             if content_key:
                 content_source_lookup[content_key] = content_source
     
@@ -10290,6 +10525,7 @@ def main() -> None:
         table_schemas_csv=args.table_schemas_csv,
         parsers_csv=args.parsers_csv,
         asim_parsers_csv=args.asim_parsers_csv,
+        asim_fields_csv=args.asim_fields_csv,
         html_output_dir=args.html_output_dir,
         html_docs_path=args.html_docs_path,
         html_index_url=getattr(args, 'html_index_url', ''),
