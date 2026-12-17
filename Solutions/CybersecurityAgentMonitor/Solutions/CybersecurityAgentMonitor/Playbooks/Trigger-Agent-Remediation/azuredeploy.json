@@ -1,0 +1,49 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {"description": "Sentinel playbook template. Requires customer-hosted, Entra-protected Function adapters before deployment; the current source does not expose these HTTP routes."},
+  "parameters": {
+    "ingestionAdapterUrl": {"type": "string", "metadata": {"description": "Customer-hosted Entra-protected ingestion/triage adapter URL."}},
+    "approvalAdapterUrl": {"type": "string", "metadata": {"description": "Customer-hosted Entra-protected approval request adapter URL."}},
+    "functionApiAudience": {"type": "string", "metadata": {"description": "Expected Entra ID token audience for the adapter APIs."}},
+    "workflowName": {"type": "string", "defaultValue": "la-cyber-agent-remediation"},
+    "location": {"type": "string", "defaultValue": "[resourceGroup().location]"}
+  },
+  "resources": [{
+    "type": "Microsoft.Logic/workflows",
+    "apiVersion": "2019-05-01",
+    "name": "[parameters('workflowName')]",
+    "location": "[parameters('location')]",
+    "identity": {"type": "SystemAssigned"},
+    "properties": {
+      "state": "Disabled",
+      "definition": {
+        "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+        "contentVersion": "1.0.0.0",
+        "parameters": {"ingestionAdapterUrl": {"type": "String"}, "approvalAdapterUrl": {"type": "String"}, "functionApiAudience": {"type": "String"}},
+        "triggers": {"When_a_Sentinel_incident_is_created": {"type": "Request", "kind": "Http", "inputs": {"schema": {"type": "object"}}}},
+        "actions": {
+          "Submit_alert_for_triage": {
+            "type": "Http",
+            "inputs": {"method": "POST", "uri": "@parameters('ingestionAdapterUrl')", "authentication": {"type": "ManagedServiceIdentity", "audience": "@parameters('functionApiAudience')"}, "headers": {"Content-Type": "application/json"}, "body": "@triggerBody()"},
+            "runAfter": {}
+          },
+          "Request_human_approval_if_required": {
+            "type": "If",
+            "expression": {"and": [{"equals": ["@body('Submit_alert_for_triage')?['requiresApproval']", true]}]},
+            "actions": {"Request_human_approval": {
+              "type": "Http",
+              "inputs": {"method": "POST", "uri": "@parameters('approvalAdapterUrl')", "authentication": {"type": "ManagedServiceIdentity", "audience": "@parameters('functionApiAudience')"}, "headers": {"Content-Type": "application/json"}, "body": {"incident": "@triggerBody()", "triage": "@body('Submit_alert_for_triage')"}},
+              "runAfter": {}
+            }},
+            "else": {"actions": {}},
+            "runAfter": {"Submit_alert_for_triage": ["Succeeded"]}
+          }
+        },
+        "outputs": {}
+      },
+      "parameters": {"ingestionAdapterUrl": {"value": "[parameters('ingestionAdapterUrl')]"}, "approvalAdapterUrl": {"value": "[parameters('approvalAdapterUrl')]"}, "functionApiAudience": {"value": "[parameters('functionApiAudience')]"}}
+    }
+  }],
+  "outputs": {"workflowId": {"type": "string", "value": "[resourceId('Microsoft.Logic/workflows', parameters('workflowName'))]"}}
+}
