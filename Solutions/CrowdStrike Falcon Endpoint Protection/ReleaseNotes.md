@@ -1,5 +1,6 @@
 | **Version** | **Date Modified (DD-MM-YYYY)** | **Change History**                                                             |
 |-------------|--------------------------------|--------------------------------------------------------------------------------|
+| 3.5.0       | 15-12-2026                     | Added new CCF connector **CrowdStrike Managed AWS-S3 Falcon Data Replicator** and parser. |
 | 3.4.4       | 21-10-2026                     | Added Microsoft Defender XDR custom detections and an XDR workbook migrated from the solution's Microsoft Sentinel analytic rules and workbook |
 | 3.4.3       | 06-10-2026                     | Updated the CrowdStrike API connector DCR naming and configuration, and added upgrade guidance for V2 tables. |
 | 3.4.2       | 25-09-2026                     | Added the CrowdStrike API parser to the solution package |
