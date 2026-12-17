@@ -195,9 +195,8 @@ sample, or create a scheduled rule from each query with the settings stored in t
 | `(Preview) SAP - Medium - Agentless connection heartbeat missing` | A connection that sent heartbeats during the last two days has not sent one for at least 30 minutes, for example because the iFlow was stopped, credentials expired or the connection was moved. | Hourly |
 | `(Preview) SAP - Medium - Potential audit log gaps per client` | Completed hours in which a connection sent heartbeats for an SAP system and client, but no `ABAPAuditLog` events arrived for that system and client. Looks back 13 days and reports gaps older than seven days separately, because automatic retry no longer covers them. | Daily |
 
-Both rules discover the expected SAP systems and clients from the **SAP Heartbeat** records
-that every agentless connection writes to `SentinelHealth`. No watchlist or manually
-maintained client inventory is required.
+Both rules find the expected SAP systems and clients from the **SAP Heartbeat** records in
+`SentinelHealth`.
 
 The `SAP - Data collection health check` rule evaluates the tables of the retired agent-based
 (containerized) connector, such as `SAP_HeartBeat_CL`. It does not evaluate agentless
@@ -219,6 +218,29 @@ Limits:
 > and is never requested again**, even if it contained no events or another client's events.
 > A window that fails with **HTTP 4xx** (for example 400, 401, 403 or 404) is treated as a
 > configuration error and is **discarded without retry**. Recover such windows with this tool.
+
+### List agentless connections and their clients
+
+The **SAP - Agentless connections** workbook shows which SAP system and client each connection
+reports, and when its last heartbeat and last audit event arrived. To check the same in Logs:
+
+```kusto
+let lookback = 1d;
+SentinelHealth
+| where TimeGenerated > ago(lookback)
+| where OperationName == "SAP Heartbeat"
+| extend EP = parse_json(tostring(ExtendedProperties))
+| extend RfcDestinationName = coalesce(tostring(EP.RfcDestinationName), SentinelResourceName),
+    SystemId = tostring(EP.SystemId), ClientId = tostring(EP.ClientId)
+| summarize LastHeartbeat = max(TimeGenerated) by RfcDestinationName, SystemId, ClientId
+| join kind=leftouter (
+    ABAPAuditLog
+    | where TimeGenerated > ago(lookback)
+    | summarize LastAuditEvent = max(TimeGenerated) by SystemId, ClientId
+) on SystemId, ClientId
+| project RfcDestinationName, SystemId, ClientId, LastHeartbeat, LastAuditEvent
+| order by SystemId asc, ClientId asc
+```
 
 ### Check gaps ad hoc at a finer granularity
 
