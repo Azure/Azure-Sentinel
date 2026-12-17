@@ -12,7 +12,7 @@ import zipfile
 
 import pytest
 
-from sentinel_xdr_migration import cli, native_workbooks as native, workbooks
+from sentinel_xdr_migration import catalog, cli, native_workbooks as native, workbooks
 from sentinel_xdr_migration._workbook_core import workbook
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -402,6 +402,25 @@ def test_cli_roundtrip_and_duplicate_json_keys(solution, capsys, query):
                      "--review", str(review)]) == 2
 
 
+def test_make_graph_unknown_node_source_is_reported_and_blocked(solution):
+    query = "ExposureGraphEdges | make-graph SourceNodeId --> TargetNodeId with UnknownTable on NodeId"
+    write_source_query(solution, query)
+    entry = native.plan_native_workbook(solution, SOURCE)["queries"][0]
+    assert "UnknownTable" in {ref["table"] for ref in catalog.query_table_references(query)}
+    assert any("UnknownTable" in blocker for blocker in entry["blockers"])
+
+
+def test_graph_shortest_paths_accepts_local_node_source(solution):
+    query = (
+        "let nodes = ExposureGraphNodes | take 10;\n"
+        "ExposureGraphEdges | make-graph SourceNodeId --> TargetNodeId with nodes on NodeId\n"
+        "| graph-shortest-paths (a)-[e*1..3]->(b) project Name = b.NodeName"
+    )
+    assert "nodes" not in {ref["table"] for ref in catalog.query_table_references(query)}
+    write_source_query(solution, query)
+    assert native.plan_native_workbook(solution, SOURCE)["queries"][0]["blockers"] == []
+
+
 def test_native_workbook_plan_accepts_registered_ah_tables_and_graph_match_without_weakening_match(solution):
     query = (
         "let signins = EntraIdSignInEvents | take 1;\n"
@@ -413,6 +432,7 @@ def test_native_workbook_plan_accepts_registered_ah_tables_and_graph_match_witho
         "  project EntryName = entry.NodeName, TargetName = target.NodeName\n"
     )
     write_source_query(solution, query)
+    assert "ExposureGraphNodes" in {ref["table"] for ref in catalog.query_table_references(query)}
     plan = native.plan_native_workbook(solution, SOURCE)
     assert plan["queries"][0]["blockers"] == []
     assert plan["queries"][0]["tables"] == [

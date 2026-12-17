@@ -534,6 +534,7 @@ def _bare_source_identifiers(code: str) -> set[str]:
         r"|\blet\s+[A-Za-z_]\w*\s*=\s*(?:view\s*)?\([^)]*\)\s*\{(?:\s*\()*\s*([A-Za-z_]\w*)(?:\s*\))*\s*(?=[;|}])"
         r"|\bview\s*\([^)]*\)\s*\{(?:\s*\()*\s*([A-Za-z_]\w*)(?:\s*\))*\s*(?=[;|}])"
         r"|\bpartition\b(?:\s+hint\.[\w.]+\s*=\s*[\w.*-]+)*\s+by\s+[A-Za-z_]\w*\s*\{(?:\s*\()*\s*([A-Za-z_]\w*)(?:\s*\))*\s*(?=[;|}])"
+        r"|\bmake-graph\b[^;|]*?\bwith\s+([A-Za-z_]\w*)\s+on\b"
         r"|\b(?:toscalar|materialize)\s*\((?:\s*\()*\s*([A-Za-z_]\w*)(?:\s*\))*\s*(?=[|)])",
         code_no_flags,
         flags=re.IGNORECASE,
@@ -640,7 +641,7 @@ def opaque_functions(query: str, *, include_bare: bool = True,
         flags=re.IGNORECASE,
     )
     code_no_flags = re.sub(
-        r"(\|\s*)graph-match\b(?:\s+[A-Za-z_][\w.]*\s*=\s*[\w.*-]+)*\s*(?=\()",
+        r"(\|\s*)(?:graph-match|graph-shortest-paths)\b(?:\s+[A-Za-z_][\w.]*\s*=\s*[\w.*-]+)*\s*(?=\()",
         r"\1 ",
         code_no_flags,
         flags=re.IGNORECASE,
