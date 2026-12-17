@@ -222,6 +222,7 @@ exit $LASTEXITCODE
     Assert-True (@(Get-FailingTests $clean) -notcontains 'Template Should Not Contain Blanks') 'preserves the legacy requiredDataConnectors empty-array allowance'
     Assert-True ($clean.Resolved.ExemptedErrors -ge 5) 'exempted the expected content-identifier errors'
     Assert-True ($clean.AutomationExitCode -eq 0 -and $clean.AutomationOutput -match 'Fail=0') 'automation runner passes shared exemptions despite warm-up failure'
+    Assert-True ($clean.AutomationOutput -notmatch "Cannot bind argument to parameter 'Path'") 'automation result formatting retains the file metadata required by ARM-TTK'
 
     $badId = Invoke-Fixture (New-FixtureTemplate -PackageExtra ', "storageAccountId": "literal-not-a-resource-id"')
     Assert-True ((Get-FailingTests $badId) -contains $idTest) 'genuine literal *Id still fails alongside exempted IDs'

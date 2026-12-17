@@ -94,6 +94,119 @@ def authored(solution):
     return solution / "XDR Workbooks/nested/fixture.json"
 
 
+def legacy_repair_fixture(solution):
+    convert(solution)
+    path = authored(solution)
+    document = json.loads(path.read_bytes())
+    document["xdrMetadata"]["instanceId"] = str(uuid4())
+    path.write_text(json.dumps(document, indent=2), encoding="utf-8")
+    data = solution / "Data/Solution_Fixture.json"
+    data.write_text(json.dumps({
+        "Version": "3.2.2", "XDR Workbooks": ["XDR Workbooks/nested/fixture.json"],
+    }))
+    config_path = solution / "Logs/repair-config.json"
+    config_path.write_text(json.dumps(config(solution)))
+    return path, config_path
+
+
+def test_legacy_repair_preserves_evidence_and_does_not_authorize_ordinary_overwrite(solution):
+    from solution_manager.authoring.workbook_repairs import plan_workbook_repair, apply_workbook_repair
+
+    path, config_path = legacy_repair_fixture(solution)
+    raw = path.read_bytes()
+    assert convert(solution, overwrite=True)["results"][0]["status"] == "conflict"
+    snapshot = {p.relative_to(solution): p.read_bytes() for p in solution.rglob("*") if p.is_file()}
+    plan = plan_workbook_repair(solution, path.relative_to(solution).as_posix(), config_path)
+    assert plan["blockers"] == []
+    assert plan["payloadUnchanged"] is True
+    assert snapshot == {p.relative_to(solution): p.read_bytes() for p in solution.rglob("*") if p.is_file()}
+    review = {**plan, "actor": "reviewer", "reference": "review-123", "decision": "accept"}
+    result = apply_workbook_repair(solution, plan["content"], config_path, review)
+    receipt = json.loads(Path(result["localReceipt"]).read_bytes())
+    assert receipt["inputArtifact"].encode("utf-8") == raw
+    assert receipt["configArtifact"].encode("utf-8") == config_path.read_bytes()
+    assert receipt["outputArtifact"].encode("utf-8") == path.read_bytes()
+    assert receipt["sourceArtifacts"][plan["source"]["path"]]["artifact"].encode("utf-8") == (
+        solution / plan["source"]["path"]).read_bytes()
+    repaired = json.loads(path.read_bytes())
+    assert repaired["xdrMetadata"]["instanceId"] == repaired["xdrMetadata"]["contentId"]
+    assert repaired["items"] == json.loads(raw)["items"]
+    assert result["runtimeQualified"] is False
+    assert convert(solution)["converted"] == 1
+
+
+@pytest.mark.parametrize("change", ["approval", "input", "config", "source", "proposal", "identity"])
+def test_legacy_repair_rejects_missing_approval_and_stale_review_without_mutation(solution, change):
+    from solution_manager.authoring.workbook_repairs import plan_workbook_repair, apply_workbook_repair
+
+    path, config_path = legacy_repair_fixture(solution)
+    content = path.relative_to(solution).as_posix()
+    review = {**plan_workbook_repair(solution, content, config_path),
+              "actor": "reviewer", "reference": "review-123", "decision": "accept"}
+    if change == "approval":
+        review["decision"] = None
+    elif change == "input":
+        path.write_bytes(path.read_bytes() + b"\n")
+    elif change == "config":
+        config_path.write_bytes(config_path.read_bytes() + b"\n")
+    elif change == "source":
+        source = solution / "Workbooks/nested/fixture.json"
+        source.write_bytes(source.read_bytes() + b"\n")
+    elif change == "identity":
+        document = json.loads(path.read_bytes())
+        document["xdrMetadata"]["contentId"] = str(uuid4())
+        path.write_text(json.dumps(document))
+    else:
+        review["outputSha256"] = "0" * 64
+    before = path.read_bytes()
+    with pytest.raises(ValueError):
+        apply_workbook_repair(solution, content, config_path, review)
+    assert path.read_bytes() == before
+    assert not (solution / "Logs/workbook-reviews").exists()
+
+
+def test_legacy_repair_cannot_discard_panels_or_waive_payload_blockers(solution):
+    from solution_manager.authoring.workbook_repairs import plan_workbook_repair, apply_workbook_repair
+
+    path, config_path = legacy_repair_fixture(solution)
+    document = json.loads(path.read_bytes())
+    document["items"].append({"type": 1, "content": {"json": "User notes"}})
+    path.write_text(json.dumps(document))
+    content = path.relative_to(solution).as_posix()
+    plan = plan_workbook_repair(solution, content, config_path)
+    assert plan["payloadUnchanged"] is False
+    assert any("cannot discard" in error for error in plan["blockers"])
+    before = path.read_bytes()
+    review = {**plan, "actor": "reviewer", "reference": "review-123", "decision": "accept",
+              "payloadDecisions": [{**row, "decision": "accept"} for row in plan["payloadDecisions"]]}
+    with pytest.raises(ValueError, match="blocked"):
+        apply_workbook_repair(solution, content, config_path, review)
+    assert path.read_bytes() == before
+
+
+def test_legacy_repair_requires_each_deterministic_payload_delta_to_be_accepted(solution):
+    from solution_manager.authoring.workbook_repairs import plan_workbook_repair, apply_workbook_repair
+
+    path, config_path = legacy_repair_fixture(solution)
+    document = json.loads(path.read_bytes())
+    document["items"][0]["content"]["query"] += "\n// Legacy inlined query"
+    path.write_text(json.dumps(document))
+    content = path.relative_to(solution).as_posix()
+    plan = plan_workbook_repair(solution, content, config_path)
+    assert plan["blockers"] == []
+    assert plan["payloadDecisions"] == [
+        {"path": ["items", 0, "content", "query"], "decision": None}]
+    review = {**plan, "actor": "reviewer", "reference": "review-123", "decision": "accept"}
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="separate accept"):
+        apply_workbook_repair(solution, content, config_path, review)
+    assert path.read_bytes() == before
+    review["payloadDecisions"] = [{**row, "decision": "accept"} for row in plan["payloadDecisions"]]
+    result = apply_workbook_repair(solution, content, config_path, review)
+    assert json.loads(Path(result["localReceipt"]).read_bytes())["inputArtifact"].encode() == before
+    assert "Legacy inlined query" not in json.loads(path.read_bytes())["items"][0]["content"]["query"]
+
+
 def _catalog_solution(tmp_path, *, name=None, catalog=None):
     repository = tmp_path / "repository"
     root = repository / "Solutions" / "Fixture"

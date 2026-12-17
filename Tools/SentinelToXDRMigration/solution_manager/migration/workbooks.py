@@ -364,7 +364,8 @@ def _write(path: Path, content: bytes, previous: bytes | None) -> None:
                 staged.unlink()
 
 
-def convert_workbooks(solution, *, config=None, report_directory=None, overwrite=False) -> dict:
+def convert_workbooks(solution, *, config=None, report_directory=None, overwrite=False,
+                      plan_only=False) -> dict:
     root = _root(solution)
     inventory = inventory_workbooks(root)
     settings = deepcopy(config if config is not None else {})
@@ -391,13 +392,14 @@ def convert_workbooks(solution, *, config=None, report_directory=None, overwrite
     output_dir = _path(root, "XDR Workbooks")
     _files(root, "XDR Workbooks")
     report_dir = (Path(report_directory).expanduser() if report_directory is not None
-                  else resolve_report_directory(root, create=True))
+                  else resolve_report_directory(root, create=not plan_only))
     if any(p.is_symlink() for p in (report_dir, *report_dir.parents)):
         raise ValueError("Report directory must not use symlinks.")
     report_dir = report_dir.resolve()
     if report_dir == root or report_dir.is_relative_to(_path(root, "Workbooks")) or report_dir.is_relative_to(output_dir):
         raise ValueError("Reports must be outside workbook content directories.")
-    report_dir.mkdir(parents=True, exist_ok=True)
+    if not plan_only:
+        report_dir.mkdir(parents=True, exist_ok=True)
     manifest_file, report_file = report_dir / MANIFEST, report_dir / REPORT
     for path in (manifest_file, report_file):
         if path.is_symlink():
@@ -531,6 +533,13 @@ def convert_workbooks(solution, *, config=None, report_directory=None, overwrite
             "gates": report["gates"], "validation": report["validation"],
         }
         planned.append((path, source_bytes, output, content, old, result))
+    if plan_only:
+        return {
+            "results": [row[-1] for row in planned],
+            "proposedDocuments": {
+                row[-1]["outputRelativePath"]: row[3].decode("utf-8") for row in planned
+            },
+        }
     # Complete all conflict/malformed-input checks before touching content.
     for path, source_bytes, output, content, old, result in planned:
         if path.read_bytes() != source_bytes:

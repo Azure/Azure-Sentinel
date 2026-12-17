@@ -12,7 +12,7 @@ from solution_manager.migration._workbook_core import workbook
 from solution_manager.migration._workbook_core import mapping_catalog
 from solution_manager.authoring.dependencies import TABLE_WORKLOADS, dependency_validation_errors
 from solution_manager.authoring.native_workbooks import _query
-from solution_manager.authoring.workbook_functions import validate_functions
+from solution_manager.authoring.workbook_functions import function_definition, validate_functions
 from solution_manager.migration.workbooks import _root, _path, _document, _load_json, _sha, _write
 
 FORMAT = "public-workbook-v1"
@@ -57,6 +57,14 @@ def validate_public_document(solution, document):
             | set(mapping_catalog.load_mapping_catalog()["tables"])
             | (sentinel & connectors)
         )
+        for record in records:
+            current, definition = function_definition(root, record["sourcePath"])
+            if current != record:
+                raise ValueError("Workspace function changed during dependency validation.")
+            # Recognize literal parser inputs, not connector coverage or runtime availability.
+            inputs = workbook._bare_source_identifiers(
+                workbook._stripped_code(definition["FunctionQuery"]))
+            known.update(sentinel & inputs)
         if not declared <= known:
             errors.append("Unknown public dependency tables: " + ", ".join(sorted(declared - known)))
         if not connectors <= declared:
