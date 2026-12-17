@@ -61,7 +61,7 @@ Edit each connection, sign in with an account that has the required permissions,
 
 You can adjust the **Lookup Depth** parameter in the Logic App designer or during deployment to change how far back the TI search looks.
 
-> Note:  
+> Note:
 > You can learn more about the capabilities of ANY.RUN TI Lookup by reviewing our [API documentation](https://any.run/api-documentation/).
 
 The main setup and customization of the Logic App is available through the graphical editor (**Development tools** > **Logic app designer**) or the code editor (**Development tools** > **Logic app code view**).
