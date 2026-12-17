@@ -486,6 +486,79 @@ authoring evidence, not signatures, reviewer-identity proof, runtime qualificati
 or publication metadata. Keep external source/baseline evidence; do not delete
 it after apply. No duplicate full source Notebook needs to be shipped.
 
+### Reviewed adoption of existing source-derived detections
+
+For an explicitly selected non-YOLO offline Authoring run, reviewed customized
+detections need not be overwritten merely because today's converter would emit
+different content:
+
+```powershell
+& $Python -m sentinel_xdr_migration.cli detection-adoption-plan `
+  --solution $Solution --run-id $RunId |
+  Set-Content -LiteralPath $Plan -Encoding utf8
+# Inspect the complete input inventory. Copy the exact plan to $Review and
+# fill actor, reference and decision ("accept"); never auto-approve.
+& $Python -m sentinel_xdr_migration.cli detection-adoption-review `
+  --solution $Solution --run-id $RunId --review $Review
+# Pass Discovery and start Conversion using the normal workflow commands.
+& $Python -m sentinel_xdr_migration.cli detection-adoption-apply `
+  --solution $Solution --run-id $RunId --review $Review
+```
+
+Planning/review are read-only. Apply retains **all source and detection bytes**
+and archives the old manifest/report plus complete original source/target proof
+in an untracked, gitignored, run-bound `detection-adoptions` receipt before
+replacing the manifest. The complete recursive source/detection inventory must
+match the explicit solution selections exactly. Native/extra detections,
+duplicate IDs, unresolved reviews/dependencies, enabled rules, stale source
+versions/documents/queries, or target-query proof mismatches block adoption.
+Current workbook source selection and private publication evidence must also
+remain valid. All package inputs and the exact run are bound to approval.
+
+The manifest explicitly records `evidenceMode: reviewed-existing-detections-v1`,
+`newlyConverted: 0`, and the retained count. Its legacy `converted` counter
+describes current historically converted coverage, **not new conversion work**.
+Every scope/workflow consumer independently rechecks the exact receipt and
+current complete inventory; an edited/missing receipt or changed input fails.
+Complete Conversion using only the returned `workflowArtifacts`, then continue
+normal static validation, V3.1 packaging and official checks. Adoption never
+completes a workflow stage automatically, clears runtime findings, modifies
+content/provenance, approves deployment, or establishes runtime/provider parity.
+
+### Reviewed legacy workbook identity/proof repair
+
+An old source-bound converted workbook may predate the current identity/proof
+contract and lack a managed-output receipt. Ordinary `--overwrite-workbooks`
+still refuses to replace it. For this case only:
+
+```powershell
+& $Python -m sentinel_xdr_migration.cli workbook-repair-plan `
+  --solution $Solution --content $Content --config $Config |
+  Set-Content -LiteralPath $Plan -Encoding utf8
+# Inspect all changes and blockers. Copy the exact plan to $Review and fill
+# actor, reference and decision ("accept"). Review each exact Notebook delta
+# separately and set its payloadDecisions entry to "accept"; never auto-approve.
+& $Python -m sentinel_xdr_migration.cli workbook-repair-apply `
+  --solution $Solution --content $Content --config $Config --review $Review
+```
+
+Planning writes no content, manifests, or receipts. Apply independently
+recomputes the deterministic converter output and requires an unchanged
+selected workbook, source, configuration and proposal. Canonical content identity
+must remain unchanged. Panels, parameters and query surfaces cannot be removed
+or reordered. Every deterministic Notebook payload change (including query or
+setting changes) needs its own exact-path acceptance in addition to the overall
+actor/reference/accept decision. Public/native artifacts, stale sources and
+technical blockers cannot be waived. The exact metadata/proof delta, including
+any instance-ID correction, is part of the approval.
+
+Before replacement, exact original workbook/proof, source, configuration and
+proposed output bytes are retained in an untracked, gitignored
+`Logs\workbook-reviews` repair receipt. This is not a managed-output or public
+authoring receipt. Run normal conversion and publication plan/clean afterward.
+Dependency review, packaging acceptance, runtime qualification and separate
+environment-write approval remain mandatory; repair grants none of them.
+
 ### Clean public workbooks and private authoring receipts
 
 Published authored JSON has only the Notebook, existing `xdrMetadata` identity/
@@ -502,6 +575,14 @@ extra fields in public provenance and prerequisite records. Legacy proof schemas
 remain readable for importing/validating old evidence, not for publication.
 V3.1 rejects legacy authored files until cleaned; migration/import candidates
 must pass the explicit publication step before publishing.
+
+For migrated workbooks, declared Sentinel dependency names may also be
+recognized from literal input positions in an explicitly packaged, current
+hash-bound workspace function. Comments, strings, local aliases and column
+names do not establish table inputs. This accommodates older parser branches
+without claiming the current connector supplies those tables. Direct workbook
+queries still require explicit connector coverage; static name recognition
+does not prove table availability, nested-function coverage or runtime success.
 
 To clean an already reviewed legacy artifact (including old `authoredReview`):
 

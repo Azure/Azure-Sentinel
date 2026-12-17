@@ -1455,6 +1455,11 @@ def _read_full_conversion_manifest(
         raise ValueError(f"full-solution conversion manifest is invalid: {exc}") from exc
     if not isinstance(document, dict):
         raise ValueError("full-solution conversion manifest must be a JSON object")
+    if "evidenceMode" in document or "adoptionReceipt" in document:
+        from solution_manager.authoring.detection_adoption import MODE, verify_adoption_manifest
+        if document.get("evidenceMode") != MODE:
+            raise ValueError("Unknown conversion evidence mode.")
+        verify_adoption_manifest(root, document)
     scope = document.get("scope") or {}
     results = document.get("results")
     if (

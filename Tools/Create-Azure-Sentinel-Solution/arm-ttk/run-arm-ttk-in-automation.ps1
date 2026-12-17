@@ -81,7 +81,6 @@ foreach ($dir in $solutions) {
 
     foreach ($testInfo in $resolved.Results) {
         $testInfo.PSObject.Properties.Remove('TestInput')
-        $testInfo.PSObject.Properties.Remove('File')
     }
 
     $resolved.Results

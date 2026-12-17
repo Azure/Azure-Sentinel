@@ -4,6 +4,10 @@ Microsoft Sentinel Solutions provide an in-product experience for central discov
 
 The packaging tool detailed below provides an easy way to generate your solution package of choice in an automated manner and enables validation of the package generated as well. You can package different types of Microsoft Sentinel content that includes a combination of data connectors, parsers or Kusto Functions, workbooks, analytic rules, hunting queries, Azure Logic apps custom connectors, playbooks and watchlists.
 
+The automation ARM-TTK runner retains result file metadata required by ARM-TTK's
+output formatter, preventing null-path formatting errors without changing test
+results or validation gates.
+
 ## Setup
 
 - Install PowerShell 7.1+

@@ -12,6 +12,60 @@ from sentinel_xdr_migration import cli, workbook_publication as public, workbook
 from test_workbook_updates import (
     update_case, native_solution, migrated_solution, accepted, apply, updates, powershell_scan,
 )
+from test_workbooks import solution
+
+
+@pytest.fixture
+def public_parser_case(solution):
+    parser = solution / "Parsers/legacy.yaml"
+    parser.parent.mkdir()
+    parser.write_text(
+        "FunctionName: LegacyFunction\nFunctionQuery: |\n"
+        "  let old = view () { Legacy_CL | count };\n"
+        "  union isfuzzy=true old, Current_CL\n", encoding="utf-8")
+    data = solution / "Data/Solution_Fixture.json"
+    data.write_text(json.dumps({"Version": "3.2.2", "Parsers": ["Parsers/legacy.yaml"]}))
+    from solution_manager.authoring.workbook_functions import function_definition
+    record, _ = function_definition(solution, "Parsers/legacy.yaml")
+    document = {
+        "version": "Notebook/1.0", "items": [{"type": 3, "content": {
+            "query": "LegacyFunction | count", "queryType": "advancedHunting",
+        }}],
+        "contentProvenance": {
+            "format": "public-workbook-v1", "origin": "sentinel-migration",
+            "requiredWorkloads": [{"workload": "sentinel", "dataTypes": ["Legacy_CL", "Current_CL"]}],
+            "requiredDataConnectors": [{"connectorId": "CurrentConnector", "dataTypes": ["Current_CL"]}],
+            "requiredWorkspaceFunctions": [record],
+        },
+    }
+    return solution, parser, document
+
+
+def test_public_dependencies_recognize_exact_packaged_parser_inputs_without_inventing_coverage(public_parser_case):
+    root, parser, document = public_parser_case
+    assert public.validate_public_document(root, document) == []
+    assert document["contentProvenance"]["requiredDataConnectors"] == [
+        {"connectorId": "CurrentConnector", "dataTypes": ["Current_CL"]}]
+    document["items"][0]["content"]["query"] = "Legacy_CL | union (LegacyFunction)"
+    assert any("explicit connector coverage" in error for error in public.validate_public_document(root, document))
+    document["items"][0]["content"]["query"] = "LegacyFunction | count"
+    parser.write_bytes(parser.read_bytes() + b"\n")
+    assert any("stale" in error for error in public.validate_public_document(root, document))
+
+
+@pytest.mark.parametrize("query", [
+    '// Legacy_CL\nCurrent_CL | extend label="Legacy_CL"',
+    'let Legacy_CL = Current_CL; Legacy_CL | count',
+    'Current_CL | extend Legacy_CL=1',
+])
+def test_public_parser_inputs_cannot_be_forged_by_comments_strings_locals_or_columns(public_parser_case, query):
+    root, parser, document = public_parser_case
+    parser.write_text("FunctionName: LegacyFunction\nFunctionQuery: |\n  " + query.replace("\n", "\n  ") + "\n")
+    from solution_manager.authoring.workbook_functions import function_definition
+    record, _ = function_definition(root, "Parsers/legacy.yaml")
+    document["contentProvenance"]["requiredWorkspaceFunctions"] = [record]
+    errors = public.validate_public_document(root, document)
+    assert any("Unknown public dependency tables: Legacy_CL" in error for error in errors)
 
 
 def legacy(case):

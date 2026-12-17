@@ -249,6 +249,11 @@ def conversion_scope(solution: str | Path) -> dict[str, Any]:
     if not path.is_file():
         return {}
     manifest = json.loads(path.read_text(encoding="utf-8-sig"))
+    if "evidenceMode" in manifest or "adoptionReceipt" in manifest:
+        from solution_manager.authoring.detection_adoption import MODE, verify_adoption_manifest
+        if manifest.get("evidenceMode") != MODE:
+            raise ValueError("Unknown conversion evidence mode.")
+        verify_adoption_manifest(solution, manifest)
     scope = manifest.get("scope", {})
     if not isinstance(scope, dict):
         raise ValueError("conversion manifest scope must be an object")

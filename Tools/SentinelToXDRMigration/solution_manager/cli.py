@@ -251,6 +251,19 @@ def main(argv: list[str] | None = None) -> int:
             publication.add_argument("--review", required=True)
         if command.endswith("-validate"):
             publication.add_argument("--mode", choices=("structural", "authoring"), required=True)
+    for adoption_command in ("detection-adoption-plan", "detection-adoption-review", "detection-adoption-apply"):
+        adoption_parser = subparsers.add_parser(
+            adoption_command, help="Adopt unchanged reviewed detections with complete hash-bound evidence.")
+        adoption_parser.add_argument("--solution", required=True)
+        if not adoption_command.endswith("-plan"):
+            adoption_parser.add_argument("--review", required=True)
+    for repair_command in ("workbook-repair-plan", "workbook-repair-apply"):
+        repair_parser = subparsers.add_parser(
+            repair_command, help="Review hash-bound legacy repair; preserve original local evidence.")
+        for option in ("solution", "content", "config"):
+            repair_parser.add_argument("--" + option, required=True)
+        if repair_command.endswith("-apply"):
+            repair_parser.add_argument("--review", required=True)
     for update_command in ("workbook-update-plan", "workbook-update-review", "workbook-update-apply"):
         update_parser = subparsers.add_parser(
             update_command, help="Offline explicit post-import edits; preserve historical receipts.")
@@ -1535,6 +1548,8 @@ def main(argv: list[str] | None = None) -> int:
             "workbook-update-plan",
             "workbook-update-review",
             "workbook-update-apply",
+            "workbook-repair-plan",
+            "workbook-repair-apply",
             "native-workbook-plan",
             "native-workbook-review",
             "native-workbook-import",
@@ -1553,7 +1568,7 @@ def main(argv: list[str] | None = None) -> int:
         if getattr(args, "solution", None) and args.command not in isolated_permission_commands:
             selection = select_run(args.solution, args.run_id)
         # Read-only status and migration planning must not initialize or change artifacts.
-        if args.command not in {"migrate-reports", "workflow-status", "workflow-status-reminder", "workflow-execution-owner", "workflow-forward-approval", "workflow-next", "workflow-init", "workflow-runs", "workflow-verify-same-version-content-rebuild", "export-evidence", "issue-context", "issue-scan", "preflight-deployment", "plan-deployment", "review-deployment-plan", "plan-runtime-query-consent", "confirm-primary-lab-setting", "review-runtime-query-consent", "revoke-lab-runtime-query-consent", "check-runtime-query-consent", "coordinator-enroll", "coordinator-status", "coordinator-reconcile", "coordinator-event", "coordinator-claim", "coordinator-heartbeat", "coordinator-ack", "review-packet", "consolidated-review-plan", "verify-data-connectors-ui", *isolated_permission_commands} and not (
+        if args.command not in {"detection-adoption-plan", "detection-adoption-review", "detection-adoption-apply", "migrate-reports", "workflow-status", "workflow-status-reminder", "workflow-execution-owner", "workflow-forward-approval", "workflow-next", "workflow-init", "workflow-runs", "workflow-verify-same-version-content-rebuild", "export-evidence", "issue-context", "issue-scan", "preflight-deployment", "plan-deployment", "review-deployment-plan", "plan-runtime-query-consent", "confirm-primary-lab-setting", "review-runtime-query-consent", "revoke-lab-runtime-query-consent", "check-runtime-query-consent", "coordinator-enroll", "coordinator-status", "coordinator-reconcile", "coordinator-event", "coordinator-claim", "coordinator-heartbeat", "coordinator-ack", "review-packet", "consolidated-review-plan", "verify-data-connectors-ui", *isolated_permission_commands} and not (
             args.command == "convert" and args.rule_id
         ):
             configure_logging(getattr(args, "solution", None))
@@ -2178,6 +2193,28 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 _, review = _read_external(args.review)
                 result = clean_publication(args.solution, args.content, args.expected_sha256, review)
+        elif args.command.startswith("detection-adoption-"):
+            from solution_manager.authoring.detection_adoption import (
+                plan_detection_adoption, review_detection_adoption, apply_detection_adoption,
+            )
+            from solution_manager.authoring.workbook_updates import _read_external
+            if args.command.endswith("-plan"):
+                result = plan_detection_adoption(args.solution)
+            else:
+                _, review = _read_external(args.review)
+                operation = (review_detection_adoption if args.command.endswith("-review")
+                             else apply_detection_adoption)
+                result = operation(args.solution, review)
+        elif args.command.startswith("workbook-repair-"):
+            from solution_manager.authoring.workbook_repairs import (
+                plan_workbook_repair, apply_workbook_repair,
+            )
+            from solution_manager.authoring.workbook_updates import _read_external
+            if args.command.endswith("-plan"):
+                result = plan_workbook_repair(args.solution, args.content, args.config)
+            else:
+                _, review = _read_external(args.review)
+                result = apply_workbook_repair(args.solution, args.content, args.config, review)
         elif args.command.startswith("workbook-update-"):
             from solution_manager.authoring.workbook_updates import (
                 plan_workbook_update, review_workbook_update, apply_workbook_update, _read_external,
