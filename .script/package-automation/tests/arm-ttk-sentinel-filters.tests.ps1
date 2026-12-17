@@ -222,12 +222,16 @@ exit $LASTEXITCODE
     Assert-True (@(Get-FailingTests $clean) -notcontains 'Template Should Not Contain Blanks') 'preserves the legacy requiredDataConnectors empty-array allowance'
     Assert-True ($clean.Resolved.ExemptedErrors -ge 5) 'exempted the expected content-identifier errors'
     Assert-True ($clean.AutomationExitCode -eq 0 -and $clean.AutomationOutput -match 'Fail=0') 'automation runner passes shared exemptions despite warm-up failure'
+    Assert-True ($clean.AutomationOutput -match 'Validating [^\r\n]*mainTemplate\.json' -and
+        $clean.AutomationOutput -notmatch "Cannot bind argument to parameter 'Path'") 'automation console formatter prints the template path without a binding error'
 
     $badId = Invoke-Fixture (New-FixtureTemplate -PackageExtra ', "storageAccountId": "literal-not-a-resource-id"')
     Assert-True ((Get-FailingTests $badId) -contains $idTest) 'genuine literal *Id still fails alongside exempted IDs'
     $keptIdErrors = @($badId.Resolved.Results | Where-Object Name -eq $idTest | ForEach-Object { @($_.Errors) })
     Assert-True ($keptIdErrors.Count -ge 1 -and @($keptIdErrors | Where-Object { Test-SentinelArmTtkExemptIdError $_ }).Count -eq 0) 'reports only the genuine ID errors'
     Assert-True ($badId.AutomationExitCode -eq 1) 'automation runner fails genuine ID errors alongside exempted IDs'
+    Assert-True ($badId.AutomationOutput -match 'storageAccountId' -and
+        $badId.AutomationOutput -notmatch "Cannot bind argument to parameter 'Path'") 'automation console formatter keeps the genuine ID diagnostic without a binding error'
 
     $blankOutside = Invoke-Fixture (New-FixtureTemplate -PackageExtra ', "description": ""')
     Assert-True ((Get-FailingTests $blankOutside) -contains 'Template Should Not Contain Blanks') 'blank outside workbook payload still fails'
