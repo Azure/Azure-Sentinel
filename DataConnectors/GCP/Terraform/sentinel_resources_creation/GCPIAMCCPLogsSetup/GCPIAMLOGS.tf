@@ -36,7 +36,6 @@ locals {
      log_id("cloudaudit.googleapis.com/data_access") OR
      log_id("cloudaudit.googleapis.com/system_event") OR
      log_id("cloudaudit.googleapis.com/policy"))
-    AND protoPayload.serviceName=("iam.googleapis.com" OR "iamcredentials.googleapis.com" OR "sts.googleapis.com")
   EOT
 }
 

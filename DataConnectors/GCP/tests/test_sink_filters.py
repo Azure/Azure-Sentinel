@@ -157,16 +157,16 @@ class SinkFilterTests(unittest.TestCase):
             ("custom suffix", log_entry("custom/nat_flows", "nat_gateway"), False),
         ])
 
-    def test_iam_includes_credentials_and_sts_but_only_audit_ids(self):
+    def test_iam_selects_audit_ids_without_restricting_service(self):
         cases = [
             (f"{service}/{category}", log_entry(f"cloudaudit.googleapis.com/{category}", "audited_resource", service), True)
-            for service in ("iam.googleapis.com", "iamcredentials.googleapis.com", "sts.googleapis.com")
+            for service in ("iam.googleapis.com", "iamcredentials.googleapis.com", "sts.googleapis.com", "compute.googleapis.com", None)
             for category in ("activity", "data_access", "system_event", "policy")
         ]
         cases += [
-            ("unrelated service", log_entry("cloudaudit.googleapis.com/activity", "audited_resource", "compute.googleapis.com"), False),
             ("non-audit log", log_entry("custom/activity", "audited_resource", "iam.googleapis.com"), False),
-            ("missing service", log_entry("cloudaudit.googleapis.com/activity", "audited_resource"), False),
+            ("non-audit log without service", log_entry("custom/activity", "audited_resource"), False),
+            ("access transparency outside allowlist", log_entry("cloudaudit.googleapis.com/access_transparency", "project"), False),
         ]
         self.assert_selection("iam", cases)
 
@@ -181,12 +181,22 @@ class SinkFilterTests(unittest.TestCase):
             ("unrelated subnet log", log_entry("compute.googleapis.com/firewall", "gce_subnetwork"), False),
         ])
 
-    def test_firewall_rejects_substring_lookalikes(self):
+    def test_firewall_selects_network_and_endpoint_log_pairs(self):
+        endpoint = "networksecurity.googleapis.com/FirewallEndpoint"
         self.assert_selection("firewall", [
             ("firewall", log_entry("compute.googleapis.com/firewall", "gce_subnetwork"), True),
+            ("endpoint threat", log_entry("networksecurity.googleapis.com/firewall_threat", endpoint), True),
+            ("endpoint URL filter", log_entry("networksecurity.googleapis.com/firewall_url_filter", endpoint), True),
             ("custom firewall", log_entry("custom/firewall", "gce_subnetwork"), False),
             ("firewall suffix", log_entry("compute.googleapis.com/firewall_extra", "gce_subnetwork"), False),
             ("wrong resource", log_entry("compute.googleapis.com/firewall", "gce_instance"), False),
+            ("VPC log on endpoint", log_entry("compute.googleapis.com/firewall", endpoint), False),
+            ("threat log on subnet", log_entry("networksecurity.googleapis.com/firewall_threat", "gce_subnetwork"), False),
+            ("URL log on subnet", log_entry("networksecurity.googleapis.com/firewall_url_filter", "gce_subnetwork"), False),
+            ("wrong endpoint", log_entry("networksecurity.googleapis.com/firewall_threat", "gce_instance"), False),
+            ("custom endpoint log", log_entry("custom/firewall_threat", endpoint), False),
+            ("threat suffix", log_entry("networksecurity.googleapis.com/firewall_threat_extra", endpoint), False),
+            ("URL suffix", log_entry("networksecurity.googleapis.com/firewall_url_filter_extra", endpoint), False),
         ])
 
     def test_gke_routes_supported_families_without_other_product_logs(self):
