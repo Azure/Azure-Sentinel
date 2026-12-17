@@ -82,7 +82,7 @@ This option uses Snowflake as the authorization server, with the `authorization_
      OAUTH_ISSUE_REFRESH_TOKENS = TRUE;
    ```
 
-   For an existing integration, register the same callback using `OAUTH_REDIRECT_URI` or `OAUTH_ALTERNATE_REDIRECT_URIS` before reconnecting. The callback must match exactly, including its hostname and path. This package uses the production `portal.azure.com` callback; the previous `ms.portal.azure.com` callback and callbacks for other Azure or Defender portal hosts are not interchangeable.
+   For an existing integration, register the exact callback shown in the connector OAuth form using `OAUTH_REDIRECT_URI` or `OAUTH_ALTERNATE_REDIRECT_URIS` before reconnecting. The callback must match exactly, including its hostname and path. This package resolves `RedirectUri` dynamically per Azure cloud using `environment().portal` (for example, `https://portal.azure.com/TokenAuthorize/ExtensionName/Microsoft_Azure_Security_Insights` in Azure Public Cloud, `https://portal.azure.us/...` in Azure US Government, and `https://portal.azure.cn/...` in Azure China). Non-production or alternate portal hostnames (such as `ms.portal.azure.com`) are not interchangeable unless registered.
 
 2. Obtain the integration's client ID and client secret securely:
 
@@ -107,25 +107,93 @@ See [Configure Snowflake OAuth for custom clients](https://docs.snowflake.com/en
 
 ## Configure Microsoft Entra External OAuth
 
-This is a distinct `EXTERNAL_OAUTH` integration, not the Snowflake custom OAuth integration above. It uses application permissions and `client_credentials`, without a user, redirect URI, authorization code, or refresh token. The connector currently targets **Azure public cloud** only. Certificates, managed identity, workload identity federation, and other identity providers are not implemented by this mode.
+This is a distinct `EXTERNAL_OAUTH` integration, not the Snowflake custom OAuth integration above. It uses application permissions and `client_credentials`, without a user, redirect URI, authorization code, or refresh token. The token endpoint resolves dynamically per Azure cloud using `environment().authentication.loginEndpoint` (for example, `https://login.microsoftonline.com` in Azure Public Cloud, `https://login.microsoftonline.us` in Azure US Government, and `https://login.chinacloudapi.cn` in Azure China). Certificates, managed identity, workload identity federation, and other identity providers are not implemented by this mode.
 
-### Administrator prerequisites
+Provisioning these directory objects and assignments can be automated by an appropriately authorized administrator; the connector does not create them or grant itself permissions.
 
-1. Register a single-tenant **resource application** representing Snowflake. Record its **Application ID URI** (for example `api://<resource-application-id>`). Expose an application role with `allowedMemberTypes: ["Application"]`, `isEnabled: true`, and value `session:role:SENTINEL_READER`. Use the exact name of a least-privilege Snowflake role, not an administrative role.
-2. Register a separate **client application**, provision its service principal, and create an expiring client secret. Assign the resource application's role to that client service principal and grant the required administrator consent. Provisioning these directory objects and assignments can be automated by an appropriately authorized administrator; the connector does not create them or grant itself permissions.
-3. Before configuring Snowflake, securely obtain a test access token for the client using the resource URI plus `/.default`. Inspect the token **locally**, never in an external token decoder or support request. Verify the actual `ver`, `iss`, `aud`, `tid`, `oid`, and `roles` claims. The token must contain the intended application role. The v2 token endpoint alone does not guarantee a v2 access token: the resource application's token-version configuration also matters.
-4. Use the actual token issuer and its OpenID metadata `jwks_uri` when creating the integration. Match `EXTERNAL_OAUTH_AUDIENCE_LIST` to the actual `aud` claim: depending on access-token version it can be the Application ID URI or the resource application's client ID. Do not substitute the requesting client's ID. For app-only tokens, map the actual client **service principal object ID** (`oid`) to a dedicated Snowflake user's `LOGIN_NAME`; it is not the application/client ID, application-object ID, or a delegated user's UPN.
+### Step 1: Register the Snowflake resource application in Microsoft Entra ID
 
-An authorized Snowflake administrator can adapt the following after configuring `SENTINEL_READER` with access to the selected views and warehouse:
+1. In the Azure portal, go to **Microsoft Entra ID** > **App registrations** > **New registration**.
+   - **Name:** for example, `Snowflake-Sentinel-Resource`.
+   - **Supported account types:** single tenant (**Accounts in this organizational directory only**).
+   - Select **Register**.
+2. Go to **Expose an API** > **Add** next to **Application ID URI**, accept the default `api://<resource-application-id>` (or set your custom URI), and select **Save**. Record this value for the Sentinel **Snowflake Resource Application ID URI** field.
+3. Go to **App roles** > **Create app role**:
+   - **Display name:** `Snowflake Sentinel Reader`
+   - **Allowed member types:** **Applications** (`allowedMemberTypes: ["Application"]`)
+   - **Value:** `session:role:SENTINEL_READER` (use the exact name of a least-privilege Snowflake role, not an administrative role)
+   - **Description:** `Allows unattended Sentinel connector to query Snowflake ACCOUNT_USAGE`
+   - Keep **Do you want to enable this app role?** checked (`isEnabled: true`) and select **Apply**.
+4. *(Recommended)* Go to **Manifest**, set `"requestedAccessTokenVersion": 2` under `"api"` so Entra issues v2.0 access tokens, and select **Save**. (The v2 token endpoint alone does not guarantee a v2 access token; Step 3 verifies the actual claims.)
+
+### Step 2: Register the Sentinel client application in Microsoft Entra ID
+
+1. Go to **Microsoft Entra ID** > **App registrations** > **New registration**.
+   - **Name:** for example, `Snowflake-Sentinel-Client`.
+   - **Supported account types:** single tenant.
+   - Select **Register**.
+2. On the client app's **Overview** page:
+   - Record **Directory (tenant) ID** (used for **Microsoft Entra Tenant ID**).
+   - Record **Application (client) ID** (used for **Microsoft Entra Application (client) ID**).
+   - Select the link next to **Managed application in local directory** to open the Enterprise Application (service principal) and record its **Object ID** (`oid`). For app-only tokens, Snowflake maps this client **service principal object ID** (`oid`) to `LOGIN_NAME` — do not use the application/client ID, the app registration's object ID, or a delegated user's UPN.
+3. Go to **Certificates & secrets** > **Client secrets** > **New client secret**, set an expiration, select **Add**, and record the secret **Value** (not its Secret ID) for **Microsoft Entra Client Secret**.
+4. Go to **API permissions** > **Add a permission**:
+   - Select the **My APIs** tab (newly registered apps appear immediately under **My APIs** even if **APIs my organization uses** has not indexed them yet) and choose your `Snowflake-Sentinel-Resource` app.
+   - Select **Application permissions**, check `session:role:SENTINEL_READER`, and select **Add permissions**.
+   - Select **Grant admin consent for \<tenant\>** and confirm the status shows granted.
+
+### Step 3: Obtain and inspect a test access token locally
+
+Before configuring Snowflake, request a test access token and inspect its claims **locally** (never paste tokens into an external web decoder or support request):
+
+```powershell
+$tenantId     = "<your-tenant-id>"
+$clientId     = "<client-application-id>"
+$clientSecret = "<client-secret-value>"
+$resourceUri  = "api://<resource-application-id>"
+
+$resp = Invoke-RestMethod -Method Post `
+  -Uri "https://login.microsoftonline.com/$tenantId/oauth2/v2.0/token" `
+  -ContentType "application/x-www-form-urlencoded" `
+  -Body @{
+    client_id     = $clientId
+    client_secret = $clientSecret
+    scope         = "$resourceUri/.default"
+    grant_type    = "client_credentials"
+  }
+
+$payload = $resp.access_token.Split('.')[1]
+$payload = $payload.PadRight($payload.Length + ((4 - $payload.Length % 4) % 4), '=').Replace('-','+').Replace('_','/')
+[System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($payload)) | ConvertFrom-Json |
+  Select-Object ver, iss, aud, tid, oid, roles
+```
+
+Verify the decoded claims:
+- `roles` contains `session:role:SENTINEL_READER`.
+- Record the exact `iss`, `aud`, and `oid` values. Depending on access-token version, `aud` can be the Application ID URI or the resource application's client ID (never substitute the requesting client's ID).
+- Determine the matching OpenID metadata `jwks_uri`:
+  - For v2.0 tokens (`iss` = `https://login.microsoftonline.com/<tenant-id>/v2.0`): `https://login.microsoftonline.com/<tenant-id>/discovery/v2.0/keys`
+  - For v1.0 tokens (`iss` = `https://sts.windows.net/<tenant-id>/`): `https://login.microsoftonline.com/<tenant-id>/discovery/keys`
+
+### Step 4: Configure the role, service user, and `EXTERNAL_OAUTH` integration in Snowflake
+
+Run `SHOW WAREHOUSES;` in Snowflake to identify the collection warehouse (for example, `COMPUTE_WH` or a dedicated X-Small auto-suspending warehouse). Then have an authorized Snowflake administrator run:
 
 ```sql
+-- 1. Create a least-privilege role with warehouse and ACCOUNT_USAGE read access
+CREATE ROLE IF NOT EXISTS SENTINEL_READER;
+GRANT USAGE ON WAREHOUSE <collection_warehouse> TO ROLE SENTINEL_READER;
+GRANT IMPORTED PRIVILEGES ON DATABASE SNOWFLAKE TO ROLE SENTINEL_READER;
+
+-- 2. Create a dedicated SERVICE user mapped to the client service principal object ID (oid)
 CREATE USER SENTINEL_ENTRA_COLLECTOR
   TYPE = SERVICE
-  LOGIN_NAME = '<client-service-principal-object-id>'
+  LOGIN_NAME = '<oid-from-step-3>'
   DEFAULT_ROLE = SENTINEL_READER
   DEFAULT_WAREHOUSE = <collection_warehouse>;
 GRANT ROLE SENTINEL_READER TO USER SENTINEL_ENTRA_COLLECTOR;
 
+-- 3. Create the External OAuth security integration using the exact iss, jwks_uri, and aud from Step 3
 CREATE SECURITY INTEGRATION SENTINEL_ENTRA_EXTERNAL_OAUTH
   TYPE = EXTERNAL_OAUTH
   ENABLED = TRUE
@@ -141,9 +209,16 @@ CREATE SECURITY INTEGRATION SENTINEL_ENTRA_EXTERNAL_OAUTH
 
 Preserve applicable network and authentication policies. Do not grant broad administrator roles or enable unrestricted role switching to work around authentication failures. Follow [Snowflake's Microsoft Entra External OAuth setup](https://docs.snowflake.com/en/user-guide/oauth-azure) and the [External OAuth integration reference](https://docs.snowflake.com/en/sql-reference/sql/create-security-integration-oauth-external); delegated-user examples require different identity mapping from this app-only flow.
 
-### Connect
+### Step 5: Connect in Microsoft Sentinel
 
-In **Add Account**, enter the shared alias, account identifier, and log types. Select **Microsoft Entra External OAuth (unattended)** and enter the tenant GUID, client application's ID, client secret **value** (not its ID), and resource Application ID URI. Do not enter `/.default` in the resource field. A trailing slash is accepted and removed before appending `/.default`.
+In Microsoft Sentinel, open the Snowflake CCF connector, select **Add Account**, enter the shared connection alias, account identifier, and log types, and select **Microsoft Entra External OAuth (unattended)**:
+
+| Sentinel field | Value to enter |
+|---|---|
+| **Microsoft Entra Tenant ID** | Directory (tenant) ID GUID from Step 2 |
+| **Microsoft Entra Application (client) ID** | Client application's ID GUID from Step 2 |
+| **Microsoft Entra Client Secret** | Client secret **Value** (not its Secret ID) from Step 2 |
+| **Snowflake Resource Application ID URI** | Resource app's Application ID URI from Step 1 (for example `api://<resource-application-id>`). Do not enter `/.default`; a trailing slash is removed before appending `/.default`. |
 
 The poller requests tokens from `https://login.microsoftonline.com/<tenant-id>/oauth2/v2.0/token`, sends client credentials in the form body, and requests `<resource-application-id-uri>/.default`. SQL requests use the same `OAUTH` header as interactive OAuth. An OAuthForm, authorization URL, and portal callback are not used in this branch.
 
