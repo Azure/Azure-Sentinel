@@ -216,6 +216,132 @@ describe("dataConnectorValidator", () => {
     expect(res.hasAnyTables).to.equal(true);
   });
 
+  function withTableSolution(
+    test: (files: { standalone: string; ccfTable: string; selected: string; pkg: string }) => void,
+    connectorFolder = "Data Connectors",
+  ): void {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "sentinel-tbl-scope-"));
+    try {
+      const solution = path.join(root, "Solutions", "Vendor");
+      const connectors = path.join(solution, connectorFolder);
+      const ccf = path.join(connectors, "Vendor_CCF");
+      fs.mkdirSync(ccf, { recursive: true });
+      fs.mkdirSync(path.join(solution, "Data"));
+      fs.mkdirSync(path.join(solution, "Package"));
+      const standalone = path.join(connectors, "azuredeploy_FunctionApp.json");
+      const ccfTable = path.join(ccf, "table_Events.json");
+      const selected = path.join(ccf, "Selected.json");
+      const pkg = path.join(solution, "Package", "mainTemplate.json");
+      const table = (name: string) => ({
+        type: "Microsoft.OperationalInsights/workspaces/tables",
+        name,
+        properties: { schema: {
+          name,
+          description: `Events ingested into the ${name} custom log table.`,
+          columns: [{ name: "EventId", type: "string", description: "Identifier assigned to the ingested event." }],
+        } },
+      });
+      fs.writeFileSync(standalone, JSON.stringify({ resources: [{
+        type: "Microsoft.OperationalInsights/workspaces",
+        name: "workspace",
+        resources: [{ ...table("Standalone_CL"), type: "tables" }],
+      }] }));
+      fs.writeFileSync(ccfTable, JSON.stringify(table("Packaged_CL")));
+      fs.writeFileSync(selected, JSON.stringify({ type: "Microsoft.SecurityInsights/dataConnectorDefinitions" }));
+      fs.writeFileSync(path.join(solution, "Data", "Solution_Vendor.json"), JSON.stringify({
+        [connectorFolder]: [`${connectorFolder}/Vendor_CCF/Selected.json`],
+      }));
+      fs.writeFileSync(pkg, JSON.stringify({ resources: [table("Packaged_CL")] }));
+      test({ standalone, ccfTable, selected, pkg });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  it("validates standalone table descriptions only when their source file is checked", () => {
+    withTableSolution(({ standalone, ccfTable, pkg }) => {
+      expect(isValidCustomTableSchemas(standalone).hasCustomTables).to.equal(true);
+      expect(isValidCustomTableSchemas(ccfTable).hasCustomTables).to.equal(true);
+      expect(isValidCustomTableSchemas(pkg).hasCustomTables).to.equal(true);
+      const template = JSON.parse(fs.readFileSync(standalone, "utf8"));
+      template.resources[0].resources[0].properties.schema.description = "TODO";
+      template.resources[0].resources[0].properties.schema.columns[0].description = "";
+      fs.writeFileSync(standalone, JSON.stringify(template));
+      expect(() => isValidCustomTableSchemas(standalone)).to.throw(/\[VAL-TBL-01\].*\[VAL-TBL-02\]/);
+      expect(() => isValidCustomTableSchemas(pkg)).not.to.throw();
+    });
+  });
+
+  it("enforces package preservation for CCF tables on both entry points", () => {
+    withTableSolution(({ ccfTable, pkg }) => {
+      fs.writeFileSync(pkg, JSON.stringify({ resources: [] }));
+      expect(() => isValidCustomTableSchemas(ccfTable)).to.throw(/\[VAL-TBL-03\].*Packaged_CL.*missing/);
+      expect(() => isValidCustomTableSchemas(pkg)).to.throw(/\[VAL-TBL-03\].*Packaged_CL.*missing/);
+    });
+  });
+
+  it("preserves standard-only mainTemplate return values despite standalone custom sources", () => {
+    withTableSolution(({ standalone, ccfTable, pkg }) => {
+      fs.rmSync(ccfTable);
+      const template = JSON.parse(fs.readFileSync(standalone, "utf8"));
+      template.resources[0].resources[0].properties.schema.description = "TODO";
+      fs.writeFileSync(standalone, JSON.stringify(template));
+      fs.writeFileSync(pkg, JSON.stringify({ resources: [{
+        type: "Microsoft.OperationalInsights/workspaces/tables",
+        name: "SecurityEvent",
+        properties: { plan: "Analytics" },
+      }] }));
+      expect(isValidCustomTableSchemas(pkg)).to.deep.equal({ hasCustomTables: false, hasAnyTables: true });
+      expect(() => isValidCustomTableSchemas(standalone)).to.throw(/\[VAL-TBL-01\]/);
+    });
+  });
+
+  it("does not assume standalone tables are packaged when no manifest exists", () => {
+    withTableSolution(({ standalone, ccfTable, pkg }) => {
+      fs.rmSync(path.join(path.dirname(pkg), "..", "Data", "Solution_Vendor.json"));
+      fs.rmSync(ccfTable);
+      fs.writeFileSync(pkg, JSON.stringify({ resources: [] }));
+      expect(() => isValidCustomTableSchemas(standalone)).not.to.throw();
+      expect(isValidCustomTableSchemas(pkg)).to.deep.equal({ hasCustomTables: false, hasAnyTables: false });
+    });
+  });
+
+  it("recognizes array-wrapped CCF table files under both connector folder spellings", () => {
+    for (const connectorFolder of ["Data Connectors", "DataConnectors"]) {
+      withTableSolution(({ ccfTable, pkg }) => {
+        const first = JSON.parse(fs.readFileSync(ccfTable, "utf8"));
+        const second = { ...first, name: "Second_CL", properties: { schema: {
+          ...first.properties.schema,
+          name: "Second_CL",
+          description: "Events ingested into a second custom log table.",
+        } } };
+        fs.writeFileSync(ccfTable, JSON.stringify([first, second]));
+        expect(() => isValidCustomTableSchemas(ccfTable)).to.throw(/\[VAL-TBL-03\].*Second_CL.*missing/);
+        expect(() => isValidCustomTableSchemas(pkg)).to.throw(/\[VAL-TBL-03\].*Second_CL.*missing/);
+      }, connectorFolder);
+    }
+  });
+
+  it("lists only custom tables in missing-package diagnostics", () => {
+    withTableSolution(({ standalone, ccfTable, pkg }) => {
+      const custom = JSON.parse(fs.readFileSync(ccfTable, "utf8"));
+      fs.writeFileSync(ccfTable, JSON.stringify([custom, {
+        type: "Microsoft.OperationalInsights/workspaces/tables",
+        name: "SecurityEvent",
+        properties: { plan: "Analytics" },
+      }]));
+      fs.rmSync(pkg);
+      expect(() => isValidCustomTableSchemas(standalone)).not.to.throw();
+      expect(() => isValidCustomTableSchemas(ccfTable)).to.throw(/\[VAL-TBL-03\].*Packaged_CL/);
+      try {
+        isValidCustomTableSchemas(ccfTable);
+        expect.fail("Expected a missing-package error");
+      } catch (error) {
+        expect((error as Error).message).not.to.include("SecurityEvent");
+      }
+    });
+  });
+
   async function checkValid(filePath: string): Promise<Chai.PromisedAssertion> {
     let result = await IsValidDataConnectorSchema(filePath);
     expect(result).to.equal(ExitCode.SUCCESS);
