@@ -7,6 +7,7 @@ import re
 import argparse
 import subprocess
 import sys
+import tempfile
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
@@ -845,7 +846,8 @@ _cache_path: Optional[Path] = None
 _force_refresh_types: Set[str] = set()
 
 # Analysis types that can be cached
-# Offline types (no network access needed): asim, parsers, solutions, standalone
+# Offline types (no network access needed): parsers, solutions, standalone, and
+# local ASIM parser inventory. ASIM field collection is network-backed.
 # Online types (require network access): marketplace, tables, learn_docs
 ANALYSIS_TYPES = {
     "asim": "ASIM parser analysis",
@@ -875,12 +877,16 @@ def init_cache(cache_dir: Path, force_refresh: str = "") -> None:
     
     cache_dir.mkdir(parents=True, exist_ok=True)
     _cache_path = cache_dir / "file_analysis_cache.json"
+    _file_analysis_cache = {}
+    _force_refresh_types = set()
+    refresh_asim_fields = False
     
     # Parse force-refresh types
     if force_refresh:
         force_refresh_lower = force_refresh.lower()
         if force_refresh_lower == "all":
             _force_refresh_types = set(ANALYSIS_TYPES.keys())
+            refresh_asim_fields = True
         elif force_refresh_lower == "all-offline":
             # Refresh all types except those requiring network access
             _force_refresh_types = set(ANALYSIS_TYPES.keys()) - ONLINE_ANALYSIS_TYPES
@@ -891,6 +897,7 @@ def init_cache(cache_dir: Path, force_refresh: str = "") -> None:
                 log_print(f"Warning: Unknown analysis types for force-refresh: {invalid_types}")
                 log_print(f"  Valid types: {', '.join(ANALYSIS_TYPES.keys())}")
             _force_refresh_types = _force_refresh_types & set(ANALYSIS_TYPES.keys())
+            refresh_asim_fields = "asim" in _force_refresh_types
     
     # Load existing cache
     if _cache_path.exists() and not _force_refresh_types:
@@ -925,8 +932,10 @@ def init_cache(cache_dir: Path, force_refresh: str = "") -> None:
         if "tables" in _force_refresh_types:
             _run_collect_table_info(cache_dir)
         
-        # If 'asim' is being refreshed, also re-run collect_asim_fields to refresh ASIM schema field data
-        if "asim" in _force_refresh_types:
+        # ASIM field collection uses Microsoft Learn and is therefore not part of
+        # all-offline. Explicit "asim" and "all" refresh both the local parser
+        # inventory cache and the generated field metadata.
+        if refresh_asim_fields:
             _run_collect_asim_fields(cache_dir)
 
 
@@ -938,36 +947,32 @@ def _run_subprocess_with_streaming(script_path: Path, args_list: List[str], labe
         args_list: Additional command-line arguments for the script.
         label: Human-readable label for log messages (e.g., 'collect_table_info.py').
     """
+    process = subprocess.Popen(
+        [sys.executable, "-u", str(script_path)] + args_list,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+        cwd=str(script_path.parent)
+    )
+
+    # Stream all child output line by line so failures remain visible in the
+    # mapper log before the forced-refresh run is aborted.
     try:
-        process = subprocess.Popen(
-            [sys.executable, "-u", str(script_path)] + args_list,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            bufsize=1,
-            cwd=str(script_path.parent)
-        )
-        
-        # Stream stdout line by line using readline() to avoid read-ahead buffering
-        while True:
-            line = process.stdout.readline()
-            if not line and process.poll() is not None:
-                break
-            stripped = line.rstrip('\n\r')
-            if stripped:
-                log_print(f"    {stripped}")
-        
+        if process.stdout is not None:
+            for line in process.stdout:
+                stripped = line.rstrip('\n\r')
+                if stripped:
+                    log_print(f"    {stripped}")
         process.wait()
-        
-        if process.returncode == 0:
-            log_print(f"  {label} completed successfully")
-        else:
-            log_print(f"  Warning: {label} returned non-zero exit code: {process.returncode}")
-            stderr_output = process.stderr.read()
-            if stderr_output:
-                log_print(f"    Error: {stderr_output[:500]}")
-    except Exception as e:
-        log_print(f"  Warning: Failed to run {label}: {e}")
+    finally:
+        if process.stdout is not None:
+            process.stdout.close()
+
+    if process.returncode != 0:
+        raise RuntimeError(f"{label} returned non-zero exit code: {process.returncode}")
+
+    log_print(f"  {label} completed successfully")
 
 
 def _run_collect_asim_fields(cache_dir: Path) -> None:
@@ -975,19 +980,86 @@ def _run_collect_asim_fields(cache_dir: Path) -> None:
     
     This re-runs the collection script with --refresh-cache to get fresh data from docs.
     """
+    global _VALID_COLUMNS_LOADED
+
     script_dir = Path(__file__).parent
     collect_script = script_dir / "collect_asim_fields.py"
     
     if not collect_script.exists():
-        log_print(f"  Warning: collect_asim_fields.py not found at {collect_script}")
-        return
+        raise RuntimeError(f"collect_asim_fields.py not found at {collect_script}")
     
     log_print(f"  Running collect_asim_fields.py to refresh ASIM schema field data...")
-    _run_subprocess_with_streaming(
-        collect_script,
-        ["--refresh-cache", "--cache-dir", str(cache_dir)],
-        "collect_asim_fields.py"
+    generated_outputs = (
+        "asim_entity_fields.csv",
+        "asim_logical_types.csv",
+        "asim_vendors_products.csv",
+        "asim_extraction_failures.csv",
+        "asim_fields_summary.md",
+        "asim_fields.csv",
     )
+    required_outputs = set(generated_outputs) - {"asim_extraction_failures.csv"}
+
+    repo_root = script_dir.parent.parent
+    tester_path = repo_root / "ASIM" / "dev" / "ASimTester" / "ASimTester.csv"
+    table_schemas_path = script_dir / "table_schemas.csv"
+
+    with tempfile.TemporaryDirectory(prefix=".asim-refresh-", dir=script_dir) as temp_dir:
+        staged_dir = Path(temp_dir)
+        _run_subprocess_with_streaming(
+            collect_script,
+            [
+                "--refresh-cache",
+                "--cache-dir", str(cache_dir),
+                "--output", str(staged_dir),
+                "--tester-path", str(tester_path),
+                "--table-schemas-path", str(table_schemas_path),
+            ],
+            "collect_asim_fields.py"
+        )
+
+        missing_outputs = [
+            output_name
+            for output_name in sorted(required_outputs)
+            if not (staged_dir / output_name).exists()
+        ]
+        if missing_outputs:
+            raise RuntimeError(
+                "collect_asim_fields.py completed without required ASIM outputs: "
+                + ", ".join(missing_outputs)
+            )
+
+        staged_fields = staged_dir / "asim_fields.csv"
+        with staged_fields.open("r", encoding="utf-8-sig", newline="") as f:
+            reader = csv.DictReader(f)
+            required_columns = {
+                "schema", "field_name", "field_class", "physical_type",
+                "source", "description",
+            }
+            missing_columns = required_columns - set(reader.fieldnames or ())
+            if missing_columns:
+                raise RuntimeError(
+                    "collect_asim_fields.py generated an invalid asim_fields.csv; "
+                    f"missing columns: {', '.join(sorted(missing_columns))}"
+                )
+            if next(reader, None) is None:
+                raise RuntimeError(
+                    "collect_asim_fields.py generated an empty asim_fields.csv"
+                )
+
+        # Only publish after the collector succeeds and its primary output is
+        # usable. Publish asim_fields.csv last so downstream consumers cannot
+        # observe refreshed field metadata before the companion datasets.
+        for output_name in generated_outputs:
+            staged_output = staged_dir / output_name
+            destination = script_dir / output_name
+            if staged_output.exists():
+                os.replace(staged_output, destination)
+            elif output_name != "asim_fields.csv" and destination.exists():
+                destination.unlink()
+
+        VALID_COLUMN_TO_TABLES.clear()
+        ASIM_FIELD_NAMES.clear()
+        _VALID_COLUMNS_LOADED = False
 
 
 def _run_collect_table_info(cache_dir: Path) -> None:
@@ -999,8 +1071,7 @@ def _run_collect_table_info(cache_dir: Path) -> None:
     collect_script = script_dir / "collect_table_info.py"
     
     if not collect_script.exists():
-        log_print(f"  Warning: collect_table_info.py not found at {collect_script}")
-        return
+        raise RuntimeError(f"collect_table_info.py not found at {collect_script}")
     
     log_print(f"  Running collect_table_info.py to refresh table reference data...")
     _run_subprocess_with_streaming(
@@ -10436,9 +10507,10 @@ def parse_args(default_repo_root: Path) -> argparse.Namespace:
         default="",
         help=(
             "Force re-analysis of specified types, ignoring cached results. "
-            "Comma-separated list of: asim, parsers, solutions, standalone, marketplace, tables. "
+            "Comma-separated list of: asim, parsers, solutions, standalone, "
+            "marketplace, tables, learn_docs. "
             "Use 'all' to refresh everything, or 'all-offline' to refresh all except "
-            "network-dependent types (marketplace, tables). "
+            "network-dependent types (ASIM field docs, marketplace, tables, learn_docs). "
             "'tables' also re-runs collect_table_info.py; 'asim' also re-runs collect_asim_fields.py. "
             "Example: --force-refresh=asim,parsers"
         ),

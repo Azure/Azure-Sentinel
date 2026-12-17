@@ -212,6 +212,9 @@ See the script documentation for details:
 **Display list separators:**
 - Normalize whitespace for known list-valued Markdown/HTML fields such as solution categories and MITRE tactics at render time, producing readable comma-space separators without changing the raw CSV/source values.
 
+**ASIM forced refresh reliability:**
+- Make explicit `asim` and `all` refreshes fail on collector errors, validate and stage the complete ASIM field-data output before replacing existing generated files, and preserve network-free `all-offline` behavior while still refreshing local ASIM parser inventory.
+
 ### v9.14 - Workbook counterparts and listing descriptions
 
 **Workbook relationships and descriptions:**

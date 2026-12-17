@@ -120,7 +120,17 @@ For ASIM schema field information used by the ASIM browser, run `collect_asim_fi
 python collect_asim_fields.py
 ```
 
-The mapping script automatically re-runs `collect_asim_fields.py` when `--force-refresh=asim` or `--force-refresh=all` is used.
+The mapping script automatically re-runs `collect_asim_fields.py` when
+`--force-refresh=asim` or `--force-refresh=all` is used. The refresh uses the
+repository `ASimTester.csv`, the mapper-generated `table_schemas.csv`, and a
+cache-cleared Microsoft Learn source, stages all generated ASIM datasets in a
+temporary directory, and publishes them only after the collector succeeds and
+the primary field CSV validates.
+
+`--force-refresh=all-offline` refreshes the local ASIM parser inventory cache but
+does not invoke the network-backed ASIM field collector. Explicit ASIM and full
+refreshes fail the mapper run on collector errors instead of reporting success
+while retaining stale generated field metadata.
 
 See [collect_asim_fields.md](collect_asim_fields.md) for details.
 
@@ -167,7 +177,7 @@ python "Tools/Solutions Analyzer/map_solutions_connectors_tables.py" --solutions
 | `--show-detection-methods` | `False` | Include table_detection_methods column showing how each table was detected |
 | `--skip-marketplace` | `False` | Skip Azure Marketplace availability checking |
 | `--refresh-marketplace` | `False` | Force refresh of marketplace cache (ignore cached results) |
-| `--force-refresh` | `""` | Force re-analysis of specified types, ignoring cached results. Comma-separated list of: `asim`, `parsers`, `solutions`, `standalone`, `marketplace`, `tables`, `learn_docs`. Use `all` to refresh everything, or `all-offline` to refresh all except network-dependent types. When `tables` is included, also re-runs `collect_table_info.py` with `--refresh-cache`. When `asim` is included, also re-runs `collect_asim_fields.py` with `--refresh-cache`. When `learn_docs` is included, refetches the Microsoft Learn `data-connectors-reference` anchor index. |
+| `--force-refresh` | `""` | Force re-analysis of specified types, ignoring cached results. Comma-separated list of: `asim`, `parsers`, `solutions`, `standalone`, `marketplace`, `tables`, `learn_docs`. Use `all` to refresh everything, or `all-offline` to refresh all except network-dependent types. When `tables` is included, also re-runs `collect_table_info.py` with `--refresh-cache`. An explicit `asim` or `all` refresh also re-runs `collect_asim_fields.py` with `--refresh-cache` and staged output publication; `all-offline` refreshes local ASIM parser analysis only. Forced collector failures abort the mapper run. When `learn_docs` is included, refetches the Microsoft Learn `data-connectors-reference` anchor index without invoking the ASIM field collector. |
 
 ### Example Usage
 
