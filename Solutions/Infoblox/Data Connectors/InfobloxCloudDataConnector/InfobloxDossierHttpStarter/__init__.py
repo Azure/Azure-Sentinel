@@ -11,30 +11,35 @@ from ..SharedCode.input_validation import validate_type_and_target
 
 ALLOWED_ORCHESTRATOR = "InfobloxDossierOrchestrator"
 
+def _clean_param(value):
+    """Strip a request parameter, returning None when it is missing or not a string.
+
+    Args:
+        value: Raw parameter value from the request.
+
+    Returns:
+        str | None: The stripped string, or None if the value is missing or not a string.
+    """
+    if not isinstance(value, str):
+        return None
+    return value.strip()
+
+
 def get_data_from_request_body(req: HttpRequest):
     """Extract type_of_data and target in a function.
+
+    Missing or non-string parameters are returned as None so the caller can
+    reject them with an HTTP 400 through validate_type_and_target.
 
     Args:
         req (HttpRequest): The HTTP request object.
 
     Returns:
-        tuple: A tuple containing the extracted type_of_data and target.
+        tuple: A tuple containing the extracted type_of_data and target (either may be None).
     """
-    __method_name = inspect.currentframe().f_code.co_name
-    try:
-        type_of_data = req.params.get("type").strip()
-        target = req.params.get("target").strip()
-        return type_of_data, target
-    except (TypeError, AttributeError) as type_error:
-        applogger.error(
-            consts.LOG_FORMAT.format(
-                consts.LOGS_STARTS_WITH,
-                __method_name,
-                consts.DOSSIER_HTTP_STARTER_FUNCTION_NAME,
-                "Type error : Error-{}".format(type_error),
-            )
-        )
-        raise InfobloxException()
+    type_of_data = _clean_param(req.params.get("type"))
+    target = _clean_param(req.params.get("target"))
+    return type_of_data, target
 
 
 async def main(req: HttpRequest, starter: str) -> HttpResponse:
