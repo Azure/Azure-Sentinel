@@ -129,6 +129,34 @@ class InteractiveFilterTests(unittest.TestCase):
         self.assertIn('data-content-type="custom_detection"', html)
         self.assertIn('data-asim-schema="Authentication"', html)
         self.assertIn('data-filter-value="Dns"', html)
+        self.assertIn(
+            'data-count-view="fields" role="group" '
+            'aria-label="Filter ASIM fields and parsers by schema"',
+            html,
+        )
+        self.assertIn(
+            'data-filter-value="" aria-pressed="true" '
+            'data-count-fields="1" data-count-parsers="2">',
+            html,
+        )
+        self.assertIn(
+            'data-filter-value="Authentication" aria-pressed="false" '
+            'data-count-fields="1" data-count-parsers="1">',
+            html,
+        )
+        self.assertIn(
+            'data-filter-value="Dns" aria-pressed="false" '
+            'data-count-fields="0" data-count-parsers="1">',
+            html,
+        )
+        self.assertIn(
+            'data-asim-count-view="fields">1</span>',
+            html,
+        )
+        self.assertIn(
+            'data-asim-count-view="parsers">2</span>',
+            html,
+        )
         self.assertIn('id="asim-fields-view-tab"', html)
         self.assertIn('id="asim-parsers-view-tab"', html)
         self.assertIn('id="asim-fields-table"', html)
@@ -166,6 +194,8 @@ class InteractiveFilterTests(unittest.TestCase):
         self.assertIn("row.getAttribute(filter.attribute) === filter.value", script)
         self.assertIn("var hasFilter = !!api.search();", script)
         self.assertNotIn("hasSubfilter(tableId)", script)
+        self.assertIn("updateSubfilterCounts(asimGroup);", script)
+        self.assertIn("updateAsimViewCounts(group, value);", script)
         self.assertIn("resetSubfilter(tableId);", script)
         self.assertIn("table.draw();", script)
         self.assertIn('$(this).closest(\'.subfilter-tabs\')', script)

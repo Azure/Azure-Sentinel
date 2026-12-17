@@ -18,7 +18,7 @@ import hashlib
 import html as html_module
 import os
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import quote
@@ -751,8 +751,24 @@ def _write_subfilter_tabs(
     link_href: str = "",
     all_count: Optional[int] = None,
     option_counts: Optional[Dict[str, int]] = None,
+    count_views: Optional[Dict[str, Dict[str, int]]] = None,
+    active_count_view: str = "",
 ) -> str:
     """Build a second-level tab list that filters rows in an existing table."""
+    count_views = count_views or {}
+    active_counts = count_views.get(active_count_view, option_counts or {})
+    if count_views:
+        all_count = active_counts.get('', all_count)
+    count_view_attr = (
+        f' data-count-view="{esc(active_count_view)}"' if count_views else ''
+    )
+
+    def count_attributes(value: str) -> str:
+        return ''.join(
+            f' data-count-{esc(sanitize_filename(view))}="{counts.get(value, 0)}"'
+            for view, counts in count_views.items()
+        )
+
     table_ids = [table_id] if isinstance(table_id, str) else list(table_id)
     table_attrs = (
         f' data-table-id="{esc(table_ids[0])}"'
@@ -761,28 +777,30 @@ def _write_subfilter_tabs(
     )
     all_href = f' data-filter-href="{esc(link_href)}"' if link_href else ""
     all_badge = (
-        f' <span class="badge tab-badge bg-primary">{all_count}</span>'
+        f' <span class="badge tab-badge bg-primary" data-subfilter-count>'
+        f'{all_count}</span>'
         if all_count is not None
         else ''
     )
     tabs = [
         '<li class="nav-item" role="presentation">'
         f'<button class="nav-link active" type="button" data-filter-value="" '
-        f'aria-pressed="true"{all_href}>'
+        f'aria-pressed="true"{all_href}{count_attributes("")}>'
         f'All{all_badge}</button></li>'
     ]
     for value, label in options:
         href = f' data-filter-href="{esc(link_href)}#{esc(sanitize_filename(value))}"' if link_href else ""
-        count = option_counts.get(value) if option_counts else None
+        count = active_counts.get(value) if active_counts else None
         count_badge = (
-            f' <span class="badge tab-badge bg-primary">{count}</span>'
+            f' <span class="badge tab-badge bg-primary" data-subfilter-count>{count}</span>'
             if count is not None
             else ''
         )
         tabs.append(
             '<li class="nav-item" role="presentation">'
             f'<button class="nav-link" type="button" data-filter-value="{esc(value)}" '
-            f'aria-pressed="false"{href}>{esc(label)}{count_badge}</button></li>'
+            f'aria-pressed="false"{href}{count_attributes(value)}>'
+            f'{esc(label)}{count_badge}</button></li>'
         )
 
     link = ""
@@ -794,7 +812,8 @@ def _write_subfilter_tabs(
     return (
         '<div class="subfilter-toolbar">'
         f'<ul class="nav nav-tabs subfilter-tabs"{table_attrs} '
-        f'data-row-attribute="{esc(row_attribute)}" role="group" aria-label="{esc(aria_label)}">'
+        f'data-row-attribute="{esc(row_attribute)}"{count_view_attr} '
+        f'role="group" aria-label="{esc(aria_label)}">'
         f'{"".join(tabs)}</ul>'
         f'{link}</div>'
     )
@@ -900,6 +919,23 @@ def _write_embedded_asim_view(
     for schema in schemas:
         options.append((schema, schema))
     total_fields = sum(len(fields_by_schema.get(schema, [])) for schema in schemas)
+    parser_counts = Counter(parser.get('schema', '') for parser in asim_data)
+    count_views = {
+        'fields': {
+            '': total_fields,
+            **{
+                schema: len(fields_by_schema.get(schema, []))
+                for schema in schemas
+            },
+        },
+        'parsers': {
+            '': len(asim_data),
+            **{
+                schema: parser_counts.get(schema, 0)
+                for schema in schemas
+            },
+        },
+    }
 
     parts = [
         _write_subfilter_tabs(
@@ -907,11 +943,8 @@ def _write_embedded_asim_view(
             'asim-schema',
             'Filter ASIM fields and parsers by schema',
             options,
-            all_count=len(schemas),
-            option_counts={
-                schema: len(fields_by_schema.get(schema, []))
-                for schema in schemas
-            },
+            count_views=count_views,
+            active_count_view='fields',
         ),
         '<div class="asim-schema-references">',
         (
@@ -939,14 +972,18 @@ def _write_embedded_asim_view(
 <ul class="nav nav-tabs asim-view-tabs mt-2" id="asimViewTabs" role="tablist">
     <li class="nav-item" role="presentation">
         <button class="nav-link active" id="asim-fields-view-tab" data-bs-toggle="tab"
-                data-bs-target="#asim-fields-view-pane" type="button" role="tab">
-            Fields <span class="badge tab-badge bg-secondary">{total_fields:,}</span>
+                data-bs-target="#asim-fields-view-pane" data-asim-view="fields"
+                type="button" role="tab">
+            Fields <span class="badge tab-badge bg-secondary"
+                         data-asim-count-view="fields">{total_fields:,}</span>
         </button>
     </li>
     <li class="nav-item" role="presentation">
         <button class="nav-link" id="asim-parsers-view-tab" data-bs-toggle="tab"
-                data-bs-target="#asim-parsers-view-pane" type="button" role="tab">
-            Parsers <span class="badge tab-badge bg-secondary">{len(asim_data):,}</span>
+                data-bs-target="#asim-parsers-view-pane" data-asim-view="parsers"
+                type="button" role="tab">
+            Parsers <span class="badge tab-badge bg-secondary"
+                          data-asim-count-view="parsers">{len(asim_data):,}</span>
         </button>
     </li>
 </ul>
@@ -1449,6 +1486,28 @@ $(document).ready(function() {
         });
     }
 
+    function activeSubfilterValue(group) {
+        return String(group.find('.nav-link.active').attr('data-filter-value') || '');
+    }
+
+    function updateSubfilterCounts(group) {
+        var view = String(group.attr('data-count-view') || '');
+        if (!view) return;
+        group.find('[data-subfilter-count]').each(function() {
+            var button = $(this).closest('.nav-link');
+            $(this).text(String(button.attr('data-count-' + view) || 0));
+        });
+    }
+
+    function updateAsimViewCounts(group, value) {
+        if (!group.closest('#asim-pane').length) return;
+        var selected = group.find('.nav-link[data-filter-value="' + value + '"]');
+        group.closest('#asim-pane').find('[data-asim-count-view]').each(function() {
+            var view = String($(this).attr('data-asim-count-view'));
+            $(this).text(String(selected.attr('data-count-' + view) || 0));
+        });
+    }
+
     function resetSubfilter(tableId) {
         var group = groupForTable(tableId);
         if (!group.length) return;
@@ -1466,6 +1525,7 @@ $(document).ready(function() {
             }
         });
         updateAsimReference(group, '');
+        updateAsimViewCounts(group, '');
         var docsLink = group.closest('.subfilter-toolbar').find('[data-subfilter-doc-link]');
         var allHref = group.find('[data-filter-value=""]').attr('data-filter-href');
         if (docsLink.length && allHref) docsLink.attr('href', allHref);
@@ -1633,6 +1693,7 @@ $(document).ready(function() {
             }
         });
         updateAsimReference(group, value);
+        updateAsimViewCounts(group, value);
     });
 
     // Tab switching - use Bootstrap's tab events
@@ -1640,6 +1701,13 @@ $(document).ready(function() {
         // Adjust DataTable columns on tab show (fixes width issues)
         $.fn.dataTable.tables({ visible: true, api: true }).columns.adjust();
         var id = $(e.target).attr('id');  // e.g. 'connectors-tab'
+        var asimView = $(e.target).attr('data-asim-view');
+        if (asimView) {
+            var asimGroup = $(e.target).closest('#asim-pane').find('.subfilter-tabs').first();
+            asimGroup.attr('data-count-view', asimView);
+            updateSubfilterCounts(asimGroup);
+            updateAsimViewCounts(asimGroup, activeSubfilterValue(asimGroup));
+        }
         if (id && $(e.target).closest('#mainTabs').length) {
             history.replaceState(null, '', '#' + id.replace('-tab', ''));
         }

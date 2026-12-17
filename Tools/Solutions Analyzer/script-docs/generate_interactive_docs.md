@@ -206,7 +206,11 @@ The ASIM schema strip controls two embedded views in the primary ASIM tab:
 **Fields** and **Parsers**. The strip uses the same search/filter state for both
 tables, with **All** selected initially. Schema-specific reference panels expose
 the canonical schema, entity, and logical-type links without navigating away from
-`index.html#asim`.
+`index.html#asim`. The schema-strip badges switch between the exact rendered field
+and parser populations with the active Fields/Parsers subtab. The two subtab badges
+always reflect the selected schema. `Common` field definitions are supporting
+metadata rather than a standalone schema, so the rendered Fields total can validly
+be smaller than the raw `asim_fields.csv` row count.
 
 ### Summary Cards
 

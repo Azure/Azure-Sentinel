@@ -205,6 +205,7 @@ See the script documentation for details:
 
 **Primary ASIM navigation:**
 - Move the restored ASIM schema fields, canonical entity/logical-type references, and Fields/Parsers subtabs into the existing interactive `index.html#asim` view. Schema selection defaults to **All**, composes with table search/filtering, keeps parser detail links in the primary analyzer, and retains `asim-browser.html` only as a legacy compatibility output.
+- Make ASIM schema-tab and Fields/Parsers badges follow the active view and selected schema using the exact rendered table populations, while keeping supporting `Common` field definitions separate from standalone schema rows.
 
 **Content type labels:**
 - Use plural labels for all Content subtabs and display the two Defender-sourced categories as **ISOC Customer Detections** and **ISOC Workbooks**, while retaining the stable raw `custom_detection` / `defender_workbook` identifiers used by filtering and data contracts.
