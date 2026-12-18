@@ -1,5 +1,5 @@
 schemaVersion: 1.0.0
-version: 3.2.2
+version: 3.2.3
 kind: CustomDetection
 resourceType: Microsoft.Security/detectionRules
 apiVersion: 2026-06-01-preview
@@ -24,8 +24,8 @@ contentProvenance:
     kind: AnalyticsRule
     id: 395c5560-ddc2-45b2-aafe-2e3f64528d3d
     path: Analytic Rules/ESXiUnexpectedDiskImage.yaml
-    version: 1.0.2
-    querySha256: 9c11ac630d29c03c07123595b3c654bc7d807488590f5f1cad590d17431ceac7
+    version: 1.0.3
+    querySha256: c21d6be10d8d81ef66b794fd0cded639f40c68a066a5bb2fbe57a8db34958f91
     schedule:
       queryFrequency: 1h
       queryPeriod: 14d
@@ -33,27 +33,26 @@ contentProvenance:
     tool: sentinel-to-xdr-migration
     version: 0.1.0
     status: converted
-    reviewRequired: false
-    reviewReasons: []
+    reviewRequired: true
+    reviewReasons:
+    - 'Best-effort entity mapping requires review: source Host.FullName column `HostCustomEntity` is provisionally represented
+      by hosts.nameColumn `HostCustomEntity`; confirm that this column is the intended host identifier. The original value
+      is also retained in customDetails when the query output binding is available; this assumption does not prove entity
+      parity'
     requiredWorkloads:
     - sentinel
     warnings:
-    - 'Schedule assessment: source frequency=1h, lookback=14d; target frequency=PT1H,
-      native lookback=unknown/unconfigured; mixed, Sentinel-only, or unknown query
-      surface; no custom lookback is configured in the payload. See https://learn.microsoft.com/en-us/defender-xdr/custom-detection-rules#lookback'
-    - 'Best-effort entity mapping requires review: source Host.FullName column `HostCustomEntity`
-      is provisionally represented by hosts.nameColumn `HostCustomEntity`; confirm
-      that this column is the intended host identifier. The original value is also
-      retained in customDetails when the query output binding is available; this assumption
-      does not prove entity parity'
-    - Host.FullName value is retained as customDetails.HostFullName from query column
-      `HostCustomEntity`, but its target output binding requires runtime-schema verification;
-      custom details do not restore entity identity or correlation
-    - Supplemental customDetails.HostFullName column `HostCustomEntity` requires runtime
-      output-schema binding verification
-    - Custom-detail values must remain within the documented combined 4 KB per-alert
-      limit; runtime values are unverified and the service drops all custom details
-      if exceeded
+    - 'Schedule assessment: source frequency=1h, lookback=14d; target frequency=PT1H, native lookback=unknown/unconfigured;
+      mixed, Sentinel-only, or unknown query surface; no custom lookback is configured in the payload. See https://learn.microsoft.com/en-us/defender-xdr/custom-detection-rules#lookback'
+    - 'Best-effort entity mapping requires review: source Host.FullName column `HostCustomEntity` is provisionally represented
+      by hosts.nameColumn `HostCustomEntity`; confirm that this column is the intended host identifier. The original value
+      is also retained in customDetails when the query output binding is available; this assumption does not prove entity
+      parity'
+    - Host.FullName value is retained as customDetails.HostFullName from query column `HostCustomEntity`, but its target output
+      binding requires runtime-schema verification; custom details do not restore entity identity or correlation
+    - Supplemental customDetails.HostFullName column `HostCustomEntity` requires runtime output-schema binding verification
+    - Custom-detail values must remain within the documented combined 4 KB per-alert limit; runtime values are unverified
+      and the service drops all custom details if exceeded
     informational: []
     errors: []
     originalTactics:
@@ -61,8 +60,8 @@ contentProvenance:
     originalTechniques:
     - T1496
     reviewScope:
-      sourceDocumentSha256: 649cbf93e2eb9378a53dc11a8bafb4cc42fc0c5ef0217c485233135a908913a1
-      targetQuerySha256: ff2d6fcbaaece81590bcfc0f98a0710ffb68bed4106c1106194403eb7b65fe74
+      sourceDocumentSha256: 863066b543853d4dd2a5608dbb1676596bf4b993307e664cd92d06fda2eaf34b
+      targetQuerySha256: c00013b2566919914dff765fb478ffe938c7a6bf9830493d262635b39cce667a
     supplementalEntityDetails:
     - entityType: Host
       entityIndex: 1
@@ -76,31 +75,22 @@ properties:
   displayName: VMware ESXi - Unexpected disk image
   status: disabled
   queryCondition:
-    queryText: 'let img_ =
-
+    queryText: |-
+      let img_ =
       VMwareESXi
-
-      | where SyslogMessage has (''Matched discovered VM'')
-
-      | extend DstHostname = extract(@''vim.VirtualMachine\S+,(.*?)\]'', 1, SyslogMessage)
-
-      | extend kImageName = extract(@''ds:///vmfs/volumes/(.*)/(.*?),'', 2, SyslogMessage)
-
-      | summarize img_lst = makeset(kImageName) by DstHostname;
-
+      | where TimeGenerated < ago(1h)
+      | where SyslogMessage has ('Matched discovered VM')
+      | extend DstHostname = extract(@'vim.VirtualMachine\S+,(.*?)\]', 1, SyslogMessage)
+      | extend kImageName = extract(@'ds:///vmfs/volumes/(.*)/(.*?),', 2, SyslogMessage)
+      | summarize img_lst = make_set(tolower(kImageName)) by DstHostname;
       VMwareESXi
-
-      | where SyslogMessage has (''Matched discovered VM'')
-
-      | extend DstHostname = extract(@''vim.VirtualMachine\S+,(.*?)\]'', 1, SyslogMessage)
-
-      | extend ImageName = extract(@''ds:///vmfs/volumes/(.*)/(.*?),'', 2, SyslogMessage)
-
-      | join (img_) on DstHostname
-
-      | where img_lst !has ImageName
-
-      | extend HostCustomEntity = DstHostname'
+      | where TimeGenerated >= ago(1h)
+      | where SyslogMessage has ('Matched discovered VM')
+      | extend DstHostname = extract(@'vim.VirtualMachine\S+,(.*?)\]', 1, SyslogMessage)
+      | extend ImageName = extract(@'ds:///vmfs/volumes/(.*)/(.*?),', 2, SyslogMessage)
+      | join kind=inner (img_) on DstHostname
+      | where isnotempty(ImageName) and not(set_has_element(img_lst, tolower(ImageName)))
+      | extend HostCustomEntity = DstHostname
   schedule:
     frequency: PT1H
   detectionAction:
