@@ -11,13 +11,13 @@ This solution helps security teams monitor endpoints for threats, track security
 ## **Features**
 
 - Connects to the **CrowdStrike Falcon REST API** using OAuth2 authentication.
-- Ingests five types of security data into custom Log Analytics tables:
+- Ingests six selectable data types into custom Log Analytics tables:
   - `CrowdStrikeAlerts` - Security alerts and threat notifications
   - `CrowdStrikeCases` - Case management that include security incident and investigations
   - `CrowdStrikeDetections` - Threat detections and behavioral analysis
-  - `CrowdStrikeIncidents`(**Deprecated**) - Security incidents and investigations
   - `CrowdStrikeHosts` - Endpoint device information and status
   - `CrowdStrikeVulnerabilities` - Vulnerability data from Falcon Spotlight
+  - `CrowdStrikeDiscoverHostsV2_CL` (**Preview**) - Discover asset inventory, risk factors, and system insights; separate from the existing Hosts feed
 - Uses secure **OAuth 2.0 Client Credentials** for authentication with automatic token refresh.
 - Supports DCR-based ingestion time transformations for optimized query performance.
 - Integrates seamlessly with Sentinel analytics, hunting queries, and incident detection.
@@ -56,7 +56,7 @@ This solution helps security teams monitor endpoints for threats, track security
 | Cases | `cases:read` | Read access to case management |
 | Detections | `detects:read` | Read access to threat detections |
 | Hosts | `hosts:read` | Read access to endpoint device information |
-| Incidents | `incidents:read` | Read access to security incidents |
+| Discover Hosts (Preview) | **Assets: Read** (`assets:read`) | Requires the Falcon Discover entitlement as well as read access to assets |
 | Vulnerabilities | `spotlight-vulnerabilities:read` | Read access to Falcon Spotlight vulnerability data |
 
 **Note**: You can grant only the scopes for the data types you need. If you want all data types, grant all scopes listed above.
@@ -89,6 +89,9 @@ When deploying the connector, you'll need to provide:
 - **Base API URL**: Your region-specific CrowdStrike API endpoint
 - **Client ID**: The API client identifier from CrowdStrike
 - **Client Secret**: The API client secret from CrowdStrike
+- **Data Types**: Select only the feeds for which the API client has permissions and product entitlements
+- **Query Time Interval**: Polling interval for the selected feeds
+- **Connector Alias**: A unique, stable name for this connection
 
 ### **Example Configuration**
 ```
@@ -109,7 +112,14 @@ Client Secret: [Your secure client secret]
    - **Base API URL** (region-specific)
    - **Client ID**
    - **Client Secret**
-5. Click **Connect**.
+5. Choose the **Data Types** and **Query Time Interval**, and enter a unique **Connector Alias**.
+6. Click **Connect**.
+
+All six data types are selected by default for a new connection. Deselect Discover Hosts if the client lacks Assets: Read or the Falcon Discover entitlement. Updating the solution does not automatically add Discover Hosts to an existing connection; explicitly reconfigure the connection and select the new type. Keep the existing connector alias when updating a connection to preserve its resource identity.
+
+Discover Hosts polls `/discover/combined/hosts/v1` with `risk_factors` and `system_insights` facets. It selects records whose `last_seen_timestamp` falls in each polling window, not a complete historical inventory, and does not backfill older records. `TimeGenerated` is the ingestion-transform processing time; use `LastSeenTimestamp` for the vendor observation time.
+
+The Vulnerabilities feed continues to use its existing table and identity, with `host_info`, `cve`, and `remediation` facets added to its request.
 
 ### **2. Verify Connection**
 - The connector status should show as **Connected** within a few minutes.
@@ -138,10 +148,6 @@ CrowdStrikeCasesV2_CL
 CrowdStrikeDetectionsV2_CL
 | take 10
 
-// Check CrowdStrike Incidents
-CrowdStrikeIncidentsV2_CL
-| take 10
-
 // Check CrowdStrike Hosts
 CrowdStrikeHostsV2_CL
 | take 10
@@ -149,9 +155,20 @@ CrowdStrikeHostsV2_CL
 // Check CrowdStrike Vulnerabilities
 CrowdStrikeVulnerabilitiesV2_CL
 | take 10
+
+// Check Discover Hosts (Preview) directly
+CrowdStrikeDiscoverHostsV2_CL
+| project TimeGenerated, LastSeenTimestamp, Hostname
+| take 10
 ```
 
-**It is highly recommended to use parser (CrowdStrikeApi) instead of individual tables for queries**
+The existing `CrowdStrike` union function, defined in `Parsers/CrowdStrikeApi.yaml`, is unchanged and does not include Discover Hosts. Query `CrowdStrikeDiscoverHostsV2_CL` directly; existing parser consumers are not expanded to include the new feed.
+
+### MSEM routing metadata
+
+Discover Hosts and Vulnerabilities attach `MSEM` as a JSON string in poller `addOnAttributes`. Their DCR stream declarations and transforms carry the string with `ConnectorName: Crowdstrike` and `ApiId: assets_window` or `vulnerabilities_window`, respectively. The destination table schemas deliberately exclude `MSEM`, `ConnectorName`, and `ApiId`; the other four feeds do not receive this metadata. This connector does not configure downstream MSEM routing, and the metadata is not an additional CrowdStrike API lookup.
+
+Synthetic stored-table examples are available for [Discover Hosts](../../../../Sample%20Data/Custom/CrowdStrikeDiscoverHostsV2_CL.json) and [Vulnerabilities](../../../../Sample%20Data/Custom/CrowdStrikeVulnerabilitiesV2_CL.json). They illustrate destination fields, omit MSEM, and are not evidence of live ingestion or downstream delivery.
 
 ### **2. Monitor Connector Health**
 - Check the connector status regularly in the **Data Connectors** page.
