@@ -1,0 +1,68 @@
+id: 774dfbd6-04f0-463b-b0d9-0e08de217806
+name: GCP Load Balancer - many requests blocked by Cloud Armor from one client
+description: |
+  Identifies a single client IPAddress whose requests were denied by a Cloud Armor security policy 50 or more times within an hour.
+  A high number of blocked requests from one source can indicate vulnerability scanning, brute forcing, or an attack against a web application behind the load balancer.
+  Review the targeted URLs and user agents, and decide whether the source needs further blocking or whether the application needs investigation.
+severity: Low
+status: Available
+requiredDataConnectors:
+  - connectorId: GCPFLoadBalancerLogsCCPDefinition
+    dataTypes:
+      - GCPLoadBalancerLogs_CL
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Reconnaissance
+relevantTechniques:
+  - T1595
+query: |
+  let BlockThreshold = 50;
+  GCPLoadBalancerLogs_CL
+  | where StatusDetails =~ "denied_by_security_policy" or tostring(EnforcedSecurityPolicy.outcome) =~ "DENY"
+  | summarize
+      BlockedRequests = count(),
+      DistinctUrls = dcount(RequestUrl),
+      SampleUrls = make_set(RequestUrl, 5),
+      UserAgents = make_set(UserAgent, 3),
+      FirstBlocked = min(TimeGenerated),
+      LastBlocked = max(TimeGenerated)
+      by RemoteIp, BackendServiceName, ProjectId
+  | where BlockedRequests >= BlockThreshold
+  | project TimeGenerated = LastBlocked,
+            RemoteIp,
+            BackendServiceName,
+            ProjectId,
+            BlockedRequests,
+            DistinctUrls,
+            SampleUrls,
+            UserAgents,
+            FirstBlocked
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: RemoteIp
+  - entityType: CloudApplication
+    fieldMappings:
+      - identifier: Name
+        columnName: ProjectId
+      - identifier: InstanceName
+        columnName: BackendServiceName
+customDetails:
+  BlockedRequests: BlockedRequests
+  DistinctUrls: DistinctUrls
+  SampleUrls: SampleUrls
+  UserAgents: UserAgents
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+alertDetailsOverride:
+  alertDisplayNameFormat: "{{BlockedRequests}} requests from {{RemoteIp}} blocked by Cloud Armor"
+  alertDescriptionFormat: |-
+    {{RemoteIp}} had {{BlockedRequests}} requests denied by a Cloud Armor security policy on backend service {{BackendServiceName}}.
+
+    Review the targeted URLs and user agents in the alert details and decide whether further action is needed.
+version: 1.0.0
+kind: Scheduled
