@@ -605,8 +605,10 @@ interface SolutionSourceTables {
 
 function collectSolutionSourceTableSchemas(solutionDir: string): SolutionSourceTables {
   const all: DiscoveredTableSchema[] = [];
+  const documents = new Map<string, { filePath: string; json: unknown }>();
   const packagePaths = new Set<string>();
   const ccfConnectorDirs = new Set<string>();
+  const ccfDefinitionDirs = new Set<string>();
   const excludedManifestFiles = new Set([
     "parameters.json", "parameter.json", "system_generated_metadata.json", "testparameters.json",
   ]);
@@ -627,9 +629,33 @@ function collectSolutionSourceTableSchemas(solutionDir: string): SolutionSourceT
       findManifests(path.join(solutionDir, entry.name));
     }
   }
-  let hasManifest = false;
   const normalizePath = (file: string): string => path.resolve(file).toLowerCase();
   const solutionName = path.basename(solutionDir);
+
+  const skipDirs = new Set(["package", "logs", "reports", "evidence", ".git", "node_modules"]);
+  function walk(dir: string): void {
+    if (!fs.existsSync(dir)) {
+      return;
+    }
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!skipDirs.has(entry.name.toLowerCase())) {
+          walk(fullPath);
+        }
+      } else if (entry.isFile() && entry.name.toLowerCase().endsWith(".json")) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(fullPath, "utf8"));
+          const relPath = path.relative(process.cwd(), fullPath).replace(/\\/g, "/");
+          all.push(...discoverTablesInJsonObject(parsed, relPath));
+          documents.set(normalizePath(fullPath), { filePath: fullPath, json: parsed });
+        } catch {
+          // Syntax errors are handled by JSON Syntax validator.
+        }
+      }
+    }
+  }
+  walk(solutionDir);
 
   for (const manifestPath of manifestPaths) {
     const manifestRelPath = path.relative(process.cwd(), manifestPath).replace(/\\/g, "/");
@@ -638,7 +664,6 @@ function collectSolutionSourceTableSchemas(solutionDir: string): SolutionSourceT
       if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
         continue;
       }
-      hasManifest = true;
       for (const [section, entries] of Object.entries(manifest)) {
         if (section.toLowerCase() !== "data connectors" && section.toLowerCase() !== "dataconnectors") {
           continue;
@@ -669,17 +694,19 @@ function collectSolutionSourceTableSchemas(solutionDir: string): SolutionSourceT
           }
           const selectedPath = path.resolve(solutionDir, ...parts.slice(connectorIndex));
           const relative = path.relative(solutionDir, selectedPath);
-          if (relative.startsWith("..") || path.isAbsolute(relative) || !fs.existsSync(selectedPath)) {
+          if (relative.startsWith("..") || path.isAbsolute(relative)) {
             continue;
           }
-          packagePaths.add(normalizePath(selectedPath));
-          try {
-            const selected = JSON.parse(fs.readFileSync(selectedPath, "utf8")) as Record<string, unknown>;
-            if (typeof selected.type === "string" && selected.type.toLowerCase() === "microsoft.securityinsights/dataconnectordefinitions") {
-              ccfConnectorDirs.add(path.join(solutionDir, parts[connectorIndex]));
-            }
-          } catch {
-            // The JSON syntax validator reports invalid selected files.
+          const document = documents.get(normalizePath(selectedPath));
+          if (!document) {
+            continue;
+          }
+          packagePaths.add(normalizePath(document.filePath));
+          const selected = document.json as Record<string, unknown> | null;
+          if (typeof selected?.type === "string" && selected.type.toLowerCase() === "microsoft.securityinsights/dataconnectordefinitions") {
+            const connectorRoot = path.relative(solutionDir, document.filePath).split(path.sep)[0];
+            ccfConnectorDirs.add(path.join(solutionDir, connectorRoot));
+            ccfDefinitionDirs.add(path.dirname(document.filePath));
           }
         }
       }
@@ -692,32 +719,31 @@ function collectSolutionSourceTableSchemas(solutionDir: string): SolutionSourceT
     }
   }
 
-  const skipDirs = new Set(["package", "logs", "reports", "evidence", ".git", "node_modules"]);
-  function walk(dir: string): void {
-    if (!fs.existsSync(dir)) {
-      return;
-    }
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const fullPath = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        if (skipDirs.has(entry.name.toLowerCase())) {
-          continue;
-        }
-        walk(fullPath);
-      } else if (entry.isFile() && entry.name.toLowerCase().endsWith(".json")) {
-        try {
-          const parsed = JSON.parse(fs.readFileSync(fullPath, "utf8"));
-          const relPath = path.relative(process.cwd(), fullPath).replace(/\\/g, "/");
-          results.push(...discoverTablesInJsonObject(parsed, relPath));
-        } catch {
-          // Syntax errors are handled by JSON Syntax validator.
-        }
+  for (const { filePath, json } of documents.values()) {
+    const resources = Array.isArray(json) ? json : [json];
+    const hasTopLevelTable = resources.some(resource => {
+      if (!resource || typeof resource !== "object") {
+        return false;
       }
+      const item = resource as Record<string, unknown>;
+      return typeof item.type === "string" && item.type.toLowerCase() === TABLE_RESOURCE_TYPE;
+    });
+    // CCF scans standalone tables across the connector root, but associates
+    // table arrays with selected connector definition folders.
+    const tableDirs = Array.isArray(json) ? ccfDefinitionDirs : ccfConnectorDirs;
+    const inCcfDir = Array.from(tableDirs).some(dir => {
+      const relative = path.relative(dir, filePath);
+      return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+    });
+    if (hasTopLevelTable && inCcfDir) {
+      packagePaths.add(normalizePath(filePath));
     }
   }
 
-  walk(solutionDir);
-  return results;
+  return {
+    all,
+    packageBound: all.filter(table => packagePaths.has(normalizePath(table.filePath))),
+  };
 }
 
 function validateSingleFileTableSchemas(tables: DiscoveredTableSchema[], filePath: string): string[] {
@@ -858,24 +884,33 @@ export function isValidCustomTableSchemas(
       fs.existsSync(packagePath) &&
       path.resolve(filePath).toLowerCase() === path.resolve(packagePath).toLowerCase(),
   );
-  const allSolutionSourceTables = isMainTemplate && solutionDir ? collectSolutionSourceTableSchemas(solutionDir) : [];
-  const sourceCustomTables = allSolutionSourceTables.filter(t => t.classification === "custom_log");
-
-  if (discovered.length === 0 && sourceCustomTables.length === 0) {
-    return { hasCustomTables: false, hasAnyTables: false };
-  }
-  if (customTables.length === 0 && sourceCustomTables.length === 0) {
+  const customTables = discovered.filter(t => t.classification === "custom_log");
+  if (!isMainTemplate && customTables.length === 0) {
     return { hasCustomTables: false, hasAnyTables: discovered.length > 0 };
   }
+  const solutionSources = solutionDir && fs.existsSync(solutionDir)
+    ? collectSolutionSourceTableSchemas(solutionDir)
+    : { all: [], packageBound: [] };
 
   const errors = validateSingleFileTableSchemas(discovered, filePath);
-  if (isMainTemplate && allSolutionSourceTables.length > 0) {
-    for (const srcTable of sourceCustomTables) {
-      errors.push(...validateSingleFileTableSchemas([srcTable], srcTable.filePath));
+  if (isMainTemplate) {
+    const sourcesByFile = new Map<string, DiscoveredTableSchema[]>();
+    for (const table of solutionSources.all.filter(t => t.classification === "custom_log")) {
+      sourcesByFile.set(table.filePath, [...(sourcesByFile.get(table.filePath) || []), table]);
+    }
+    for (const [sourceFile, tables] of sourcesByFile) {
+      errors.push(...validateSingleFileTableSchemas(tables, sourceFile));
     }
   }
 
-  if (solutionDir && packagePath) {
+  const targetTableNames = new Set(customTables.map(t => t.tableName.toLowerCase()));
+  const isPackagedSource = solutionSources.packageBound.some(table =>
+    path.resolve(table.filePath).toLowerCase() === path.resolve(filePath).toLowerCase());
+  const sourceTables = isMainTemplate
+    ? solutionSources.packageBound
+    : solutionSources.packageBound.filter(table => targetTableNames.has(table.tableName.toLowerCase()));
+  const customSourceTables = sourceTables.filter(t => t.classification === "custom_log");
+  if (solutionDir && packagePath && (isMainTemplate || isPackagedSource) && customSourceTables.length > 0) {
     const packageRelPath = path.relative(process.cwd(), packagePath).replace(/\\/g, "/");
     if (!fs.existsSync(packagePath)) {
       errors.push(
@@ -885,18 +920,7 @@ export function isValidCustomTableSchemas(
       try {
         const pkgJson = isMainTemplate ? jsonObj : JSON.parse(fs.readFileSync(packagePath, "utf8"));
         const packagedTables = isMainTemplate ? discovered : discoverTablesInJsonObject(pkgJson, packageRelPath);
-        const solutionSources = isMainTemplate ? allSolutionSourceTables : collectSolutionSourceTableSchemas(solutionDir);
-        const targetTableNames = new Set(customTables.map(t => t.tableName.toLowerCase()));
-        const sourceTables = isMainTemplate
-          ? solutionSources
-          : solutionSources.filter(t => targetTableNames.has(t.tableName.toLowerCase()));
-        errors.push(
-          ...validatePackagePreservation(
-            sourceTables.length > 0 ? sourceTables : discovered,
-            packagedTables,
-            packageRelPath,
-          ),
-        );
+        errors.push(...validatePackagePreservation(customSourceTables, packagedTables, packageRelPath));
       } catch (e: unknown) {
         const msg = e instanceof Error ? e.message : String(e);
         errors.push(`[VAL-TBL-03] Failed to inspect '${packageRelPath}' for table schema preservation: ${msg}`);
@@ -908,5 +932,5 @@ export function isValidCustomTableSchemas(
     throw new DataConnectorValidationError(Array.from(new Set(errors)).join(" | "));
   }
 
-  return { hasCustomTables: true, hasAnyTables: true };
+  return { hasCustomTables: customTables.length > 0, hasAnyTables: discovered.length > 0 };
 }
