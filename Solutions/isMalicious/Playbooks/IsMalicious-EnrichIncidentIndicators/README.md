@@ -4,14 +4,17 @@ Companion of `IsMalicious-EnrichIncidentIPs`, built from the same template: when
 created, the playbook reads its domain (DNS), URL and file hash entities, looks each one up with the IsMalicious
 reputation API (`GET https://api.ismalicious.com/check`) and adds one comment to the incident with the verdict, risk
 score, confidence, blocklist hits, freshness, reasons, contradictions and a report link for each indicator. Lookups
-that fail or return an invalid answer are listed as `unknown` with the HTTP status. No blocking action is taken.
+that fail or return an invalid answer are listed as `unknown` with the HTTP status; on a 401 the row also names
+the credential parameters to check and gives the API's explanation of the refusal. No blocking action is taken.
 
 ## Prerequisites
 
 - An IsMalicious account. Each indicator looked up consumes one API request; `MaxIndicatorsPerIncident` (1 to 50,
   default 10) caps the lookups per incident.
-- The complete `X-API-KEY` credential, Base64(`apiKey:apiSecret`), entered in the secure `IsMaliciousCredential`
-  deployment parameter.
+- The `X-API-KEY` value shown under API credentials on the IsMalicious account page, Base64(`apiKey:apiSecret`), in
+  the secure `IsMaliciousCredential` parameter. Or the API key alone in `IsMaliciousCredential` with its secret in the
+  secure `IsMaliciousApiSecret` parameter, and the playbook builds the Base64 itself. Leave `IsMaliciousApiSecret`
+  empty when `IsMaliciousCredential` holds the `X-API-KEY` value. The API key alone, without its secret, is refused.
 
 ## Deployment
 

@@ -7,7 +7,7 @@
     "prerequisites": [
       "A Microsoft Sentinel workspace and permission to deploy Logic Apps and API connections in the selected resource group.",
       "An IsMalicious account with API quota sufficient for the selected IP cap. See https://ismalicious.com/api-docs.",
-      "The complete X-API-KEY credential, Base64(apiKey:apiSecret), supplied through the secure deployment parameter. Do not place credentials in incident comments or logs."
+      "The X-API-KEY value shown under API credentials on the IsMalicious account page, Base64(apiKey:apiSecret), in the secure IsMaliciousCredential parameter. Or the API key alone in IsMaliciousCredential with its secret in the secure IsMaliciousApiSecret parameter. Do not place credentials in incident comments or logs."
     ],
     "postDeployment": [
       "Assign the playbook's system-assigned managed identity the Microsoft Sentinel Responder role on the Sentinel workspace so it can read incident entities and add comments.",
@@ -15,7 +15,7 @@
       "Keep the workflow Disabled until its trigger, API connection and permissions are verified. Enable it for an isolated test incident, inspect the enrichment comment and lookup outcomes, then configure and enable the incident automation rule.",
       "Restrict the automation rule scope and MaxIPsPerIncident before production use. Each selected IP consumes one IsMalicious API request."
     ],
-    "lastUpdateTime": "2026-10-08T00:00:00.000Z",
+    "lastUpdateTime": "2026-12-18T00:00:00.000Z",
     "entities": [
       "Ip"
     ],
@@ -29,6 +29,14 @@
       "name": "IsMalicious"
     },
     "releaseNotes": [
+      {
+        "version": "1.1.0",
+        "title": "API key and secret accepted separately",
+        "notes": [
+          "Optional IsMaliciousApiSecret: with the API key alone in IsMaliciousCredential, the playbook sends Base64(apiKey:apiSecret) itself. The X-API-KEY value keeps working unchanged.",
+          "A refused lookup (HTTP 401) names the credential to fix and shows the API's explanation in the incident comment."
+        ]
+      },
       {
         "version": "1.0.0",
         "title": "Initial community playbook",
@@ -47,9 +55,16 @@
       }
     },
     "IsMaliciousCredential": {
-      "type": "secureString",
+      "type": "securestring",
       "metadata": {
-        "description": "Complete X-API-KEY credential: Base64(apiKey:apiSecret), not a raw API key."
+        "description": "The X-API-KEY value shown under API credentials on your IsMalicious account page: Base64(apiKey:apiSecret). Or the API key alone, with its secret in IsMaliciousApiSecret."
+      }
+    },
+    "IsMaliciousApiSecret": {
+      "type": "securestring",
+      "defaultValue": "",
+      "metadata": {
+        "description": "IsMalicious API secret. Only when IsMaliciousCredential holds the API key alone; leave empty when it holds the X-API-KEY value."
       }
     },
     "MaxIPsPerIncident": {
@@ -100,7 +115,7 @@
       "tags": {
         "LogicAppsCategory": "security",
         "hidden-SentinelTemplateName": "IsMalicious-EnrichIncidentIPs",
-        "hidden-SentinelTemplateVersion": "1.0"
+        "hidden-SentinelTemplateVersion": "1.1"
       },
       "identity": {
         "type": "SystemAssigned"
@@ -120,6 +135,10 @@
             },
             "IsMaliciousCredential": {
               "type": "SecureString"
+            },
+            "IsMaliciousApiSecret": {
+              "type": "SecureString",
+              "defaultValue": ""
             },
             "MaxIPsPerIncident": {
               "type": "Int"
@@ -183,7 +202,7 @@
                     "method": "GET",
                     "uri": "@concat('https://api.ismalicious.com/check?query=', uriComponent(items('For_each_IP')?['Address']), '&enrichment=standard')",
                     "headers": {
-                      "X-API-KEY": "@parameters('IsMaliciousCredential')",
+                      "X-API-KEY": "@if(empty(parameters('IsMaliciousApiSecret')), parameters('IsMaliciousCredential'), base64(concat(trim(parameters('IsMaliciousCredential')), ':', trim(parameters('IsMaliciousApiSecret')))))",
                       "Accept": "application/json"
                     },
                     "retryPolicy": {
@@ -201,6 +220,45 @@
                         "outputs"
                       ]
                     }
+                  }
+                },
+                "Read_refusal": {
+                  "type": "ParseJson",
+                  "inputs": {
+                    "content": "@body('Check_IP')",
+                    "schema": {
+                      "type": "object",
+                      "required": [
+                        "message"
+                      ],
+                      "properties": {
+                        "message": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  },
+                  "runAfter": {
+                    "Check_IP": [
+                      "Failed"
+                    ]
+                  },
+                  "runtimeConfiguration": {
+                    "secureData": {
+                      "properties": [
+                        "inputs",
+                        "outputs"
+                      ]
+                    }
+                  }
+                },
+                "Refusal_message": {
+                  "type": "Compose",
+                  "inputs": "@take(body('Read_refusal')?['message'], 500)",
+                  "runAfter": {
+                    "Read_refusal": [
+                      "Succeeded"
+                    ]
                   }
                 },
                 "Validate_response": {
@@ -268,12 +326,19 @@
                     "name": "Results",
                     "value": {
                       "Indicator": "@items('For_each_IP')?['Address']",
-                      "Status": "@concat('Lookup ', coalesce(actions('Check_IP')?['status'], 'not executed'), ' or response invalid (HTTP ', string(coalesce(actions('Check_IP')?['outputs']?['statusCode'], 0)), '); check authentication, quota or timeout')",
-                      "Verdict": "unknown"
+                      "Status": "@concat('Lookup ', coalesce(actions('Check_IP')?['status'], 'not executed'), ' or response invalid (HTTP ', string(coalesce(actions('Check_IP')?['outputs']?['statusCode'], 0)), '); ', if(equals(coalesce(actions('Check_IP')?['outputs']?['statusCode'], 0), 401), 'the API refused the credential: IsMaliciousCredential takes the X-API-KEY value, or the API key alone with IsMaliciousApiSecret set', 'check authentication, quota or timeout'))",
+                      "Verdict": "unknown",
+                      "API message": "@coalesce(actions('Refusal_message')?['outputs'], '')"
                     }
                   },
                   "runAfter": {
                     "Validate_response": [
+                      "Failed",
+                      "TimedOut",
+                      "Skipped"
+                    ],
+                    "Refusal_message": [
+                      "Succeeded",
                       "Failed",
                       "TimedOut",
                       "Skipped"
@@ -334,6 +399,9 @@
         "parameters": {
           "IsMaliciousCredential": {
             "value": "[parameters('IsMaliciousCredential')]"
+          },
+          "IsMaliciousApiSecret": {
+            "value": "[parameters('IsMaliciousApiSecret')]"
           },
           "MaxIPsPerIncident": {
             "value": "[parameters('MaxIPsPerIncident')]"

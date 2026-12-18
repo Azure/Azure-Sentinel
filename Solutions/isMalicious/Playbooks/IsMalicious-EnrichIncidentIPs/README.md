@@ -14,13 +14,18 @@ second feed connector or constitute a certified Content Hub solution.
 
 - Microsoft Sentinel workspace and permission to deploy Logic Apps/API connections.
 - IsMalicious account with API access/quota: [API documentation](https://ismalicious.com/api-docs).
-- Complete `X-API-KEY` credential, Base64 of `apiKey:apiSecret`. The raw API key
-  alone is insufficient. Treat the encoded credential as a secret.
+- The `X-API-KEY` value shown under API credentials on the IsMalicious account
+  page, Base64 of `apiKey:apiSecret`, in `IsMaliciousCredential`. Or the API key
+  alone in `IsMaliciousCredential` with its secret in `IsMaliciousApiSecret`: the
+  playbook then sends Base64 of `apiKey:apiSecret` itself. The API key alone,
+  without its secret, is refused on every lookup. Treat both values as secrets.
 
 Deploy `azuredeploy.json` as a custom ARM template in the desired resource group.
 The workflow uses the `Microsoft.Logic/workflows` resource API `2019-05-01`;
 its workflow definition schema remains `2016-06-01`.
-`IsMaliciousCredential` is a secure-string deployment/workflow parameter.
+`IsMaliciousCredential` and the optional `IsMaliciousApiSecret` are secure-string
+deployment/workflow parameters. Leave `IsMaliciousApiSecret` empty when
+`IsMaliciousCredential` holds the `X-API-KEY` value.
 Set `MaxIPsPerIncident` between 1 and 50, based on your account quota.
 The workflow is **Disabled by default** so it cannot issue requests before setup.
 
@@ -53,7 +58,10 @@ HTTP status code safely even when the HTTP action has no outputs. Finalization
 runs after successful, failed, timed-out or skipped loops, and the comment
 identifies entity/loop statuses so a partial lookup is not presented as complete.
 Authentication errors (401/403), quota/rate limits (429) and transient server
-failures must be corrected and retried deliberately.
+failures must be corrected and retried deliberately. On a 401 the row names the
+credential parameters to check and, in `API message`, gives the API's own
+explanation of the refusal (its JSON `message`, which never contains the
+credential).
 
 `evidence.verdict` comes from the server. Missing optional scores remain empty,
 not zero. Risk and confidence are separate columns. Context source rows are
@@ -62,7 +70,8 @@ not counted as detections. Full reasons and contradictions remain visible;
 
 The HTTP action hides its inputs/outputs in run history to protect credentials.
 Only selected non-credential response fields enter the incident comment.
-No API key, response headers or full upstream error bodies are written there.
+No API key, response headers or full upstream error bodies are written there;
+of an error body, only the API's `message` field is kept.
 
 ## Validation
 
@@ -100,7 +109,7 @@ This playbook is a community contribution maintained by IsMalicious. It is not s
 
 | Need | Where |
 | --- | --- |
-| Playbook, deployment or run issues | Email [contact@ismalicious.com](mailto:contact@ismalicious.com) or use the [support page](https://ismalicious.com/support). Include the Logic App run ID, the failing action name, the HTTP status shown in the incident comment, and the playbook version (1.0.0). Redact the API key and any customer data. |
+| Playbook, deployment or run issues | Email [contact@ismalicious.com](mailto:contact@ismalicious.com) or use the [support page](https://ismalicious.com/support). Include the Logic App run ID, the failing action name, the HTTP status shown in the incident comment, and the playbook version (1.1.0). Redact the API key and any customer data. |
 | API reference, authentication and error codes | [API documentation](https://ismalicious.com/api-docs) |
 | Microsoft Sentinel integration guide | [IsMalicious for Microsoft Sentinel](https://ismalicious.com/integrations/microsoft-sentinel) |
 | Account, API key and quota | [Pricing and plans](https://ismalicious.com/pricing); quota and plan questions go to [contact@ismalicious.com](mailto:contact@ismalicious.com) |
