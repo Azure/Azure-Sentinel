@@ -700,25 +700,15 @@ function collectSolutionSourceTableSchemas(solutionDir: string): SolutionSourceT
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const fullPath = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        if (!skipDirs.has(entry.name.toLowerCase())) {
-          walk(fullPath);
+        if (skipDirs.has(entry.name.toLowerCase())) {
+          continue;
         }
+        walk(fullPath);
       } else if (entry.isFile() && entry.name.toLowerCase().endsWith(".json")) {
         try {
           const parsed = JSON.parse(fs.readFileSync(fullPath, "utf8"));
           const relPath = path.relative(process.cwd(), fullPath).replace(/\\/g, "/");
-          const tables = discoverTablesInJsonObject(parsed, relPath);
-          all.push(...tables);
-          const resources = Array.isArray(parsed) ? parsed : [parsed];
-          const hasTopLevelTable = resources.some(resource => resource && typeof resource === "object" &&
-            typeof resource.type === "string" && resource.type.toLowerCase() === TABLE_RESOURCE_TYPE);
-          const inCcfConnectorDir = Array.from(ccfConnectorDirs).some(folder => {
-            const relative = path.relative(folder, fullPath);
-            return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
-          });
-          if (hasTopLevelTable && inCcfConnectorDir) {
-            packagePaths.add(normalizePath(fullPath));
-          }
+          results.push(...discoverTablesInJsonObject(parsed, relPath));
         } catch {
           // Syntax errors are handled by JSON Syntax validator.
         }
@@ -727,14 +717,11 @@ function collectSolutionSourceTableSchemas(solutionDir: string): SolutionSourceT
   }
 
   walk(solutionDir);
-  return {
-    all,
-    packageBound: hasManifest ? all.filter(table => packagePaths.has(normalizePath(table.filePath))) : [],
-  };
+  return results;
 }
 
 function validateSingleFileTableSchemas(tables: DiscoveredTableSchema[], filePath: string): string[] {
-  const errors: string[] = [];
+  const errors = validateDuplicateTableSchemas(tables);
   const customTables = tables.filter(t => t.classification === "custom_log");
 
   for (const tbl of customTables) {
@@ -762,12 +749,35 @@ function validateSingleFileTableSchemas(tables: DiscoveredTableSchema[], filePat
   return errors;
 }
 
+function validateDuplicateTableSchemas(tables: DiscoveredTableSchema[]): string[] {
+  const byName = new Map<string, DiscoveredTableSchema[]>();
+  for (const table of tables.filter(t => t.classification === "custom_log")) {
+    const key = table.tableName.toLowerCase();
+    byName.set(key, [...(byName.get(key) || []), table]);
+  }
+  const signature = (table: DiscoveredTableSchema) => JSON.stringify([
+    table.tableDescription,
+    table.customColumns.map(column => [
+      column.name.toLowerCase(), column.dataType.toLowerCase(), column.description,
+    ]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+  ]);
+  const errors: string[] = [];
+  for (const duplicates of byName.values()) {
+    if (duplicates.some(table => signature(table) !== signature(duplicates[0]))) {
+      errors.push(
+        `[VAL-TBL-03] Conflicting duplicate custom table definitions for '${duplicates[0].tableName}' (${duplicates.map(t => t.filePath).join(", ")}).`,
+      );
+    }
+  }
+  return errors;
+}
+
 function validatePackagePreservation(
   sourceTables: DiscoveredTableSchema[],
   packagedTables: DiscoveredTableSchema[],
   packageRelPath: string,
 ): string[] {
-  const errors: string[] = [];
+  const errors = validateDuplicateTableSchemas(sourceTables);
   const customSource = sourceTables.filter(t => t.classification === "custom_log");
   if (customSource.length === 0) {
     return errors;
@@ -781,78 +791,53 @@ function validatePackagePreservation(
     sourceByLower.set(key, list);
   }
 
-  const packagedByLower = new Map<string, DiscoveredTableSchema>();
+  const packagedByLower = new Map<string, DiscoveredTableSchema[]>();
   for (const tbl of packagedTables.filter(t => t.classification === "custom_log")) {
-    packagedByLower.set(tbl.tableName.toLowerCase(), tbl);
+    const key = tbl.tableName.toLowerCase();
+    packagedByLower.set(key, [...(packagedByLower.get(key) || []), tbl]);
   }
 
   for (const [key, srcList] of sourceByLower.entries()) {
     const canonical = srcList[0];
-    if (srcList.length > 1) {
-      const refDesc = canonical.tableDescriptionValid ? canonical.tableDescription : null;
-      const refCols = new Map(
-        canonical.customColumns.map(c => [c.name.toLowerCase(), c.descriptionValid ? c.description : null]),
-      );
-      for (const dup of srcList.slice(1)) {
-        const dupDesc = dup.tableDescriptionValid ? dup.tableDescription : null;
-        const dupCols = new Map(
-          dup.customColumns.map(c => [c.name.toLowerCase(), c.descriptionValid ? c.description : null]),
-        );
-        let conflict = refDesc === null || dupDesc === null || refDesc !== dupDesc || refCols.size !== dupCols.size;
-        if (!conflict) {
-          for (const [cName, cDesc] of refCols.entries()) {
-            if (!dupCols.has(cName) || dupCols.get(cName) === null || cDesc === null || dupCols.get(cName) !== cDesc) {
-              conflict = true;
-              break;
-            }
-          }
-        }
-        if (conflict) {
-          errors.push(
-            `[VAL-TBL-03] Conflicting duplicate custom table definitions for '${canonical.tableName}' across source files (${srcList.map(s => s.filePath).join(", ")}).`,
-          );
-          break;
-        }
-      }
-    }
-
-    const pkgTbl = packagedByLower.get(key);
-    if (!pkgTbl) {
+    const pkgTables = packagedByLower.get(key);
+    if (!pkgTables) {
       errors.push(
         `[VAL-TBL-03] Custom table '${canonical.tableName}' defined in '${canonical.filePath}' is missing from '${packageRelPath}'.`,
       );
       continue;
     }
 
-    if (
-      !canonical.tableDescriptionValid ||
-      !pkgTbl.tableDescriptionValid ||
-      !canonical.tableDescription ||
-      !pkgTbl.tableDescription ||
-      canonical.tableDescription !== pkgTbl.tableDescription
-    ) {
-      errors.push(
-        `[VAL-TBL-03] Custom table '${canonical.tableName}' table description in '${packageRelPath}' does not preserve the authored description in '${canonical.filePath}'.`,
-      );
-    }
-
-    const pkgCols = new Map(pkgTbl.customColumns.map(c => [c.name.toLowerCase(), c]));
-    for (const srcCol of canonical.customColumns) {
-      const pkgCol = pkgCols.get(srcCol.name.toLowerCase());
-      if (!pkgCol) {
-        errors.push(
-          `[VAL-TBL-03] Custom column '${canonical.tableName}.${srcCol.name}' from '${canonical.filePath}' is missing in '${packageRelPath}'.`,
-        );
-      } else if (
-        !srcCol.descriptionValid ||
-        !pkgCol.descriptionValid ||
-        !srcCol.description ||
-        !pkgCol.description ||
-        srcCol.description !== pkgCol.description
+    for (const pkgTbl of pkgTables) {
+      if (
+        !canonical.tableDescriptionValid ||
+        !pkgTbl.tableDescriptionValid ||
+        !canonical.tableDescription ||
+        !pkgTbl.tableDescription ||
+        canonical.tableDescription !== pkgTbl.tableDescription
       ) {
         errors.push(
-          `[VAL-TBL-03] Custom column '${canonical.tableName}.${srcCol.name}' description in '${packageRelPath}' does not preserve the authored description in '${canonical.filePath}'.`,
+          `[VAL-TBL-03] Custom table '${canonical.tableName}' table description in '${packageRelPath}' does not preserve the authored description in '${canonical.filePath}'.`,
         );
+      }
+
+      const pkgCols = new Map(pkgTbl.customColumns.map(c => [c.name.toLowerCase(), c]));
+      for (const srcCol of canonical.customColumns) {
+        const pkgCol = pkgCols.get(srcCol.name.toLowerCase());
+        if (!pkgCol) {
+          errors.push(
+            `[VAL-TBL-03] Custom column '${canonical.tableName}.${srcCol.name}' from '${canonical.filePath}' is missing in '${packageRelPath}'.`,
+          );
+        } else if (
+          !srcCol.descriptionValid ||
+          !pkgCol.descriptionValid ||
+          !srcCol.description ||
+          !pkgCol.description ||
+          srcCol.description !== pkgCol.description
+        ) {
+          errors.push(
+            `[VAL-TBL-03] Custom column '${canonical.tableName}.${srcCol.name}' description in '${packageRelPath}' does not preserve the authored description in '${canonical.filePath}'.`,
+          );
+        }
       }
     }
   }
@@ -864,10 +849,6 @@ export function isValidCustomTableSchemas(
   filePath: string,
   parsedJson?: unknown,
 ): { hasCustomTables: boolean; hasAnyTables: boolean } {
-  if (filePath.includes("Templates")) {
-    return { hasCustomTables: false, hasAnyTables: false };
-  }
-
   const jsonObj = parsedJson !== undefined ? parsedJson : JSON.parse(fs.readFileSync(filePath, "utf8"));
   const discovered = discoverTablesInJsonObject(jsonObj, filePath);
   const solutionDir = findSolutionDirForFile(filePath);
@@ -877,15 +858,8 @@ export function isValidCustomTableSchemas(
       fs.existsSync(packagePath) &&
       path.resolve(filePath).toLowerCase() === path.resolve(packagePath).toLowerCase(),
   );
-  const customTables = discovered.filter(t => t.classification === "custom_log");
-  if (!isMainTemplate && customTables.length === 0) {
-    return { hasCustomTables: false, hasAnyTables: discovered.length > 0 };
-  }
-
-  const solutionSources = solutionDir && fs.existsSync(solutionDir)
-    ? collectSolutionSourceTableSchemas(solutionDir)
-    : { all: [], packageBound: [] };
-  const sourceCustomTables = isMainTemplate ? solutionSources.packageBound.filter(t => t.classification === "custom_log") : [];
+  const allSolutionSourceTables = isMainTemplate && solutionDir ? collectSolutionSourceTableSchemas(solutionDir) : [];
+  const sourceCustomTables = allSolutionSourceTables.filter(t => t.classification === "custom_log");
 
   if (discovered.length === 0 && sourceCustomTables.length === 0) {
     return { hasCustomTables: false, hasAnyTables: false };
@@ -895,17 +869,13 @@ export function isValidCustomTableSchemas(
   }
 
   const errors = validateSingleFileTableSchemas(discovered, filePath);
-  if (isMainTemplate) {
+  if (isMainTemplate && allSolutionSourceTables.length > 0) {
     for (const srcTable of sourceCustomTables) {
       errors.push(...validateSingleFileTableSchemas([srcTable], srcTable.filePath));
     }
   }
 
-  const sourceTables = isMainTemplate
-    ? solutionSources.packageBound
-    : solutionSources.packageBound.filter(table => path.resolve(table.filePath).toLowerCase() === path.resolve(filePath).toLowerCase());
-  const customSourceTables = sourceTables.filter(t => t.classification === "custom_log");
-  if (solutionDir && packagePath && customSourceTables.length > 0) {
+  if (solutionDir && packagePath) {
     const packageRelPath = path.relative(process.cwd(), packagePath).replace(/\\/g, "/");
     if (!fs.existsSync(packagePath)) {
       errors.push(
@@ -915,7 +885,18 @@ export function isValidCustomTableSchemas(
       try {
         const pkgJson = isMainTemplate ? jsonObj : JSON.parse(fs.readFileSync(packagePath, "utf8"));
         const packagedTables = isMainTemplate ? discovered : discoverTablesInJsonObject(pkgJson, packageRelPath);
-        errors.push(...validatePackagePreservation(customSourceTables, packagedTables, packageRelPath));
+        const solutionSources = isMainTemplate ? allSolutionSourceTables : collectSolutionSourceTableSchemas(solutionDir);
+        const targetTableNames = new Set(customTables.map(t => t.tableName.toLowerCase()));
+        const sourceTables = isMainTemplate
+          ? solutionSources
+          : solutionSources.filter(t => targetTableNames.has(t.tableName.toLowerCase()));
+        errors.push(
+          ...validatePackagePreservation(
+            sourceTables.length > 0 ? sourceTables : discovered,
+            packagedTables,
+            packageRelPath,
+          ),
+        );
       } catch (e: unknown) {
         const msg = e instanceof Error ? e.message : String(e);
         errors.push(`[VAL-TBL-03] Failed to inspect '${packageRelPath}' for table schema preservation: ${msg}`);
