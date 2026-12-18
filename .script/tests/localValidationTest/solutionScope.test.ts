@@ -17,6 +17,20 @@ function validateJsonInPath(solutionPath: string) {
 }
 
 describe("local validation folder scope", () => {
+  for (const option of ["--only", "--skip"]) {
+    for (const args of [[option], [option, "--json"]]) {
+      it(`rejects ${args.join(" ")} when the validator list is missing`, () => {
+        const result = spawnSync("node", [validatorPath, ...args], {
+          cwd: repoRoot,
+          encoding: "utf8",
+        });
+        expect(result.status).to.equal(2);
+        expect(result.stderr).to.contain(`${option} requires a validator list`);
+        expect(result.stdout).to.equal("");
+      });
+    }
+  }
+
   for (const solutionFolder of ["CiscoASA", "Endpoint Threat Protection Essentials"]) {
     it(`validates only current JSON files under Solutions/${solutionFolder}`, () => {
       const result = validateJsonInPath(path.join("Solutions", solutionFolder));
