@@ -9,7 +9,7 @@
       "id": "ServiceNowCMDBConnector",
       "title": "ServiceNow CMDB (via Codeless Connector Framework)",
       "publisher": "Microsoft",
-      "descriptionMarkdown": "The [ServiceNow CMDB Data Connector](https://www.servicenow.com/) allows ingesting Configuration Management Database (CMDB) and Asset Management records from ServiceNow into Microsoft Sentinel. This connector retrieves multiple records from the ServiceNow Table API for specified tables including Asset Management (alm_asset), Configuration Items (cmdb_ci), Computer CIs (cmdb_ci_computer), and Server CIs (cmdb_ci_server). This connector is built on the Microsoft Sentinel Codeless Connector Platform and supports DCR-based ingestion time transformations for efficient query execution. Refer to [ServiceNow Table API documentation](https://www.servicenow.com/docs/r/api-reference/rest-apis/c_TableAPI.html?section=c_TableAPI) for more information.",
+      "descriptionMarkdown": "The [ServiceNow CMDB Data Connector](https://www.servicenow.com/) ingests Configuration Management Database (CMDB) and Asset Management records into Microsoft Sentinel using Basic authentication or OAuth 2.0 client credentials. It retrieves ServiceNow Table API records for Asset Management (alm_asset), Configuration Items (cmdb_ci), Computer CIs (cmdb_ci_computer), Server CIs (cmdb_ci_server), CI Relationships (cmdb_rel_ci), Network Adapter CIs (cmdb_ci_network_adapter, Preview), and Business Applications (cmdb_ci_business_app, Preview). Built on the Microsoft Sentinel Codeless Connector Platform, it supports DCR-based ingestion time transformations. Refer to [ServiceNow Table API documentation](https://www.servicenow.com/docs/r/api-reference/rest-apis/c_TableAPI.html?section=c_TableAPI) for more information.",
       "graphQueries": [
         {
           "metricName": "Total CMDB records",
@@ -37,6 +37,16 @@
           "baseQuery": "ServiceNowCmdbRelCi"
         },
         {
+          "metricName": "Total Network Adapter data received",
+          "legend": "Network Adapters",
+          "baseQuery": "ServiceNowCmdbCiNetworkAdapter"
+        },
+        {
+          "metricName": "Total Business Application data received",
+          "legend": "Business Applications",
+          "baseQuery": "ServiceNowCmdbCiBusinessApp"
+        },
+        {
           "metricName": "CMDB record summary",
           "legend": "CMDB Summary",
           "baseQuery": "ServiceNowCmdbCi | summarize count()"
@@ -46,6 +56,14 @@
         {
           "description": "Sample of 20 recent CMDB records",
           "query": "ServiceNowCmdbCi\n| take 20"
+        },
+        {
+          "description": "Sample of 20 network adapters",
+          "query": "ServiceNowCmdbCiNetworkAdapter\n| take 20"
+        },
+        {
+          "description": "Sample of 20 business applications",
+          "query": "ServiceNowCmdbCiBusinessApp\n| take 20"
         }
       ],
       "dataTypes": [
@@ -68,6 +86,14 @@
         {
           "name": "ServiceNowCmdbRelCi",
           "lastDataReceivedQuery": "ServiceNowCmdbRelCi\n| where TimeGenerated > ago(6h)\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+        },
+        {
+          "name": "ServiceNowCmdbCiNetworkAdapter",
+          "lastDataReceivedQuery": "ServiceNowCmdbCiNetworkAdapter\n| where TimeGenerated > ago(6h)\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+        },
+        {
+          "name": "ServiceNowCmdbCiBusinessApp",
+          "lastDataReceivedQuery": "ServiceNowCmdbCiBusinessApp\n| where TimeGenerated > ago(6h)\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
         }
       ],
       "connectivityCriteria": [
@@ -77,7 +103,7 @@
         {
           "type": "IsConnectedQuery",
           "value": [
-            "union ServiceNowAlmAsset, ServiceNowCmdbCi, ServiceNowCmdbCiComputer, ServiceNowCmdbCiServer, ServiceNowCmdbRelCi | where TimeGenerated > ago(1h) | take 1"
+            "union ServiceNowAlmAsset, ServiceNowCmdbCi, ServiceNowCmdbCiComputer, ServiceNowCmdbCiServer, ServiceNowCmdbRelCi, ServiceNowCmdbCiNetworkAdapter, ServiceNowCmdbCiBusinessApp | where TimeGenerated > ago(1h) | take 1"
           ]
         }
       ],
@@ -165,33 +191,101 @@
                         }
                       },
                       {
-                        "type": "Textbox",
+                        "type": "Radio",
                         "parameters": {
-                          "label": "Username",
-                          "placeholder": "admin",
-                          "type": "text",
-                          "name": "username",
+                          "title": "Authentication type",
+                          "name": "authenticationType",
                           "validations": {
                             "required": true
-                          }
-                        }
-                      },
-                      {
-                        "type": "Textbox",
-                        "parameters": {
-                          "label": "Password",
-                          "placeholder": "Enter your ServiceNow password",
-                          "type": "password",
-                          "name": "password",
-                          "validations": {
-                            "required": true
-                          }
+                          },
+                          "options": [
+                            {
+                              "label": "Basic authentication",
+                              "value": "Basic",
+                              "instructions": [
+                                {
+                                  "type": "Textbox",
+                                  "parameters": {
+                                    "label": "Username",
+                                    "placeholder": "ServiceNow username",
+                                    "type": "text",
+                                    "name": "username",
+                                    "validations": {
+                                      "required": true
+                                    }
+                                  }
+                                },
+                                {
+                                  "type": "Textbox",
+                                  "parameters": {
+                                    "label": "Password",
+                                    "placeholder": "Enter your ServiceNow password",
+                                    "type": "password",
+                                    "name": "password",
+                                    "validations": {
+                                      "required": true
+                                    }
+                                  }
+                                }
+                              ]
+                            },
+                            {
+                              "label": "OAuth 2.0 client credentials",
+                              "value": "OAuth2",
+                              "instructions": [
+                                {
+                                  "type": "InfoMessage",
+                                  "parameters": {
+                                    "text": "Configure an active ServiceNow inbound OAuth client credentials application with an OAuth Application User permitted to read the selected tables. Enable glide.oauth.inbound.client.credential.grant_type.enabled. CCF uses your instance's /oauth_token.do endpoint; do not enter an access token.",
+                                    "visible": true,
+                                    "inline": true
+                                  }
+                                },
+                                {
+                                  "type": "Textbox",
+                                  "parameters": {
+                                    "label": "Client ID",
+                                    "placeholder": "ServiceNow OAuth client ID",
+                                    "type": "text",
+                                    "name": "clientId",
+                                    "validations": {
+                                      "required": true
+                                    }
+                                  }
+                                },
+                                {
+                                  "type": "Textbox",
+                                  "parameters": {
+                                    "label": "Client secret",
+                                    "placeholder": "ServiceNow OAuth client secret",
+                                    "type": "password",
+                                    "name": "clientSecret",
+                                    "validations": {
+                                      "required": true
+                                    }
+                                  }
+                                },
+                                {
+                                  "type": "Textbox",
+                                  "parameters": {
+                                    "label": "Scope (optional)",
+                                    "placeholder": "Leave blank unless your OAuth application requires a scope",
+                                    "type": "text",
+                                    "name": "scope",
+                                    "validations": {
+                                      "required": false
+                                    }
+                                  }
+                                }
+                              ]
+                            }
+                          ]
                         }
                       },
                       {
                         "type": "InfoMessage",
                         "parameters": {
-                          "text": "Basic Authentication is used.",
+                          "text": "When switching authentication, delete the existing connection before adding its replacement for the same instance and tables to avoid overlapping collection.",
                           "visible": true,
                           "inline": true
                         }
@@ -227,6 +321,14 @@
                             {
                               "key": "cmdb_rel_ci",
                               "text": "CI Relationships (cmdb_rel_ci)"
+                            },
+                            {
+                              "key": "cmdb_ci_network_adapter",
+                              "text": "Network Adapter CIs (cmdb_ci_network_adapter) (Preview)"
+                            },
+                            {
+                              "key": "cmdb_ci_business_app",
+                              "text": "Business Applications (cmdb_ci_business_app) (Preview)"
                             }
                           ],
                           "isMultiSelect": true,
