@@ -198,10 +198,6 @@ sample, or create a scheduled rule from each query with the settings stored in t
 Both rules find the expected SAP systems and clients from the **SAP Heartbeat** records in
 `SentinelHealth`.
 
-The `SAP - Data collection health check` rule evaluates the tables of the retired agent-based
-(containerized) connector, such as `SAP_HeartBeat_CL`. It does not evaluate agentless
-connections; use the two rules above instead.
-
 Limits:
 
 - A connection whose destination points to the **wrong SAP client** reports that client in its
@@ -358,10 +354,17 @@ Do not include `AgentId`, `SystemUniqueId`, `TimeGenerated` or `_ItemId` in the 
 differ between the original and the duplicate record. Query-time deduplication does not
 delete stored rows or reverse ingestion charges.
 
+---
+
 ## SAP ingestion analysis and exclusion candidates
 
-These queries analyze **already ingested SAP Security Audit Log data** independently of
-the backfill procedure. Use them in the Microsoft Sentinel Logs view to investigate
+> [!NOTE]
+> **Separate topic: ingestion volume tuning.** The sections above find and close collection
+> gaps. This section helps you review SAP ingestion volume and is independent of the
+> backfill procedure.
+
+These queries analyze **already ingested SAP Security Audit Log data**. Use them in the
+Microsoft Sentinel Logs view to investigate
 truncation, understand volume patterns, and identify high-volume accounts for review.
 They do not change collection or configure exclusions.
 

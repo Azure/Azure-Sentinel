@@ -325,12 +325,12 @@ T1 straight away.
    confirmed gaps with the [time-slice backfill tool](../TimeSliceBackfill/README.md).
 
 > [!IMPORTANT]
-> **Duplicates while A and B both run.** Both connections ingest the same events, and the
-> iFlow does not deduplicate them. Stopping A does not remove records it already ingested.
-> For rules and workbooks whose lookback covers the overlap, agree on one active source or
-> deduplicate in the query. `ABAPAuditLog` has no unique event ID; see
-> [Duplicates](../TimeSliceBackfill/README.md#duplicates) for a composite key to validate.
-> Query-time deduplication does not delete stored rows or reverse ingestion charges.
+> **Expect duplicates while A and B both run.** Both connections ingest the same events, and
+> the iFlow does not deduplicate them. This temporary overlap is intended: completeness takes
+> precedence over deduplication. Deduplicate only where duplicates cause a real problem, and
+> only with a key validated against SAP. `ABAPAuditLog` has no unique event ID, so an
+> unvalidated key can drop legitimate events; see
+> [Duplicates](../TimeSliceBackfill/README.md#duplicates).
 
 #### If the destination name must stay the same
 
