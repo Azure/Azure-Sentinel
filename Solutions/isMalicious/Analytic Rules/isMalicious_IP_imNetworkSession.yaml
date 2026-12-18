@@ -1,0 +1,88 @@
+id: cc3a2ad7-bc66-4003-b069-d379d47e94a4
+name: isMalicious - IP indicator matched in network sessions (ASIM)
+description: |
+  'Matches the source or destination IP address of network sessions against active isMalicious IP indicators ingested through the Threat Intelligence - TAXII connector. Only indicators with an isMalicious score of 40 or more raise an alert: 60 and above as High, 40 to 59 as Medium. This rule uses [ASIM](https://aka.ms/AboutASIM) and supports any source that supports the ASIM NetworkSession schema.'
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: isMaliciousTAXII
+    dataTypes:
+      - ThreatIntelIndicators
+  - connectorId: ThreatIntelligenceTaxii
+    dataTypes:
+      - ThreatIntelIndicators
+queryFrequency: 1h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - CommandAndControl
+relevantTechniques:
+  - T1071
+query: |
+  let dt_lookBack = 1h;
+  let ioc_lookBack = 14d;
+  let IP_TI = materialize(
+    ThreatIntelIndicators
+    | where TimeGenerated >= ago(ioc_lookBack)
+    | where SourceSystem =~ "isMalicious" or tostring(parse_json(Data).created_by_ref) == "identity--b67e0a86-3f48-5d6d-9b3b-7f4bc1e0a7c4"
+    | extend IndicatorType = replace(@"\[|\]|\""", "", tostring(split(ObservableKey, ":", 0)))
+    | where IndicatorType in ("ipv4-addr", "ipv6-addr")
+    | summarize LatestIndicatorTime = arg_max(TimeGenerated, *) by Id, ObservableValue
+    | where IsActive and (ValidUntil > now() or isempty(ValidUntil))
+    | extend IsmScore = coalesce(toint(parse_json(Data).x_opencti_score), toint(Confidence))
+    | where IsmScore >= 40
+    | extend TI_ipEntity = ObservableValue
+  );
+  IP_TI
+  | join kind=innerunique (
+      _Im_NetworkSession(starttime=ago(dt_lookBack))
+      | where isnotempty(SrcIpAddr) or isnotempty(DstIpAddr)
+      | summarize imNWS_mintime = min(TimeGenerated), imNWS_maxtime = max(TimeGenerated) by SrcIpAddr, DstIpAddr, Dvc, EventProduct, EventVendor
+      | lookup (IP_TI | project TI_ipEntity, SrcMatch = IsActive) on $left.SrcIpAddr == $right.TI_ipEntity
+      | lookup (IP_TI | project TI_ipEntity, DstMatch = IsActive) on $left.DstIpAddr == $right.TI_ipEntity
+      | where SrcMatch or DstMatch
+      | extend IoCIP = iff(SrcMatch, SrcIpAddr, DstIpAddr), IoCDirection = iff(SrcMatch, "Source", "Destination")
+    ) on $left.TI_ipEntity == $right.IoCIP
+  | where isempty(ValidUntil) or imNWS_mintime < ValidUntil
+  | extend Description = tostring(parse_json(Data).description), Labels = tostring(parse_json(Data).labels)
+  | extend AlertSeverity = iff(IsmScore >= 60, "High", "Medium")
+  | project imNWS_mintime, imNWS_maxtime, IoCIP, IoCDirection, SrcIpAddr, DstIpAddr, Dvc, EventVendor, EventProduct, IsmScore, AlertSeverity, Description, Labels, Id, ValidUntil
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IoCIP
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: Dvc
+customDetails:
+  IsmScore: IsmScore
+  IoCDirection: IoCDirection
+  IoCDescription: Description
+  IoCLabels: Labels
+  IndicatorId: Id
+  IoCExpirationTime: ValidUntil
+  EventStartTime: imNWS_mintime
+  EventEndTime: imNWS_maxtime
+alertDetailsOverride:
+  alertDisplayNameFormat: isMalicious IP {{IoCIP}} seen as network session {{IoCDirection}}
+  alertDescriptionFormat: The {{IoCDirection}} address {{IoCIP}} of a network session matched an active isMalicious indicator with a score of {{IsmScore}}.
+  alertSeverityColumnName: AlertSeverity
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: 1d
+    matchingMethod: Selected
+    groupByEntities:
+      - IP
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+tags:
+  - Schema: ASIMNetworkSession
+    SchemaVersion: 0.2.4
+version: 1.0.0
+kind: Scheduled

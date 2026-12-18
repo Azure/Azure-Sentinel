@@ -1,0 +1,90 @@
+id: 6dd0cbef-83dc-484b-be1c-400a59d214f7
+name: isMalicious - URL indicator matched in web sessions (ASIM)
+description: |
+  'Matches requested URLs against active isMalicious URL indicators ingested through the Threat Intelligence - TAXII connector. Only indicators with an isMalicious score of 40 or more raise an alert: 60 and above as High, 40 to 59 as Medium. This rule uses [ASIM](https://aka.ms/AboutASIM) and supports any source that supports the ASIM WebSession schema.'
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: isMaliciousTAXII
+    dataTypes:
+      - ThreatIntelIndicators
+  - connectorId: ThreatIntelligenceTaxii
+    dataTypes:
+      - ThreatIntelIndicators
+queryFrequency: 1h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - InitialAccess
+  - CommandAndControl
+relevantTechniques:
+  - T1566
+  - T1071
+query: |
+  let HAS_ANY_MAX = 10000;
+  let dt_lookBack = 1h;
+  let ioc_lookBack = 14d;
+  let URL_TI = materialize(
+    ThreatIntelIndicators
+    | where TimeGenerated >= ago(ioc_lookBack)
+    | where SourceSystem =~ "isMalicious" or tostring(parse_json(Data).created_by_ref) == "identity--b67e0a86-3f48-5d6d-9b3b-7f4bc1e0a7c4"
+    | extend IndicatorType = replace(@"\[|\]|\""", "", tostring(split(ObservableKey, ":", 0)))
+    | where IndicatorType == "url"
+    | summarize LatestIndicatorTime = arg_max(TimeGenerated, *) by Id, ObservableValue
+    | where IsActive and (ValidUntil > now() or isempty(ValidUntil))
+    | extend IsmScore = coalesce(toint(parse_json(Data).x_opencti_score), toint(Confidence))
+    | where IsmScore >= 40
+    | extend MaliciousUrl = tolower(ObservableValue)
+  );
+  let URL_TI_list = toscalar(
+    URL_TI
+    | summarize NIoCs = dcount(MaliciousUrl), Urls = make_set(MaliciousUrl)
+    | project Urls = iff(NIoCs > HAS_ANY_MAX, dynamic([]), Urls)
+  );
+  URL_TI
+  | join kind=innerunique (
+      _Im_WebSession(starttime=ago(dt_lookBack), url_has_any=URL_TI_list)
+      | extend RequestedUrl = tolower(Url), Event_TimeGenerated = TimeGenerated
+      | where isnotempty(RequestedUrl)
+    ) on $left.MaliciousUrl == $right.RequestedUrl
+  | where isempty(ValidUntil) or Event_TimeGenerated < ValidUntil
+  | summarize Event_TimeGenerated = arg_max(Event_TimeGenerated, *) by Id, SrcIpAddr, RequestedUrl
+  | extend Description = tostring(parse_json(Data).description), Labels = tostring(parse_json(Data).labels)
+  | extend AlertSeverity = iff(IsmScore >= 60, "High", "Medium")
+  | project Event_TimeGenerated, RequestedUrl, SrcIpAddr, IsmScore, AlertSeverity, Description, Labels, Id, ValidUntil
+entityMappings:
+  - entityType: URL
+    fieldMappings:
+      - identifier: Url
+        columnName: RequestedUrl
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: SrcIpAddr
+customDetails:
+  IsmScore: IsmScore
+  IoCDescription: Description
+  IoCLabels: Labels
+  IndicatorId: Id
+  IoCExpirationTime: ValidUntil
+alertDetailsOverride:
+  alertDisplayNameFormat: isMalicious URL requested by {{SrcIpAddr}}
+  alertDescriptionFormat: A web request to {{RequestedUrl}} matched an active isMalicious indicator with a score of {{IsmScore}}.
+  alertSeverityColumnName: AlertSeverity
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: 1d
+    matchingMethod: Selected
+    groupByEntities:
+      - URL
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+tags:
+  - Schema: ASIMWebSession
+    SchemaVersion: 0.2.6
+version: 1.0.0
+kind: Scheduled
