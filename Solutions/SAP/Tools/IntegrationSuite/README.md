@@ -301,7 +301,8 @@ T1 straight away.
   up to about 60 minutes after the save.
 - Until both have refreshed, requests go to T1 (no longer accessible) or to T2 with T1's
   token. Both fail with HTTP 401.
-- HTTP 401 windows are discarded and are **not** covered by the seven-day automatic retry.
+- On HTTP 401 the connector requests a new token only if the cached one is about to expire.
+  Otherwise the window is discarded and is **not** covered by the seven-day automatic retry.
   The result is a gap of up to about an hour that must be backfilled.
 
 #### Recommended: add the new connection next to the old one
@@ -318,17 +319,15 @@ T1 straight away.
    successful messages in B's CPI message monitor, and `ABAPAuditLog` events for **every**
    expected `SystemId`/`ClientId`. A heartbeat or HTTP 200 alone does not prove that the
    right client's data arrives.
-4. **Switch analytics.** Move parsers, analytics rules, workbooks and automation that use A
-   to B, and record the cutover time in UTC.
-5. **Remove A.** Delete A's connection, then keep the old tenant and credentials working for
+4. **Remove A.** Delete A's connection, then keep the old tenant and credentials working for
    at least one more hour.
-6. **Reconcile.** Compare the data around the switch with SAP source records. Recover
+5. **Reconcile.** Compare the data around the switch with SAP source records. Recover
    confirmed gaps with the [time-slice backfill tool](../TimeSliceBackfill/README.md).
 
 > [!IMPORTANT]
 > **Duplicates while A and B both run.** Both connections ingest the same events, and the
 > iFlow does not deduplicate them. Stopping A does not remove records it already ingested.
-> For rules and workbooks whose lookback crosses the cutover, agree on one active source or
+> For rules and workbooks whose lookback covers the overlap, agree on one active source or
 > deduplicate in the query. `ABAPAuditLog` has no unique event ID; see
 > [Duplicates](../TimeSliceBackfill/README.md#duplicates) for a composite key to validate.
 > Query-time deduplication does not delete stored rows or reverse ingestion charges.
