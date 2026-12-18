@@ -1,0 +1,114 @@
+id: ab8e353a-0531-4ef4-9904-15705f8b5224
+name: Chromium browser profile tampering to sideload an extension (Secure Preferences rewrite or headless remote debugging)
+description: |
+  Identifies a non-browser process rewriting a Chromium browser's Secure Preferences file, or a script starting a headless browser with remote debugging, as used to silently install malicious extensions by a December 2026 ClickFix campaign and PEEP.
+description-detailed: |
+  Identifies two ways malware installs a browser extension without the Web Store or a user prompt in Chrome, Edge,
+  Brave, Opera, Vivaldi and Chromium.
+  Chromium browsers record installed extensions in a protected settings file called Secure Preferences, which carries
+  integrity values (HMACs and a "super_mac") so that other programs cannot add entries. In December 2026 Microsoft
+  Threat Intelligence described a ClickFix campaign that rewrote Secure Preferences and recomputed these values to
+  register an unpacked "PDF Viewer" extension, and also launched a hidden, headless browser with a remote debugging
+  port to drive the extensions page through the Chrome DevTools Protocol. The extension stole cookies, captured
+  screenshots and injected JavaScript. The PEEP browser RAT forged the same integrity values to inject its extension
+  into Chrome and Edge profiles, and infostealers use headless remote debugging to read cookies.
+  Signals:
+  - Secure Preferences in a browser profile is created, modified or replaced by a process that is not the browser
+    (DeviceFileEvents). Browsers are the only normal writers of this file.
+  - A browser is started with both --headless and --remote-debugging-port (or --remote-debugging-pipe) by a process
+    that is not the browser or a test-automation driver (DeviceProcessEvents).
+  Results are grouped per device and account, and labelled:
+  - High: Secure Preferences written by a non-browser process, or a headless debugging browser started by a shell or
+    script host (PowerShell, cmd, wscript, cscript, mshta, rundll32, regsvr32) or by a program in AppData, Temp,
+    ProgramData or Users\Public. Devices with both signals list both.
+  - Medium: a headless debugging browser started by another program, such as Python or Node.js outside user folders.
+  False positives and exclusions:
+  - Browser installers and updaters (setup.exe) and profile-management tools (robocopy, FSLogix, Citrix Profile
+    Management) are excluded through ExpectedWriters; add your own roaming or backup tools.
+  - Playwright, Puppeteer and Selenium test runs are excluded by their browser cache paths and driver processes.
+    Other automation frameworks will appear as Medium; review the launcher command line.
+  Known limits:
+  - Defender for Endpoint may not record every write to Secure Preferences, so the process signal is kept as an
+    independent signal.
+  - A malicious program that runs from Program Files and starts the browser with no headless flag is not reported.
+  Reference: https://www.microsoft.com/en-us/security/blog/2026/12/08/clickfix-campaign-targets-crypto-users-with-ai-coding-agent/
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceFileEvents
+      - DeviceProcessEvents
+tactics:
+  - Persistence
+  - DefenseEvasion
+  - CredentialAccess
+relevantTechniques:
+  - T1176
+  - T1112
+  - T1539
+query: |
+  let lookback = 14d;
+  let Browsers = dynamic(["chrome.exe", "msedge.exe", "brave.exe", "opera.exe", "vivaldi.exe", "chromium.exe"]);
+  // Chromium profile roots (Opera keeps Secure Preferences in its "Opera Stable" folder)
+  let ProfileRootPattern = @"(?i)\\(google\\chrome|microsoft\\edge|bravesoftware\\brave-browser|opera software\\opera[^\\]*|vivaldi|chromium)\\";
+  // Installers, updaters and profile-management tools that may legitimately copy the file
+  let ExpectedWriters = dynamic(["setup.exe", "robocopy.exe", "frxsvc.exe", "frxccds.exe", "UserProfileManager.exe"]);
+  let AutomationDrivers = dynamic(["chromedriver.exe", "msedgedriver.exe"]);
+  let AutomationPathPattern = @"(?i)(\\ms-playwright\\|\\puppeteer\\|\\\.cache\\selenium\\|chrome-headless-shell)";
+  let ScriptLaunchers = dynamic(["powershell.exe", "pwsh.exe", "cmd.exe", "wscript.exe", "cscript.exe", "mshta.exe", "rundll32.exe", "regsvr32.exe"]);
+  let UserWritablePattern = @"(?i)\\(appdata|temp|programdata|users\\public)\\";
+  let PreferenceWrites = DeviceFileEvents
+      | where TimeGenerated >= ago(lookback)
+      | where FileName =~ "Secure Preferences"
+      | where ActionType in ("FileCreated", "FileModified", "FileRenamed")
+      | where FolderPath matches regex ProfileRootPattern
+      | where not(InitiatingProcessFileName in~ (Browsers)) and not(InitiatingProcessFileName in~ (ExpectedWriters))
+      | project TimeGenerated, DeviceId, DeviceName, AccountName = InitiatingProcessAccountName,
+          Signal = "Secure Preferences written by a non-browser process",
+          Browser = extract(ProfileRootPattern, 1, FolderPath),
+          Actor = InitiatingProcessFileName, ActorCommandLine = InitiatingProcessCommandLine,
+          Evidence = FolderPath, IsHigh = true, IsPreferenceWrite = true;
+  let HeadlessDebugging = DeviceProcessEvents
+      | where TimeGenerated >= ago(lookback)
+      | where FileName in~ (Browsers)
+      | where ProcessCommandLine contains "--headless"
+      | where ProcessCommandLine contains "--remote-debugging-port" or ProcessCommandLine contains "--remote-debugging-pipe"
+      | where not(InitiatingProcessFileName in~ (Browsers)) and not(InitiatingProcessFileName in~ (AutomationDrivers))
+      | where not(FolderPath matches regex AutomationPathPattern)
+      | extend ScriptLauncher = InitiatingProcessFileName in~ (ScriptLaunchers)
+      | extend LauncherInUserFolder = InitiatingProcessFolderPath matches regex UserWritablePattern
+      | project TimeGenerated, DeviceId, DeviceName, AccountName,
+          Signal = iff(ScriptLauncher or LauncherInUserFolder,
+              "Headless remote-debugging browser started by a script or user-folder program",
+              "Headless remote-debugging browser started by another program"),
+          Browser = FileName, Actor = InitiatingProcessFileName, ActorCommandLine = InitiatingProcessCommandLine,
+          Evidence = ProcessCommandLine, IsHigh = ScriptLauncher or LauncherInUserFolder, IsPreferenceWrite = false;
+  union PreferenceWrites, HeadlessDebugging
+  | summarize FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), Events = count(),
+      Signals = make_set(Signal), Browsers = make_set(Browser), Actors = make_set(Actor),
+      ActorCommandLines = make_set(ActorCommandLine, 5), Evidence = make_set(Evidence, 5),
+      High = max(toint(IsHigh)), PreferenceWrite = max(toint(IsPreferenceWrite))
+      by DeviceId, DeviceName, AccountName
+  | extend Verdict = strcat(iff(High == 1, "High: ", "Medium: "), strcat_array(Signals, "; "))
+  | project FirstSeen, LastSeen, DeviceName, AccountName, Verdict, Events, Browsers, Actors, ActorCommandLines,
+      Evidence, PreferenceWrite, DeviceId
+  | order by Verdict asc, LastSeen desc
+  | extend AccountCustomEntity = AccountName, HostCustomEntity = DeviceName
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountCustomEntity
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: HostCustomEntity
+version: 1.0.0
+metadata:
+    source:
+        kind: Community
+    author:
+        name: Syed Ishrar Ali
+    support:
+        tier: Community
+    categories:
+        domains: [ "Security - Threat Protection" ]
