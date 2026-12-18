@@ -120,9 +120,20 @@ def query_table_references(
             and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", token)
             and (index + 1 == len(tokens) or tokens[index + 1].casefold() == "as" or tokens[index + 1] == "|")
         )
-        if lowered in known or is_custom or is_simple_base:
-            previous = tokens[index - 1].casefold() if index else ""
-            at_start = index == 0 or previous in {"=", "(", ",", ";", "join", "union", "lookup", "from"}
+        previous = tokens[index - 1].casefold() if index else ""
+        is_make_graph_nodes = (
+            previous == "with"
+            and index + 1 < len(tokens)
+            and tokens[index + 1].casefold() == "on"
+            and lowered not in let_bindings
+            and re.fullmatch(r"[A-Za-z_]\w*", token)
+        )
+        if lowered in known or is_custom or is_simple_base or is_make_graph_nodes:
+            at_start = (
+                index == 0
+                or previous in {"=", "(", ",", ";", "join", "union", "lookup", "from"}
+                or is_make_graph_nodes
+            )
             if not at_start:
                 continue
             canonical = known.get(lowered, token)
