@@ -1,7 +1,12 @@
 # Changelog for imWebSession.yaml
 
+## Version 0.6.9
+
+- (2026-12-16) Preserve upstream provider routing and cutoff handling while registering the Cato Cloud source parser. - [PR #15671](https://github.com/Azure/Azure-Sentinel/pull/15671)
+
 ## Version 0.6.8
 
+- (2026-11-25) Add Cato Cloud WebSession filtering parser - [PR #15671](https://github.com/Azure/Azure-Sentinel/pull/15671)
 - (2026-12-03) Honor exact workspace watchlist keys and forward raw-event cutoffs without converting built-in identities. - [PR #15979](https://github.com/Azure/Azure-Sentinel/pull/15979)
 - Set the declared schema version to `1.0.0`.
 

@@ -1,7 +1,16 @@
 # Changelog for ASimWebSession.yaml
 
+## Version 0.5.12
+
+- (2026-12-16) Preserve upstream provider routing and cutoff handling while registering the Cato Cloud source parser. - [PR #15671](https://github.com/Azure/Azure-Sentinel/pull/15671)
+
+## Version 0.5.11
+
+- (2026-12-01) Pass ASIM disable settings to the Cato source parser. - [PR #15671](https://github.com/Azure/Azure-Sentinel/pull/15671)
+
 ## Version 0.5.10
 
+- (2026-11-25) Add Cato Cloud WebSession parser to the source-agnostic parser - [PR #15671](https://github.com/Azure/Azure-Sentinel/pull/15671)
 - (2026-12-03) Honor exact workspace watchlist keys and forward raw-event cutoffs without converting built-in identities. - [PR #15979](https://github.com/Azure/Azure-Sentinel/pull/15979)
 - Set the declared schema version to `1.0.0`.
 

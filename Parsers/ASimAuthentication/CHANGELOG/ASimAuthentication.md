@@ -1,7 +1,16 @@
 # Changelog for ASimAuthentication.yaml
 
+## Version 0.2.33
+
+- (2026-12-16) Preserve upstream provider routing and cutoff handling while registering the Cato Cloud source parser. - [PR #15671](https://github.com/Azure/Azure-Sentinel/pull/15671)
+
+## Version 0.2.32
+
+- (2026-12-01) Pass ASIM disable settings to the Cato source parser. - [PR #15671](https://github.com/Azure/Azure-Sentinel/pull/15671)
+
 ## Version 0.2.31
 
+- (2026-11-25) Add Cato Cloud Authentication parser to the source-agnostic parser - [PR #15671](https://github.com/Azure/Azure-Sentinel/pull/15671)
 - (2026-12-03) Honor exact workspace watchlist keys and forward raw-event cutoffs without converting built-in identities. - [PR #15982](https://github.com/Azure/Azure-Sentinel/pull/15982)
 - Set the declared schema version to `1.0.0`.
 
@@ -105,14 +114,14 @@
 
 - (2024-12-12) authentication native parser - [PR #11545](https://github.com/Azure/Azure-Sentinel/pull/11545)
 
+## Version 0.2.5
+
+- (2024-05-16) Cisco umbrella playbook changes and repackage - [PR #11603](https://github.com/Azure/Azure-Sentinel/pull/11603)
+
 ## Version 0.2.4
 
 - (2024-06-19) april entity mapping updates diana p3 - [PR #10342](https://github.com/Azure/Azure-Sentinel/pull/10342)
 - (2024-04-12) Authentication parser filter update - [PR #10243](https://github.com/Azure/Azure-Sentinel/pull/10243)
-
-## Version 0.2.5
-
-- (2024-05-16) Cisco umbrella playbook changes and repackage - [PR #11603](https://github.com/Azure/Azure-Sentinel/pull/11603)
 
 ## Version 0.2.3
 
@@ -122,15 +131,15 @@
 
 - (2023-09-18) Multiple ASIM Parser Changes - [PR #9032](https://github.com/Azure/Azure-Sentinel/pull/9032)
 
+## Version 0.2.1
+
+- (2023-07-24) Fix-Authentication-Parsers - [PR #8615](https://github.com/Azure/Azure-Sentinel/pull/8615)
+
 ## Version 0.2
 
 - (2023-08-21) ASIM Authentication Event schema parser with its sample and test data for VMware Carbon Black Cloud - [PR #8831](https://github.com/Azure/Azure-Sentinel/pull/8831)
 - (2023-07-27) Cisco ISE Authentication Schema Parser - [PR #8304](https://github.com/Azure/Azure-Sentinel/pull/8304)
 - (2022-02-21) renaming disable flag Dns Auth Web Nw - [PR #4222](https://github.com/Azure/Azure-Sentinel/pull/4222)
-
-## Version 0.2.1
-
-- (2023-07-24) Fix-Authentication-Parsers - [PR #8615](https://github.com/Azure/Azure-Sentinel/pull/8615)
 
 ## Version 0.0
 

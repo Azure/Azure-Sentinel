@@ -1,7 +1,12 @@
 # Changelog for imAuditEvent.yaml
 
+## Version 0.1.16
+
+- (2026-12-16) Preserve upstream provider routing and cutoff handling while registering the Cato Cloud source parser. - [PR #15671](https://github.com/Azure/Azure-Sentinel/pull/15671)
+
 ## Version 0.1.15
 
+- (2026-11-25) Add Cato Cloud AuditEvent filtering parser - [PR #15671](https://github.com/Azure/Azure-Sentinel/pull/15671)
 - (2026-12-03) Honor exact workspace watchlist keys and forward raw-event cutoffs without converting built-in identities. - [PR #15985](https://github.com/Azure/Azure-Sentinel/pull/15985)
 - Set the declared schema version to `1.0.0`.
 
@@ -36,13 +41,14 @@
 - Add Oracle OCI filtering parser to imAuditEvent
 
 ## Version 0.1.7
+
 - (2026-09-14) [ASIM] AuditEvent - Alibaba Cloud ActionTrail (New Filtering Parser) - [PR #15120](https://github.com/Azure/Azure-Sentinel/pull/15120)
 - Add Alibaba Cloud ActionTrail filtering parser to imAuditEvent
 
 ## Version 0.1.6
+
 - (2026-03-10) [ASIM] AuditEvent - Azure Key Vault (New Parser) - [PR #13745](https://github.com/Azure/Azure-Sentinel/pull/13745)
 - Add SQL Security Audit events parser to ASimAuditEvent
-
 - (2026-03-10) [ASIM] AuditEvent - Azure Key Vault (New Parser) - [PR #13757](https://github.com/Azure/Azure-Sentinel/pull/13757)
 - Add Azure Key Vault parser to imAuditEvent
 
