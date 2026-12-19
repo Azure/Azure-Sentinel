@@ -1,0 +1,34 @@
+id: ae71434f-72bd-466b-9078-480ab46edf77
+name: Reco - Audit log activity by user (excluding reads)
+description: |
+  'Summarizes Reco audit log activity over the last 7 days by user, module and action, leaving out read-only API calls and calls made with API keys. Use it to review who signed in and who changed or triggered something in Reco.'
+requiredDataConnectors:
+  - connectorId: RecoPlatformConnector
+    dataTypes:
+      - RecoAuditLogs_CL
+tactics:
+  - DefenseEvasion
+relevantTechniques:
+  - T1562
+query: |
+  RecoAuditLogs_CL
+  | where TimeGenerated > ago(7d)
+  | where isnotempty(UserEmail)
+  | where not(Action matches regex @"/(Get|List|Fetch|Is[A-Z])|(Query|Count|Facet)$")
+  | summarize
+      Events = count(),
+      LastSeen = max(Timestamp),
+      Objects = make_set(ObjectName, 20),
+      SourceIps = make_set(RemoteAddr, 20)
+      by UserEmail, Module, Action
+  | order by Events desc
+  | extend AccountName = tostring(split(UserEmail, "@")[0]), UPNSuffix = tostring(split(UserEmail, "@")[1])
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountName
+      - identifier: UPNSuffix
+        columnName: UPNSuffix
+version: 1.0.0
+kind: Scheduled
