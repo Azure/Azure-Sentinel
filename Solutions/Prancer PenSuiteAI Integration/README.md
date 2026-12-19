@@ -31,17 +31,17 @@ rule, and a set of automation playbooks.
   human-approval-gated Teams notification for crown-jewel-reaching findings. All playbooks are
   read-only/notification-only — none execute remediation actions.
 - **Ingestion health** is monitored in-product by the *Data-quality degradation or ingestion
-  staleness* analytic rule, which raises a Sentinel incident if no new `PrancerFindings_CL` rows
+  staleness* analytic rule, which raises a Microsoft Sentinel incident if no new `PrancerFindings_CL` rows
   arrive within the expected window, so a silent connector failure doesn't go unnoticed.
 
 ## Prerequisites
 
 - A Prancer account with scan results (IaC/CSPM, PAC, or SwarmHack) configured to push to this
   solution's Log Analytics workspace. Contact [support@prancer.io](mailto:support@prancer.io) or
-  your Prancer account team to enable Sentinel export for your tenant.
+  your Prancer account team to enable Microsoft Sentinel export for your tenant.
 - Permission to deploy Data Connector Rules (DCR), a Data Collection Endpoint (DCE), and the
-  solution's content types (analytic rules, workbook, watchlist, playbooks) in your Sentinel
-  workspace.
+  solution's content types (analytic rules, workbook, watchlist, playbooks) in your
+  Microsoft Sentinel workspace.
 - For playbooks: permission to create Logic Apps and the relevant API connections
   (Microsoft Sentinel, Office 365, Microsoft Teams, depending on which playbooks you deploy).
 

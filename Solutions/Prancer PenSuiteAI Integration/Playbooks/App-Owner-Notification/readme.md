@@ -1,6 +1,6 @@
 # App-Owner Notification
 
-**Trust class: fully autonomous (read-only against Sentinel; sends a notification email
+**Trust class: fully autonomous (read-only against Microsoft Sentinel; sends a notification email
 and calls a customer-provided lookup endpoint, no infrastructure or customer-facing state
 change).**
 
@@ -33,7 +33,7 @@ GitHub URL once merged into `Azure/Azure-Sentinel`.)*
 
 ## Prerequisites
 
-1. The Prancer Sentinel solution's Data Connector, Parser, and `PrancerFindings_CL` table
+1. The Prancer PenSuiteAI solution's Data Connector, Parser, and `PrancerFindings_CL` table
    must already be deployed and receiving data.
 2. An analytic rule that sets `Config_ID` in `customDetails` must be enabled (today's
    published `SwarmHack High Confidence Critical Findings From Prancer` rule projects
@@ -46,7 +46,7 @@ GitHub URL once merged into `Azure/Azure-Sentinel`.)*
    - replace the `Lookup_app_owner_via_HTTP_(customer-provided_endpoint)` action with a
      lookup against a Microsoft Sentinel Watchlist you populate with `ConfigId` →
      owner-email mappings (a Watchlist-based alternative to the HTTP call — swap the HTTP
-     action for the Sentinel connector's "Get watchlist by alias"/"Get watchlist item"
+     action for the Microsoft Sentinel connector's "Get watchlist by alias"/"Get watchlist item"
      actions if you prefer not to stand up a separate HTTP endpoint).
 4. An API key/token for the owner-lookup endpoint, if applicable (`OwnerLookupApiKey`).
 
@@ -68,7 +68,7 @@ GitHub URL once merged into `Azure/Azure-Sentinel`.)*
 - **Owner lookup**: implemented as a generic parameterized HTTP GET rather than a named
   CMDB/ITSM connector, since no specific customer owner-mapping system was specified.
   This is the primary "bring your own data source" surface in this playbook, called out
-  explicitly per Prerequisite 3 above (including a Sentinel Watchlist as a concrete
+  explicitly per Prerequisite 3 above (including a Microsoft Sentinel Watchlist as a concrete
   alternative wiring).
 - **Notification channel**: chose the Office 365 Outlook "Send an email (V2)" action
   (high-confidence, ubiquitous connector shape) over a Teams direct-message action, since

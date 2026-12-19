@@ -53,7 +53,7 @@ GitHub URL once merged into `Azure/Azure-Sentinel`.)*
 
 ## Prerequisites
 
-1. The Prancer Sentinel solution's Data Connector, Parser, and `PrancerFindings_CL` table
+1. The Prancer PenSuiteAI solution's Data Connector, Parser, and `PrancerFindings_CL` table
    must already be deployed and receiving data.
 2. An analytic rule that sets `Crown_Jewels`, `Kill_Chain`, `Risk_Score`, `Confidence`, and
    `URL` in `customDetails` must be enabled — `SwarmHack High Confidence Critical Findings
@@ -93,7 +93,7 @@ GitHub URL once merged into `Azure/Azure-Sentinel`.)*
 - **"Post adaptive card and wait for a response"**: this is the one action in this
   inventory built with the lowest confidence in its exact `path`/`queries`/response-schema
   values. The Teams connector's wait-for-response adaptive-card action is real and widely
-  used in published Sentinel/Logic Apps playbooks, but the precise `operationId`/`path`
+  used in published Microsoft Sentinel/Logic Apps playbooks, but the precise `operationId`/`path`
   string varies by connector API version, and could not be confirmed with certainty in
   this pass. **Do not treat the literal JSON as final** — reconcile it against Logic Apps
   Designer (Insert an action → Microsoft Teams → "Post adaptive card and wait for a

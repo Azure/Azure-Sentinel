@@ -1,6 +1,6 @@
 # Scheduled Executive Digest
 
-**Trust class: fully autonomous (read-only against Sentinel/Log Analytics; sends an
+**Trust class: fully autonomous (read-only against Microsoft Sentinel/Log Analytics; sends an
 email, no infrastructure or customer-facing state change).**
 
 Runs weekly and emails a board-deck-ready summary of the trailing week's Prancer
@@ -29,7 +29,7 @@ GitHub URL once merged into `Azure/Azure-Sentinel`.)*
 
 ## Prerequisites
 
-1. The Prancer Sentinel solution's Data Connector, Parser, and `PrancerFindings_CL` table
+1. The Prancer PenSuiteAI solution's Data Connector, Parser, and `PrancerFindings_CL` table
    must already be deployed and receiving data (a full trailing week of data is needed for
    a meaningful first digest).
 2. The Log Analytics workspace GUID (`WorkspaceId` parameter) hosting `PrancerFindings_CL`.
@@ -58,7 +58,7 @@ GitHub URL once merged into `Azure/Azure-Sentinel`.)*
 - **Email delivery**: uses the Office 365 Outlook connector's "Send an email (V2)" action
   (a very standard, high-confidence connector shape). A generic SMTP/HTTP action is a
   reasonable alternative if the target tenant doesn't use Exchange Online — not built here
-  since Office 365 Outlook is the more common case for Sentinel-adjacent tenants.
+  since Office 365 Outlook is the more common case for Microsoft Sentinel-adjacent tenants.
 - The trailing-week KQL query computes the prior-week `RiskScore` average via a `toscalar`
   subquery for the delta calculation; if `PrancerFindings_CL` volume is very low in a given
   week (e.g., a new customer with limited scan history), the delta may be based on very few

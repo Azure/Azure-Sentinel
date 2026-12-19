@@ -33,7 +33,7 @@ GitHub URL once merged into `Azure/Azure-Sentinel`.)*
 
 ## Prerequisites
 
-1. The Prancer Sentinel solution's Data Connector, Parser (`PrancerFindings`), and
+1. The Prancer PenSuiteAI solution's Data Connector, Parser (`PrancerFindings`), and
    `PrancerFindings_CL` table must already be deployed and receiving data (Phase 1 of
    this content effort).
 2. At least one analytic rule that sets `UniqueFindingId` in `customDetails` (e.g.,
@@ -69,6 +69,6 @@ GitHub URL once merged into `Azure/Azure-Sentinel`.)*
   fallback rather than a guessed connector action name — swap for the native Azure Monitor
   Logs connector action during deployment if preferred.
 - **"Add comment to incident (V3)"**: modeled on the standard Microsoft Sentinel connector
-  shape used broadly across published Sentinel playbook templates. Reconcile the exact
+  shape used broadly across published Microsoft Sentinel playbook templates. Reconcile the exact
   `path`/`apiVersion` against your tenant's connector definition in Logic Apps Designer
   before first deployment.

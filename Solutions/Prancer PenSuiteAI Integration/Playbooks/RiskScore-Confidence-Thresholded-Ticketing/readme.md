@@ -1,6 +1,6 @@
 # RiskScore/Confidence-Thresholded Ticketing
 
-**Trust class: fully autonomous (read-only against Sentinel; writes only to an external
+**Trust class: fully autonomous (read-only against Microsoft Sentinel; writes only to an external
 ticketing system, no Azure infrastructure or customer resource state is changed).**
 
 Auto-files a ticket only for findings where both independent SwarmHack scoring signals
@@ -33,7 +33,7 @@ GitHub URL once merged into `Azure/Azure-Sentinel`.)*
 
 ## Prerequisites
 
-1. The Prancer Sentinel solution's Data Connector, Parser, and `PrancerFindings_CL` table
+1. The Prancer PenSuiteAI solution's Data Connector, Parser, and `PrancerFindings_CL` table
    must already be deployed and receiving data.
 2. An analytic rule that sets `Risk_Score` and `Confidence` in `customDetails` (e.g.,
    `SwarmHack High Confidence Critical Findings From Prancer`) must be enabled.
