@@ -201,6 +201,11 @@ See the script documentation for details:
 
 ## Version History
 
+### v9.16 - Staged Kusto snapshot refresh
+
+**Analyzer imports:**
+- Validate all 15 CSVs before ingestion, preview the additive content schema rollout offline, and verify staged and live rows without dropping analyzer tables or replacing their mappings. See the [migration and recovery guide](script-docs/upload_to_kusto.md).
+
 ### v9.15 - Embedded ASIM schema browsing
 
 **Primary ASIM navigation:**

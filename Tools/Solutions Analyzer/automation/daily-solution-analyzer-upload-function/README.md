@@ -29,9 +29,9 @@ Timer trigger schedule in [function_app.py](function_app.py):
 Grant the Function App managed identity permissions on the Kusto database:
 
 - Admin path: `.add database <db> ingestors ('aadapp=<objectId>')`
-- And if needed for DDL (drop/create): admin-level permissions for table management
+- Check permissions for staging table and mapping creation, ingestion, readback, failure inspection, data replacement and stage cleanup.
 
-The uploader drops and recreates target tables before ingestion, so table admin permissions are required.
+Analyzer refresh requires existing compatible targets. Complete the [separate schema rollout](../../script-docs/upload_to_kusto.md) first. Do not enable competing refresh jobs for shared tables.
 
 ## Local test
 
@@ -60,7 +60,7 @@ Recommended:
 
 This workflow needs:
 
-- Python/Kusto SDK control (table drop/create/mapping + queued ingestion)
+- Python/Kusto SDK control (staging, queued ingestion and verified replacement)
 - Strong retry/error logging
 - Easy reuse of existing upload logic
 
