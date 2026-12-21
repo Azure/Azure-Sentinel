@@ -1,0 +1,55 @@
+id: a791101a-5719-4cd7-9e83-053f5d5b1e00
+kind: Scheduled
+name: SAP BTP - Successful login from an untrusted domain
+description: |
+  Identifies successful sign-ins by users whose email domain is not in the SAPBTPTrustedDomains watchlist.
+  Populate the watchlist before enabling this rule; it produces no results when no valid domains are configured.
+severity: Informational
+status: InPreview
+requiredDataConnectors:
+  - connectorId: SAPBTPAuditEvents
+    dataTypes:
+      - SAPBTPAuditLog_CL
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - InitialAccess
+relevantTechniques:
+  - T1078.004
+query: |
+  let trustedDomains = materialize(
+      _GetWatchlist("SAPBTPTrustedDomains")
+      | extend Domain = tolower(trim(@"[\s]+", tostring(SearchKey)))
+      | where Domain matches regex @"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$"
+      | distinct Domain
+  );
+  let trustedDomainCount = toscalar(trustedDomains | count);
+  SAPBTPAuditLog_CL
+  | where Category == "audit.security-events" and Message has "UserAuthenticationSuccess"
+  | extend Actor = iff(UserName contains "@", UserName, extract(@"UserAuthenticationSuccess \('([^']+)'\)", 1, tostring(Message)))
+  | extend UserPrincipalName = extract(@"([^/@\s]+@[^/@\s]+)", 1, Actor)
+  | where UserPrincipalName matches regex @"^[^@\s]+@[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)+$"
+  | extend Domain = tolower(tostring(split(UserPrincipalName, "@")[1]))
+  | where trustedDomainCount > 0 and Domain !in (trustedDomains)
+  | extend AccountName = tostring(split(UserPrincipalName, "@")[0]), UPNSuffix = Domain
+  | project TimeGenerated, UpdatedOn, UserPrincipalName, AccountName, UPNSuffix, Domain, Tenant, SubaccountName, CloudApp = "SAP BTP"
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountName
+      - identifier: UPNSuffix
+        columnName: UPNSuffix
+  - entityType: CloudApplication
+    fieldMappings:
+      - identifier: Name
+        columnName: CloudApp
+customDetails:
+  Domain: Domain
+  Tenant: Tenant
+  SubaccountName: SubaccountName
+version: 1.0.0

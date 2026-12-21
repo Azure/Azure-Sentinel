@@ -1,0 +1,47 @@
+id: 6155d910-f20c-4615-98c2-87653a69c451
+kind: Scheduled
+name: SAP BTP - Direct user creation
+description: |
+  Identifies user accounts created directly by a user rather than through identity provisioning.
+  The rule detects creation events and does not cover all user master record changes.
+severity: Medium
+status: InPreview
+requiredDataConnectors:
+  - connectorId: SAPBTPAuditEvents
+    dataTypes:
+      - SAPBTPAuditLog_CL
+queryFrequency: 15m
+queryPeriod: 15m
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Persistence
+relevantTechniques:
+  - T1136.003
+query: |
+  SAPBTPAuditLog_CL
+  | where Message.object has "scim user"
+  | where UserName startswith "user/"
+  | extend ObjectId = parse_json(tostring(Message.object.id))
+  | where ObjectId.crudType == "CREATE"
+  | extend TargetUser = tostring(parse_json(tostring(Message.attributes[0].new)).userName), Actor = substring(UserName, 5)
+  | project TimeGenerated, UpdatedOn, Actor, TargetUser, Tenant, SubaccountName, SpaceId, CloudApp = "SAP BTP"
+  | extend AccountName = tostring(split(Actor, "@")[0]), UPNSuffix = tostring(split(Actor, "@")[1])
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountName
+      - identifier: UPNSuffix
+        columnName: UPNSuffix
+  - entityType: CloudApplication
+    fieldMappings:
+      - identifier: Name
+        columnName: CloudApp
+customDetails:
+  TargetUser: TargetUser
+  Tenant: Tenant
+  SubaccountName: SubaccountName
+version: 1.0.0

@@ -1,0 +1,44 @@
+id: 0e2081ee-2e75-4132-a5cb-f4c28c5806fd
+kind: Scheduled
+name: SAP BTP - Cloud Identity Services account locked
+description: |
+  Identifies password lock events that can follow repeated failed sign-in attempts in SAP Cloud Identity Services.
+  Lockouts can also result from legitimate user activity or outdated credentials.
+severity: Low
+status: InPreview
+requiredDataConnectors:
+  - connectorId: SAPBTPAuditEvents
+    dataTypes:
+      - SAPBTPAuditLog_CL
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - CredentialAccess
+relevantTechniques:
+  - T1110
+query: |
+  SAPBTPAuditLog_CL
+  | where Message has "PASSWORD_LOCKED"
+  | extend LockedUser = extract(@"objectId=""([^""]+)""", 1, tostring(Message.data))
+  | project TimeGenerated, UpdatedOn, LockedUser, UserName, Tenant, SubaccountName, CloudApp = "SAP Cloud Identity Services"
+  | extend AccountName = tostring(split(LockedUser, "@")[0]), UPNSuffix = tostring(split(LockedUser, "@")[1])
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountName
+      - identifier: UPNSuffix
+        columnName: UPNSuffix
+  - entityType: CloudApplication
+    fieldMappings:
+      - identifier: Name
+        columnName: CloudApp
+customDetails:
+  LockedUser: LockedUser
+  Tenant: Tenant
+  SubaccountName: SubaccountName
+version: 1.0.0

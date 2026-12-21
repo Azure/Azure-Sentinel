@@ -1,0 +1,47 @@
+id: b6577ae0-6b03-462b-b597-a4eb8b18c5a1
+kind: Scheduled
+name: SAP BTP - Cloud Identity Services SSO domain changed
+description: |
+  Identifies changes to SSO domain configuration in SAP Cloud Identity Services for compliance review.
+  Events can overlap with the existing Cloud Identity Service application configuration monitor.
+severity: Informational
+status: InPreview
+requiredDataConnectors:
+  - connectorId: SAPBTPAuditEvents
+    dataTypes:
+      - SAPBTPAuditLog_CL
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Persistence
+  - DefenseEvasion
+relevantTechniques:
+  - T1556
+query: |
+  SAPBTPAuditLog_CL
+  | where Message contains 'objectType="ssoDomain"'
+  | extend Data = tostring(Message.data)
+  | extend Action = extract(@"action=""([^""]+)""", 1, Data), State = extract(@"state=""([^""]+)""", 1, Data)
+  | project TimeGenerated, UpdatedOn, Action, State, UserName, Tenant, SubaccountName, CloudApp = "SAP Cloud Identity Services"
+  | extend AccountName = tostring(split(UserName, "@")[0]), UPNSuffix = tostring(split(UserName, "@")[1])
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountName
+      - identifier: UPNSuffix
+        columnName: UPNSuffix
+  - entityType: CloudApplication
+    fieldMappings:
+      - identifier: Name
+        columnName: CloudApp
+customDetails:
+  Action: Action
+  State: State
+  Tenant: Tenant
+  SubaccountName: SubaccountName
+version: 1.0.0

@@ -1,0 +1,55 @@
+id: 0a43b2b2-f266-4d8d-960e-5d95e69d087f
+kind: Scheduled
+name: SAP BTP - Destination configuration changed
+description: |
+  Identifies updates to existing destination configurations for review of the target URL and authentication settings.
+  A change does not itself establish that data was transferred or exfiltrated.
+severity: Low
+status: InPreview
+requiredDataConnectors:
+  - connectorId: SAPBTPAuditEvents
+    dataTypes:
+      - SAPBTPAuditLog_CL
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Exfiltration
+relevantTechniques:
+  - T1567
+query: |
+  SAPBTPAuditLog_CL
+  | where Message.object contains "UPDATE from com.sap.cloud.cf.destinations" and Message.status == "END"
+  | extend Attribute = Message.attributes[1]
+  | extend OldDestination = parse_json(tostring(Attribute.old)), NewDestination = parse_json(tostring(Attribute.new))
+  | extend
+      DestinationName = tostring(Attribute.name),
+      OldURL = tostring(OldDestination.URL),
+      NewURL = tostring(NewDestination.URL),
+      OldAuthentication = tostring(OldDestination.Authentication),
+      NewAuthentication = tostring(NewDestination.Authentication)
+  | project TimeGenerated, UpdatedOn, UserName, DestinationName, OldURL, NewURL, OldAuthentication, NewAuthentication, Tenant, SubaccountName, CloudApp = "SAP BTP"
+  | extend AccountName = tostring(split(UserName, "@")[0]), UPNSuffix = tostring(split(UserName, "@")[1])
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountName
+      - identifier: UPNSuffix
+        columnName: UPNSuffix
+  - entityType: CloudApplication
+    fieldMappings:
+      - identifier: Name
+        columnName: CloudApp
+customDetails:
+  DestinationName: DestinationName
+  OldURL: OldURL
+  NewURL: NewURL
+  OldAuthentication: OldAuthentication
+  NewAuthentication: NewAuthentication
+  Tenant: Tenant
+  SubaccountName: SubaccountName
+version: 1.0.0
