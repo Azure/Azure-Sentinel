@@ -85,13 +85,19 @@ ParserQuery: |
       EventStartTime = createdTime_t
       , EventEndTime = updatedTime_t
       , EventUid = workbenchId_s
-      , EventSeverity = severity_s
       , EventMessage = description_s
       , EventOwner = xdrCustomerID_g
       , RuleName = model_s
       , AlertName = workbenchName_s
       , ThreatName = MalwareName_s
       , EventReportUrl = workbenchLink_s
+      , ProcessCommandLine = ProcessCommandLine_s
+      , FileName = FileName_s
+      , FilePath = FileDirectory_s
+      , Url = URL_s
+      , RegistryKey = RegistryKey_s
+      , RegistryValue = RegistryValueName_s
+      , RegistryValueData = RegistryValue_s
   | extend
       EventResult = "Success"
       , EventType = "Alert"
@@ -117,18 +123,20 @@ ParserQuery: |
               investigationResult_s has "Benign", "Benign Positive",
               "Unknown"
           )
+      , EventSeverity = 
+          case(
+              severity_s in~ ("high", "critical"), "High",
+              severity_s =~ "medium", "Medium",
+              severity_s =~ "low", "Low",
+              severity_s =~ "informational", "Informational",
+              ""
+          )
   | where (array_length(alertverdict_has_any) == 0 or AlertVerdict has_any (alertverdict_has_any))
   //parse host and user
-  | mv-apply entities = todynamic(entities) on (
-      extend type = tostring(entities.entityType)
-      | extend value = entities.entityValue
-      | summarize value = make_list(value) by type
-      | summarize entities = make_bag(bag_pack(type, value))
-  )
   | extend 
-      Username = coalesce(UserAccountName_s, tostring(entities.account[0]))
-      , DvcIpAddr = tostring(entities.host[0].ips[0])
-      , host_ = coalesce(HostHostName_s, tostring(entities.host[0].name))
+      Username = extract(@'(?i)"entityType":"account","entityValue":"([^"]+)"', 1, tostring(entities))
+      , DvcIpAddr = extract(@'(?i)"entityType":"host".*"ips":\["([^"]+)', 1, tostring(entities))
+      , host_ = extract(@'(?i)"entityType":"host".*"name":"([^"]+)"', 1, tostring(entities))
   | where (array_length(username_has_any) == 0 or Username has_any (username_has_any))
   | where (array_length(ipaddr_has_any_prefix) == 0 or has_any_ipv4_prefix(DvcIpAddr, ipaddr_has_any_prefix))
   | extend 
@@ -155,32 +163,11 @@ ParserQuery: |
               Username contains "@", "UPN",
               Username contains "\\", "Windows",
               Username contains "OU=", "DN",
-              Username matches regex @"^\d{11}$","AWSId",
               "Simple"
           )
   | where array_length(hostname_has_any) == 0 or DvcHostname has_any (hostname_has_any)
-  //parse indicators
-  | mv-apply indicators = todynamic(indicators) on (
-      extend type = tostring(indicators.type)
-      | extend value = tostring(indicators.value)
-      | summarize value = make_list(value) by type
-      | summarize indicators = make_bag(bag_pack(type, value))
-  )
-  | extend 
-      ProcessCommandLine = coalesce(ProcessCommandLine_s, tostring(indicators.command_line[0]))
-      , FileName = coalesce(FileName_s, tostring(indicators.filename[0]))
-      , FilePath = coalesce(FileDirectory_s, tostring(indicators.fullpath[0]))
-      , FileSHA1 = tostring(indicators.file_sha1[0])
-      , FileSHA256 = tostring(indicators.file_sha256[0])
-      , Url = coalesce(URL_s, tostring(indicators.url[0]))
-      , RegistryKey = coalesce(RegistryKey_s, tostring(indicators.registry_key[0]))
-      , RegistryValue = coalesce(RegistryValueName_s, tostring(indicators.registry_value[0]))
-      , RegistryValueData = coalesce(RegistryValue_s, tostring(indicators.registry_value_data[0]))
   //parse mitre
-  | mv-apply matched_rule = todynamic(matchedRules) on(
-      extend mitre_id = matched_rule.matchedFilters[0].mitreTechniqueIds
-      | summarize AttackTechniques = strcat_array(make_set(mitre_id),", ")
-  )
+  | extend AttackTechniques = replace_string(strcat_array(extract_all(@'(?i)"mitreTechniqueIds":\[([^\]]+)]', tostring(matchedRules)),", ") ,"\"","") 
   | where array_length(attacktactics_has_any) == 0 // Source has no MITRE tactic data
   | where array_length(attacktechniques_has_any) == 0 or AttackTechniques has_any (attacktechniques_has_any)
   //additional details
@@ -237,8 +224,6 @@ ParserQuery: |
       , ProcessCommandLine
       , FileName
       , FilePath
-      , FileSHA1
-      , FileSHA256
       , Url
       , RegistryKey
       , RegistryValue
