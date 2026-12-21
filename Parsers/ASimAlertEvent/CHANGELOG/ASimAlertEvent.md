@@ -1,9 +1,5 @@
 # Changelog for ASimAlertEvent.yaml
 
-## Version 0.2.6
-
-- (2026-12-21) Add TrendAI Visione One Workbench AlertEvent parsers - [PR #15761](https://github.com/Azure/Azure-Sentinel/pull/15761)
-
 ## Version 0.2.5
 
 - (2026-11-27) Add TrendAI Visione One Workbench AlertEvent parsers - [PR #15761](https://github.com/Azure/Azure-Sentinel/pull/15761)
