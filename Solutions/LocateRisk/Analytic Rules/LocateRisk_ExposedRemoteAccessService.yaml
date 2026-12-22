@@ -1,0 +1,53 @@
+id: b0c3795b-1439-4b55-bc5d-45e5f804eb27
+name: LocateRisk - Remote access or database service exposed to the internet
+description: |
+  Identifies newly exposed remote access, file sharing and database services (for example RDP, SSH, Telnet, SMB, VNC, WinRM, MySQL, PostgreSQL, MSSQL, Redis, Elasticsearch, MongoDB) that LocateRisk found reachable from the internet. Such services are frequent entry points for attackers.
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: LocateRiskPush
+    dataTypes:
+      - LocateRiskFindings_CL
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - InitialAccess
+  - Persistence
+relevantTechniques:
+  - T1133
+query: |
+  let SensitivePorts = dynamic([22, 23, 135, 139, 445, 1433, 1521, 2375, 3306, 3389, 5432, 5900, 5985, 5986, 6379, 9200, 11211, 27017]);
+  LocateRiskFindings_CL
+  | where ingestion_time() > ago(1h)
+  | where FindingType == "network" and not(FalsePositive)
+  | extend Port = toint(extract(@'^(\d+)/(tcp|udp)', 1, FindingId))
+  | where Port in (SensitivePorts)
+  | summarize
+      Ports = make_set(Port, 20),
+      Services = make_set(FindingId, 20),
+      MaxRisk = max(Risk),
+      Domain = take_any(Domain),
+      Link = take_any(Link)
+      by Ip
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: Ip
+  - entityType: DNS
+    fieldMappings:
+      - identifier: DomainName
+        columnName: Domain
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+alertDetailsOverride:
+  alertDisplayNameFormat: 'LocateRisk: remote access or database service exposed on {{Ip}}'
+  alertDescriptionFormat: 'LocateRisk found the services {{Services}} reachable from the internet on {{Ip}}.'
+customDetails:
+  Ports: Ports
+  Services: Services
+  MaxRisk: MaxRisk
+version: 1.0.0
+kind: Scheduled
