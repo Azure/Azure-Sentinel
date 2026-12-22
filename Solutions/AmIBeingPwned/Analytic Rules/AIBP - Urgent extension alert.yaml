@@ -1,0 +1,81 @@
+id: e87b27ca-aa44-4c85-8cd7-7903b509710e
+name: AIBP - Urgent extension alert
+version: 1.1.2
+kind: Scheduled
+status: Available
+description: |-
+  Identifies urgent browser extension alerts from Am I Being Pwned, including extensions that can steal logins and extensions that continue running after a block. Review the alert reason and issue state in the custom details.
+severity: High
+requiredDataConnectors:
+  - connectorId: AmIBeingPwnedEventsConnector
+    dataTypes:
+      - AIBPEvents_CL
+queryFrequency: 15m
+queryPeriod: 1d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - CredentialAccess
+  - Persistence
+relevantTechniques:
+  - T1176
+  - T1555
+query: |-
+  AIBPEvents_CL
+  // Use ingestion time to include delayed events.
+  | where ingestion_time() > ago(15m)
+  | where EventType == "alert.raised" and AlertTier == "urgent"
+  | summarize arg_max(TimeGenerated, *) by AlertId
+  | extend MalwareName = iif(isnotempty(ExtensionName), ExtensionName, ExtensionId)
+  | extend Host1 = iif(array_length(Affected) > 0, tostring(Affected[0].machineName), ""), Host2 = iif(array_length(Affected) > 1, tostring(Affected[1].machineName), "")
+  | extend User1 = iif(array_length(Affected) > 0, tostring(Affected[0].userEmail), ""), User2 = iif(array_length(Affected) > 1, tostring(Affected[1].userEmail), "")
+  | project TimeGenerated, AlertId, AlertReason, ThreatId, ExtensionId, ExtensionName, MalwareName, IssueKind, Severity, IssueState, StealsLogins, RemoteCode, InstallCount, AffectedMachines, DashboardUrl, Host1, Host2, User1, User2
+entityMappings:
+  - entityType: Malware
+    fieldMappings:
+      - identifier: Name
+        columnName: MalwareName
+      - identifier: Category
+        columnName: IssueKind
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: Host1
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: Host2
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: User1
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: User2
+customDetails:
+  ExtensionId: ExtensionId
+  AlertReason: AlertReason
+  IssueState: IssueState
+  InstallCount: InstallCount
+  StealsLogins: StealsLogins
+  RemoteCode: RemoteCode
+  AffectedMachines: AffectedMachines
+  ThreatId: ThreatId
+alertDetailsOverride:
+  alertDisplayNameFormat: AIBP urgent alert - {{MalwareName}} ({{AlertReason}})
+  alertDescriptionFormat: Am I Being Pwned raised an urgent alert for {{MalwareName}} ({{ExtensionId}}). Review the alert reason and issue state in the custom details.
+  alertDynamicProperties:
+    - alertProperty: AlertLink
+      value: DashboardUrl
+suppressionEnabled: false
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: 1d
+    matchingMethod: AllEntities
+suppressionDuration: 5h
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
