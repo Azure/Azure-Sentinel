@@ -23,7 +23,7 @@ Content-item-to-table edge list. For every content item that has a KQL query, li
 | `solution_name` | Solution name (empty for standalone content) | Parent solution folder |
 | `solution_folder` | Solution folder name | File system |
 | `solution_github_url` | GitHub URL to the solution's folder | Computed |
-| `content_type` | `analytic_rule`, `hunting_query`, `playbook`, `workbook`, `watchlist`, `summary_rule` | Inferred from file location/structure |
+| `content_type` | Content type, including `custom_detection` and `defender_workbook` | Inferred from file location/structure |
 | `content_id` | Content item identifier | Content file `id` |
 | `content_name` | Content item name | Content file `name` or filename |
 | `content_file` | Source filename | File system |
@@ -33,8 +33,11 @@ Content-item-to-table edge list. For every content item that has a KQL query, li
 
 > Parser functions referenced in queries are resolved to their underlying tables. ASIM parser names (e.g., `_Im_Dns`) are kept as-is and not expanded.
 
+For exact joins to items without IDs, use source identity `(solution_folder, content_type, content_file)` together with the optional `content_id`; do not join on display name or on a synthetic `GitHub Only` solution label. This preserves legacy workbook table edges when documentation grouping and catalog enrichment change display values.
+
 ## Related CSVs
 
-- [`content_items.csv`](content_items.md) — content item metadata; join on `content_id`.
+- [`content_items.csv`](content_items.md) — content item metadata; prefer source identity for empty-ID workbooks and playbooks.
+- [`content_dependencies.csv`](content_dependencies.md) — declared and provenance requirements; distinct from inferred KQL table edges.
 - [`tables.csv`](tables.md) — table metadata; join on `table_name`.
 - [`solutions_connectors_tables_mapping_simplified.csv`](solutions_connectors_tables_mapping_simplified.md) — the parallel edge list for connectors.

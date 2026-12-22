@@ -11,11 +11,10 @@ import { ConnectorCategory } from "./utils/dataConnector.js";
 
 export async function IsValidDataConnectorSchema(filePath: string): Promise<ExitCode> {
 
+  let jsonFile = JSON.parse(fs.readFileSync(filePath, "utf8"));
+  const tableCheck = isValidCustomTableSchemas(filePath, jsonFile);
   if(!filePath.includes('Templates'))
   {
-    let jsonFile = JSON.parse(fs.readFileSync(filePath, "utf8"));
-    const tableCheck = isValidCustomTableSchemas(filePath, jsonFile);
-
     if(isPotentialConnectorJson(jsonFile))
     {
       if(!jsonFile.dataTypes[0].name.includes("Event"))
