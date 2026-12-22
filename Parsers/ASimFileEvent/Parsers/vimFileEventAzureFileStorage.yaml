@@ -1,12 +1,12 @@
 Parser:
   Title: File Activity ASIM filtering parser for Azure File Storage
   Version: "0.1.2"
-  LastUpdated: Dec 01, 2026
+  LastUpdated: Dec 22, 2026
 Product:
   Name: Microsoft Azure File Storage
 Normalization:
   Schema: FileEvent
-  Version: "0.2.1"
+  Version: "1.0.0"
 References:
   - Title: ASIM File Schema
     Link: https://aka.ms/ASimFileEventDoc
@@ -94,7 +94,7 @@ ParserQuery: |
       // **** relevant data filtering;
       | where OperationName in (fileoperations)
       | where ((array_length(srcipaddr_has_any_prefix) == 0) or (has_any_ipv4_prefix(CallerIpAddress, srcipaddr_has_any_prefix))) and 
-          (array_length(actorusername_has_any) == 0) and
+          ((array_length(actorusername_has_any) == 0) or (RequesterUpn has_any (actorusername_has_any))) and
           ((array_length(targetfilepath_has_any) == 0) or (Uri has_any (targetfilepath_has_any))) and 
           (array_length(srcfilepath_has_any) == 0) and
           (array_length(hashes_has_any) == 0) and 
@@ -120,7 +120,7 @@ ParserQuery: |
           ,
           EventSchema='FileEvent'
           ,
-          EventSchemaVersion='0.1.0'
+          EventSchemaVersion='1.0.0'
           ,
           TargetFilePath=tostring(split(Uri, '?')[0]) 
           ,
@@ -133,6 +133,13 @@ ParserQuery: |
           SrcPortNumber=toint(split(CallerIpAddress, ':')[1])
           ,
           HttpUserAgent=UserAgentHeader
+      | where (array_length(targetfilepath_has_any) == 0) or (TargetFilePath has_any (targetfilepath_has_any))
+      | extend
+          ActorUsername = RequesterUpn,
+          ActorUserId = RequesterObjectId
+      | extend
+          ActorUsernameType = iff(isnotempty(ActorUsername), 'UPN', ''),
+          ActorUserIdType = iff(isnotempty(ActorUserId), 'AADID', '')
       | extend TargetFileName=tostring(split(TargetFilePath, '/')[-1])
       | lookup fileoperations on OperationName
       | where ((array_length(eventtype_in) == 0 or EventType in~ (eventtype_in))) 
@@ -142,7 +149,9 @@ ParserQuery: |
           FileName=TargetFileName,
           Dvc=EventProduct,
           IpAddr=SrcIpAddr,
-          Src=SrcIpAddr
+          Src=SrcIpAddr,
+          User=ActorUsername,
+          Url=TargetUrl
   };
   parser (
       starttime=starttime, 

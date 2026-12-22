@@ -1,12 +1,12 @@
 Parser:
   Title: File Activity ASIM parser for Azure File Storage
   Version: "0.1.2"
-  LastUpdated: Dec 01, 2026
+  LastUpdated: Dec 22, 2026
 Product:
   Name: Microsoft Azure File Storage
 Normalization:
   Schema: FileEvent
-  Version: "0.2.1"
+  Version: "1.0.0"
 References:
   - Title: ASIM File Schema
     Link: https://aka.ms/ASimFileEventDoc
@@ -54,13 +54,19 @@ ParserQuery: |
       , EventProduct='Azure File Storage' 
       , EventVendor='Microsoft'
       , EventSchema='FileEvent'
-      , EventSchemaVersion='0.1.0'
+      , EventSchemaVersion='1.0.0'
   	, TargetFilePath=tostring(split(Uri,'?')[0]) 
   	, TargetFilePathType='URL'
     	, TargetUrl=Uri
       ,  SrcIpAddr=tostring(split(CallerIpAddress,':')[0])
       ,  SrcPortNumber=toint(split(CallerIpAddress, ':')[1])
     	, HttpUserAgent=UserAgentHeader
+  | extend
+      ActorUsername = RequesterUpn,
+      ActorUserId = RequesterObjectId
+  | extend
+      ActorUsernameType = iff(isnotempty(ActorUsername), 'UPN', ''),
+      ActorUserIdType = iff(isnotempty(ActorUserId), 'AADID', '')
   | extend TargetFileName=tostring(split(TargetFilePath,'/')[-1])
   | lookup fileoperations on OperationName
   // Aliases
@@ -69,6 +75,8 @@ ParserQuery: |
      FileName=TargetFileName,
      Dvc=EventProduct,
      IpAddr=SrcIpAddr,
-     Src=SrcIpAddr
+     Src=SrcIpAddr,
+     User=ActorUsername,
+     Url=TargetUrl
      };
   parser (disabled = disabled)

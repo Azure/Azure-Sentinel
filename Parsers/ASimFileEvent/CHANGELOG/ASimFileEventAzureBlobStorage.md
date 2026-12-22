@@ -3,6 +3,7 @@
 ## Version 0.1.2
 
 - (2026-12-01) Fix EventProduct, SrcPortNumber type (int), add EventSchema and standard aliases, and fix broken documentation URL - [PR #15848](https://github.com/Azure/Azure-Sentinel/pull/15848)
+- (2026-12-22) Update Normalization.Version and EventSchemaVersion to 1.0.0, map ActorUsername/ActorUserId and User/Url aliases, and add sample data - [PR #15848](https://github.com/Azure/Azure-Sentinel/pull/15848)
 
 ## Version 0.1.1
 
