@@ -1,0 +1,183 @@
+{
+  "name": "LocateRiskPush",
+  "apiVersion": "2022-09-01-preview",
+  "type": "Microsoft.SecurityInsights/dataConnectorDefinitions",
+  "location": "[parameters('workspace-location')]",
+  "kind": "Customizable",
+  "properties": {
+    "connectorUiConfig": {
+      "id": "LocateRiskPush",
+      "title": "LocateRisk External Attack Surface (Push)",
+      "publisher": "LocateRisk",
+      "descriptionMarkdown": "The [LocateRisk](https://www.locaterisk.com) connector sends the findings of the LocateRisk External Attack Surface Management (EASM) platform to Microsoft Sentinel. After every scan, LocateRisk pushes the findings that are new since the last successful push (exposed services, outdated software with known vulnerabilities, certificate and TLS issues, DNS and web misconfigurations) into the `LocateRiskFindings_CL` table, using the Codeless Connector Framework (CCF) Push pattern and the Azure Monitor Logs Ingestion API.",
+      "graphQueries": [
+        {
+          "metricName": "LocateRisk findings",
+          "legend": "LocateRiskFindings_CL",
+          "baseQuery": "LocateRiskFindings_CL"
+        }
+      ],
+      "sampleQueries": [
+        {
+          "description": "High risk findings (risk 4 or 5) of the last 7 days",
+          "query": "LocateRiskFindings_CL\n| where TimeGenerated > ago(7d)\n| where Risk >= 4 and not(FalsePositive)\n| project TimeGenerated, Domain, Ip, Location, FindingType, FindingId, Risk, Details, Link\n| order by Risk desc"
+        },
+        {
+          "description": "Findings per category",
+          "query": "LocateRiskFindings_CL\n| where not(FalsePositive)\n| summarize Findings = count() by FindingType\n| order by Findings desc"
+        },
+        {
+          "description": "Systems with the most high risk findings",
+          "query": "LocateRiskFindings_CL\n| where Risk >= 4 and not(FalsePositive)\n| summarize Findings = count(), Types = make_set(FindingType) by Ip, Location\n| order by Findings desc"
+        }
+      ],
+      "dataTypes": [
+        {
+          "name": "LocateRiskFindings_CL",
+          "lastDataReceivedQuery": "LocateRiskFindings_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+        }
+      ],
+      "connectivityCriteria": [
+        {
+          "type": "IsConnectedQuery",
+          "value": [
+            "LocateRiskFindings_CL\n| summarize LastLogReceived = max(TimeGenerated)\n| project IsConnected = LastLogReceived > ago(120d)"
+          ]
+        }
+      ],
+      "availability": {
+        "status": 1
+      },
+      "permissions": {
+        "resourceProvider": [
+          {
+            "provider": "Microsoft.OperationalInsights/workspaces",
+            "permissionsDisplayText": "read and write permissions are required.",
+            "providerDisplayName": "Workspace",
+            "scope": "Workspace",
+            "requiredPermissions": {
+              "write": true,
+              "read": true,
+              "delete": true
+            }
+          }
+        ],
+        "customs": [
+          {
+            "name": "Microsoft Entra",
+            "description": "Permission to create an app registration in Microsoft Entra ID. Typically requires Entra ID Application Developer role or higher."
+          },
+          {
+            "name": "Microsoft Azure",
+            "description": "Permission to assign the Monitoring Metrics Publisher role on the data collection rule (DCR). Typically requires Azure RBAC Owner or User Access Administrator role."
+          },
+          {
+            "name": "LocateRisk",
+            "description": "A LocateRisk analysis and a user who may change its settings."
+          }
+        ]
+      },
+      "instructionSteps": [
+        {
+          "title": "1. Deploy connector resources",
+          "description": "Creates everything LocateRisk needs to send findings to this workspace.",
+          "instructions": [
+            {
+              "type": "Markdown",
+              "parameters": {
+                "content": "#### Automated configuration\nClicking **Deploy** creates:\n- the custom table `LocateRiskFindings_CL`\n- a Data Collection Rule (DCR) with the stream `Custom-LocateRiskFindings`\n- the Data Collection Endpoint (DCE) used for ingestion\n- a Microsoft Entra application with a client secret\n- the `Monitoring Metrics Publisher` role assignment on the DCR\n\n**Important:** Copy the client secret while the deployment is running. It is shown only once and is no longer visible after the deployment has finished. If you missed it, create a new client secret for the application in Microsoft Entra ID.\n\n**Note:** Deploy the connector from the Azure portal. Deployment from the Microsoft Defender portal is currently not supported for push connectors."
+              }
+            },
+            {
+              "type": "DeployPushConnectorButton",
+              "parameters": {
+                "label": "Deploy LocateRisk push connector resources",
+                "applicationDisplayName": "LocateRisk Sentinel Push Connector"
+              }
+            }
+          ]
+        },
+        {
+          "title": "2. Configure LocateRisk",
+          "description": "In LocateRisk, open the analysis, go to the notification settings and enter the following values under Microsoft Sentinel. LocateRisk then sends the findings of the latest scan right away and the new findings after every scan.",
+          "instructions": [
+            {
+              "type": "CopyableLabel",
+              "parameters": {
+                "label": "Tenant ID (Directory ID)",
+                "fillWith": [
+                  "TenantId"
+                ]
+              }
+            },
+            {
+              "type": "CopyableLabel",
+              "parameters": {
+                "label": "Application (Client) ID",
+                "fillWith": [
+                  "ApplicationId"
+                ],
+                "placeholder": "Deploy push connector to get the Application ID"
+              }
+            },
+            {
+              "type": "CopyableLabel",
+              "parameters": {
+                "label": "Client Secret",
+                "fillWith": [
+                  "ApplicationSecret"
+                ],
+                "placeholder": "Deploy push connector to get the Client Secret"
+              }
+            },
+            {
+              "type": "CopyableLabel",
+              "parameters": {
+                "label": "Data Collection Endpoint URI",
+                "fillWith": [
+                  "DataCollectionEndpoint"
+                ],
+                "placeholder": "Deploy push connector to get the DCE URI"
+              }
+            },
+            {
+              "type": "CopyableLabel",
+              "parameters": {
+                "label": "Data Collection Rule Immutable ID",
+                "fillWith": [
+                  "DataCollectionRuleId"
+                ],
+                "placeholder": "Deploy push connector to get the DCR Immutable ID"
+              }
+            },
+            {
+              "type": "CopyableLabel",
+              "parameters": {
+                "label": "Stream Name",
+                "value": "Custom-LocateRiskFindings"
+              }
+            },
+            {
+              "type": "Markdown",
+              "parameters": {
+                "content": "The client secret is valid for 2 years. LocateRisk reminds you before it expires. To renew it, revoke the access and deploy the connector again, then enter the new values in LocateRisk."
+              }
+            }
+          ]
+        },
+        {
+          "title": "3. Verify data ingestion",
+          "description": "Confirm that findings arrive in the workspace.",
+          "instructions": [
+            {
+              "type": "Markdown",
+              "parameters": {
+                "content": "The first data of a new table can take 5 to 10 minutes to appear. Then run:\n\n```kql\nLocateRiskFindings_CL\n| summarize Findings = count() by FindingType\n```"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
