@@ -3,6 +3,7 @@
 ## Version 0.2.3
 
 - (2026-12-02) Cast DstFQDN (and Dst) to string and split path before port to prevent union column splits, include HttpReferrer in projected output, and fix broken ASIM reference URL and LastUpdated format - [PR #15862](https://github.com/Azure/Azure-Sentinel/pull/15862)
+- (2026-12-21) Update Normalization.Version and EventSchemaVersion to 1.0.0, resolve DvcHostname via _ASIM_ResolveDvcFQDN, and add sample data - [PR #15862](https://github.com/Azure/Azure-Sentinel/pull/15862)
 
 ## Version 0.2.2
 
