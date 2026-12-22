@@ -27,7 +27,7 @@ Solution deprecation may require coordinated changes across Microsoft Sentinel C
 
 ## 2. Submit a deprecation request
 
-Before making the change, submit a deprecation request to the Microsoft Sentinel connector team.
+Before making the change, [submit a deprecation request](https://forms.cloud.microsoft/Pages/ResponsePage.aspx?id=v4j5cvGGr0GRqy180BHbR55RB4CnlsJHknMxQT2X4gpUOVdGR01WU1E5MUYwM0pQRlFGSFY4S0RRSi4u) to the Microsoft Sentinel connector team.
 
 Include:
 

@@ -1,0 +1,34 @@
+id: 6d2f8b1e-4c7a-4e39-9b05-3a1d7c9e2f48
+name: AIBP - Extension spreading across users
+description: |
+  Identifies extensions observed running for at least five distinct users in the last 24 hours. Counts are based on the sample of up to 50 machines included in each alert.
+requiredDataConnectors:
+  - connectorId: AmIBeingPwnedEventsConnector
+    dataTypes:
+      - AIBPEvents_CL
+tactics:
+  - Persistence
+  - Collection
+relevantTechniques:
+  - T1176
+  - T1185
+query: |-
+  AIBPEvents_CL
+  | where TimeGenerated > ago(1d)
+  | where EventType == "alert.raised"
+  | summarize arg_max(TimeGenerated, *) by AlertId
+  | mv-expand Machine = Affected
+  | where tobool(Machine.running) == true
+  | extend UserEmail = tolower(trim(@"\s+", tostring(Machine.userEmail)))
+  | where isnotempty(UserEmail)
+  | summarize Users = dcount(UserEmail), SomeUsers = make_set(UserEmail, 20), MaxAffectedMachines = max(AffectedMachines), arg_max(TimeGenerated, ExtensionName) by ExtensionId
+  | project-rename LastAlert = TimeGenerated
+  | where Users >= 5
+  | extend MalwareName = iif(isnotempty(ExtensionName), ExtensionName, ExtensionId)
+  | sort by Users desc
+entityMappings:
+  - entityType: Malware
+    fieldMappings:
+      - identifier: Name
+        columnName: MalwareName
+version: 1.0.4
