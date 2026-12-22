@@ -65,7 +65,9 @@ or\
 </details>
 
 ### Data Connectors infrastructure
-Deploys the shared Data Collection Endpoint (DCE), Data Collection Rules (DCRs), Log Analytics tables, and connector definition tile used by the Log Ingestion API playbooks (see the [migration callout](#log-ingestion-api-migration-deadline-2026-09-14) above). Deploy this into the same resource group as your Log Analytics Workspace **before** deploying `RecordedFuture-Alert-Importer`, `RecordedFuture-Playbook-Alert-Importer`, `RecordedFuture-ThreatMap-Importer`, `RecordedFuture-ThreatMapMalware-Importer`, `RecordedFuture-Sandbox_StorageAccount`, or `RecordedFuture-Sandbox_Outlook_Attachment`.
+Prerequisite for playbooks that use the Log Ingestion API (see the [migration callout](#log-ingestion-api-migration-deadline-2026-09-14) above).
+
+Deploys a shared Data Collection Endpoint (DCE), Data Collection Rules (DCRs), Log Analytics tables, and connector definition tile. Deploy this into the same resource group as your Log Analytics Workspace **before** deploying `RecordedFuture-Alert-Importer`, `RecordedFuture-Playbook-Alert-Importer`, `RecordedFuture-ThreatMap-Importer`, `RecordedFuture-ThreatMapMalware-Importer`, `RecordedFuture-Sandbox_StorageAccount`, or `RecordedFuture-Sandbox_Outlook_Attachment`.
 
 <a href="https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2FAzure%2FAzure-Sentinel%2Fmaster%2FSolutions%2FRecorded%20Future%2FData%20Connectors%2FRecordedFuture_LogIngestion%2Fazuredeploy.json" target="_blank">![Deploy to Azure](https://aka.ms/deploytoazurebutton)</a>
 <a href="https://portal.azure.us/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2FAzure%2FAzure-Sentinel%2Fmaster%2FSolutions%2FRecorded%20Future%2FData%20Connectors%2FRecordedFuture_LogIngestion%2Fazuredeploy.json" target="_blank">![Deploy to Azure Gov](https://aka.ms/deploytoazuregovernbutton)</a>
@@ -101,7 +103,6 @@ The recommended way of installing the solution is via Microsoft Sentinel Content
 
 It is possible to install specific playbooks as specified in the [Playbooks](#playbooks) section, as there are some playbooks not included in the content pack. This information is specified in their respective READMEs. Installing a specific playbook is a way to get bugfixes for a specific module.
 
-
 ## 1. Content Hub Installation
 
 1. Locate the `Recorded Future Intelligence` in Microsoft Sentinel Content Hub in Microsoft Defender Portal.
@@ -123,6 +124,32 @@ Example, install a custom connector that is included in the solution together wi
 After pressing the "Create Playbook" specify Subscription, Resource Group and Workspace. This is needed when installing any of the Playbooks.
 
 ![](Images/2023-04-18-08-43-42.png)
+
+# Data Connectors
+The solution includes the following data connectors:
+- **Recorded Future Log Ingestion** - prerequisite for using Log Ingestion API playbooks. See [Data Connectors infrastructure](#data-connectors-infrastructure) above.
+- **Recorded Future (via Codeless Connector Framework)** - CCF connector that handles data ingestion end-to-end, see [Recorded Future (via Codeless Connector Framework)](#recorded-future-via-codeless-connector-framework) below.
+
+## Recorded Future (via Codeless Connector Framework)
+Data connector for fetching data from Recorded Future.
+
+This replaces data fetching via Logic Apps, and provides cheaper and more reliable data ingestion.
+
+Currently supported data sources:
+
+| Resource        | Destination table                    | Replaces Logic App                        |
+|-----------------|--------------------------------------|-------------------------------------------|
+| Playbook Alerts | `RecordedFuturePlaybookAlerts_V2_CL` | `RecordedFuture-Playbook-Alert-Importer`  |
+
+How to install:
+1. Install the **Recorded Future** solution from Content Hub, or deploy the connector with the buttons below.
+2. Open Data connectors > **Recorded Future (via Codeless Connector Framework)** > **Add connection** (requires the **Microsoft Sentinel Contributor** role on the workspace).
+3. Enter your API token, choose the data type (e.g. Playbook Alerts) and optional filters.
+4. Click **Connect**. The connector polls every 5 minutes and writes to the corresponding table. Only alerts updated after connecting are imported.
+5. Disable the old Logic App (e.g. `RecordedFuture-Playbook-Alert-Importer`) to avoid duplicate ingestion.
+
+<a href="https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2FAzure%2FAzure-Sentinel%2Fmaster%2FSolutions%2FRecorded%20Future%2FData%20Connectors%2FRecordedFuture_ccf%2Fazuredeploy.json" target="_blank">![Deploy to Azure](https://aka.ms/deploytoazurebutton)</a>
+<a href="https://portal.azure.us/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2FAzure%2FAzure-Sentinel%2Fmaster%2FSolutions%2FRecorded%20Future%2FData%20Connectors%2FRecordedFuture_ccf%2Fazuredeploy.json" target="_blank">![Deploy to Azure Gov](https://aka.ms/deploytoazuregovernbutton)</a>
 
 # Playbooks
 Some playbooks are not included in the Content Hub Solution and can be installed from this README. It is stated in the description of each playbook as **'Included in Solution: Yes/No'**. Playbooks not included in the Content Hub installation are provided as previews or examples of how to automate use cases.  
