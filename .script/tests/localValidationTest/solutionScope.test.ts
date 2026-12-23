@@ -18,8 +18,16 @@ function validateJsonInPath(solutionPath: string) {
 
 describe("local validation folder scope", () => {
   for (const option of ["--only", "--skip"]) {
-    for (const args of [[option], [option, "--json"]]) {
-      it(`rejects ${args.join(" ")} when the validator list is missing`, () => {
+    for (const args of [
+      [option],
+      [option, "--json"],
+      [option, ""],
+      [option, "   "],
+      [option, ","],
+      [option, " , , "],
+    ]) {
+      const label = args.map(arg => arg === option ? arg : JSON.stringify(arg)).join(" ");
+      it(`rejects ${label} when the validator list is missing or empty`, () => {
         const result = spawnSync("node", [validatorPath, ...args], {
           cwd: repoRoot,
           encoding: "utf8",

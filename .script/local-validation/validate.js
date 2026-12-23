@@ -145,6 +145,10 @@ function parseArgs(argv) {
                     process.exit(2);
                 }
                 options.skip = args[i].split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
+                if (options.skip.length === 0) {
+                    console.error("Error: --skip requires a validator list");
+                    process.exit(2);
+                }
                 i++;
                 break;
             case "--only":
