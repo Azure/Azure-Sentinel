@@ -992,7 +992,7 @@ def convert_workbook(source: dict, resolutions: dict | None = None,
                     or original_query.lstrip().startswith("{")
                     or "selectedWorkspaceIds" in original["node"]):
                 raise ValueError("workspaceScope requires a reviewed, unscoped AzureActivity panel.")
-            node["query"] = workspace_scope.wrap(node["query"])
+            node["query"] = workspace_scope.checked_wrap(node["query"], {})
             requested.remove(surface["path"])
         if requested:
             raise ValueError("Unknown workspaceScope query pointer.")

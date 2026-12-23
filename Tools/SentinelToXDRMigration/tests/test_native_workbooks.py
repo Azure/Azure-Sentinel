@@ -19,6 +19,40 @@ ROOT = Path(__file__).resolve().parents[3]
 SOURCE = "Workbook Sources/Native/native.json"
 
 
+@pytest.mark.parametrize("nested", [
+    "partition hint.strategy=legacy by Caller { ['DeviceEvents'] | take 1 }",
+    'partition by Caller { ["DeviceEvents"] }',
+    "partition by Caller { DeviceEvents | take 1 }",
+    "make-graph A --> B with ['DeviceEvents'] on Id",
+    "extend n = toscalar(['DeviceEvents'] | count)",
+    "where Caller in (DeviceEvents)",
+])
+def test_workspace_rejects_nested_sources_before_and_after_serialization(nested):
+    from solution_manager.migration._workbook_core import workspace_scope as scope
+
+    query = f"AzureActivity\n| take 1\n| {nested}"
+    panel = {"type": 3, "name": "activity", "content": {"queryType": workbook.AH, "query": query}}
+    source = {"version": "Notebook/1.0", "items": [panel]}
+    with pytest.raises(ValueError, match="AzureActivity"):
+        scope.scope_native(source, ["activity"])
+    assert panel["content"]["query"] == query
+    panel["content"]["query"] = scope.wrap(query)
+    source["items"].insert(0, scope.selector())
+    with pytest.raises(ValueError, match="AzureActivity"):
+        scope.validate(source)
+
+
+def test_workspace_flat_pipeline_ignores_literal_and_comment_text():
+    from solution_manager.migration._workbook_core import workspace_scope as scope
+
+    query = """AzureActivity | where Caller == "['DeviceEvents'] | partition"
+               // union DeviceEvents
+               | summarize n = count() by Caller"""
+    panel = {"type": 3, "name": "activity", "content": {"queryType": workbook.AH, "query": query}}
+    draft = scope.scope_native({"version": "Notebook/1.0", "items": [panel]}, ["activity"])
+    assert draft["items"][1]["content"]["query"] == scope.wrap(query)
+
+
 def test_workspace_scope_native_drift_pilot(tmp_path):
     from solution_manager.migration._workbook_core import workspace_scope as scope
 

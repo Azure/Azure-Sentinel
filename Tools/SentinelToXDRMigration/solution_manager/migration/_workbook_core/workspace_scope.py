@@ -7,6 +7,7 @@ import re
 import sys
 
 from . import workbook
+from .strict_json import load_json as _load_json
 
 # This exception is a single reviewed join, not a general mixed-table permission.
 DRIFT_PANEL = "xdr_ah_cloud_posture_drift_control_plane"
@@ -34,11 +35,26 @@ def _eligible(item, raw):
         return (workbook.query_hash(raw) == DRIFT_SHA256
                 and item.get("conditionalVisibility") == {
                     "parameterName": "ShowAzureActivityDrift", "comparison": "isEqualTo", "value": "true"})
-    code = workbook._stripped_code(raw)
-    return (re.match(r"^\s*AzureActivity\s*(?:\||$)", code)
+    # Only flat, single-input pipelines are supported. Mask literals, but keep
+    # brackets, braces and parameter tokens visible even for quoted sources.
+    code = workbook._stripped_code(raw, preserve_tokens=True)
+    if re.search(r"[;{}\[\]]|\b(?:join|union|lookup|invoke|toscalar|totable|materialize|"
+                 r"workspace|cluster|database|table|externaldata|partition|fork|make-graph|"
+                 r"in|has_any|has_all)\b", code, re.I):
+        return False
+    source, *steps = code.split("|")
+    return (source.strip() == "AzureActivity"
             and not (workbook._bare_source_identifiers(code) - {"AzureActivity"})
-            and not re.search(
-                r";|\b(join|union|lookup|invoke|toscalar|workspace|cluster|database|table)\b", code, re.I))
+            and all(step.count("(") == step.count(")")
+                    and re.match(r"^\s*(?:where|filter|extend|project(?:-away|-keep|-rename|-reorder)?|"
+                             r"summarize|count|take|limit|top|sort|order|distinct|render|serialize)"
+                             r"(?:\s|$)", step, re.I) for step in steps))
+
+
+def checked_wrap(query, item):
+    if not _eligible(item, query):
+        raise ValueError("Invalid or ambiguous AzureActivity workspace scope.")
+    return wrap(query)
 
 
 def require_available(document):
@@ -76,15 +92,13 @@ def scope_native(document, panels):
         if (not isinstance(node, dict) or node.get("queryType") != workbook.AH
                 or not isinstance(node.get("query"), str) or node["query"].lstrip().startswith("{")):
             raise ValueError(f"Expected an unwrapped advancedHunting panel: {name!r}.")
-        node["query"] = wrap(node["query"])
+        node["query"] = checked_wrap(node["query"], matches[0])
     draft["items"].insert(0, selector())
     validate(draft)
     return draft
 
 
 def validate(document):
-    from ..workbooks import _load_json
-
     if any(key in document for key in ("selectedWorkspaceIds", "__advancedHuntingSettings")):
         raise ValueError("Workspace settings cannot be set on the notebook.")
     nodes = dict(workbook.walk(document["items"], "/items"))
@@ -155,8 +169,6 @@ def validate(document):
 
 
 def main():
-    from ..workbooks import _load_json
-
     parser = argparse.ArgumentParser(description="Emit an offline scoped notebook draft to stdout only.")
     parser.add_argument("--input", type=Path)
     parser.add_argument("--panel", action="append", help="Exact native AH item name; repeat for multiple panels.")

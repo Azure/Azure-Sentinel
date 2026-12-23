@@ -21,6 +21,7 @@ from solution_manager import __version__
 from solution_manager.core.artifacts import report_directory as resolve_report_directory
 from solution_manager.authoring.dependencies import dependency_validation_errors, workload_records, telemetry_data_types
 from solution_manager.migration._workbook_core import workbook, mapping_catalog
+from solution_manager.migration._workbook_core.strict_json import load_json as _load_json
 
 MANIFEST = "workbooks-manifest.json"
 REPORT = "workbooks-validation.json"
@@ -28,17 +29,6 @@ REPORT = "workbooks-validation.json"
 
 def _sha(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
-
-
-def _load_json(text):
-    def unique(pairs):
-        value = {}
-        for key, item in pairs:
-            if key in value:
-                raise ValueError(f"Duplicate JSON key: {key}")
-            value[key] = item
-        return value
-    return json.loads(text, object_pairs_hook=unique)
 
 
 def _root(solution) -> Path:
