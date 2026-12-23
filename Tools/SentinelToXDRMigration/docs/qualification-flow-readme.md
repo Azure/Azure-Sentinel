@@ -248,6 +248,14 @@ sentinel-xdr-migration complete-alert-parity `
 
 When the solution includes Workbooks (`Workbooks/` or `XDR Workbooks/`):
 
+Use the [workbook browser skill](../../../.github/skills/validate-sentinel-workbook-browser/SKILL.md)
+and [Defender portal walkthrough](workbook-browser-testing.md). Require separate
+browser approval and verify the locked tenant, workspace and installed workbook.
+Report separately approved Azure fallback checks separately from Defender results.
+Standalone Sentinel observations do not require conversion and do not count as
+accepted toolkit evidence. The commands below summarize the lifecycle; use
+`--help` for required reviewed inputs and provider options.
+
 ```powershell
 # 1. Execute every workbook panel/parameter query against live lab telemetry (KQL-first gate)
 sentinel-xdr-migration workbook-query-plan --solution "Solutions/<SolutionName>" --run-id "<run-id>"

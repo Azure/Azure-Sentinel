@@ -19,6 +19,7 @@ coordinates these specialist skills:
 - `sentinel-xdr-alert-parity-validator`
 - `sentinel-solution-mock-data-generation`
 - `sentinel-solution-optional-testing`
+- `validate-sentinel-workbook-browser`
 - `sentinel-xdr-issue-reporter`
 
 Keep deterministic conversion, validation, authentication, and reporting in
@@ -26,6 +27,12 @@ the `sentinel-xdr-migration` CLI. Do not reproduce those implementations in the
 agent. The new mock-generation and guarded-ingestion capabilities extend only
 the optional qualification stages; they do not replace the original workflow
 or runtime validation. CAT.Tools is not a runtime dependency.
+
+For optional workbook browser QA, invoke `validate-sentinel-workbook-browser`.
+Use the Defender portal first. Require separate browser approval and observe
+the locked tenant, workspace and installed workbook identities. Report Azure
+fallback separately. Standalone observations and offline tests do not replace
+reviewed Qualification evidence.
 
 ## Protected implementation boundary
 
