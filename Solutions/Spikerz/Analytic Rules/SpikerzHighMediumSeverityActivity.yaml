@@ -1,0 +1,140 @@
+id: 95a7b4c3-a8e3-4e2d-b764-ace1647ebeb8
+name: Spikerz - High or medium severity security activity
+description: |
+  Identifies each new high or medium severity Spikerz security activity on the social media accounts, executives and employees that Spikerz protects, such as a platform session that Spikerz forced to disconnect on login.
+  Each activity becomes one alert with the severity Spikerz assigned, and activities on the same protected account within six hours are grouped into one incident.
+  Answers to alerts are left out because the Spikerz - Account owner denied activity flagged by Spikerz rule covers them, activities are deduplicated on the Spikerz activity ID, and test records are ignored.
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: SpikerzPush
+    dataTypes:
+      - Spikerz_ActivityLogs_CL
+queryFrequency: 5m
+queryPeriod: 6h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - InitialAccess
+  - Persistence
+  - CredentialAccess
+  - DefenseEvasion
+relevantTechniques:
+  - T1078.004
+  - T1098
+  - T1555.005
+  - T1556.006
+query: |
+  let RunInterval = 5m;
+  let IngestionDelay = 30m;
+  let DedupeWindow = 6h;
+  let RecentEvents = materialize(Spikerz_ActivityLogs_CL
+    | where TimeGenerated > ago(DedupeWindow)
+    | where isnotempty(EventId)
+    | extend IngestedAt = ingestion_time());
+  let SeenBefore = RecentEvents
+    | where IngestedAt <= ago(RunInterval)
+    | distinct EventId;
+  RecentEvents
+  | where TimeGenerated > ago(RunInterval + IngestionDelay)
+  | where IngestedAt > ago(RunInterval)
+  | where Severity in ("High", "Medium")
+  | where EventAction != "alert_denied_by_user"
+  | where coalesce(column_ifexists("IsTest", false), false) == false
+  | where not(AccountId startswith "test_account_") and not(WorkspaceName startswith "test_workspace")
+  | extend ActingAdminEmail = column_ifexists("ActingAdminEmail", "")
+  | summarize arg_min(IngestedAt, TimeGenerated, EventTime, EventAction, Severity, Platform, AccountId, AssetUsername, AssetFullName, AssetOwner, WorkspaceId, WorkspaceName, EmployeeId, EmployeeEmail, InitiatedByType, InitiatedByName, InitiatedByEmail, ActingAdminEmail, SourceIp, Device, Location) by EventId
+  | join kind=leftanti SeenBefore on EventId
+  | extend
+      ActorEmail = tolower(InitiatedByEmail),
+      EmployeeEmail = tolower(EmployeeEmail),
+      SpikerzStaff = tolower(ActingAdminEmail),
+      AssetName = coalesce(AssetUsername, AccountId)
+  | extend
+      AssetKey = case(
+        isnotempty(AccountId), strcat(Platform, ":", AccountId),
+        isnotempty(EmployeeId), strcat("employee:", EmployeeId),
+        strcat("event:", EventId)),
+      Target = case(
+        isnotempty(AssetName), strcat(Platform, " account ", AssetName),
+        isnotempty(EmployeeEmail), EmployeeEmail,
+        strcat("Spikerz workspace ", WorkspaceName)),
+      InitiatedBy = coalesce(ActorEmail, InitiatedByName, InitiatedByType),
+      ActorUpnName = tostring(split(ActorEmail, "@")[0]),
+      ActorUpnSuffix = tostring(split(ActorEmail, "@")[1]),
+      EmployeeUpnName = tostring(split(EmployeeEmail, "@")[0]),
+      EmployeeUpnSuffix = tostring(split(EmployeeEmail, "@")[1])
+  | extend ActivitySummary = strcat(
+      "Spikerz logged ", Severity, " severity security activity ", EventAction, " on ", Target,
+      iff(isnotempty(AssetFullName), strcat(" (", AssetFullName, ")"), ""),
+      " in Spikerz workspace ", WorkspaceName,
+      iff(isnotnull(EventTime), strcat(" at ", format_datetime(EventTime, "yyyy-MM-dd HH:mm"), " UTC"), ""), ".",
+      iff(isnotempty(InitiatedBy), strcat(" Initiated by: ", InitiatedBy, "."), ""),
+      iff(isnotempty(SpikerzStaff), strcat(" Spikerz staff member: ", SpikerzStaff, "."), ""),
+      iff(isnotempty(SourceIp), strcat(" Source IP address: ", SourceIp, "."), ""),
+      iff(isnotempty(Device), strcat(" Device: ", Device, "."), ""),
+      iff(isnotempty(Location), strcat(" Location: ", Location, "."), ""))
+  | project TimeGenerated, EventTime, EventId, EventAction, Severity, Platform, AccountId, AssetName, AssetFullName, AssetOwner, AssetKey, WorkspaceId, WorkspaceName, EmployeeEmail, EmployeeUpnName, EmployeeUpnSuffix, ActorEmail, ActorUpnName, ActorUpnSuffix, InitiatedBy, SpikerzStaff, SourceIp, Device, Location, Target, ActivitySummary
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AssetName
+      - identifier: DisplayName
+        columnName: AssetFullName
+      - identifier: CloudAppAccountId
+        columnName: AccountId
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: ActorEmail
+      - identifier: Name
+        columnName: ActorUpnName
+      - identifier: UPNSuffix
+        columnName: ActorUpnSuffix
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: EmployeeEmail
+      - identifier: Name
+        columnName: EmployeeUpnName
+      - identifier: UPNSuffix
+        columnName: EmployeeUpnSuffix
+  - entityType: CloudApplication
+    fieldMappings:
+      - identifier: Name
+        columnName: Platform
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: SourceIp
+customDetails:
+  SpikerzEventId: EventId
+  EventAction: EventAction
+  EventTime: EventTime
+  AssetKey: AssetKey
+  Platform: Platform
+  AssetOwner: AssetOwner
+  SpikerzWorkspace: WorkspaceName
+  SpikerzWorkspaceId: WorkspaceId
+  InitiatedBy: InitiatedBy
+  SpikerzStaff: SpikerzStaff
+  Device: Device
+  Location: Location
+alertDetailsOverride:
+  alertDisplayNameFormat: Spikerz - {{EventAction}} on {{Target}}
+  alertDescriptionFormat: '{{ActivitySummary}}'
+  alertSeverityColumnName: Severity
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: PT6H
+    matchingMethod: Selected
+    groupByCustomDetails:
+      - AssetKey
+version: 1.0.0
+kind: Scheduled
