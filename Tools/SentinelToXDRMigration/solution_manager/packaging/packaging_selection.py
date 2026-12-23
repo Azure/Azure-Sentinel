@@ -2026,8 +2026,19 @@ def verify_applied_package_selection(
     plan_path = run_directory / PLAN_NAME
     if not receipt_path.is_file() and not plan_path.is_file():
         return None
-    if not receipt_path.is_file() or not plan_path.is_file():
-        raise ValueError("package selection plan and apply receipt must both exist")
+    if plan_path.is_file() and not receipt_path.is_file():
+        raise ValueError(
+            f"package selection plan and apply receipt must both exist for run '{run_id}': "
+            f"'{PLAN_NAME}' exists, but '{RECEIPT_NAME}' is missing. "
+            f"Inspect the selection plan blockers and run 'package-selection-apply' once eligible "
+            f"(or for non-XDR changes, run createSolutionV3_1.ps1 directly)."
+        )
+    if receipt_path.is_file() and not plan_path.is_file():
+        raise ValueError(
+            f"package selection plan and apply receipt must both exist for run '{run_id}': "
+            f"'{RECEIPT_NAME}' exists, but '{PLAN_NAME}' is missing. "
+            f"Regenerate and review the selection plan with 'package-selection-plan' or start a new run."
+        )
     plan_path, plan = _load_selection_plan(root, run_id)
     receipt = _read_json(receipt_path, "package selection apply receipt")
     if (

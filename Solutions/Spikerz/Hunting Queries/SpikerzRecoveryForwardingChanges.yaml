@@ -1,0 +1,81 @@
+id: ecba2c44-8f29-4109-b01b-db86307f22ca
+name: Spikerz - Recovery and code forwarding changes
+description: |
+  Finds changes in Spikerz to code forwarding, secure mailboxes and phones, recovery contacts, backup emails, 2FA codes, passwords, whitelisted and authorized users, flagging those made from an IP address new to the actor's Microsoft Entra ID sign-ins.
+requiredDataConnectors:
+  - connectorId: SpikerzPush
+    dataTypes:
+      - Spikerz_ActivityLogs_CL
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - SigninLogs
+tactics:
+  - Persistence
+  - DefenseEvasion
+  - CredentialAccess
+  - Collection
+relevantTechniques:
+  - T1556.006
+  - T1098
+  - T1114.003
+query: |
+  let starttime = todatetime('{{StartTimeISO}}');
+  let endtime = todatetime('{{EndTimeISO}}');
+  let KnownIpLookback = 14d;
+  let ChangeActions = dynamic([
+      "secure_email_auto_forward_updated", "secure_phone_auto_forward_updated", "secure_email_deleted", "secure_phone_deleted",
+      "recovery_contact_added", "recovery_contact_removed", "employee_backup_email_set", "employee_backup_email_removed",
+      "two_factor_activation_code_stored", "two_factor_authenticator_deleted", "two_factor_authenticator_replaced", "two_factor_backup_codes_deleted",
+      "password_changed", "password_removed", "whitelist_user_added", "user_marked_as_authorized", "permissions_settings_changed"]);
+  let Changes = materialize(Spikerz_ActivityLogs_CL
+    | where TimeGenerated between (starttime .. endtime)
+    | where EventAction in (ChangeActions)
+    | where coalesce(column_ifexists("IsTest", false), false) == false
+    | where not(AccountId startswith "test_account_") and not(WorkspaceName startswith "test_workspace")
+    | extend
+        ActorEmail = tolower(InitiatedByEmail),
+        EventTime = coalesce(EventTime, TimeGenerated));
+  let Actors = Changes
+    | where isnotempty(ActorEmail)
+    | distinct ActorEmail;
+  let KnownIps = union isfuzzy=true
+      (datatable(Upn: string, IPAddress: string) []),
+      (SigninLogs
+        | where TimeGenerated between ((starttime - KnownIpLookback) .. endtime)
+        | where UserPrincipalName in~ (Actors)
+        | where ResultType == "0"
+        | project Upn = tolower(UserPrincipalName), IPAddress)
+    | summarize by Upn, IPAddress
+    | extend IpKnownToEntra = true;
+  Changes
+  | join kind=leftouter KnownIps on $left.ActorEmail == $right.Upn, $left.SourceIp == $right.IPAddress
+  | extend
+      IpKnownToEntra = coalesce(IpKnownToEntra, false),
+      ForwardTo = iff(array_length(Metadata.autoForwardContacts) > 0, strcat_array(Metadata.autoForwardContacts, ", "), ""),
+      BackupEmail = tostring(Metadata.backupEmail),
+      WhitelistedUser = tostring(Metadata.fullName),
+      ActorUpnName = tostring(split(ActorEmail, "@")[0]),
+      ActorUpnSuffix = tostring(split(ActorEmail, "@")[1]),
+      AssetName = coalesce(AssetUsername, AccountId, EmployeeEmail)
+  | project StartTime = EventTime, EndTime = EventTime, EventAction, Severity, WorkspaceName, Platform, AccountId, AssetName, AssetFullName, EmployeeEmail, InitiatedByType, ActorName = InitiatedByName, ActorEmail, ActorUpnName, ActorUpnSuffix, SourceIp, IpKnownToEntra, Device, Location, ForwardTo, BackupEmail, WhitelistedUser
+  | order by IpKnownToEntra asc, StartTime desc
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: ActorEmail
+      - identifier: Name
+        columnName: ActorUpnName
+      - identifier: UPNSuffix
+        columnName: ActorUpnSuffix
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AssetName
+      - identifier: CloudAppAccountId
+        columnName: AccountId
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: SourceIp
+version: 1.0.0
