@@ -1,4 +1,5 @@
 | **Version** | **Date Modified (DD-MM-YYYY)** | **Change History**                                                                 |
 |-------------|--------------------------------|------------------------------------------------------------------------------------|
+| 3.0.2       | 22-12-2026                     | Added Azure Government cloud endpoint guidance. Updated author support email. Set TemplateSpec to false for 3.x.x packaging. |
 | 3.0.1       | 13-11-2026                     | Version bump and repackaging of the solution. |
 | 3.0.0       | 04-11-2026                     | Initial release of the QCrypton PQC Scanner solution. Includes: 1 **Data Connector** (Codeless Connector Framework — RestApiPoller, `PQReadiness_CL`); 6 scheduled **Analytic Rules** (Key Vault vulnerable keys, Entra ID quantum-vulnerable certificates, App Gateway/Front Door classical TLS certs, App Service legacy TLS, long-lived certs signed classically, new vulnerable resource detection); 1 **Workbook** (PQ Readiness posture overview); 1 **Playbook** (Teams notification on incident). |
