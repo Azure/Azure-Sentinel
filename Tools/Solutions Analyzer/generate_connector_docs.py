@@ -6,6 +6,7 @@ of https://learn.microsoft.com/en-us/azure/sentinel/data-connectors-reference
 """
 
 import csv
+from html import escape
 from collections import defaultdict
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -16,6 +17,8 @@ import re
 import shutil
 import subprocess
 import sys
+
+from kql_field_usage import read_artifacts
 
 
 # Default Solutions directory path (relative to this script)
@@ -1251,7 +1254,11 @@ def format_selection_criteria(criteria: str, use_backticks: bool = True) -> str:
     parts = normalized.split(' and ')
     if use_backticks:
         # Wrap each part in backticks, with <br> between them (outside backticks)
-        return '<br>'.join(f'`{part.strip()}`' for part in parts if part.strip())
+        return '<br>'.join(
+            f'<code>{escape(part.strip(), quote=False).replace("|", "&#124;")}</code>'
+            if "|" in part else f'`{part.strip()}`'
+            for part in parts if part.strip()
+        )
     else:
         # Just add line breaks without backticks
         return '<br>and '.join(parts)
@@ -1624,7 +1631,8 @@ def parse_filter_fields(filter_fields: str) -> Dict[str, List[str]]:
 def write_tables_table(f, tables: List[str], tables_reference: Dict[str, Dict[str, str]], 
                        relative_path: str = "../tables/", filter_fields: str = "",
                        include_transforms: bool = True, include_ingestion_api: bool = True,
-                       include_lake_only: bool = True) -> None:
+                       include_lake_only: bool = True,
+                       table_fields: Optional[Dict[str, List[str]]] = None) -> None:
     """
     Write a standardized tables table with optional Selection Criteria, Transformations, Ingestion API, and Lake-Only columns.
     
@@ -1640,6 +1648,7 @@ def write_tables_table(f, tables: List[str], tables_reference: Dict[str, Dict[st
         include_transforms: Whether to include Transformations column (default: True)
         include_ingestion_api: Whether to include Ingestion API column (default: True)
         include_lake_only: Whether to include Lake-Only column (default: True)
+        table_fields: Mapper input fields keyed by lowercase table name, when available
     """
     if not tables:
         return
@@ -1650,6 +1659,8 @@ def write_tables_table(f, tables: List[str], tables_reference: Dict[str, Dict[st
     
     # Build header based on what columns to include
     headers = ["Table"]
+    if table_fields is not None:
+        headers.append("Fields Used")
     if has_selection_criteria:
         headers.append("Selection Criteria")
     if include_transforms:
@@ -1664,6 +1675,8 @@ def write_tables_table(f, tables: List[str], tables_reference: Dict[str, Dict[st
     
     # Write separator row with appropriate alignment
     separators = [":------"]  # Table column left-aligned
+    if table_fields is not None:
+        separators.append(":-----------")
     if has_selection_criteria:
         separators.append(":-------------")  # Selection Criteria left-aligned
     if include_transforms:
@@ -1685,13 +1698,16 @@ def write_tables_table(f, tables: List[str], tables_reference: Dict[str, Dict[st
             table_link += f" {CLV1_ICON}"
         
         row = [table_link]
+        if table_fields is not None:
+            fields = ", ".join(table_fields.get(table.lower(), []))
+            row.append(escape(fields, quote=False).replace("|", "&#124;").replace("\n", " "))
         
         # Selection criteria for this table
         if has_selection_criteria:
             criteria = criteria_by_table.get(table, [])
             if criteria:
                 # Join multiple criteria with " and " and format with line breaks
-                raw_criteria = ' and '.join(criteria)
+                raw_criteria = re.sub(r'[\r\n]+\s*', ' ', ' and '.join(criteria))
                 criteria_text = format_selection_criteria(raw_criteria)
             else:
                 criteria_text = ""
@@ -3105,8 +3121,24 @@ def generate_content_item_pages(content_items_by_solution: Dict[str, List[Dict[s
                     connectors_formatted = ', '.join(connector_links)
                     f.write(f"| **Required Connectors** | {connectors_formatted} |\n")
                 
+                is_isoc = content_type in ("custom_detection", "defender_workbook")
+                source_content_path = item.get('source_content_path', '')
+                provenance_kind = item.get('provenance_kind', '')
+                if is_isoc and provenance_kind == "converted":
+                    source_id = item.get("source_content_id", "")
+                    if source_content_path:
+                        path = source_content_path.replace("\\", "/")
+                        label = path.replace("|", "&#124;")
+                        source = f"`{label}`"
+                        if solution_folder:
+                            repo_path = path if path.startswith("Solutions/") else f"Solutions/{solution_folder}/{path}"
+                            source = f"[{label}](https://github.com/Azure/Azure-Sentinel/blob/master/{quote(repo_path)})"
+                        f.write(f"| **Source** | {source} |\n")
+                    elif source_id:
+                        f.write(f"| **Source** | `{source_id}` |\n")
                 if github_url:
-                    f.write(f"| **Source** | [View on GitHub]({github_url}) |\n")
+                    label = "GitHub" if is_isoc else "Source"
+                    f.write(f"| **{label}** | [View on GitHub]({github_url}) |\n")
                 
                 f.write("\n")
 
@@ -3182,9 +3214,7 @@ def generate_content_item_pages(content_items_by_solution: Dict[str, List[Dict[s
                         f.write(f"{rendered}\n")
                     f.write("\n")
 
-                source_content_path = item.get('source_content_path', '')
-                provenance_kind = item.get('provenance_kind', '')
-                if provenance_kind or source_content_path:
+                if not is_isoc and (provenance_kind or source_content_path):
                     f.write("## Content Provenance\n\n")
                     f.write("| Evidence | Value |\n")
                     f.write("|:---------|:------|\n")
@@ -3201,24 +3231,6 @@ def generate_content_item_pages(content_items_by_solution: Dict[str, List[Dict[s
                         f.write(f"| **Source Content** | {source_value} |\n")
                     f.write("\n")
 
-                evidence_values = [
-                    ("Repository", item.get('repository_state', '')),
-                    ("Manifest Selection", item.get('manifest_selection_state', '')),
-                    ("Package Serialization", item.get('package_state', '')),
-                    ("Catalog", item.get('catalog_state', '')),
-                ]
-                evidence_values = [(label, value) for label, value in evidence_values if value]
-                if evidence_values:
-                    f.write("## Evidence State\n\n")
-                    f.write("| Evidence | State |\n")
-                    f.write("|:---------|:------|\n")
-                    for label, value in evidence_values:
-                        f.write(f"| **{label}** | `{value}` |\n")
-                    catalog_evidence = item.get('catalog_evidence', '')
-                    if catalog_evidence:
-                        f.write(f"\n{catalog_evidence}\n")
-                    f.write("\n")
-                
                 # Add footnote explaining "Not listed" status for items discovered by file scanning only
                 not_in_solution_json = item.get('not_in_solution_json', 'false')
                 if not_in_solution_json == 'true':
@@ -3236,7 +3248,9 @@ def generate_content_item_pages(content_items_by_solution: Dict[str, List[Dict[s
                         f.write("This content item uses ASIM (Advanced Security Information Model) parsers for normalized data:\n\n")
                         for parser, _ in sorted(set(asim_parsers_used), key=lambda x: x[0]):
                             parser_link = format_table_link(parser, "../tables/")
-                            f.write(f"- {parser_link}\n")
+                            fields = item.get("_table_fields", {}).get(parser.lower(), [])
+                            suffix = f": {escape(', '.join(fields), quote=False)}" if fields else ""
+                            f.write(f"- {parser_link}{suffix}\n")
                         f.write("\n")
                     
                     # Regular Tables section
@@ -3262,7 +3276,8 @@ def generate_content_item_pages(content_items_by_solution: Dict[str, List[Dict[s
                         f.write("This content item queries data from the following tables:\n\n")
                         
                         write_tables_table(f, tables_list, tables_reference, "../tables/", merged_filter_fields,
-                                          include_transforms=True, include_ingestion_api=True)
+                                          include_transforms=True, include_ingestion_api=True,
+                                          table_fields=item.get("_table_fields"))
                 
                 # Associated Connectors (for standalone/GitHub Only content items)
                 content_source = item.get('content_source', 'Solution')
@@ -7147,7 +7162,8 @@ def generate_asim_parser_page(parser: Dict[str, str], output_dir: Path, sub_to_u
             f.write("This parser reads from the following tables:\n\n")
             
             write_tables_table(f, tables_list, tables_reference, "../tables/", filter_fields,
-                              include_transforms=True, include_ingestion_api=True)
+                              include_transforms=True, include_ingestion_api=True,
+                              table_fields=parser.get("_table_fields"))
         
         # Parser Parameters
         params = parser.get('parser_params', '')
@@ -7480,7 +7496,8 @@ def generate_parser_pages(parsers: List[Dict[str, str]], output_dir: Path, solut
                 f.write("This parser reads from the following tables:\n\n")
                 
                 write_tables_table(f, tables_list, tables_reference, "../tables/", filter_fields,
-                                  include_transforms=True, include_ingestion_api=True)
+                                  include_transforms=True, include_ingestion_api=True,
+                                  table_fields=parser.get("_table_fields"))
             
             # Navigation footer
             f.write("---\n\n")
@@ -9504,6 +9521,12 @@ def generate_docs_readme(
         f.write(f"| [Interactive Index]({_INTERACTIVE_INDEX_PATH}) | - | Sortable/filterable HTML view |\n")
         f.write("\n")
         
+        f.write("On content and parser pages, **Fields Used** lists the input columns referenced per table ")
+        f.write("across the artifact's queries. A blank cell means no explicit input could be resolved. ")
+        f.write("**Selection Criteria** describes filters separately.\n\n")
+        f.write("For Defender custom detections and workbooks, **GitHub** links to the current item. ")
+        f.write("Converted items also identify the original artifact under **Source**.\n\n")
+
         # Footnotes for icons if needed
         if len(unpublished_solutions_set) > 0 or len(deprecated_connectors) > 0:
             f.write("---\n\n")
@@ -9547,15 +9570,16 @@ def generate_docs_readme(
         f.write("using the [Solutions Analyzer](https://github.com/Azure/Azure-Sentinel/tree/master/Tools/Solutions%20Analyzer) tool.\n\n")
         
         f.write("### Generating Documentation\n\n")
-        f.write("To regenerate this documentation:\n\n")
+        f.write("Set `SITE_ROOT` to an external directory for a local preview. Run both commands together: ")
+        f.write("the mapper's local field maps are not included in the published CSVs.\n\n")
         f.write("```bash\n")
         f.write("cd \"Tools/Solutions Analyzer\"\n")
-        f.write("python map_solutions_connectors_tables.py  # Generate CSVs\n")
-        f.write("python generate_connector_docs.py          # Generate docs\n")
+        f.write("python map_solutions_connectors_tables.py\n")
+        f.write('python generate_connector_docs.py --skip-input-generation --output-dir "$SITE_ROOT" --html-output-dir "$SITE_ROOT"\n')
         f.write("```\n\n")
         
         f.write("---\n\n")
-        f.write(f"*Generated by Solutions Analyzer v7.5 - {datetime.now().strftime('%B %Y')}*\n")
+        f.write(f"*Generated by Solutions Analyzer - {datetime.now().strftime('%B %Y')}*\n")
     
     print(f"Generated readme: {readme_path}")
 
@@ -9952,25 +9976,17 @@ def main() -> None:
     content_items_by_solution: Dict[str, List[Dict[str, str]]] = defaultdict(list)
     if args.content_items_csv.exists():
         print(f"Reading {args.content_items_csv}...")
-        with args.content_items_csv.open("r", encoding="utf-8") as csvfile:
-            reader = csv.DictReader(csvfile)
-            for row in reader:
-                solution_name = row.get('solution_name', '')
-                content_source = row.get('content_source', 'Solution')
-                # Include all items: group by solution_name, or by content_source if no solution
-                if solution_name:
-                    content_items_by_solution[solution_name].append(row)
-                elif content_source == 'GitHub Only':
-                    # Group GitHub Only items under 'GitHub Only' synthetic solution
-                    # Also set the solution_name in the row so links are generated correctly
-                    row['solution_name'] = 'GitHub Only'
-                    content_items_by_solution['GitHub Only'].append(row)
-                elif content_source == 'Standalone':
-                    # Group Standalone items (e.g., playbooks under /Playbooks/ not in any
-                    # Solutions folder) under 'Standalone Content' synthetic solution. The
-                    # row's solution_name stays empty so downstream renderers can detect
-                    # standalone via content_source and render the 📄 icon.
-                    content_items_by_solution['Standalone Content'].append(row)
+        for row in read_artifacts(args.content_items_csv):
+            solution_name = row.get('solution_name', '')
+            content_source = row.get('content_source', 'Solution')
+            if solution_name:
+                content_items_by_solution[solution_name].append(row)
+            elif content_source == 'GitHub Only':
+                row['solution_name'] = 'GitHub Only'
+                content_items_by_solution['GitHub Only'].append(row)
+            elif content_source == 'Standalone':
+                # Retain the empty solution name so renderers can detect standalone items.
+                content_items_by_solution['Standalone Content'].append(row)
         total_content = sum(len(items) for items in content_items_by_solution.values())
         print(f"Loaded {total_content} content items from {len(content_items_by_solution)} solutions")
     else:
@@ -10044,9 +10060,7 @@ def main() -> None:
     asim_parsers: List[Dict[str, str]] = []
     if args.asim_parsers_csv.exists():
         print(f"Reading {args.asim_parsers_csv}...")
-        with args.asim_parsers_csv.open("r", encoding="utf-8") as csvfile:
-            reader = csv.DictReader(csvfile)
-            asim_parsers = list(reader)
+        asim_parsers = list(read_artifacts(args.asim_parsers_csv))
         print(f"Loaded {len(asim_parsers)} ASIM parsers")
         # Populate global ASIM_PARSER_NAMES set for parser detection
         load_asim_parser_names(args.asim_parsers_csv)
@@ -10057,9 +10071,7 @@ def main() -> None:
     parsers: List[Dict[str, str]] = []
     if args.parsers_csv.exists():
         print(f"Reading {args.parsers_csv}...")
-        with args.parsers_csv.open("r", encoding="utf-8") as csvfile:
-            reader = csv.DictReader(csvfile)
-            parsers = list(reader)
+        parsers = list(read_artifacts(args.parsers_csv))
         print(f"Loaded {len(parsers)} non-ASIM parsers")
     else:
         print(f"Warning: Parsers CSV not found: {args.parsers_csv}")

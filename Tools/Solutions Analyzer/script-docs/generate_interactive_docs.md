@@ -31,6 +31,8 @@ Generates an interactive HTML documentation site from the CSV data produced by `
 
 The script can be invoked standalone or is automatically called by `generate_connector_docs.py` at the end of its documentation generation pipeline.
 
+**Fields Used** comes from the generated Markdown table rows on content, parser and ASIM parser pages, not from an index column. To update the lists, [run the mapper and documentation generator together](generate_connector_docs.md#running-the-script). Converting existing Markdown alone cannot add field lists. The same conversion preserves the original **Source** row on converted Defender items and the **GitHub** link on both native and converted items.
+
 Workbook inventory follows the mapper's conservative ordinary-workbook consolidation: exact parsed-JSON duplicates are represented by retained solution records, while query-equivalent but nonidentical companions keep reciprocal labeled relationship links. Legacy and supported related descriptions flow to the interactive Content description column and generated HTML entity pages.
 
 ## Prerequisites

@@ -17,6 +17,7 @@
   - [Collection Method Detection](#collection-method-detection)
   - [Ingestion API Detection](#ingestion-api-detection)
   - [Custom Log V1 (CLv1) Detection](#custom-log-v1-clv1-detection)
+  - [Input fields by table](#input-fields-by-table)
   - [Filter Fields Detection](#filter-fields-detection)
   - [Connector Association Algorithm](#connector-association-algorithm)
   - [Parser Resolution](#parser-resolution)
@@ -665,6 +666,16 @@ A connector is marked as CLv1 if **any** of its tables are CLv1.
 |-------|----------|-------------|
 | `is_clv1` | `tables.csv` | `true` if the table uses CLv1 schema format |
 | `is_clv1` | `connectors.csv` | `true` if any of the connector's tables use CLv1 schema format |
+
+### Input fields by table
+
+`analyze_artifact_fields` passes the mapper's detected read tables and separate KQL queries to `kql_field_usage.py` after documented and custom table schemas are available. The analyzer follows pipeline scopes, local functions, `let` bindings, joins, unions, projections, aggregations and aliases. It counts dynamic roots and literal `column_ifexists`/`columnifexists` inputs, not property paths, assigned names or arbitrary string contents. Each query starts with fresh bindings; reads are deduplicated and sorted per artifact and table. An unambiguous parser dependency contributes its physical input fields rather than the caller's normalized names.
+
+Late parser alias expansion follows the same physical tables as the mapper. When multiple parsers read one table in a query, all contribute their fields; the existing single `source_parser` CSV value is unchanged. Identically named parser definitions must agree on inputs for a table before those fields are inherited. Parser parameters, generated join keys, lookup-only columns and dynamic Logic Apps `@{...}` expressions are not treated as physical inputs.
+
+This is static analysis, not a Kusto compiler. Shared join keys are read on both sides; ambiguous unqualified post-join references are omitted. Union fields use available schemas to identify matching branches. Wildcards are not expanded. Missing schemas, dynamically generated queries, opaque functions and unsupported operators can leave incomplete results. These results do not alter table discovery, connector attribution or selection criteria.
+
+For documentation only, the mapper writes `.cache/<csv-name>.fields.json` beside `content_items.csv`, `parsers.csv` and `asim_parsers.csv`. The sidecars contain row-aligned field lists and a digest of their corresponding CSV, not query text. They are not published CSVs or Kusto inputs. Single-query records retain their input separately from the CSV row. Older content caches missing source text and parser caches missing the query list are rebuilt locally; warm runs re-evaluate fields against the current schemas. Run the mapper before generating docs and keep the local sidecars with their input snapshots.
 
 ### Filter Fields Detection
 
