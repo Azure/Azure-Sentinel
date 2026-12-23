@@ -410,6 +410,43 @@ def test_make_graph_unknown_node_source_is_reported_and_blocked(solution):
     assert any("UnknownTable" in blocker for blocker in entry["blockers"])
 
 
+@pytest.mark.parametrize("nodes", [
+    "ExposureGraphNodes on NodeId, UnknownTable on NodeId",
+    "['UnknownTable'] on NodeId",
+    'ExposureGraphNodes on NodeId, ["UnknownTable"] on NodeId',
+])
+def test_graph_unknown_sources_block_review(solution, nodes):
+    query = (f"ExposureGraphEdges | make-graph SourceNodeId --> TargetNodeId with {nodes}\n"
+             "| graph-match (a)-[e]->(b) project Name = b.NodeName")
+    write_source_query(solution, query)
+    assert "UnknownTable" in {ref["table"] for ref in catalog.query_table_references(query)}
+    assert "UnknownTable" in workbook.opaque_functions(query)
+    assert any("UnknownTable" in b for b in reviewed(solution)["queries"][0]["blockers"])
+
+
+def test_graph_quoted_sources_require_complete_review(solution):
+    query = "ExposureGraphEdges | make-graph A --> B with ['ExposureGraphNodes'] on NodeId"
+    assert catalog.query_has_ambiguous_table_scope(query)
+    query += ', // second source\n ["DeviceInfo"] on DeviceId'
+    write_source_query(solution, query)
+    review = reviewed(solution)
+    entry = review["queries"][0]
+    assert not entry["blockers"]
+    assert entry["tables"] == ["DeviceInfo", "ExposureGraphEdges", "ExposureGraphNodes"]
+    entry["tables"].remove("DeviceInfo")
+    with pytest.raises(ValueError):
+        native.import_native_workbook(solution, SOURCE, review)
+
+
+@pytest.mark.parametrize("nodes", [
+    "(DeviceInfo | take 1) on DeviceId", "ExposureGraphNodes on NodeId, f() on Id",
+    "['Unsupported Name'] on Id", "DeviceInfo on Id, DeviceEvents on Id, DeviceInfo on Id",
+])
+def test_graph_unsupported_sources_block_planning(solution, nodes):
+    write_source_query(solution, f"ExposureGraphEdges | make-graph A --> B with {nodes}")
+    assert reviewed(solution)["queries"][0]["blockers"]
+
+
 def test_graph_shortest_paths_accepts_local_node_source(solution):
     query = (
         "let nodes = ExposureGraphNodes | take 10;\n"
