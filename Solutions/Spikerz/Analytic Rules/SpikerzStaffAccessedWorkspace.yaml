@@ -1,0 +1,126 @@
+id: 87b1a367-36db-41a0-a3ca-8c560f1de4ff
+name: Spikerz - Spikerz staff accessed the workspace
+description: |
+  Identifies Spikerz staff activity in the Spikerz workspace, such as a support session, a support sign-in link created or revoked, connected accounts viewed, or a change that a Spikerz staff member made on behalf of the workspace.
+  Spikerz staff act in a customer workspace only to give support, so this rule gives awareness and an audit trail of vendor access.
+  The alert is low severity when the staff member changed something, and informational when they only started or ended a session, viewed connected accounts, signed in or out, or created or revoked a sign-in link.
+severity: Low
+status: Available
+requiredDataConnectors:
+  - connectorId: SpikerzPush
+    dataTypes:
+      - Spikerz_AuditLogs_CL
+queryFrequency: 1h
+queryPeriod: 2h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - InitialAccess
+  - Persistence
+relevantTechniques:
+  - T1199
+  - T1078.004
+query: |
+  let RunInterval = 1h;
+  let IngestionDelay = 1h;
+  let StaffActions = dynamic([
+      "spikerz_staff_session_started", "spikerz_staff_session_ended", "spikerz_staff_sign_in_link_revoked",
+      "spikerz_staff_open_app_accounts_viewed", "spikerz_staff_workspace_settings_updated", "support_sign_in_link_created"]);
+  let SessionOnlyActions = dynamic([
+      "spikerz_staff_session_started", "spikerz_staff_session_ended", "spikerz_staff_sign_in_link_revoked",
+      "spikerz_staff_open_app_accounts_viewed", "support_sign_in_link_created", "user_logged_in", "user_logged_out"]);
+  Spikerz_AuditLogs_CL
+  | where TimeGenerated > ago(RunInterval + IngestionDelay)
+  | where ingestion_time() > ago(RunInterval)
+  | where isnotempty(ActingAdminEmail) or InitiatedByType == "spikerz" or EventAction in (StaffActions)
+  | where coalesce(IsTest, false) == false
+  | where not(AccountId startswith "test_account_") and not(WorkspaceName startswith "test_workspace")
+  | extend
+      StaffEmail = tolower(coalesce(ActingAdminEmail, InitiatedByEmail)),
+      EventTime = coalesce(EventTime, TimeGenerated),
+      TargetEmail = tolower(tostring(Metadata.targetEmail)),
+      IsSessionOnly = EventAction in (SessionOnlyActions)
+  | summarize
+      Actions = count(),
+      ChangeActions = countif(not(IsSessionOnly)),
+      ActionTypes = make_set(EventAction, 10),
+      TargetUsers = make_set_if(TargetEmail, isnotempty(TargetEmail), 5),
+      SourceIps = make_set_if(SourceIp, isnotempty(SourceIp), 5),
+      StartTime = min(EventTime),
+      EndTime = max(EventTime),
+      arg_max(EventTime, SourceIp, Device, Location),
+      TargetEmail = take_anyif(TargetEmail, isnotempty(TargetEmail)),
+      WorkspaceName = take_anyif(WorkspaceName, isnotempty(WorkspaceName))
+      by WorkspaceId, StaffEmail
+  | extend
+      Severity = iff(ChangeActions > 0, "Low", "Informational"),
+      WorkspaceName = coalesce(WorkspaceName, WorkspaceId),
+      StaffLabel = coalesce(StaffEmail, "unknown staff member"),
+      AppName = "Spikerz",
+      StaffUpnName = tostring(split(StaffEmail, "@")[0]),
+      StaffUpnSuffix = tostring(split(StaffEmail, "@")[1]),
+      TargetUpnName = tostring(split(TargetEmail, "@")[0]),
+      TargetUpnSuffix = tostring(split(TargetEmail, "@")[1])
+  | extend StaffSummary = strcat(
+      "Spikerz staff member ", StaffLabel, " performed ", Actions, " action(s) in Spikerz workspace ", WorkspaceName,
+      " between ", format_datetime(StartTime, "yyyy-MM-dd HH:mm"), " and ", format_datetime(EndTime, "yyyy-MM-dd HH:mm"), " UTC: ",
+      strcat_array(ActionTypes, ", "), ".",
+      iff(array_length(TargetUsers) > 0, strcat(" Users involved: ", strcat_array(TargetUsers, ", "), "."), ""),
+      iff(array_length(SourceIps) > 0, strcat(" Source IP addresses: ", strcat_array(SourceIps, ", "), "."), ""))
+  | project StartTime, EndTime, Severity, WorkspaceId, WorkspaceName, AppName, StaffEmail, StaffLabel, StaffUpnName, StaffUpnSuffix, TargetEmail, TargetUpnName, TargetUpnSuffix, Actions, ChangeActions, ActionTypes, TargetUsers, SourceIp, SourceIps, Device, Location, StaffSummary
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: StaffEmail
+      - identifier: Name
+        columnName: StaffUpnName
+      - identifier: UPNSuffix
+        columnName: StaffUpnSuffix
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: TargetEmail
+      - identifier: Name
+        columnName: TargetUpnName
+      - identifier: UPNSuffix
+        columnName: TargetUpnSuffix
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: SourceIp
+  - entityType: CloudApplication
+    fieldMappings:
+      - identifier: Name
+        columnName: AppName
+      - identifier: InstanceName
+        columnName: WorkspaceName
+customDetails:
+  SpikerzStaff: StaffLabel
+  SpikerzWorkspaceId: WorkspaceId
+  SpikerzWorkspace: WorkspaceName
+  Actions: Actions
+  ChangeActions: ChangeActions
+  ActionTypes: ActionTypes
+  UsersInvolved: TargetUsers
+  SourceIps: SourceIps
+  FirstAction: StartTime
+  LastAction: EndTime
+alertDetailsOverride:
+  alertDisplayNameFormat: Spikerz - Spikerz staff member {{StaffLabel}} accessed {{WorkspaceName}}
+  alertDescriptionFormat: '{{StaffSummary}}'
+  alertSeverityColumnName: Severity
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: P1D
+    matchingMethod: Selected
+    groupByCustomDetails:
+      - SpikerzWorkspaceId
+      - SpikerzStaff
+version: 1.0.0
+kind: Scheduled
