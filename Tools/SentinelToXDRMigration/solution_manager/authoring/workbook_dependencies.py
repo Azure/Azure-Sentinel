@@ -302,8 +302,11 @@ def review_workbook_dependencies(solution, *, plan_path, decisions_path, expecte
     query_decisions = {}
     for decision in decisions["queries"]:
         _decision(decision)
-        if set(decision) - {"workbook", "path", "querySha256", "decision", "tables", "workspaceFunctions", "optionalBranches"}:
+        if set(decision) - {"workbook", "path", "querySha256", "decision", "tables", "workspaceFunctions",
+                            "optionalBranches", "workspaceScope"}:
             raise ValueError("Unknown query review decision fields.")
+        if not isinstance(decision.get("workspaceScope", False), bool):
+            raise ValueError("workspaceScope must be a boolean.")
         if any(not isinstance(decision.get(key), str) for key in ("workbook", "path", "querySha256")):
             raise ValueError("Query review identities and hashes must be strings.")
         for field in ("tables", "workspaceFunctions"):
@@ -367,6 +370,12 @@ def review_workbook_dependencies(solution, *, plan_path, decisions_path, expecte
             raise ValueError("Query decision must bind the exact current source template hash.")
         path = row["workbook"]
         settings = config["workbookDependencies"][path]
+        if decision.get("workspaceScope") and (
+                decision["decision"] == "defer" or row["scopeHelper"]
+                or workbook.is_preserved_provider_surface(row)
+                or decision.get("tables") != ["AzureActivity"]
+                or not row["path"].endswith("/content/query")):
+            raise ValueError("workspaceScope requires an approved AzureActivity panel.")
         if decision["decision"] == "defer":
             settings["dependencyReviewRequired"] = True
             unresolved.append({"workbook": path, "path": row["path"], "reason": "Query review deferred."})
@@ -391,6 +400,8 @@ def review_workbook_dependencies(solution, *, plan_path, decisions_path, expecte
                                    "decision": decision["decision"], "querySha256": row["querySha256"]}}
         if aliases:
             resolution["workspaceFunctions"] = aliases
+        if decision.get("workspaceScope"):
+            resolution["workspaceScope"] = True
         config["workbookResolutions"].setdefault(path, {})[row["path"]] = resolution
         blockers = list(row["technicalBlockers"])
         if not preserved_provider:

@@ -17,6 +17,39 @@ not proof of an applied removal. `convert --overwrite-workbooks` can replace
 unchanged hash-bound managed workbook drafts without authorizing detection
 overwrites. Static/manual review
 and explicitly approved lab metadata discovery are available in either profile.
+
+### Optional workspace selector (AzureActivity pilot)
+
+Only after explicit panel review, add `"workspaceScope": true` to that
+`workbook-review` query decision alongside its workbook, original query pointer,
+`querySha256`, accept/change decision and `"tables": ["AzureActivity"]`. Omit
+the flag everywhere else. The generated `workbookResolutions` entry carries
+the flag into conversion. Keep existing Sentinel workload and connector
+evidence; the selector is not dependency evidence or runtime acceptance.
+
+Expect one optional global `Workspace` (`connectedWorkspaces`) and only the
+chosen direct AzureActivity panels wrapped as a JSON string in `content.query`
+with `__advancedHuntingSettings: true`, the converted `query`, and
+`selectedWorkspaceIds: ["{Workspace}"]`. Never set a fixed ID, scope native AH,
+ARG, parameters or arbitrary mixed-source queries, or require selection for the notebook.
+Stop on conflicts. During separately approved UI qualification verify native
+panels with no selection and the pilot with a connected workspace selected.
+
+For an existing native AH panel, from `Tools/SentinelToXDRMigration`:
+
+```powershell
+python -m solution_manager.migration._workbook_core.workspace_scope --input "<notebook.json>" --panel xdr_ah_cloud_posture_drift_control_plane
+```
+
+This prints a draft only. Repeat `--panel` for additional eligible, uniquely
+named panels. The only mixed exception is the exact reviewed drift query
+(`let CloudAssets = ExposureGraphNodes` joined to `AzureActivity`), including
+its optional `ShowAzureActivityDrift` visibility condition. A changed query
+needs fresh review. Never copy a prior acceptance to a changed draft; normal
+catalog, dependency, packaging and qualification checks still apply.
+
+### Dependency evidence
+
 Do not execute unresolved workbook parameters or reuse detection consent for
 workbook queries. Show underlying data types, workload mappings, connector
 alternatives, function prerequisites, and all remaining technical failures.

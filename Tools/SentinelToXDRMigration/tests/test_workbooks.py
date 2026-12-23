@@ -394,6 +394,109 @@ def test_missing_reviewed_resolution_retains_candidate_and_report(solution):
     assert Path(result["manifestPath"]).is_file() and Path(result["reportPath"]).is_file()
 
 
+def test_workspace_scope_mixed_pilot(solution):
+    from solution_manager.authoring.workbook_publication import public_document, validate_public_document
+
+    path = solution / "Workbooks/nested/fixture.json"
+    source = json.loads(path.read_text())
+    source["items"] += [
+        {"type": 3, "content": {"query": "AzureActivity | take 1", "queryType": 0}},
+        {"type": 3, "content": {"query": "AzureActivity | count", "queryType": 0}},
+        {"type": 3, "content": {"query": "Resources | count", "queryType": 1,
+                                "resourceType": workbook.ARG_RESOURCE_TYPE}},
+    ]
+    path.write_text(json.dumps(source))
+    settings = config(solution)
+    relative = "Workbooks/nested/fixture.json"
+    settings["workbookDependencies"] = {relative: {"requiredDataConnectors": [
+        {"connectorId": "AzureActivity", "dataTypes": ["AzureActivity"]}]}}
+    for i in (1, 2):
+        settings["workbookResolutions"][relative][f"/items/{i}/content/query"] = {
+            "tables": ["AzureActivity"], "evidence": "reviewed",
+            "querySha256": workbook.query_hash(source["items"][i]["content"]["query"]),
+            "workspaceScope": True}
+    assert convert(solution, settings)["converted"] == 1
+    doc = json.loads(authored(solution).read_text())
+    selector, native, first, second, arg = doc["items"]
+    param, = selector["content"]["parameters"]
+    assert param["isRequired"] is False and param["isGlobal"] is True
+    assert param["queryType"] == "connectedWorkspaces"
+    assert native["content"]["query"] == source["items"][0]["content"]["query"]
+    assert arg == source["items"][3]
+    for i, item in enumerate((first, second), 1):
+        assert json.loads(item["content"]["query"]) == {
+            "__advancedHuntingSettings": True, "selectedWorkspaceIds": ["{Workspace}"],
+            "query": source["items"][i]["content"]["query"]}
+    assert workbooks.validate_workbooks(solution)["valid"] == 1
+    public = public_document(doc)
+    assert not validate_public_document(solution, public)
+    public["items"][0]["content"]["parameters"][0]["isRequired"] = True
+    assert validate_public_document(solution, public)
+
+
+@pytest.mark.parametrize("flag", [True, "true", 1, None])
+def test_workspace_scope_rejects_native_or_bad_flag(solution, flag):
+    settings = config(solution)
+    settings["workbookResolutions"]["Workbooks/nested/fixture.json"]["/items/0/content/query"]["workspaceScope"] = flag
+    with pytest.raises(ValueError, match="workspaceScope"):
+        convert(solution, settings)
+    assert not authored(solution).exists()
+
+
+@pytest.mark.parametrize("case", [
+    "missing", "duplicate", "orphan", "local", "required", "wrong-type", "collision",
+    "fixed", "multiple", "scalar", "empty", "wrong-token", "outer", "duplicate-key",
+    "mixed", "arg", "native", "nested", "parameter", "unknown-setting", "malformed",
+])
+def test_workspace_scope_invalid_shapes(case):
+    from solution_manager.migration._workbook_core import workspace_scope
+
+    selector = workspace_scope.selector()
+    param = selector["content"]["parameters"][0]
+    node = {"queryType": workbook.AH, "query": workspace_scope.wrap("AzureActivity | count")}
+    doc = {"items": [selector, {"type": 3, "content": node}]}
+    settings = json.loads(node["query"])
+    if case == "missing":
+        doc["items"].pop(0)
+    elif case == "duplicate":
+        doc["items"].append(deepcopy(selector))
+    elif case == "orphan":
+        doc["items"].pop()
+    elif case == "local":
+        param["isGlobal"] = False
+    elif case == "required":
+        param["isRequired"] = True
+    elif case == "wrong-type":
+        param["type"] = 2
+    elif case == "collision":
+        selector["content"]["parameters"].append({"name": "workspace"})
+    elif case == "outer":
+        node["selectedWorkspaceIds"] = ["{Workspace}"]
+    elif case == "duplicate-key":
+        node["query"] = '{"selectedWorkspaceIds":[],' + node["query"][1:]
+    elif case == "mixed":
+        node["query"] = workspace_scope.wrap("AzureActivity | union DeviceEvents")
+    elif case == "arg":
+        node["queryType"] = 1
+    elif case == "native":
+        node["query"] = workspace_scope.wrap("DeviceEvents | count")
+    elif case == "nested":
+        node["query"] = workspace_scope.wrap(node["query"])
+    elif case == "parameter":
+        selector["content"]["parameters"].append(node)
+    elif case == "unknown-setting":
+        node["query"] = json.dumps(dict(settings, workspaceId="fixed"))
+    elif case == "malformed":
+        node["query"] = node["query"][:-1]
+    else:
+        settings["selectedWorkspaceIds"] = {
+            "fixed": ["id"], "multiple": ["{Workspace}", "id"], "scalar": "{Workspace}",
+            "empty": [], "wrong-token": ["{Other}"]}[case]
+        node["query"] = json.dumps(settings)
+    with pytest.raises(ValueError):
+        workspace_scope.validate(doc)
+
+
 def test_raw_wrapper_resolution_hash_and_stale_evidence(solution):
     path = solution / "Workbooks/nested/fixture.json"
     document = json.loads(path.read_text())

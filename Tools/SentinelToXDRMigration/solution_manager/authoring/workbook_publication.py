@@ -9,6 +9,7 @@ import subprocess
 import sys
 
 from solution_manager.migration._workbook_core import workbook
+from solution_manager.migration._workbook_core import workspace_scope
 from solution_manager.migration._workbook_core import mapping_catalog
 from solution_manager.authoring.dependencies import TABLE_WORKLOADS, dependency_validation_errors
 from solution_manager.authoring.native_workbooks import _query
@@ -45,6 +46,7 @@ def validate_public_document(solution, document):
     errors = dependency_validation_errors(document)
     provenance = document["contentProvenance"]
     try:
+        workspace_scope.validate(document)
         records = validate_functions(root, provenance["requiredWorkspaceFunctions"])
         aliases = {record["functionAlias"] for record in records}
         declared = {table for row in provenance["requiredWorkloads"] for table in row["dataTypes"]}

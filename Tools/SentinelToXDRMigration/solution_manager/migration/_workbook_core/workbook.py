@@ -98,8 +98,10 @@ def query_surfaces(doc: dict) -> list[dict]:
             settings = dict(inherited or {})
             settings.update({k: value[k] for k in ("queryType", "resourceType") if k in value})
             qt = settings.get("queryType", 0)
+            # Provider configuration is not KQL. Its shape is validated separately.
+            provider_config = parameter and qt == "connectedWorkspaces" and value.get("query") == "{}"
             emitted = False
-            if "query" in value and value["query"] not in ("", None):
+            if not provider_config and "query" in value and value["query"] not in ("", None):
                 result.append({
                     "path": path + "/query", "node": value,
                     "queryType": qt,
@@ -969,6 +971,34 @@ def convert_workbook(source: dict, resolutions: dict | None = None,
                 clean(child, f"{path}/{index}")
 
     clean(doc)
+    requested = set()
+    for pointer, resolution in (resolutions or {}).items():
+        if isinstance(resolution, dict) and "workspaceScope" in resolution:
+            if not isinstance(resolution["workspaceScope"], bool):
+                raise ValueError("workspaceScope must be a boolean.")
+            if resolution["workspaceScope"]:
+                requested.add(pointer)
+    if requested:
+        from . import workspace_scope
+
+        workspace_scope.require_available(source)
+        for original, surface, entry in zip(originals, surfaces, reports):
+            if surface["path"] not in requested:
+                continue
+            node = surface["node"]
+            original_query = surface_query_value(original)
+            if (id(node) not in converted_nodes or entry["status"] != "converted"
+                    or entry["conversion"]["resolvedTables"] != ["AzureActivity"]
+                    or original_query.lstrip().startswith("{")
+                    or "selectedWorkspaceIds" in original["node"]):
+                raise ValueError("workspaceScope requires a reviewed, unscoped AzureActivity panel.")
+            node["query"] = workspace_scope.wrap(node["query"])
+            requested.remove(surface["path"])
+        if requested:
+            raise ValueError("Unknown workspaceScope query pointer.")
+        doc["items"].insert(0, workspace_scope.selector())
+        workspace_scope.validate(doc)
+        gates.add("connected-workspace-selection-and-blank-state")
     output_paths = {id(s["node"]): s["path"] for s in query_surfaces(doc)}
     for surface, entry in zip(surfaces, reports):
         entry["outputPath"] = output_paths.get(id(surface["node"]))

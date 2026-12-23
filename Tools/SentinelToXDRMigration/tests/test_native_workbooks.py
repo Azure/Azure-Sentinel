@@ -19,6 +19,75 @@ ROOT = Path(__file__).resolve().parents[3]
 SOURCE = "Workbook Sources/Native/native.json"
 
 
+def test_workspace_scope_native_drift_pilot(tmp_path):
+    from solution_manager.migration._workbook_core import workspace_scope as scope
+
+    query = (Path(__file__).parent / "fixtures/workbooks/cloud_posture_drift.kql").read_text().rstrip()
+    drift = {"type": 3, "name": scope.DRIFT_PANEL,
+             "conditionalVisibility": {"parameterName": "ShowAzureActivityDrift",
+                                       "comparison": "isEqualTo", "value": "true"},
+             "content": {"query": query, "queryType": workbook.AH, "timeContextFromParameter": "TimeRange"}}
+    group = {"type": 12, "content": {"items": [drift]}}
+    source = {"version": "Notebook/1.0", "items": [
+        {"type": 3, "name": "native", "content": {"queryType": workbook.AH, "query": "DeviceEvents"}},
+        {"type": 3, "name": "arg", "content": {"queryType": 1, "query": "Resources"}},
+        {"type": 12, "content": {"items": [group]}},
+        {"type": 9, "content": {"version": "KqlParameterItem/1.0", "parameters": [
+            {"name": "ShowAzureActivityDrift", "type": 1, "isGlobal": True, "value": "false"}]}},
+    ]}
+    path = tmp_path / "pilot.json"
+    original = json.dumps(source)
+    path.write_text(original)
+    cmd = [sys.executable, "-B", "-m", scope.__name__, "--input", str(path), "--panel", scope.DRIFT_PANEL]
+    draft = json.loads(subprocess.check_output(cmd, cwd=Path(__file__).parents[1]))
+    assert path.read_text() == original
+    assert draft["items"][0] == scope.selector()
+    assert draft["items"][1:3] == source["items"][:2]
+    output = draft["items"][3]["content"]["items"][0]["content"]["items"][0]
+    assert output["conditionalVisibility"] == drift["conditionalVisibility"]
+    assert output["content"]["timeContextFromParameter"] == "TimeRange"
+    assert json.loads(output["content"]["query"]) == {
+        "__advancedHuntingSettings": True, "query": query, "selectedWorkspaceIds": ["{Workspace}"]}
+    scope.validate(draft)
+    toggle = draft["items"][-1]["content"]["parameters"][0]
+    for params in ([], [toggle, toggle], [dict(toggle, value="true")], [dict(toggle, isGlobal=False)]):
+        invalid = deepcopy(draft)
+        invalid["items"][-1]["content"]["parameters"] = params
+        with pytest.raises(ValueError, match="ShowAzureActivityDrift"):
+            scope.validate(invalid)
+    unselected = deepcopy(source)
+    unselected["items"][0]["content"]["query"] = json.dumps({
+        "__advancedHuntingSettings": True, "query": "DeviceEvents | extend s = '{Workspace}'"})
+    with pytest.raises(ValueError, match="reserved"):
+        scope.scope_native(unselected, [scope.DRIFT_PANEL])
+    assert native._query(workbook.query_surfaces(draft)[-1],
+                         allowed_tables={"AzureActivity", "ExposureGraphNodes"}) == [
+                             "AzureActivity", "ExposureGraphNodes"]
+    for names in ([], ["missing"], ["arg"], ["native"], [scope.DRIFT_PANEL] * 2):
+        with pytest.raises(ValueError):
+            scope.scope_native(source, names)
+    with pytest.raises(ValueError):
+        scope.scope_native(draft, [scope.DRIFT_PANEL])
+    orphan = deepcopy(draft)
+    orphan["items"].pop(0)
+    orphan["items"].append({"type": 3, "name": "other", "content": {
+        "queryType": workbook.AH, "query": "AzureActivity | count"}})
+    with pytest.raises(ValueError):
+        scope.scope_native(orphan, ["other"])
+    group["content"]["items"].append(deepcopy(drift))
+    with pytest.raises(ValueError):
+        scope.scope_native(source, [scope.DRIFT_PANEL])
+    group["content"]["items"].pop()
+    for changed in (query.replace("ExposureGraphNodes", "DeviceEvents"),
+                    query.replace("leftouter", "inner"), query + "\n| union DeviceEvents"):
+        drift["content"]["query"] = changed
+        with pytest.raises(ValueError):
+            scope.scope_native(source, [scope.DRIFT_PANEL])
+        output["content"]["query"] = scope.wrap(changed)
+        with pytest.raises(ValueError):
+            scope.validate(draft)
+
+
 @pytest.fixture
 def solution():
     workspace = Path.cwd() / f".native-workbook-test-{uuid4()}"
@@ -54,6 +123,20 @@ def solution():
         yield root
     finally:
         shutil.rmtree(workspace)
+
+
+def test_authoring_skill_starter_plans_without_a_sentinel_workspace(solution):
+    starter = (
+        Path(__file__).resolve().parents[3]
+        / ".github/skills/defender-workbook-authoring/examples/endpoint-events.json"
+    )
+    shutil.copyfile(starter, solution / SOURCE)
+    plan = native.plan_native_workbook(solution, SOURCE)
+    assert plan["requiredDataConnectors"] == []
+    assert plan["requiredWorkloads"] == [
+        {"workload": "mde", "dataTypes": ["DeviceProcessEvents"]}
+    ]
+    assert plan["queries"] and not any(query["blockers"] for query in plan["queries"])
 
 
 def reviewed(solution):

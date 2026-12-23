@@ -612,6 +612,11 @@ def validate_workbooks(solution, *, selected_only=False, _documents=None) -> dic
             results.append({"path": path.relative_to(root).as_posix(),
                             "sha256": digest, "valid": not errors, "errors": errors})
             continue
+        from ._workbook_core import workspace_scope
+        try:
+            workspace_scope.validate(document)
+        except ValueError as exc:
+            errors.append(str(exc))
         if "authoredReview" in provenance or provenance.get("origin") == "native-xdr":
             if "authoredReview" in provenance:
                 from solution_manager.authoring.workbook_updates import validate_updated_document
@@ -675,6 +680,7 @@ def validate_workbooks(solution, *, selected_only=False, _documents=None) -> dic
                     and workbook.is_preserved_provider_surface(source_query)
                     and workbook.is_preserved_provider_surface(output_query)
                 )
+                raw_source = raw_target = ""
                 try:
                     if preserved_provider:
                         raw_source = workbook.surface_query_value(source_query) if source_query else ""
@@ -752,7 +758,7 @@ def validate_workbooks(solution, *, selected_only=False, _documents=None) -> dic
                 if (not query.get("resolutionEvidence") or contract.get("status") != "converted"
                         or contract.get("sourceId") != source_pointer
                         or not output_query
-                        or contract.get("convertedKql") != workbook.surface_query_value(output_query)):
+                        or contract.get("convertedKql") != raw_target):
                     errors.append("Current reviewed shared-converter query evidence is required.")
                 if source_query and not preserved_provider:
                     preserve_sentinel_tables = any(
@@ -806,8 +812,7 @@ def validate_workbooks(solution, *, selected_only=False, _documents=None) -> dic
                     not contract.get("resolvedTables")
                     or source_aliases & set(contract.get("resolvedTables", []))
                     or not source_query or not output_query
-                    or workbook._raw_query(source_query["node"]["query"], source_query["queryType"])
-                    != output_query["node"]["query"]
+                    or raw_source != raw_target
                 ):
                     errors.append("Preserved function calls require distinct underlying table evidence and unchanged KQL.")
                 recorded_output.add(output_pointer)

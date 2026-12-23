@@ -3792,6 +3792,7 @@ Repository-native skills under `.github/skills/` teach compatible agents how
 to invoke this utility:
 
 - `sentinel-xdr-end-to-end-orchestrator`
+- `defender-workbook-authoring` (standalone native drafts and shared migration review)
 - `sentinel-xdr-rule-converter`
 - `sentinel-xdr-detection-validator`
 - `sentinel-xdr-migration-orchestrator`
@@ -3802,10 +3803,12 @@ to invoke this utility:
 The repository also provides one user-facing custom agent:
 
 ```text
-.github/agents/sentinel-xdr-migration.agent.md
+.github/agents/xdr-solution-manager.agent.md
 ```
 
-Select **Sentinel XDR Migration** from the host's agent picker. The agent uses
+Select **XDR Solution Manager** from the host's agent picker. For example,
+ask it to "create a Defender workbook showing daily endpoint event counts"
+without supplying a Sentinel workbook. For solution migration the agent uses
 the top-level orchestrator skill, which delegates to the specialist skills
 while the CLI remains the source of deterministic behavior and persisted
 workflow state.

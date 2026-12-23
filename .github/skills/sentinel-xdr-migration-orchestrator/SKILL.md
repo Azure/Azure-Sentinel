@@ -15,6 +15,10 @@ policies here.
 
 ## Scope
 
+Route workbook requests through `sentinel-xdr-end-to-end-orchestrator` to
+`defender-workbook-authoring`. For mixed requests keep only the detection
+portion here; do not start a second workflow.
+
 This milestone creates and validates `XDR Detections/*.yaml`.
 
 It does not:
