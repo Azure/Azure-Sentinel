@@ -102,6 +102,41 @@
             "isHiddenWhenLocked": true,
             "value": "All",
             "defaultValue": "All"
+          },
+          {
+            "id": "c4e9a1b2-7d3f-4c8e-9a51-3b6d8f2e1c40",
+            "version": "KqlParameterItem/1.0",
+            "name": "SelectedAhSection",
+            "type": 1,
+            "isRequired": false,
+            "value": "Overview",
+            "isHiddenWhenLocked": true
+          },
+          {
+            "id": "a7f3c8e2-91b4-4d5e-8a6f-2c1d9e0b4f31",
+            "version": "KqlParameterItem/1.0",
+            "name": "TimeRange",
+            "label": "Time range (XDR runtime)",
+            "type": 4,
+            "description": "Time range for Defender XDR runtime alerts and logon telemetry; Resource Graph and Exposure Graph show current state.",
+            "isRequired": true,
+            "typeSettings": {
+              "selectableValues": [
+                {
+                  "durationMs": 86400000
+                },
+                {
+                  "durationMs": 604800000
+                },
+                {
+                  "durationMs": 2592000000
+                }
+              ],
+              "allowCustom": true
+            },
+            "value": {
+              "durationMs": 2592000000
+            }
           }
         ],
         "style": "pills",
@@ -146,6 +181,14 @@
             "linkTarget": "parameter",
             "linkLabel": "Other / unknown",
             "subTarget": "Other",
+            "style": "link"
+          },
+          {
+            "id": "b9d4e7f1-3c2a-4b8e-9f10-6a5c8d2e4b73",
+            "cellValue": "SelectedTab",
+            "linkTarget": "parameter",
+            "linkLabel": "XDR Advanced Hunting",
+            "subTarget": "XDR Advanced Hunting",
             "style": "link"
           }
         ]
@@ -409,6 +452,258 @@
         "value": "Other"
       },
       "name": "Other"
+    },
+    {
+      "type": 12,
+      "content": {
+        "version": "NotebookGroup/1.0",
+        "groupType": "editable",
+        "items": [
+          {
+            "type": 1,
+            "content": {
+              "json": "## Defender XDR Advanced Hunting\nTenant-scoped multicloud and hybrid compute visibility from Microsoft Defender XDR. Subscription and connector selectors apply only to the Azure Resource Graph tabs; **Time range (XDR runtime)** scopes runtime alerts and remote-access logon telemetry."
+            },
+            "name": "textDescXdrAdvancedHunting"
+          },
+          {
+            "type": 11,
+            "content": {
+              "version": "LinkItem/1.0",
+              "style": "pills",
+              "links": [
+                {
+                  "id": "d1a4b7c2-5e8f-4a1b-8c3d-9e2f1a4b7c60",
+                  "cellValue": "SelectedAhSection",
+                  "linkTarget": "parameter",
+                  "linkLabel": "Onboarding, health & alerts",
+                  "subTarget": "Overview",
+                  "style": "link"
+                },
+                {
+                  "id": "e2b5c8d3-6f9a-4b2c-9d4e-0f3a2b5c8d71",
+                  "cellValue": "SelectedAhSection",
+                  "linkTarget": "parameter",
+                  "linkLabel": "Vulnerability & hardening",
+                  "subTarget": "Posture",
+                  "style": "link"
+                },
+                {
+                  "id": "f3c6d9e4-7a0b-4c3d-ae5f-1a4b3c6d9e82",
+                  "cellValue": "SelectedAhSection",
+                  "linkTarget": "parameter",
+                  "linkLabel": "Exposure & blast radius",
+                  "subTarget": "Exposure",
+                  "style": "link"
+                },
+                {
+                  "id": "a4d7e0f5-8b1c-4d4e-bf60-2b5c4d7e0f93",
+                  "cellValue": "SelectedAhSection",
+                  "linkTarget": "parameter",
+                  "linkLabel": "Remote access & network",
+                  "subTarget": "Network",
+                  "style": "link"
+                }
+              ]
+            },
+            "name": "linksAhSectionSplit"
+          },
+          {
+            "type": 12,
+            "content": {
+              "version": "NotebookGroup/1.0",
+              "groupType": "editable",
+              "items": [
+                {
+                  "type": 3,
+                  "content": {
+                    "version": "KqlItem/1.0",
+                    "query": "let LatestDevices = DeviceInfo\n| summarize arg_max(TimeGenerated, OnboardingStatus, SensorHealthState) by DeviceId;\nlet MdeHealth = ExposureGraphEdges\n| where SourceNodeLabel == \"mde-healthFinding\" and EdgeLabel == \"affecting\"\n| where TargetNodeLabel in (\"microsoft.hybridcompute/machines\", \"ec2.instance\", \"compute.instances\", \"microsoft.compute/virtualmachines\")\n| summarize MdeHealthIssues = count() by TargetNodeId;\nExposureGraphNodes\n| where NodeLabel in (\"microsoft.hybridcompute/machines\", \"ec2.instance\", \"compute.instances\", \"microsoft.compute/virtualmachines\")\n| mv-apply EntityId = EntityIds on (\n    summarize\n        AzureResourceId = tolower(take_anyif(tostring(EntityId.id), tostring(EntityId.type) == \"AzureResourceId\")),\n        DeviceInventoryId = take_anyif(tostring(EntityId.id), tostring(EntityId.type) == \"DeviceInventoryId\"),\n        WizAssetId = take_anyif(tostring(EntityId.id), tostring(EntityId.type) == \"WizAssetId\"),\n        TenableAssetId = take_anyif(tostring(EntityId.id), tostring(EntityId.type) == \"TenableAssetId\")\n)\n| extend Environment = case(\n    NodeLabel == \"microsoft.hybridcompute/machines\", \"Azure Arc\",\n    NodeLabel == \"ec2.instance\", \"AWS EC2\",\n    NodeLabel == \"compute.instances\", \"GCP Compute\",\n    \"Azure VM\")\n| join kind=leftouter LatestDevices on $left.DeviceInventoryId == $right.DeviceId\n| join kind=leftouter MdeHealth on $left.NodeId == $right.TargetNodeId\n| summarize\n    TotalComputeNodes = dcount(NodeId),\n    MdeOnboardedActive = dcountif(NodeId, OnboardingStatus == \"Onboarded\" and SensorHealthState == \"Active\"),\n    MdeOnboardedUnhealthy = dcountif(NodeId, OnboardingStatus == \"Onboarded\" and SensorHealthState != \"Active\"),\n    MdeHealthErrors = dcountif(NodeId, coalesce(MdeHealthIssues, 0) > 0),\n    MissingOrUnhealthyMde = dcountif(NodeId, coalesce(OnboardingStatus, \"\") != \"Onboarded\" or coalesce(SensorHealthState, \"\") != \"Active\"),\n    ThirdPartyOnlyDiscovery = dcountif(NodeId, isempty(AzureResourceId) and (isnotempty(WizAssetId) or isnotempty(TenableAssetId)))\n    by Environment\n| order by TotalComputeNodes desc",
+                    "size": 1,
+                    "title": "1a. Unified Multicloud & Arc MDE Onboarding KPI Summary",
+                    "noDataMessage": "No multicloud or Arc compute nodes found in ExposureGraphNodes.",
+                    "showExportToExcel": true,
+                    "showAnalytics": true,
+                    "queryType": "advancedHunting",
+                    "visualization": "table",
+                    "gridSettings": {
+                      "filter": true
+                    }
+                  },
+                  "name": "ahMulticloudMdeOnboardingKpi"
+                },
+                {
+                  "type": 3,
+                  "content": {
+                    "version": "KqlItem/1.0",
+                    "query": "let LatestDevices = DeviceInfo\n| summarize arg_max(TimeGenerated, DeviceName, OnboardingStatus, SensorHealthState, ExposureLevel, DeviceType, OSPlatform, CloudPlatforms, IsInternetFacing, DiscoverySources, AzureResourceId, AwsResourceName, GcpFullResourceName) by DeviceId;\nlet MdeHealth = ExposureGraphEdges\n| where SourceNodeLabel == \"mde-healthFinding\" and EdgeLabel == \"affecting\"\n| where TargetNodeLabel in (\"microsoft.hybridcompute/machines\", \"ec2.instance\", \"compute.instances\", \"microsoft.compute/virtualmachines\")\n| join kind=inner (\n    ExposureGraphNodes\n    | where NodeLabel == \"mde-healthFinding\"\n    | project SourceNodeId = NodeId, FindingTitle = NodeName, FindingDesc = tostring(NodeProperties.rawData.description)\n) on SourceNodeId\n| summarize MdeHealthIssues = count(), MdeHealthFindings = make_set(strcat(FindingTitle, \": \", FindingDesc), 5) by TargetNodeId;\nExposureGraphNodes\n| where NodeLabel in (\"microsoft.hybridcompute/machines\", \"ec2.instance\", \"compute.instances\", \"microsoft.compute/virtualmachines\")\n| mv-apply EntityId = EntityIds on (\n    summarize\n        AzureResourceId = tolower(take_anyif(tostring(EntityId.id), tostring(EntityId.type) == \"AzureResourceId\")),\n        AwsResourceName = take_anyif(tostring(EntityId.id), tostring(EntityId.type) == \"AwsResourceName\"),\n        GcpFullResourceName = take_anyif(tostring(EntityId.id), tostring(EntityId.type) == \"GcpFullResourceName\"),\n        DeviceInventoryId = take_anyif(tostring(EntityId.id), tostring(EntityId.type) == \"DeviceInventoryId\"),\n        WizAssetId = take_anyif(tostring(EntityId.id), tostring(EntityId.type) == \"WizAssetId\"),\n        TenableAssetId = take_anyif(tostring(EntityId.id), tostring(EntityId.type) == \"TenableAssetId\")\n)\n| extend RawData = NodeProperties.rawData\n| extend Environment = case(\n    NodeLabel == \"microsoft.hybridcompute/machines\" and (AzureResourceId has \"/aws_\" or isnotempty(tostring(RawData.tags.tags.AWSPlatformDetails))), \"Azure Arc (AWS)\",\n    NodeLabel == \"microsoft.hybridcompute/machines\" and AzureResourceId has \"/gcp_\", \"Azure Arc (GCP)\",\n    NodeLabel == \"microsoft.hybridcompute/machines\", \"Azure Arc (Hybrid/Other)\",\n    NodeLabel == \"ec2.instance\", \"AWS EC2\",\n    NodeLabel == \"compute.instances\", \"GCP Compute\",\n    \"Azure VM\")\n| extend DiscoverySource = case(\n    isnotempty(WizAssetId) and isempty(AzureResourceId), \"Wiz Only (No MDC/Arc)\",\n    isnotempty(TenableAssetId) and isempty(AzureResourceId), \"Tenable Only (No MDC/Arc)\",\n    isnotempty(AzureResourceId), \"Azure / Defender for Cloud\",\n    \"Other\")\n| extend MdeApplicabilityReason = tostring(RawData.isApplicableForMdeThroughDefenderForServers.reason)\n| extend Region = tostring(RawData.nativeEnvironmentRegionName)\n| extend AccountOrSubscription = tostring(RawData.hierarchyIdentifier)\n| join kind=leftouter LatestDevices on $left.DeviceInventoryId == $right.DeviceId\n| join kind=leftouter MdeHealth on $left.NodeId == $right.TargetNodeId\n| extend EffectiveMdeStatus = case(\n    OnboardingStatus == \"Onboarded\" and SensorHealthState == \"Active\", \"Onboarded (Active)\",\n    OnboardingStatus == \"Onboarded\", strcat(\"Onboarded (\", coalesce(SensorHealthState, \"Unknown\"), \")\"),\n    coalesce(MdeHealthIssues, 0) > 0, \"MDE Health Error\",\n    isnotempty(OnboardingStatus), OnboardingStatus,\n    \"Not Onboarded / No MDE Sensor\")\n| project Environment, ServerName = NodeName, DiscoverySource, EffectiveMdeStatus, SensorHealthState = coalesce(SensorHealthState, \"N/A\"), ExposureLevel = coalesce(ExposureLevel, \"Unknown\"), MdeHealthIssues = coalesce(MdeHealthIssues, 0), MdeApplicabilityReason, MdeHealthFindings, Region, AccountOrSubscription, AzureResourceId, NativeResourceId = coalesce(AwsResourceName, GcpFullResourceName, \"\"), DeviceId = DeviceInventoryId\n| order by MdeHealthIssues desc, Environment asc, ServerName asc",
+                    "size": 0,
+                    "title": "1b. Multicloud & Arc MDE Health & 3P Discovery Gaps Detail",
+                    "noDataMessage": "No multicloud or Arc compute nodes found in ExposureGraphNodes.",
+                    "showExportToExcel": true,
+                    "showAnalytics": true,
+                    "queryType": "advancedHunting",
+                    "visualization": "table",
+                    "gridSettings": {
+                      "filter": true
+                    }
+                  },
+                  "name": "ahMulticloudMdeHealthDetail"
+                },
+                {
+                  "type": 3,
+                  "content": {
+                    "version": "KqlItem/1.0",
+                    "query": "let LatestDevices = DeviceInfo\n| summarize arg_max(TimeGenerated, DeviceName, DeviceType, OSPlatform, CloudPlatforms, OnboardingStatus, ExposureLevel, IsInternetFacing, AzureResourceId, AwsResourceName, GcpFullResourceName) by DeviceId\n| extend LowerAzureId = tolower(AzureResourceId);\nlet GraphResources = ExposureGraphNodes\n| where NodeLabel in (\"microsoft.hybridcompute/machines\", \"ec2.instance\", \"compute.instances\", \"microsoft.compute/virtualmachines\")\n| mv-apply EntityId = EntityIds on (\n    summarize\n        GraphAzureId = tolower(take_anyif(tostring(EntityId.id), tostring(EntityId.type) == \"AzureResourceId\")),\n        GraphAwsId = take_anyif(tostring(EntityId.id), tostring(EntityId.type) == \"AwsResourceName\"),\n        GraphGcpId = take_anyif(tostring(EntityId.id), tostring(EntityId.type) == \"GcpFullResourceName\")\n)\n| where isnotempty(GraphAzureId)\n| project GraphNodeLabel = NodeLabel, GraphNodeName = NodeName, GraphAzureId, GraphAwsId, GraphGcpId;\nAlertInfo\n| where TimeGenerated >= ago(30d)\n| join kind=inner (\n    AlertEvidence\n    | where TimeGenerated >= ago(30d)\n    | where EntityType in (\"Machine\", \"CloudResource\")\n    | extend AddFields = parse_json(AdditionalFields)\n    | extend EvidenceAzureId = tolower(coalesce(tostring(AddFields.ResourceId), tostring(AddFields.AzureID)))\n    | extend EvidenceHost = coalesce(DeviceName, tostring(AddFields.HostName), tostring(AddFields.ResourceName))\n    | project AlertId, EntityType, DeviceId, EvidenceHost, EvidenceAzureId\n) on AlertId\n| join kind=leftouter LatestDevices on DeviceId\n| extend EffectiveAzureId = coalesce(EvidenceAzureId, LowerAzureId)\n| join kind=leftouter GraphResources on $left.EffectiveAzureId == $right.GraphAzureId\n| where EffectiveAzureId has_any (\"microsoft.hybridcompute/machines\", \"microsoft.compute/virtualmachines\", \"ec2\", \"computeinstances\", \"gcp-instances\") or isnotempty(GraphNodeLabel) or DeviceType == \"Server\" or DetectionSource == \"DefenderForServers\"\n| extend Environment = case(\n    EffectiveAzureId has \"microsoft.hybridcompute/machines\", \"Azure Arc\",\n    EffectiveAzureId has \"securityconnectors\" and EffectiveAzureId has \"aws\", \"AWS EC2\",\n    EffectiveAzureId has \"securityconnectors\" and EffectiveAzureId has \"gcp\", \"GCP Compute\",\n    EffectiveAzureId has \"microsoft.compute/virtualmachines\", \"Azure VM\",\n    isnotempty(AwsResourceName), \"AWS EC2\",\n    isnotempty(GcpFullResourceName), \"GCP Compute\",\n    \"Hybrid / On-Prem Server\")\n| extend ServerName = coalesce(GraphNodeName, DeviceName, EvidenceHost)\n| summarize\n    LastAlertTime = max(TimeGenerated),\n    AlertCount = dcount(AlertId),\n    HighAlerts = dcountif(AlertId, Severity == \"High\"),\n    MediumAlerts = dcountif(AlertId, Severity == \"Medium\"),\n    LowAlerts = dcountif(AlertId, Severity == \"Low\"),\n    InformationalAlerts = dcountif(AlertId, Severity == \"Informational\"),\n    OSPlatform = coalesce(take_anyif(OSPlatform, isnotempty(OSPlatform)), \"Unknown\"),\n    OnboardingStatus = coalesce(take_anyif(OnboardingStatus, isnotempty(OnboardingStatus)), \"Unknown\"),\n    DetectionSources = make_set(DetectionSource, 5),\n    AlertTitles = make_set(Title, 5),\n    Categories = make_set(Category, 5)\n    by Environment, ServerName, AzureResourceId = EffectiveAzureId\n| order by HighAlerts desc, AlertCount desc, LastAlertTime desc",
+                    "size": 0,
+                    "title": "5. Active Runtime Security Alerts on Hybrid & Cloud Servers",
+                    "noDataMessage": "No runtime security alerts found on hybrid or cloud servers in the selected time range.",
+                    "showExportToExcel": true,
+                    "showAnalytics": true,
+                    "queryType": "advancedHunting",
+                    "visualization": "table",
+                    "gridSettings": {
+                      "filter": true
+                    },
+                    "timeContextFromParameter": "TimeRange"
+                  },
+                  "name": "ahMulticloudRuntimeAlerts"
+                }
+              ]
+            },
+            "conditionalVisibility": {
+              "parameterName": "SelectedAhSection",
+              "comparison": "isEqualTo",
+              "value": "Overview"
+            },
+            "name": "ahOverviewGroup"
+          },
+          {
+            "type": 12,
+            "content": {
+              "version": "NotebookGroup/1.0",
+              "groupType": "editable",
+              "items": [
+                {
+                  "type": 3,
+                  "content": {
+                    "version": "KqlItem/1.0",
+                    "query": "let GraphCves = ExposureGraphEdges\n| where TargetNodeLabel in (\"microsoft.hybridcompute/machines\", \"ec2.instance\", \"compute.instances\", \"microsoft.compute/virtualmachines\")\n| where SourceNodeLabel == \"Cve\" and EdgeLabel == \"affecting\"\n| join kind=inner (\n    ExposureGraphNodes\n    | where NodeLabel == \"Cve\"\n    | project SourceNodeId = NodeId, Severity = tostring(NodeProperties.rawData.severity), CvssScore = todouble(NodeProperties.rawData.cvssScore), HasExploit = tobool(NodeProperties.rawData.hasExploit), IsZeroDay = tobool(NodeProperties.rawData.isZeroDay)\n) on SourceNodeId\n| summarize\n    GraphCVEs = dcount(SourceNodeName),\n    GraphCritical = dcountif(SourceNodeName, Severity =~ \"Critical\"),\n    GraphHigh = dcountif(SourceNodeName, Severity =~ \"High\"),\n    GraphExploitable = dcountif(SourceNodeName, HasExploit == true),\n    GraphMaxCvss = max(CvssScore),\n    SampleCriticalExploitable = make_set_if(SourceNodeName, Severity =~ \"Critical\" or HasExploit == true, 5)\n    by TargetNodeId;\nlet TvmCves = DeviceTvmSoftwareVulnerabilities\n| join kind=leftouter (\n    DeviceTvmSoftwareVulnerabilitiesKB\n    | project CveId, IsExploitAvailable, CvssScore\n) on CveId\n| summarize\n    TvmCVEs = dcount(CveId),\n    TvmCritical = dcountif(CveId, VulnerabilitySeverityLevel =~ \"Critical\"),\n    TvmHigh = dcountif(CveId, VulnerabilitySeverityLevel =~ \"High\"),\n    TvmExploitable = dcountif(CveId, IsExploitAvailable == 1),\n    TvmMaxCvss = max(CvssScore)\n    by DeviceId;\nlet ComputeNodes = ExposureGraphNodes\n| where NodeLabel in (\"microsoft.hybridcompute/machines\", \"ec2.instance\", \"compute.instances\", \"microsoft.compute/virtualmachines\")\n| mv-apply EntityId = EntityIds on (\n    summarize\n        AzureResourceId = tolower(take_anyif(tostring(EntityId.id), tostring(EntityId.type) == \"AzureResourceId\")),\n        AwsResourceName = take_anyif(tostring(EntityId.id), tostring(EntityId.type) == \"AwsResourceName\"),\n        GcpFullResourceName = take_anyif(tostring(EntityId.id), tostring(EntityId.type) == \"GcpFullResourceName\"),\n        DeviceInventoryId = take_anyif(tostring(EntityId.id), tostring(EntityId.type) == \"DeviceInventoryId\")\n)\n| extend RawData = NodeProperties.rawData\n| extend Environment = case(\n    NodeLabel == \"microsoft.hybridcompute/machines\", \"Azure Arc\",\n    NodeLabel == \"ec2.instance\", \"AWS EC2\",\n    NodeLabel == \"compute.instances\", \"GCP Compute\",\n    \"Azure VM\")\n| extend IsInternetExposed = isnotnull(RawData.exposedToInternet) or tobool(RawData.wizAssetInfo.isInternetFacing) == true\n| project NodeId, ServerName = NodeName, Environment, IsInternetExposed, AzureResourceId, NativeResourceId = coalesce(AwsResourceName, GcpFullResourceName, \"\"), DeviceInventoryId;\nComputeNodes\n| join kind=leftouter GraphCves on $left.NodeId == $right.TargetNodeId\n| join kind=leftouter TvmCves on $left.DeviceInventoryId == $right.DeviceId\n| extend TotalCVEs = max_of(coalesce(GraphCVEs, 0), coalesce(TvmCVEs, 0))\n| extend CriticalCVEs = max_of(coalesce(GraphCritical, 0), coalesce(TvmCritical, 0))\n| extend HighCVEs = max_of(coalesce(GraphHigh, 0), coalesce(TvmHigh, 0))\n| extend ExploitableCVEs = max_of(coalesce(GraphExploitable, 0), coalesce(TvmExploitable, 0))\n| extend MaxCvss = max_of(coalesce(GraphMaxCvss, 0.0), coalesce(TvmMaxCvss, 0.0))\n| extend VulnSources = strcat(iff(coalesce(GraphCVEs, 0) > 0, \"ExposureGraph\", \"\"), iff(coalesce(GraphCVEs, 0) > 0 and coalesce(TvmCVEs, 0) > 0, \"+\", \"\"), iff(coalesce(TvmCVEs, 0) > 0, \"MDE-TVM\", \"\"))\n| where TotalCVEs > 0\n| project Environment, ServerName, IsInternetExposed, VulnSources, TotalCVEs, CriticalCVEs, HighCVEs, ExploitableCVEs, MaxCvss, SampleCriticalExploitable, AzureResourceId, NativeResourceId, DeviceId = DeviceInventoryId\n| order by IsInternetExposed desc, ExploitableCVEs desc, CriticalCVEs desc, MaxCvss desc",
+                    "size": 0,
+                    "title": "2. Multicloud & Hybrid Vulnerability Posture (Graph + MDE TVM)",
+                    "noDataMessage": "No vulnerable multicloud or hybrid servers found in Exposure Graph or MDE TVM.",
+                    "showExportToExcel": true,
+                    "showAnalytics": true,
+                    "queryType": "advancedHunting",
+                    "visualization": "table",
+                    "gridSettings": {
+                      "filter": true
+                    }
+                  },
+                  "name": "ahMulticloudVulnerabilityPosture"
+                },
+                {
+                  "type": 3,
+                  "content": {
+                    "version": "KqlItem/1.0",
+                    "query": "let MdcRecs = ExposureGraphEdges\n| where TargetNodeLabel in (\"microsoft.hybridcompute/machines\", \"ec2.instance\", \"compute.instances\", \"microsoft.compute/virtualmachines\")\n| where SourceNodeLabel in (\"mdcSecurityRecommendation\", \"mdcManagementRecommendation\") and EdgeLabel == \"affecting\"\n| join kind=inner (\n    ExposureGraphNodes\n    | where NodeLabel in (\"microsoft.hybridcompute/machines\", \"ec2.instance\", \"compute.instances\", \"microsoft.compute/virtualmachines\")\n    | mv-apply EntityId = EntityIds on (\n        summarize\n            AzureResourceId = tolower(take_anyif(tostring(EntityId.id), tostring(EntityId.type) == \"AzureResourceId\")),\n            AwsResourceName = take_anyif(tostring(EntityId.id), tostring(EntityId.type) == \"AwsResourceName\"),\n            GcpFullResourceName = take_anyif(tostring(EntityId.id), tostring(EntityId.type) == \"GcpFullResourceName\")\n    )\n    | project TargetNodeId = NodeId, AzureResourceId, NativeResourceId = coalesce(AwsResourceName, GcpFullResourceName, \"\")\n) on TargetNodeId\n| extend Environment = case(\n    TargetNodeLabel == \"microsoft.hybridcompute/machines\", \"Azure Arc\",\n    TargetNodeLabel == \"ec2.instance\", \"AWS EC2\",\n    TargetNodeLabel == \"compute.instances\", \"GCP Compute\",\n    \"Azure VM\")\n| extend PostureLayer = iff(SourceNodeLabel == \"mdcSecurityRecommendation\", \"Cloud Security Recommendation\", \"Cloud Management Recommendation\")\n| summarize AffectedServers = dcount(TargetNodeId), SampleServers = make_set(TargetNodeName, 5), SampleResourceIds = make_set(coalesce(AzureResourceId, NativeResourceId), 3) by Environment, PostureLayer, Recommendation = SourceNodeName;\nlet TvmDrift = DeviceTvmSecureConfigurationAssessment\n| where IsApplicable == 1 and IsCompliant == 0\n| join kind=inner (\n    DeviceInfo\n    | summarize arg_max(TimeGenerated, DeviceName, DeviceType, OSPlatform, CloudPlatforms, AzureResourceId, AwsResourceName, GcpFullResourceName) by DeviceId\n    | where DeviceType == \"Server\" or AzureResourceId has \"microsoft.hybridcompute/machines\" or isnotempty(AwsResourceName) or isnotempty(GcpFullResourceName)\n) on DeviceId\n| join kind=leftouter (\n    DeviceTvmSecureConfigurationAssessmentKB\n    | project ConfigurationId, ConfigurationName, ConfigurationCategory, ConfigurationImpact\n) on ConfigurationId\n| extend Environment = case(\n    AzureResourceId has \"microsoft.hybridcompute/machines\", \"Azure Arc\",\n    isnotempty(AwsResourceName), \"AWS EC2\",\n    isnotempty(GcpFullResourceName), \"GCP Compute\",\n    isnotempty(AzureResourceId), \"Azure VM\",\n    \"Hybrid / On-Prem Server\")\n| summarize AffectedServers = dcount(DeviceId), SampleServers = make_set(DeviceName, 5), SampleResourceIds = make_set(coalesce(tolower(AzureResourceId), AwsResourceName, GcpFullResourceName, DeviceId), 3) by Environment, PostureLayer = strcat(\"MDE OS Config (\", coalesce(ConfigurationCategory, \"Other\"), \")\"), Recommendation = coalesce(ConfigurationName, ConfigurationId);\nunion MdcRecs, TvmDrift\n| order by AffectedServers desc, Environment asc",
+                    "size": 0,
+                    "title": "4. Cloud & Endpoint Security Hardening Drift (MDC + MDE OS Config)",
+                    "noDataMessage": "No cloud recommendations or non-compliant MDE OS configuration checks found.",
+                    "showExportToExcel": true,
+                    "showAnalytics": true,
+                    "queryType": "advancedHunting",
+                    "visualization": "table",
+                    "gridSettings": {
+                      "filter": true
+                    }
+                  },
+                  "name": "ahMulticloudHardeningDrift"
+                }
+              ]
+            },
+            "conditionalVisibility": {
+              "parameterName": "SelectedAhSection",
+              "comparison": "isEqualTo",
+              "value": "Posture"
+            },
+            "name": "ahPostureGroup"
+          },
+          {
+            "type": 12,
+            "content": {
+              "version": "NotebookGroup/1.0",
+              "groupType": "editable",
+              "items": [
+                {
+                  "type": 3,
+                  "content": {
+                    "version": "KqlItem/1.0",
+                    "query": "let OutboundBlast = ExposureGraphEdges\n| where SourceNodeLabel in (\"microsoft.hybridcompute/machines\", \"ec2.instance\", \"compute.instances\", \"microsoft.compute/virtualmachines\")\n| where EdgeLabel in (\"has permissions to\", \"can authenticate as\", \"has role on\", \"contains\", \"has credentials of\")\n| summarize\n    OutboundIdentitiesOrSecrets = dcountif(TargetNodeId, EdgeLabel in (\"can authenticate as\", \"contains\", \"has credentials of\")),\n    OutboundCloudPermissions = dcountif(TargetNodeId, EdgeLabel in (\"has permissions to\", \"has role on\")),\n    ReachableTargetTypes = make_set(strcat(EdgeLabel, \" -> \", TargetNodeLabel), 10)\n    by SourceNodeId;\nlet InboundAccess = ExposureGraphEdges\n| where TargetNodeLabel in (\"microsoft.hybridcompute/machines\", \"ec2.instance\", \"compute.instances\", \"microsoft.compute/virtualmachines\")\n| where EdgeLabel in (\"has permissions to\", \"has role on\")\n| where SourceNodeLabel in (\"user\", \"serviceprincipal\", \"managedidentity\", \"gcp.serviceaccount\", \"gcp.user\", \"iam.user\", \"iam.role\")\n| summarize\n    InboundPrincipals = dcount(SourceNodeId),\n    InboundNonHumanPrincipals = dcountif(SourceNodeId, SourceNodeLabel in (\"serviceprincipal\", \"managedidentity\", \"gcp.serviceaccount\", \"iam.role\")),\n    InboundPrincipalTypes = make_set(SourceNodeLabel, 5)\n    by TargetNodeId;\nExposureGraphNodes\n| where NodeLabel in (\"microsoft.hybridcompute/machines\", \"ec2.instance\", \"compute.instances\", \"microsoft.compute/virtualmachines\")\n| mv-apply EntityId = EntityIds on (\n    summarize\n        AzureResourceId = tolower(take_anyif(tostring(EntityId.id), tostring(EntityId.type) == \"AzureResourceId\")),\n        AwsResourceName = take_anyif(tostring(EntityId.id), tostring(EntityId.type) == \"AwsResourceName\"),\n        GcpFullResourceName = take_anyif(tostring(EntityId.id), tostring(EntityId.type) == \"GcpFullResourceName\")\n)\n| extend RawData = NodeProperties.rawData\n| extend Environment = case(\n    NodeLabel == \"microsoft.hybridcompute/machines\", \"Azure Arc\",\n    NodeLabel == \"ec2.instance\", \"AWS EC2\",\n    NodeLabel == \"compute.instances\", \"GCP Compute\",\n    \"Azure VM\")\n| extend IsInternetExposed = isnotnull(RawData.exposedToInternet) or tobool(RawData.wizAssetInfo.isInternetFacing) == true\n| extend ExposureWidth = coalesce(tostring(RawData.exposedToInternet.exposureWidth), iff(tobool(RawData.wizAssetInfo.openToAllInternet) == true, \"open-all-internet\", iff(IsInternetExposed, \"internet-facing\", \"internal\")))\n| join kind=leftouter OutboundBlast on $left.NodeId == $right.SourceNodeId\n| join kind=leftouter InboundAccess on $left.NodeId == $right.TargetNodeId\n| extend OutboundCloudPermissions = coalesce(OutboundCloudPermissions, 0), OutboundIdentitiesOrSecrets = coalesce(OutboundIdentitiesOrSecrets, 0), InboundPrincipals = coalesce(InboundPrincipals, 0), InboundNonHumanPrincipals = coalesce(InboundNonHumanPrincipals, 0)\n| where IsInternetExposed or OutboundCloudPermissions > 0 or OutboundIdentitiesOrSecrets > 0 or InboundPrincipals > 0\n| extend RiskFlags = strcat(\n    iff(IsInternetExposed and (OutboundCloudPermissions > 0 or OutboundIdentitiesOrSecrets > 0), \"TOXIC: Internet + Outbound IAM/Secrets; \", \"\"),\n    iff(IsInternetExposed, strcat(\"Internet(\", ExposureWidth, \"); \"), \"\"),\n    iff(OutboundIdentitiesOrSecrets > 0, \"Credentials/MI; \", \"\"),\n    iff(OutboundCloudPermissions > 0, \"OutboundCloudIAM; \", \"\"),\n    iff(InboundPrincipals >= 100, \"BroadInboundRBAC; \", \"\"))\n| project Environment, ServerName = NodeName, IsInternetExposed, ExposureWidth, RiskFlags, OutboundCloudPermissions, OutboundIdentitiesOrSecrets, ReachableTargetTypes, InboundPrincipals, InboundNonHumanPrincipals, InboundPrincipalTypes, AzureResourceId, NativeResourceId = coalesce(AwsResourceName, GcpFullResourceName, \"\")\n| order by IsInternetExposed desc, OutboundCloudPermissions desc, OutboundIdentitiesOrSecrets desc, InboundPrincipals desc",
+                    "size": 0,
+                    "title": "3. Internet Exposure, Attack Surface & IAM/RBAC Blast Radius",
+                    "noDataMessage": "No internet-exposed or IAM/RBAC-privileged compute nodes found in Exposure Graph.",
+                    "showExportToExcel": true,
+                    "showAnalytics": true,
+                    "queryType": "advancedHunting",
+                    "visualization": "table",
+                    "gridSettings": {
+                      "filter": true
+                    }
+                  },
+                  "name": "ahMulticloudExposureBlastRadius"
+                }
+              ]
+            },
+            "conditionalVisibility": {
+              "parameterName": "SelectedAhSection",
+              "comparison": "isEqualTo",
+              "value": "Exposure"
+            },
+            "name": "ahExposureGroup"
+          },
+          {
+            "type": 12,
+            "content": {
+              "version": "NotebookGroup/1.0",
+              "groupType": "editable",
+              "items": [
+                {
+                  "type": 3,
+                  "content": {
+                    "version": "KqlItem/1.0",
+                    "query": "let ServerInventory = DeviceInfo\n| summarize arg_max(TimeGenerated, DeviceName, DeviceType, OSPlatform, CloudPlatforms, OnboardingStatus, ExposureLevel, IsInternetFacing, AzureResourceId, AwsResourceName, GcpFullResourceName) by DeviceId\n| where DeviceType == \"Server\" or AzureResourceId has \"microsoft.hybridcompute/machines\" or isnotempty(AwsResourceName) or isnotempty(GcpFullResourceName);\nlet ServerNet = DeviceNetworkInfo\n| where NetworkAdapterStatus == \"Up\"\n| summarize arg_max(TimeGenerated, IPAddresses) by DeviceId\n| mv-apply IpObj = parse_json(IPAddresses) on (\n    summarize ActiveIPv4s = make_set_if(tostring(IpObj.IPAddress), tostring(IpObj.AddressType) in (\"Private\", \"Public\") and tostring(IpObj.IPAddress) !contains \":\", 5)\n);\nDeviceLogonEvents\n| where TimeGenerated >= ago(30d)\n| join kind=inner ServerInventory on DeviceId\n| extend Environment = case(\n    AzureResourceId has \"microsoft.hybridcompute/machines\", \"Azure Arc\",\n    isnotempty(AwsResourceName), \"AWS EC2\",\n    isnotempty(GcpFullResourceName), \"GCP Compute\",\n    isnotempty(AzureResourceId), \"Azure VM\",\n    \"Hybrid / On-Prem Server\")\n| summarize\n    TotalLogons = count(),\n    FailedLogons = countif(ActionType == \"LogonFailed\"),\n    RemoteLogons = countif(LogonType in (\"RemoteInteractive\", \"Network\", \"NetworkCleartext\")),\n    FailedRemoteLogons = countif(ActionType == \"LogonFailed\" and LogonType in (\"RemoteInteractive\", \"Network\", \"NetworkCleartext\")),\n    DistinctAccounts = dcount(AccountName),\n    DistinctRemoteIPs = dcountif(RemoteIP, isnotempty(RemoteIP) and RemoteIP !in (\"-\", \"127.0.0.1\", \"::1\")),\n    TopRemoteIPs = make_set_if(RemoteIP, isnotempty(RemoteIP) and RemoteIP !in (\"-\", \"127.0.0.1\", \"::1\"), 5),\n    LastLogonTime = max(TimeGenerated)\n    by Environment, DeviceId, DeviceName, OSPlatform, IsInternetFacing, ExposureLevel, AzureResourceId = tolower(AzureResourceId), NativeResourceId = coalesce(AwsResourceName, GcpFullResourceName, \"\")\n| extend FailureRatePct = round(100.0 * FailedLogons / max_of(TotalLogons, 1), 1)\n| join kind=leftouter ServerNet on DeviceId\n| project Environment, ServerName = DeviceName, OSPlatform, IsInternetFacing, ExposureLevel, ActiveIPv4s, TotalLogons, FailedLogons, FailureRatePct, RemoteLogons, FailedRemoteLogons, DistinctAccounts, DistinctRemoteIPs, TopRemoteIPs, LastLogonTime, AzureResourceId, NativeResourceId, DeviceId\n| order by FailedRemoteLogons desc, FailedLogons desc, RemoteLogons desc",
+                    "size": 0,
+                    "title": "6. Server Remote Access, Failed Logon Anomalies & Active Network Telemetry",
+                    "noDataMessage": "No server logon events found in the selected time range.",
+                    "showExportToExcel": true,
+                    "showAnalytics": true,
+                    "queryType": "advancedHunting",
+                    "visualization": "table",
+                    "gridSettings": {
+                      "filter": true
+                    },
+                    "timeContextFromParameter": "TimeRange"
+                  },
+                  "name": "ahServerRemoteAccessLogons"
+                }
+              ]
+            },
+            "conditionalVisibility": {
+              "parameterName": "SelectedAhSection",
+              "comparison": "isEqualTo",
+              "value": "Network"
+            },
+            "name": "ahNetworkGroup"
+          }
+        ]
+      },
+      "conditionalVisibility": {
+        "parameterName": "SelectedTab",
+        "comparison": "isEqualTo",
+        "value": "XDR Advanced Hunting"
+      },
+      "name": "XDR Advanced Hunting"
     }
   ],
   "isLocked": false,
@@ -424,7 +719,29 @@
   "contentProvenance": {
     "format": "public-workbook-v1",
     "origin": "sentinel-migration",
-    "requiredWorkloads": [],
+    "requiredWorkloads": [
+      {
+        "workload": "mde",
+        "dataTypes": [
+          "DeviceInfo",
+          "DeviceLogonEvents",
+          "DeviceNetworkInfo",
+          "DeviceTvmSecureConfigurationAssessment",
+          "DeviceTvmSecureConfigurationAssessmentKB",
+          "DeviceTvmSoftwareVulnerabilities",
+          "DeviceTvmSoftwareVulnerabilitiesKB"
+        ]
+      },
+      {
+        "workload": "mtp",
+        "dataTypes": [
+          "AlertEvidence",
+          "AlertInfo",
+          "ExposureGraphEdges",
+          "ExposureGraphNodes"
+        ]
+      }
+    ],
     "requiredDataConnectors": [],
     "requiredWorkspaceFunctions": []
   }

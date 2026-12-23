@@ -3,6 +3,25 @@
   "items": [
     {
       "type": 9,
+      "name": "Workspace selector",
+      "content": {
+        "version": "KqlParameterItem/1.0",
+        "parameters": [
+          {
+            "version": "KqlParameterItem/1.0",
+            "id": "workspace",
+            "name": "Workspace",
+            "type": 5,
+            "isRequired": false,
+            "isGlobal": true,
+            "queryType": "connectedWorkspaces",
+            "query": "{}"
+          }
+        ]
+      }
+    },
+    {
+      "type": 9,
       "content": {
         "version": "KqlParameterItem/1.0",
         "parameters": [
@@ -24,6 +43,35 @@
               "showDefault": false
             },
             "defaultValue": "value::all"
+          },
+          {
+            "id": "e711fe3a-72aa-4b43-ba29-0434d1077173",
+            "version": "KqlParameterItem/1.0",
+            "name": "TimeRange",
+            "label": "Time range",
+            "type": 4,
+            "description": "Time range for Defender XDR Advanced Hunting panels; Resource Graph and Exposure Graph show current state.",
+            "isRequired": true,
+            "typeSettings": {
+              "selectableValues": [
+                {
+                  "durationMs": 86400000
+                },
+                {
+                  "durationMs": 604800000
+                },
+                {
+                  "durationMs": 1209600000
+                },
+                {
+                  "durationMs": 2592000000
+                }
+              ],
+              "allowCustom": true
+            },
+            "value": {
+              "durationMs": 2592000000
+            }
           },
           {
             "id": "9c6eb876-88d1-4568-93e0-1c7d1e041e7a",
@@ -104,6 +152,26 @@
             "isGlobal": true,
             "isHiddenWhenLocked": true,
             "value": "On"
+          },
+          {
+            "id": "b1f4c7e2-3d9a-4c8b-9f12-7a6e5d4c3b21",
+            "version": "KqlParameterItem/1.0",
+            "name": "XdrAhView",
+            "label": "Selected Advanced Hunting view",
+            "type": 1,
+            "isGlobal": true,
+            "isHiddenWhenLocked": true,
+            "value": "core"
+          },
+          {
+            "id": "d4a9e8c1-6b2f-4e7a-8c35-2f1e0d9c8b76",
+            "version": "KqlParameterItem/1.0",
+            "name": "ShowAzureActivityDrift",
+            "label": "Show AzureActivity control-plane drift view",
+            "type": 1,
+            "isGlobal": true,
+            "isHiddenWhenLocked": true,
+            "value": "false"
           }
         ],
         "style": "above"
@@ -173,6 +241,14 @@
             "linkLabel": "All findings",
             "subTarget": "findings",
             "style": "link"
+          },
+          {
+            "id": "c9ca9d95-82f0-469d-87cd-a6a755271a18",
+            "cellValue": "tab",
+            "linkTarget": "parameter",
+            "linkLabel": "XDR Exposure & Runtime",
+            "subTarget": "xdr_enrichment",
+            "style": "link"
           }
         ]
       },
@@ -191,25 +267,25 @@
               "json": "This workbook uses Azure Resource Graph for the selected subscriptions. Review Defender plans, then **Settings & monitoring** in portal order. **Enabled** means a reported configuration, not verified resource coverage or absence of risk. Use **All findings** for recommendations beyond those linked to attack paths. Reader access is required at the selected scopes; this workbook does not change settings."
             },
             "conditionalVisibility": {
-              "parameterName": "tab",
+              "parameterName": "ShowAdditionalInformation",
               "comparison": "isEqualTo",
-              "value": "main"
+              "value": "On"
             },
             "name": "cspm_overview_guidance"
           }
         ]
       },
       "conditionalVisibility": {
-        "parameterName": "ShowAdditionalInformation",
+        "parameterName": "tab",
         "comparison": "isEqualTo",
-        "value": "On"
+        "value": "main"
       }
     },
     {
       "type": 3,
       "content": {
         "version": "KqlItem/1.0",
-        "query": "securityresources\r\n| where type == \"microsoft.security/securescores\" and tostring(properties.displayName) != \"Score grace excluded\"\r\n| extend secScore = round(properties.score.percentage * 100.0,0)\r\n| extend env = tostring(properties.environment)\r\n| extend ScoreScopeId = extract(\"(?i)^(.*)/providers/microsoft.security/securescores/[^/]+$\", 1, id)\n| extend ScoreScope = case(isempty(ScoreScopeId), \"Scope not reported\", ScoreScopeId =~ strcat(\"/subscriptions/\", subscriptionId), \"Subscription\", ScoreScopeId)\n| project subscriptionId, secScore, env, ScoreScope\n| order by secScore asc nulls last, subscriptionId asc, env asc",
+        "query": "securityresources\r\n| where type == \"microsoft.security/securescores\" and tostring(properties.displayName) != \"Score grace excluded\"\r\n| extend secScore = round(properties.score.percentage * 100.0,0)\r\n| extend env = tostring(properties.environment)\r\n| extend ScoreScopeId = extract(\"(?i)^(.*)/providers/microsoft.security/securescores/[^/]+$\", 1, id)\n| extend ScoreScope = case(isempty(ScoreScopeId), \"Scope not reported\", ScoreScopeId =~ strcat(\"/subscriptions/\", subscriptionId), \"Subscription\", ScoreScopeId)\n| project subscriptionId, secScore, env, ScoreScope\n| join kind=leftouter (\r\n    resourcecontainers\r\n    | where type =~ \"microsoft.resources/subscriptions\"\r\n    | project subscriptionId, subscriptionName = name\r\n) on subscriptionId\r\n| extend Subscription = coalesce(subscriptionName, subscriptionId)\r\n| order by secScore asc nulls last, subscriptionId asc, env asc\r\n| project Subscription, subscriptionId, secScore, env, ScoreScope",
         "size": 1,
         "aggregation": 3,
         "queryType": 1,
@@ -221,10 +297,9 @@
         "gridSettings": {
           "formatters": [
             {
-              "columnMatch": "subscriptionId",
-              "formatter": 15,
+              "columnMatch": "Subscription",
+              "formatter": 0,
               "formatOptions": {
-                "showIcon": true,
                 "customColumnWidthSetting": "30%"
               }
             },
@@ -255,7 +330,7 @@
           ],
           "labelSettings": [
             {
-              "columnId": "subscriptionId",
+              "columnId": "Subscription",
               "label": "Subscriptions"
             },
             {
@@ -269,6 +344,10 @@
             {
               "columnId": "ScoreScope",
               "label": "Reported score scope"
+            },
+            {
+              "columnId": "subscriptionId",
+              "label": "Subscription ID"
             }
           ],
           "sortBy": [
@@ -304,9 +383,9 @@
       "type": 12,
       "name": "devops_connector_guidance_information",
       "conditionalVisibility": {
-        "parameterName": "ShowAdditionalInformation",
+        "parameterName": "tab",
         "comparison": "isEqualTo",
-        "value": "On"
+        "value": "main"
       },
       "content": {
         "version": "NotebookGroup/1.0",
@@ -316,9 +395,9 @@
             "type": 1,
             "name": "devops_connector_guidance",
             "conditionalVisibility": {
-              "parameterName": "tab",
+              "parameterName": "ShowAdditionalInformation",
               "comparison": "isEqualTo",
-              "value": "main"
+              "value": "On"
             },
             "content": {
               "json": "DevOps connectors are listed separately from Secure Score. The score table shows the scope of each reported score; this inventory does not calculate a separate connector score. Inspect reported offerings and open the connector for its configuration. Repository recommendations are available in **All findings**; absence of a connector or offering here does not prove it is disabled."
@@ -340,7 +419,7 @@
         "version": "KqlItem/1.0",
         "title": "DevOps connectors and reported offerings",
         "size": 0,
-        "query": "resources\n| where type =~ \"microsoft.security/securityconnectors\"\n| where tostring(properties.environmentName) in~ (\"AzureDevOps\", \"Github\", \"Gitlab\")\n| extend ReportedOfferings = properties.offerings\n| extend OfferingRows = iff(isnull(ReportedOfferings) or array_length(ReportedOfferings) == 0, dynamic([null]), iff(isnull(array_length(ReportedOfferings)), pack_array(ReportedOfferings), ReportedOfferings))\n| mv-expand Offering = OfferingRows limit 2000\n| project subscriptionId, Cloud = tostring(properties.environmentName), ConnectorType = name,\n    Provisioning = coalesce(tostring(properties.provisioningState), \"Not reported\"),\n    OfferingType = coalesce(tostring(Offering.offeringType), tostring(Offering), \"Not reported\"),\n    Offerings = tostring(properties.offerings), ConnectorId = id\n| order by Cloud asc, ConnectorType asc, OfferingType asc",
+        "query": "resources\n| where type =~ \"microsoft.security/securityconnectors\"\n| where tostring(properties.environmentName) in~ (\"AzureDevOps\", \"Github\", \"Gitlab\")\n| extend ReportedOfferings = properties.offerings\n| extend OfferingRows = iff(isnull(ReportedOfferings) or array_length(ReportedOfferings) == 0, dynamic([null]), iff(isnull(array_length(ReportedOfferings)), pack_array(ReportedOfferings), ReportedOfferings))\n| mv-expand Offering = OfferingRows limit 2000\n| project subscriptionId, Cloud = tostring(properties.environmentName), ConnectorType = name,\n    Provisioning = coalesce(tostring(properties.provisioningState), \"Not reported\"),\n    OfferingType = coalesce(tostring(Offering.offeringType), tostring(Offering), \"Not reported\"),\n    Offerings = tostring(properties.offerings), ConnectorId = id\n| join kind=leftouter (\n    resourcecontainers\n    | where type =~ \"microsoft.resources/subscriptions\"\n    | project subscriptionId, subscriptionName = name\n) on subscriptionId\n| extend Subscription = coalesce(subscriptionName, subscriptionId)\n| order by Cloud asc, ConnectorType asc, OfferingType asc\n| project Subscription, subscriptionId, Cloud, ConnectorType, Provisioning, OfferingType, Offerings, ConnectorId",
         "queryType": 1,
         "resourceType": "microsoft.resourcegraph/resources",
         "crossComponentResources": [
@@ -353,11 +432,8 @@
           "rowLimit": 1000,
           "formatters": [
             {
-              "columnMatch": "subscriptionId",
-              "formatter": 15,
-              "formatOptions": {
-                "showIcon": true
-              }
+              "columnMatch": "Subscription",
+              "formatter": 0
             },
             {
               "columnMatch": "Offerings",
@@ -379,7 +455,7 @@
           ],
           "labelSettings": [
             {
-              "columnId": "subscriptionId",
+              "columnId": "Subscription",
               "label": "Hosting subscription"
             },
             {
@@ -397,6 +473,10 @@
             {
               "columnId": "ConnectorId",
               "label": "Connector resource"
+            },
+            {
+              "columnId": "subscriptionId",
+              "label": "Subscription ID"
             }
           ]
         }
@@ -422,7 +502,7 @@
             "content": {
               "version": "KqlItem/1.0",
               "title": "Reported DevOps repositories and projects - first 1,000",
-              "query": "securityresources\n| where type in~ (\"microsoft.security/securityconnectors/devops/azuredevopsorgs/projects/repos\",\n    \"microsoft.security/securityconnectors/devops/githubowners/repos\",\n    \"microsoft.security/securityconnectors/devops/gitlabgroups/projects\")\n| extend Platform = case(type has \"azuredevops\", \"Azure DevOps\", type has \"github\", \"GitHub\", \"GitLab\"),\n    Connector = extract(\"(?i)/securityconnectors/([^/]+)/\", 1, id),\n    Organization = tostring(split(id, \"/\")[12]),\n    Project = iff(type has \"azuredevops\", tostring(split(id, \"/\")[14]), \"\"),\n    Onboarding = coalesce(tostring(properties.onboardingState), \"Not reported\"),\n    RepositoryUrl = coalesce(tostring(properties.repoUrl), tostring(properties.htmlUrl), tostring(properties.url))\n| project subscriptionId, Platform, Connector, Organization, Project, Repository = name, Onboarding, RepositoryUrl\n| order by Platform asc, Connector asc, Organization asc, Project asc, Repository asc\n| take 1000",
+              "query": "securityresources\n| where type in~ (\"microsoft.security/securityconnectors/devops/azuredevopsorgs/projects/repos\",\n    \"microsoft.security/securityconnectors/devops/githubowners/repos\",\n    \"microsoft.security/securityconnectors/devops/gitlabgroups/projects\")\n| extend Platform = case(type has \"azuredevops\", \"Azure DevOps\", type has \"github\", \"GitHub\", \"GitLab\"),\n    Connector = extract(\"(?i)/securityconnectors/([^/]+)/\", 1, id),\n    Organization = tostring(split(id, \"/\")[12]),\n    Project = iff(type has \"azuredevops\", tostring(split(id, \"/\")[14]), \"\"),\n    Onboarding = coalesce(tostring(properties.onboardingState), \"Not reported\"),\n    RepositoryUrl = coalesce(tostring(properties.repoUrl), tostring(properties.htmlUrl), tostring(properties.url))\n| project subscriptionId, Platform, Connector, Organization, Project, Repository = name, Onboarding, RepositoryUrl\n| join kind=leftouter (\n    resourcecontainers\n    | where type =~ \"microsoft.resources/subscriptions\"\n    | project subscriptionId, subscriptionName = name\n) on subscriptionId\n| extend Subscription = coalesce(subscriptionName, subscriptionId)\n| order by Platform asc, Connector asc, Organization asc, Project asc, Repository asc\n| take 1000\n| project Subscription, subscriptionId, Platform, Connector, Organization, Project, Repository, Onboarding, RepositoryUrl",
               "size": 0,
               "queryType": 1,
               "resourceType": "microsoft.resourcegraph/resources",
@@ -436,11 +516,8 @@
                 "rowLimit": 1000,
                 "formatters": [
                   {
-                    "columnMatch": "subscriptionId",
-                    "formatter": 15,
-                    "formatOptions": {
-                      "showIcon": true
-                    }
+                    "columnMatch": "Subscription",
+                    "formatter": 0
                   },
                   {
                     "columnMatch": "RepositoryUrl",
@@ -453,12 +530,16 @@
                 ],
                 "labelSettings": [
                   {
-                    "columnId": "subscriptionId",
+                    "columnId": "Subscription",
                     "label": "Hosting subscription"
                   },
                   {
                     "columnId": "RepositoryUrl",
                     "label": "Reported repository link"
+                  },
+                  {
+                    "columnId": "subscriptionId",
+                    "label": "Subscription ID"
                   }
                 ]
               }
@@ -492,18 +573,18 @@
               "json": "The compact view shows the reported subscription-level CSPM plan and provider-reported resource coverage. Partial coverage can indicate resource-level overrides; it does not prove that scanning succeeded. The Settings panels below show the eight CSPM components. Use the optional inventory for other plans, pricing tiers, and subplans. Missing configurations are not assumed to be disabled."
             },
             "conditionalVisibility": {
-              "parameterName": "tab",
+              "parameterName": "ShowAdditionalInformation",
               "comparison": "isEqualTo",
-              "value": "main"
+              "value": "On"
             },
             "name": "text - 23"
           }
         ]
       },
       "conditionalVisibility": {
-        "parameterName": "ShowAdditionalInformation",
+        "parameterName": "tab",
         "comparison": "isEqualTo",
-        "value": "On"
+        "value": "main"
       }
     },
     {
@@ -511,7 +592,7 @@
       "content": {
         "version": "KqlItem/1.0",
         "title": "Defender CSPM plan by subscription",
-        "query": "securityresources\n| where type =~ \"microsoft.security/pricings\"\n| where name =~ \"CloudPosture\"\n| where id =~ strcat(\"/subscriptions/\", subscriptionId, \"/providers/Microsoft.Security/pricings/\", name)\n| extend PricingTier = tostring(properties.pricingTier), Coverage = tostring(properties.resourcesCoverageStatus)\n| extend Status = case(PricingTier =~ \"Standard\", \"Enabled\", PricingTier =~ \"Free\", \"Disabled\", \"Not reported\")\n| extend ResourceCoverage = case(Coverage =~ \"FullyCovered\", \"Fully covered\", Coverage =~ \"PartiallyCovered\", \"Partially covered\",\n    Coverage =~ \"NotCovered\", \"Not covered\", isempty(Coverage), \"Not reported\", Coverage)\n| order by subscriptionId asc\n| project subscriptionId, Status, ResourceCoverage",
+        "query": "securityresources\n| where type =~ \"microsoft.security/pricings\"\n| where name =~ \"CloudPosture\"\n| where id =~ strcat(\"/subscriptions/\", subscriptionId, \"/providers/Microsoft.Security/pricings/\", name)\n| extend PricingTier = tostring(properties.pricingTier), Coverage = tostring(properties.resourcesCoverageStatus)\n| extend Status = case(PricingTier =~ \"Standard\", \"Enabled\", PricingTier =~ \"Free\", \"Disabled\", \"Not reported\")\n| extend ResourceCoverage = case(Coverage =~ \"FullyCovered\", \"Fully covered\", Coverage =~ \"PartiallyCovered\", \"Partially covered\",\n    Coverage =~ \"NotCovered\", \"Not covered\", isempty(Coverage), \"Not reported\", Coverage)\n| join kind=leftouter (\n    resourcecontainers\n    | where type =~ \"microsoft.resources/subscriptions\"\n    | project subscriptionId, subscriptionName = name\n) on subscriptionId\n| extend Subscription = coalesce(subscriptionName, subscriptionId)\n| order by subscriptionId asc\n| project Subscription, subscriptionId, Status, ResourceCoverage",
         "size": 1,
         "queryType": 1,
         "resourceType": "microsoft.resourcegraph/resources",
@@ -525,11 +606,8 @@
           "rowLimit": 1000,
           "formatters": [
             {
-              "columnMatch": "subscriptionId",
-              "formatter": 15,
-              "formatOptions": {
-                "showIcon": true
-              }
+              "columnMatch": "Subscription",
+              "formatter": 0
             },
             {
               "columnMatch": "Status",
@@ -579,7 +657,7 @@
           ],
           "labelSettings": [
             {
-              "columnId": "subscriptionId",
+              "columnId": "Subscription",
               "label": "Subscription"
             },
             {
@@ -589,6 +667,10 @@
             {
               "columnId": "ResourceCoverage",
               "label": "Provider-reported resource coverage"
+            },
+            {
+              "columnId": "subscriptionId",
+              "label": "Subscription ID"
             }
           ]
         }
@@ -642,7 +724,7 @@
               "version": "KqlItem/1.0",
               "title": "Plans by subscription",
               "size": 0,
-              "query": "securityresources\n| where type =~ \"microsoft.security/pricings\"\n| where id =~ strcat(\"/subscriptions/\", subscriptionId, \"/providers/Microsoft.Security/pricings/\", name)\n| extend Tier = coalesce(tostring(properties.pricingTier), \"Not reported\"), SubPlan = tostring(properties.subPlan), Coverage = tostring(properties.resourcesCoverageStatus)\n| extend PlanDetail = strcat(Tier, iff(isnotempty(SubPlan), strcat(\" / \", SubPlan), \"\"), iff(isnotempty(Coverage), strcat(\" / \", Coverage), \"\"))\n| summarize Plans = make_bag(pack(name, PlanDetail)) by subscriptionId\n| project subscriptionId, CloudPosture = tostring(Plans.CloudPosture), VirtualMachines = tostring(Plans.VirtualMachines), Containers = tostring(Plans.Containers), StorageAccounts = tostring(Plans.StorageAccounts), SqlServers = tostring(Plans.SqlServers), SqlServerVirtualMachines = tostring(Plans.SqlServerVirtualMachines), AppServices = tostring(Plans.AppServices), KeyVaults = tostring(Plans.KeyVaults), Arm = tostring(Plans.Arm), OtherPlans = tostring(bag_remove_keys(Plans, dynamic([\"CloudPosture\",\"VirtualMachines\",\"Containers\",\"StorageAccounts\",\"SqlServers\",\"SqlServerVirtualMachines\",\"AppServices\",\"KeyVaults\",\"Arm\"])))\n| order by subscriptionId asc",
+              "query": "securityresources\n| where type =~ \"microsoft.security/pricings\"\n| where id =~ strcat(\"/subscriptions/\", subscriptionId, \"/providers/Microsoft.Security/pricings/\", name)\n| extend Tier = coalesce(tostring(properties.pricingTier), \"Not reported\"), SubPlan = tostring(properties.subPlan), Coverage = tostring(properties.resourcesCoverageStatus)\n| extend PlanDetail = strcat(Tier, iff(isnotempty(SubPlan), strcat(\" / \", SubPlan), \"\"), iff(isnotempty(Coverage), strcat(\" / \", Coverage), \"\"))\n| summarize Plans = make_bag(pack(name, PlanDetail)) by subscriptionId\n| project subscriptionId, CloudPosture = tostring(Plans.CloudPosture), VirtualMachines = tostring(Plans.VirtualMachines), Containers = tostring(Plans.Containers), StorageAccounts = tostring(Plans.StorageAccounts), SqlServers = tostring(Plans.SqlServers), SqlServerVirtualMachines = tostring(Plans.SqlServerVirtualMachines), AppServices = tostring(Plans.AppServices), KeyVaults = tostring(Plans.KeyVaults), Arm = tostring(Plans.Arm), OtherPlans = tostring(bag_remove_keys(Plans, dynamic([\"CloudPosture\",\"VirtualMachines\",\"Containers\",\"StorageAccounts\",\"SqlServers\",\"SqlServerVirtualMachines\",\"AppServices\",\"KeyVaults\",\"Arm\"])))\n| join kind=leftouter (\n    resourcecontainers\n    | where type =~ \"microsoft.resources/subscriptions\"\n    | project subscriptionId, subscriptionName = name\n) on subscriptionId\n| extend Subscription = coalesce(subscriptionName, subscriptionId)\n| order by subscriptionId asc\n| project Subscription, subscriptionId, CloudPosture, VirtualMachines, Containers, StorageAccounts, SqlServers, SqlServerVirtualMachines, AppServices, KeyVaults, Arm, OtherPlans",
               "queryType": 1,
               "resourceType": "microsoft.resourcegraph/resources",
               "crossComponentResources": [
@@ -655,11 +737,8 @@
                 "rowLimit": 1000,
                 "formatters": [
                   {
-                    "columnMatch": "subscriptionId",
-                    "formatter": 15,
-                    "formatOptions": {
-                      "showIcon": true
-                    }
+                    "columnMatch": "Subscription",
+                    "formatter": 0
                   },
                   {
                     "columnMatch": "OtherPlans",
@@ -673,7 +752,7 @@
                 ],
                 "labelSettings": [
                   {
-                    "columnId": "subscriptionId",
+                    "columnId": "Subscription",
                     "label": "Subscription"
                   },
                   {
@@ -711,6 +790,10 @@
                   {
                     "columnId": "OtherPlans",
                     "label": "Other reported plans"
+                  },
+                  {
+                    "columnId": "subscriptionId",
+                    "label": "Subscription ID"
                   }
                 ]
               }
@@ -730,7 +813,7 @@
                   "content": {
                     "version": "KqlItem/1.0",
                     "title": "Plan details by workload",
-                    "query": "securityresources\n| where type =~ \"microsoft.security/pricings\"\n| where id =~ strcat(\"/subscriptions/\", subscriptionId, \"/providers/Microsoft.Security/pricings/\", name)\n| extend PricingTier = tostring(properties.pricingTier), SubPlan = tostring(properties.subPlan)\n| extend Status = case(PricingTier =~ \"Standard\", \"Enabled\", PricingTier =~ \"Free\", \"Disabled\", \"Not reported\")\n| extend planOrder = iff(name =~ \"CloudPosture\", 0, 1)\n| order by planOrder asc, name asc, subscriptionId asc\n| project subscriptionId, Plan = name, Status, PricingTier, SubPlan, ResourceCoverage = tostring(properties.resourcesCoverageStatus)",
+                    "query": "securityresources\n| where type =~ \"microsoft.security/pricings\"\n| where id =~ strcat(\"/subscriptions/\", subscriptionId, \"/providers/Microsoft.Security/pricings/\", name)\n| extend PricingTier = tostring(properties.pricingTier), SubPlan = tostring(properties.subPlan)\n| extend Status = case(PricingTier =~ \"Standard\", \"Enabled\", PricingTier =~ \"Free\", \"Disabled\", \"Not reported\")\n| extend planOrder = iff(name =~ \"CloudPosture\", 0, 1)\n| join kind=leftouter (\n    resourcecontainers\n    | where type =~ \"microsoft.resources/subscriptions\"\n    | project subscriptionId, subscriptionName = name\n) on subscriptionId\n| extend Subscription = coalesce(subscriptionName, subscriptionId)\n| order by planOrder asc, name asc, subscriptionId asc\n| project Subscription, subscriptionId, Plan = name, Status, PricingTier, SubPlan, ResourceCoverage = tostring(properties.resourcesCoverageStatus)",
                     "size": 1,
                     "queryType": 1,
                     "resourceType": "microsoft.resourcegraph/resources",
@@ -744,11 +827,8 @@
                       "rowLimit": 1000,
                       "formatters": [
                         {
-                          "columnMatch": "subscriptionId",
-                          "formatter": 15,
-                          "formatOptions": {
-                            "showIcon": true
-                          }
+                          "columnMatch": "Subscription",
+                          "formatter": 0
                         },
                         {
                           "columnMatch": "Status",
@@ -798,7 +878,7 @@
                       ],
                       "labelSettings": [
                         {
-                          "columnId": "subscriptionId",
+                          "columnId": "Subscription",
                           "label": "Subscription"
                         },
                         {
@@ -820,6 +900,10 @@
                         {
                           "columnId": "ResourceCoverage",
                           "label": "Reported resource coverage"
+                        },
+                        {
+                          "columnId": "subscriptionId",
+                          "label": "Subscription ID"
                         }
                       ]
                     }
@@ -865,18 +949,18 @@
               "json": "Each component has its own compact status table. Read left to right across the first row, then the second row, to follow the Defender CSPM Settings page. The panels read **CloudPosture only**; shared extensions on other plans do not change the CSPM toggle shown here.\n\n**Green:** enabled. **Red:** disabled, failed, or conflicting. **Amber:** missing, unknown, or a non-successful operation. A missing plan is **Plan not reported**, not disabled. **CIEM** means Cloud Infrastructure and Entitlements Management. Use **Show advanced extension diagnostics** below for exclusions, raw configuration, and operation details.\n\nEach panel displays up to 1,000 selected Azure subscriptions; narrow the selection if needed. Configuration is not proof of scanning coverage or absence of risk. API sensitive-data insights also require **Sensitive data discovery**; full **Serverless containers** features require **Registry access**. Some initial discovery takes up to 24 hours. Review the [current feature requirements and cloud support](https://learn.microsoft.com/azure/defender-for-cloud/tutorial-enable-cspm-plan#enable-the-components-of-the-defender-cspm-plan)."
             },
             "conditionalVisibility": {
-              "parameterName": "tab",
+              "parameterName": "ShowAdditionalInformation",
               "comparison": "isEqualTo",
-              "value": "main"
+              "value": "On"
             },
             "name": "settings_monitoring_guidance"
           }
         ]
       },
       "conditionalVisibility": {
-        "parameterName": "ShowAdditionalInformation",
+        "parameterName": "tab",
         "comparison": "isEqualTo",
-        "value": "On"
+        "value": "main"
       }
     },
     {
@@ -884,7 +968,7 @@
       "content": {
         "version": "KqlItem/1.0",
         "title": "Agentless scanning for machines",
-        "query": "resourcecontainers\n| where type =~ \"microsoft.resources/subscriptions\"\n| project subscriptionId, subscriptionName = name\n| join kind=leftouter (\n    securityresources\n| where type =~ \"microsoft.security/pricings\"\n| where id =~ strcat(\"/subscriptions/\", subscriptionId, \"/providers/Microsoft.Security/pricings/\", name)\n    | where name =~ \"CloudPosture\"\n    | project subscriptionId, pricingTier = tostring(properties.pricingTier), extensions = properties.extensions\n) on subscriptionId\n| extend targetExtension = \"AgentlessVmScanning\"\n| mv-expand extension = iff(array_length(extensions) > 0, extensions, dynamic([{}]))\n| extend matched = targetExtension =~ tostring(extension.name), rawState = tolower(tostring(extension.isEnabled))\n| summarize reported = countif(matched),\n    enabled = countif(matched and rawState == \"true\"),\n    disabled = countif(matched and rawState == \"false\"),\n    unknown = countif(matched and rawState !in (\"true\", \"false\")),\n    failed = countif(matched and extension.operationStatus.code =~ \"Failed\"),\n    operationUnknown = countif(matched and isnotempty(tostring(extension.operationStatus.code)) and tostring(extension.operationStatus.code) !in~ (\"Succeeded\", \"Failed\"))\n    by subscriptionId, subscriptionName, pricingTier\n| extend Status = case(\n    pricingTier =~ \"Free\", \"Plan disabled\",\n    pricingTier !~ \"Standard\", \"Plan not reported\",\n    failed > 0, \"Operation failed\",\n    operationUnknown > 0, \"Operation not successful\",\n    enabled > 0 and disabled > 0, \"Conflicting\",\n    reported == 0, \"Not reported\",\n    unknown > 0, \"Unknown\",\n    enabled > 0, \"Enabled\",\n    disabled > 0, \"Disabled\",\n    \"Unknown\")\n| order by subscriptionName asc, subscriptionId asc\n| project subscriptionId, Status",
+        "query": "resourcecontainers\n| where type =~ \"microsoft.resources/subscriptions\"\n| project subscriptionId, subscriptionName = name\n| join kind=leftouter (\n    securityresources\n| where type =~ \"microsoft.security/pricings\"\n| where id =~ strcat(\"/subscriptions/\", subscriptionId, \"/providers/Microsoft.Security/pricings/\", name)\n    | where name =~ \"CloudPosture\"\n    | project subscriptionId, pricingTier = tostring(properties.pricingTier), extensions = properties.extensions\n) on subscriptionId\n| extend targetExtension = \"AgentlessVmScanning\"\n| mv-expand extension = iff(array_length(extensions) > 0, extensions, dynamic([{}]))\n| extend matched = targetExtension =~ tostring(extension.name), rawState = tolower(tostring(extension.isEnabled))\n| summarize reported = countif(matched),\n    enabled = countif(matched and rawState == \"true\"),\n    disabled = countif(matched and rawState == \"false\"),\n    unknown = countif(matched and rawState !in (\"true\", \"false\")),\n    failed = countif(matched and extension.operationStatus.code =~ \"Failed\"),\n    operationUnknown = countif(matched and isnotempty(tostring(extension.operationStatus.code)) and tostring(extension.operationStatus.code) !in~ (\"Succeeded\", \"Failed\"))\n    by subscriptionId, subscriptionName, pricingTier\n| extend Status = case(\n    pricingTier =~ \"Free\", \"Plan disabled\",\n    pricingTier !~ \"Standard\", \"Plan not reported\",\n    failed > 0, \"Operation failed\",\n    operationUnknown > 0, \"Operation not successful\",\n    enabled > 0 and disabled > 0, \"Conflicting\",\n    reported == 0, \"Not reported\",\n    unknown > 0, \"Unknown\",\n    enabled > 0, \"Enabled\",\n    disabled > 0, \"Disabled\",\n    \"Unknown\")\n| order by subscriptionName asc, subscriptionId asc\n| project Subscription = coalesce(subscriptionName, subscriptionId), subscriptionId, Status",
         "size": 1,
         "queryType": 1,
         "resourceType": "microsoft.resourcegraph/resources",
@@ -898,11 +982,8 @@
           "rowLimit": 1000,
           "formatters": [
             {
-              "columnMatch": "subscriptionId",
-              "formatter": 15,
-              "formatOptions": {
-                "showIcon": true
-              }
+              "columnMatch": "Subscription",
+              "formatter": 0
             },
             {
               "columnMatch": "Status",
@@ -952,12 +1033,16 @@
           ],
           "labelSettings": [
             {
-              "columnId": "subscriptionId",
+              "columnId": "Subscription",
               "label": "Subscription"
             },
             {
               "columnId": "Status",
               "label": "Status"
+            },
+            {
+              "columnId": "subscriptionId",
+              "label": "Subscription ID"
             }
           ]
         }
@@ -978,7 +1063,7 @@
       "content": {
         "version": "KqlItem/1.0",
         "title": "Kubernetes API access",
-        "query": "resourcecontainers\n| where type =~ \"microsoft.resources/subscriptions\"\n| project subscriptionId, subscriptionName = name\n| join kind=leftouter (\n    securityresources\n| where type =~ \"microsoft.security/pricings\"\n| where id =~ strcat(\"/subscriptions/\", subscriptionId, \"/providers/Microsoft.Security/pricings/\", name)\n    | where name =~ \"CloudPosture\"\n    | project subscriptionId, pricingTier = tostring(properties.pricingTier), extensions = properties.extensions\n) on subscriptionId\n| extend targetExtension = \"AgentlessDiscoveryForKubernetes\"\n| mv-expand extension = iff(array_length(extensions) > 0, extensions, dynamic([{}]))\n| extend matched = targetExtension =~ tostring(extension.name), rawState = tolower(tostring(extension.isEnabled))\n| summarize reported = countif(matched),\n    enabled = countif(matched and rawState == \"true\"),\n    disabled = countif(matched and rawState == \"false\"),\n    unknown = countif(matched and rawState !in (\"true\", \"false\")),\n    failed = countif(matched and extension.operationStatus.code =~ \"Failed\"),\n    operationUnknown = countif(matched and isnotempty(tostring(extension.operationStatus.code)) and tostring(extension.operationStatus.code) !in~ (\"Succeeded\", \"Failed\"))\n    by subscriptionId, subscriptionName, pricingTier\n| extend Status = case(\n    pricingTier =~ \"Free\", \"Plan disabled\",\n    pricingTier !~ \"Standard\", \"Plan not reported\",\n    failed > 0, \"Operation failed\",\n    operationUnknown > 0, \"Operation not successful\",\n    enabled > 0 and disabled > 0, \"Conflicting\",\n    reported == 0, \"Not reported\",\n    unknown > 0, \"Unknown\",\n    enabled > 0, \"Enabled\",\n    disabled > 0, \"Disabled\",\n    \"Unknown\")\n| order by subscriptionName asc, subscriptionId asc\n| project subscriptionId, Status",
+        "query": "resourcecontainers\n| where type =~ \"microsoft.resources/subscriptions\"\n| project subscriptionId, subscriptionName = name\n| join kind=leftouter (\n    securityresources\n| where type =~ \"microsoft.security/pricings\"\n| where id =~ strcat(\"/subscriptions/\", subscriptionId, \"/providers/Microsoft.Security/pricings/\", name)\n    | where name =~ \"CloudPosture\"\n    | project subscriptionId, pricingTier = tostring(properties.pricingTier), extensions = properties.extensions\n) on subscriptionId\n| extend targetExtension = \"AgentlessDiscoveryForKubernetes\"\n| mv-expand extension = iff(array_length(extensions) > 0, extensions, dynamic([{}]))\n| extend matched = targetExtension =~ tostring(extension.name), rawState = tolower(tostring(extension.isEnabled))\n| summarize reported = countif(matched),\n    enabled = countif(matched and rawState == \"true\"),\n    disabled = countif(matched and rawState == \"false\"),\n    unknown = countif(matched and rawState !in (\"true\", \"false\")),\n    failed = countif(matched and extension.operationStatus.code =~ \"Failed\"),\n    operationUnknown = countif(matched and isnotempty(tostring(extension.operationStatus.code)) and tostring(extension.operationStatus.code) !in~ (\"Succeeded\", \"Failed\"))\n    by subscriptionId, subscriptionName, pricingTier\n| extend Status = case(\n    pricingTier =~ \"Free\", \"Plan disabled\",\n    pricingTier !~ \"Standard\", \"Plan not reported\",\n    failed > 0, \"Operation failed\",\n    operationUnknown > 0, \"Operation not successful\",\n    enabled > 0 and disabled > 0, \"Conflicting\",\n    reported == 0, \"Not reported\",\n    unknown > 0, \"Unknown\",\n    enabled > 0, \"Enabled\",\n    disabled > 0, \"Disabled\",\n    \"Unknown\")\n| order by subscriptionName asc, subscriptionId asc\n| project Subscription = coalesce(subscriptionName, subscriptionId), subscriptionId, Status",
         "size": 1,
         "queryType": 1,
         "resourceType": "microsoft.resourcegraph/resources",
@@ -992,11 +1077,8 @@
           "rowLimit": 1000,
           "formatters": [
             {
-              "columnMatch": "subscriptionId",
-              "formatter": 15,
-              "formatOptions": {
-                "showIcon": true
-              }
+              "columnMatch": "Subscription",
+              "formatter": 0
             },
             {
               "columnMatch": "Status",
@@ -1046,12 +1128,16 @@
           ],
           "labelSettings": [
             {
-              "columnId": "subscriptionId",
+              "columnId": "Subscription",
               "label": "Subscription"
             },
             {
               "columnId": "Status",
               "label": "Status"
+            },
+            {
+              "columnId": "subscriptionId",
+              "label": "Subscription ID"
             }
           ]
         }
@@ -1072,7 +1158,7 @@
       "content": {
         "version": "KqlItem/1.0",
         "title": "Registry access",
-        "query": "resourcecontainers\n| where type =~ \"microsoft.resources/subscriptions\"\n| project subscriptionId, subscriptionName = name\n| join kind=leftouter (\n    securityresources\n| where type =~ \"microsoft.security/pricings\"\n| where id =~ strcat(\"/subscriptions/\", subscriptionId, \"/providers/Microsoft.Security/pricings/\", name)\n    | where name =~ \"CloudPosture\"\n    | project subscriptionId, pricingTier = tostring(properties.pricingTier), extensions = properties.extensions\n) on subscriptionId\n| extend targetExtension = \"ContainerRegistriesVulnerabilityAssessments\"\n| mv-expand extension = iff(array_length(extensions) > 0, extensions, dynamic([{}]))\n| extend matched = targetExtension =~ tostring(extension.name), rawState = tolower(tostring(extension.isEnabled))\n| summarize reported = countif(matched),\n    enabled = countif(matched and rawState == \"true\"),\n    disabled = countif(matched and rawState == \"false\"),\n    unknown = countif(matched and rawState !in (\"true\", \"false\")),\n    failed = countif(matched and extension.operationStatus.code =~ \"Failed\"),\n    operationUnknown = countif(matched and isnotempty(tostring(extension.operationStatus.code)) and tostring(extension.operationStatus.code) !in~ (\"Succeeded\", \"Failed\"))\n    by subscriptionId, subscriptionName, pricingTier\n| extend Status = case(\n    pricingTier =~ \"Free\", \"Plan disabled\",\n    pricingTier !~ \"Standard\", \"Plan not reported\",\n    failed > 0, \"Operation failed\",\n    operationUnknown > 0, \"Operation not successful\",\n    enabled > 0 and disabled > 0, \"Conflicting\",\n    reported == 0, \"Not reported\",\n    unknown > 0, \"Unknown\",\n    enabled > 0, \"Enabled\",\n    disabled > 0, \"Disabled\",\n    \"Unknown\")\n| order by subscriptionName asc, subscriptionId asc\n| project subscriptionId, Status",
+        "query": "resourcecontainers\n| where type =~ \"microsoft.resources/subscriptions\"\n| project subscriptionId, subscriptionName = name\n| join kind=leftouter (\n    securityresources\n| where type =~ \"microsoft.security/pricings\"\n| where id =~ strcat(\"/subscriptions/\", subscriptionId, \"/providers/Microsoft.Security/pricings/\", name)\n    | where name =~ \"CloudPosture\"\n    | project subscriptionId, pricingTier = tostring(properties.pricingTier), extensions = properties.extensions\n) on subscriptionId\n| extend targetExtension = \"ContainerRegistriesVulnerabilityAssessments\"\n| mv-expand extension = iff(array_length(extensions) > 0, extensions, dynamic([{}]))\n| extend matched = targetExtension =~ tostring(extension.name), rawState = tolower(tostring(extension.isEnabled))\n| summarize reported = countif(matched),\n    enabled = countif(matched and rawState == \"true\"),\n    disabled = countif(matched and rawState == \"false\"),\n    unknown = countif(matched and rawState !in (\"true\", \"false\")),\n    failed = countif(matched and extension.operationStatus.code =~ \"Failed\"),\n    operationUnknown = countif(matched and isnotempty(tostring(extension.operationStatus.code)) and tostring(extension.operationStatus.code) !in~ (\"Succeeded\", \"Failed\"))\n    by subscriptionId, subscriptionName, pricingTier\n| extend Status = case(\n    pricingTier =~ \"Free\", \"Plan disabled\",\n    pricingTier !~ \"Standard\", \"Plan not reported\",\n    failed > 0, \"Operation failed\",\n    operationUnknown > 0, \"Operation not successful\",\n    enabled > 0 and disabled > 0, \"Conflicting\",\n    reported == 0, \"Not reported\",\n    unknown > 0, \"Unknown\",\n    enabled > 0, \"Enabled\",\n    disabled > 0, \"Disabled\",\n    \"Unknown\")\n| order by subscriptionName asc, subscriptionId asc\n| project Subscription = coalesce(subscriptionName, subscriptionId), subscriptionId, Status",
         "size": 1,
         "queryType": 1,
         "resourceType": "microsoft.resourcegraph/resources",
@@ -1086,11 +1172,8 @@
           "rowLimit": 1000,
           "formatters": [
             {
-              "columnMatch": "subscriptionId",
-              "formatter": 15,
-              "formatOptions": {
-                "showIcon": true
-              }
+              "columnMatch": "Subscription",
+              "formatter": 0
             },
             {
               "columnMatch": "Status",
@@ -1140,12 +1223,16 @@
           ],
           "labelSettings": [
             {
-              "columnId": "subscriptionId",
+              "columnId": "Subscription",
               "label": "Subscription"
             },
             {
               "columnId": "Status",
               "label": "Status"
+            },
+            {
+              "columnId": "subscriptionId",
+              "label": "Subscription ID"
             }
           ]
         }
@@ -1166,7 +1253,7 @@
       "content": {
         "version": "KqlItem/1.0",
         "title": "Sensitive data discovery",
-        "query": "resourcecontainers\n| where type =~ \"microsoft.resources/subscriptions\"\n| project subscriptionId, subscriptionName = name\n| join kind=leftouter (\n    securityresources\n| where type =~ \"microsoft.security/pricings\"\n| where id =~ strcat(\"/subscriptions/\", subscriptionId, \"/providers/Microsoft.Security/pricings/\", name)\n    | where name =~ \"CloudPosture\"\n    | project subscriptionId, pricingTier = tostring(properties.pricingTier), extensions = properties.extensions\n) on subscriptionId\n| extend targetExtension = \"SensitiveDataDiscovery\"\n| mv-expand extension = iff(array_length(extensions) > 0, extensions, dynamic([{}]))\n| extend matched = targetExtension =~ tostring(extension.name), rawState = tolower(tostring(extension.isEnabled))\n| summarize reported = countif(matched),\n    enabled = countif(matched and rawState == \"true\"),\n    disabled = countif(matched and rawState == \"false\"),\n    unknown = countif(matched and rawState !in (\"true\", \"false\")),\n    failed = countif(matched and extension.operationStatus.code =~ \"Failed\"),\n    operationUnknown = countif(matched and isnotempty(tostring(extension.operationStatus.code)) and tostring(extension.operationStatus.code) !in~ (\"Succeeded\", \"Failed\"))\n    by subscriptionId, subscriptionName, pricingTier\n| extend Status = case(\n    pricingTier =~ \"Free\", \"Plan disabled\",\n    pricingTier !~ \"Standard\", \"Plan not reported\",\n    failed > 0, \"Operation failed\",\n    operationUnknown > 0, \"Operation not successful\",\n    enabled > 0 and disabled > 0, \"Conflicting\",\n    reported == 0, \"Not reported\",\n    unknown > 0, \"Unknown\",\n    enabled > 0, \"Enabled\",\n    disabled > 0, \"Disabled\",\n    \"Unknown\")\n| order by subscriptionName asc, subscriptionId asc\n| project subscriptionId, Status",
+        "query": "resourcecontainers\n| where type =~ \"microsoft.resources/subscriptions\"\n| project subscriptionId, subscriptionName = name\n| join kind=leftouter (\n    securityresources\n| where type =~ \"microsoft.security/pricings\"\n| where id =~ strcat(\"/subscriptions/\", subscriptionId, \"/providers/Microsoft.Security/pricings/\", name)\n    | where name =~ \"CloudPosture\"\n    | project subscriptionId, pricingTier = tostring(properties.pricingTier), extensions = properties.extensions\n) on subscriptionId\n| extend targetExtension = \"SensitiveDataDiscovery\"\n| mv-expand extension = iff(array_length(extensions) > 0, extensions, dynamic([{}]))\n| extend matched = targetExtension =~ tostring(extension.name), rawState = tolower(tostring(extension.isEnabled))\n| summarize reported = countif(matched),\n    enabled = countif(matched and rawState == \"true\"),\n    disabled = countif(matched and rawState == \"false\"),\n    unknown = countif(matched and rawState !in (\"true\", \"false\")),\n    failed = countif(matched and extension.operationStatus.code =~ \"Failed\"),\n    operationUnknown = countif(matched and isnotempty(tostring(extension.operationStatus.code)) and tostring(extension.operationStatus.code) !in~ (\"Succeeded\", \"Failed\"))\n    by subscriptionId, subscriptionName, pricingTier\n| extend Status = case(\n    pricingTier =~ \"Free\", \"Plan disabled\",\n    pricingTier !~ \"Standard\", \"Plan not reported\",\n    failed > 0, \"Operation failed\",\n    operationUnknown > 0, \"Operation not successful\",\n    enabled > 0 and disabled > 0, \"Conflicting\",\n    reported == 0, \"Not reported\",\n    unknown > 0, \"Unknown\",\n    enabled > 0, \"Enabled\",\n    disabled > 0, \"Disabled\",\n    \"Unknown\")\n| order by subscriptionName asc, subscriptionId asc\n| project Subscription = coalesce(subscriptionName, subscriptionId), subscriptionId, Status",
         "size": 1,
         "queryType": 1,
         "resourceType": "microsoft.resourcegraph/resources",
@@ -1180,11 +1267,8 @@
           "rowLimit": 1000,
           "formatters": [
             {
-              "columnMatch": "subscriptionId",
-              "formatter": 15,
-              "formatOptions": {
-                "showIcon": true
-              }
+              "columnMatch": "Subscription",
+              "formatter": 0
             },
             {
               "columnMatch": "Status",
@@ -1234,12 +1318,16 @@
           ],
           "labelSettings": [
             {
-              "columnId": "subscriptionId",
+              "columnId": "Subscription",
               "label": "Subscription"
             },
             {
               "columnId": "Status",
               "label": "Status"
+            },
+            {
+              "columnId": "subscriptionId",
+              "label": "Subscription ID"
             }
           ]
         }
@@ -1260,7 +1348,7 @@
       "content": {
         "version": "KqlItem/1.0",
         "title": "CIEM",
-        "query": "resourcecontainers\n| where type =~ \"microsoft.resources/subscriptions\"\n| project subscriptionId, subscriptionName = name\n| join kind=leftouter (\n    securityresources\n| where type =~ \"microsoft.security/pricings\"\n| where id =~ strcat(\"/subscriptions/\", subscriptionId, \"/providers/Microsoft.Security/pricings/\", name)\n    | where name =~ \"CloudPosture\"\n    | project subscriptionId, pricingTier = tostring(properties.pricingTier), extensions = properties.extensions\n) on subscriptionId\n| extend targetExtension = \"EntraPermissionsManagement\"\n| mv-expand extension = iff(array_length(extensions) > 0, extensions, dynamic([{}]))\n| extend matched = targetExtension =~ tostring(extension.name), rawState = tolower(tostring(extension.isEnabled))\n| summarize reported = countif(matched),\n    enabled = countif(matched and rawState == \"true\"),\n    disabled = countif(matched and rawState == \"false\"),\n    unknown = countif(matched and rawState !in (\"true\", \"false\")),\n    failed = countif(matched and extension.operationStatus.code =~ \"Failed\"),\n    operationUnknown = countif(matched and isnotempty(tostring(extension.operationStatus.code)) and tostring(extension.operationStatus.code) !in~ (\"Succeeded\", \"Failed\"))\n    by subscriptionId, subscriptionName, pricingTier\n| extend Status = case(\n    pricingTier =~ \"Free\", \"Plan disabled\",\n    pricingTier !~ \"Standard\", \"Plan not reported\",\n    failed > 0, \"Operation failed\",\n    operationUnknown > 0, \"Operation not successful\",\n    enabled > 0 and disabled > 0, \"Conflicting\",\n    reported == 0, \"Not reported\",\n    unknown > 0, \"Unknown\",\n    enabled > 0, \"Enabled\",\n    disabled > 0, \"Disabled\",\n    \"Unknown\")\n| order by subscriptionName asc, subscriptionId asc\n| project subscriptionId, Status",
+        "query": "resourcecontainers\n| where type =~ \"microsoft.resources/subscriptions\"\n| project subscriptionId, subscriptionName = name\n| join kind=leftouter (\n    securityresources\n| where type =~ \"microsoft.security/pricings\"\n| where id =~ strcat(\"/subscriptions/\", subscriptionId, \"/providers/Microsoft.Security/pricings/\", name)\n    | where name =~ \"CloudPosture\"\n    | project subscriptionId, pricingTier = tostring(properties.pricingTier), extensions = properties.extensions\n) on subscriptionId\n| extend targetExtension = \"EntraPermissionsManagement\"\n| mv-expand extension = iff(array_length(extensions) > 0, extensions, dynamic([{}]))\n| extend matched = targetExtension =~ tostring(extension.name), rawState = tolower(tostring(extension.isEnabled))\n| summarize reported = countif(matched),\n    enabled = countif(matched and rawState == \"true\"),\n    disabled = countif(matched and rawState == \"false\"),\n    unknown = countif(matched and rawState !in (\"true\", \"false\")),\n    failed = countif(matched and extension.operationStatus.code =~ \"Failed\"),\n    operationUnknown = countif(matched and isnotempty(tostring(extension.operationStatus.code)) and tostring(extension.operationStatus.code) !in~ (\"Succeeded\", \"Failed\"))\n    by subscriptionId, subscriptionName, pricingTier\n| extend Status = case(\n    pricingTier =~ \"Free\", \"Plan disabled\",\n    pricingTier !~ \"Standard\", \"Plan not reported\",\n    failed > 0, \"Operation failed\",\n    operationUnknown > 0, \"Operation not successful\",\n    enabled > 0 and disabled > 0, \"Conflicting\",\n    reported == 0, \"Not reported\",\n    unknown > 0, \"Unknown\",\n    enabled > 0, \"Enabled\",\n    disabled > 0, \"Disabled\",\n    \"Unknown\")\n| order by subscriptionName asc, subscriptionId asc\n| project Subscription = coalesce(subscriptionName, subscriptionId), subscriptionId, Status",
         "size": 1,
         "queryType": 1,
         "resourceType": "microsoft.resourcegraph/resources",
@@ -1274,11 +1362,8 @@
           "rowLimit": 1000,
           "formatters": [
             {
-              "columnMatch": "subscriptionId",
-              "formatter": 15,
-              "formatOptions": {
-                "showIcon": true
-              }
+              "columnMatch": "Subscription",
+              "formatter": 0
             },
             {
               "columnMatch": "Status",
@@ -1328,12 +1413,16 @@
           ],
           "labelSettings": [
             {
-              "columnId": "subscriptionId",
+              "columnId": "Subscription",
               "label": "Subscription"
             },
             {
               "columnId": "Status",
               "label": "Status"
+            },
+            {
+              "columnId": "subscriptionId",
+              "label": "Subscription ID"
             }
           ]
         }
@@ -1354,7 +1443,7 @@
       "content": {
         "version": "KqlItem/1.0",
         "title": "API Security Posture Management",
-        "query": "resourcecontainers\n| where type =~ \"microsoft.resources/subscriptions\"\n| project subscriptionId, subscriptionName = name\n| join kind=leftouter (\n    securityresources\n| where type =~ \"microsoft.security/pricings\"\n| where id =~ strcat(\"/subscriptions/\", subscriptionId, \"/providers/Microsoft.Security/pricings/\", name)\n    | where name =~ \"CloudPosture\"\n    | project subscriptionId, pricingTier = tostring(properties.pricingTier), extensions = properties.extensions\n) on subscriptionId\n| extend targetExtension = \"ApiPosture\"\n| mv-expand extension = iff(array_length(extensions) > 0, extensions, dynamic([{}]))\n| extend matched = targetExtension =~ tostring(extension.name), rawState = tolower(tostring(extension.isEnabled))\n| summarize reported = countif(matched),\n    enabled = countif(matched and rawState == \"true\"),\n    disabled = countif(matched and rawState == \"false\"),\n    unknown = countif(matched and rawState !in (\"true\", \"false\")),\n    failed = countif(matched and extension.operationStatus.code =~ \"Failed\"),\n    operationUnknown = countif(matched and isnotempty(tostring(extension.operationStatus.code)) and tostring(extension.operationStatus.code) !in~ (\"Succeeded\", \"Failed\"))\n    by subscriptionId, subscriptionName, pricingTier\n| extend Status = case(\n    pricingTier =~ \"Free\", \"Plan disabled\",\n    pricingTier !~ \"Standard\", \"Plan not reported\",\n    failed > 0, \"Operation failed\",\n    operationUnknown > 0, \"Operation not successful\",\n    enabled > 0 and disabled > 0, \"Conflicting\",\n    reported == 0, \"Not reported\",\n    unknown > 0, \"Unknown\",\n    enabled > 0, \"Enabled\",\n    disabled > 0, \"Disabled\",\n    \"Unknown\")\n| order by subscriptionName asc, subscriptionId asc\n| project subscriptionId, Status",
+        "query": "resourcecontainers\n| where type =~ \"microsoft.resources/subscriptions\"\n| project subscriptionId, subscriptionName = name\n| join kind=leftouter (\n    securityresources\n| where type =~ \"microsoft.security/pricings\"\n| where id =~ strcat(\"/subscriptions/\", subscriptionId, \"/providers/Microsoft.Security/pricings/\", name)\n    | where name =~ \"CloudPosture\"\n    | project subscriptionId, pricingTier = tostring(properties.pricingTier), extensions = properties.extensions\n) on subscriptionId\n| extend targetExtension = \"ApiPosture\"\n| mv-expand extension = iff(array_length(extensions) > 0, extensions, dynamic([{}]))\n| extend matched = targetExtension =~ tostring(extension.name), rawState = tolower(tostring(extension.isEnabled))\n| summarize reported = countif(matched),\n    enabled = countif(matched and rawState == \"true\"),\n    disabled = countif(matched and rawState == \"false\"),\n    unknown = countif(matched and rawState !in (\"true\", \"false\")),\n    failed = countif(matched and extension.operationStatus.code =~ \"Failed\"),\n    operationUnknown = countif(matched and isnotempty(tostring(extension.operationStatus.code)) and tostring(extension.operationStatus.code) !in~ (\"Succeeded\", \"Failed\"))\n    by subscriptionId, subscriptionName, pricingTier\n| extend Status = case(\n    pricingTier =~ \"Free\", \"Plan disabled\",\n    pricingTier !~ \"Standard\", \"Plan not reported\",\n    failed > 0, \"Operation failed\",\n    operationUnknown > 0, \"Operation not successful\",\n    enabled > 0 and disabled > 0, \"Conflicting\",\n    reported == 0, \"Not reported\",\n    unknown > 0, \"Unknown\",\n    enabled > 0, \"Enabled\",\n    disabled > 0, \"Disabled\",\n    \"Unknown\")\n| order by subscriptionName asc, subscriptionId asc\n| project Subscription = coalesce(subscriptionName, subscriptionId), subscriptionId, Status",
         "size": 1,
         "queryType": 1,
         "resourceType": "microsoft.resourcegraph/resources",
@@ -1368,11 +1457,8 @@
           "rowLimit": 1000,
           "formatters": [
             {
-              "columnMatch": "subscriptionId",
-              "formatter": 15,
-              "formatOptions": {
-                "showIcon": true
-              }
+              "columnMatch": "Subscription",
+              "formatter": 0
             },
             {
               "columnMatch": "Status",
@@ -1422,12 +1508,16 @@
           ],
           "labelSettings": [
             {
-              "columnId": "subscriptionId",
+              "columnId": "Subscription",
               "label": "Subscription"
             },
             {
               "columnId": "Status",
               "label": "Status"
+            },
+            {
+              "columnId": "subscriptionId",
+              "label": "Subscription ID"
             }
           ]
         }
@@ -1448,7 +1538,7 @@
       "content": {
         "version": "KqlItem/1.0",
         "title": "Serverless protection",
-        "query": "resourcecontainers\n| where type =~ \"microsoft.resources/subscriptions\"\n| project subscriptionId, subscriptionName = name\n| join kind=leftouter (\n    securityresources\n| where type =~ \"microsoft.security/pricings\"\n| where id =~ strcat(\"/subscriptions/\", subscriptionId, \"/providers/Microsoft.Security/pricings/\", name)\n    | where name =~ \"CloudPosture\"\n    | project subscriptionId, pricingTier = tostring(properties.pricingTier), extensions = properties.extensions\n) on subscriptionId\n| extend targetExtension = \"AgentlessServerlessPosture\"\n| mv-expand extension = iff(array_length(extensions) > 0, extensions, dynamic([{}]))\n| extend matched = targetExtension =~ tostring(extension.name), rawState = tolower(tostring(extension.isEnabled))\n| summarize reported = countif(matched),\n    enabled = countif(matched and rawState == \"true\"),\n    disabled = countif(matched and rawState == \"false\"),\n    unknown = countif(matched and rawState !in (\"true\", \"false\")),\n    failed = countif(matched and extension.operationStatus.code =~ \"Failed\"),\n    operationUnknown = countif(matched and isnotempty(tostring(extension.operationStatus.code)) and tostring(extension.operationStatus.code) !in~ (\"Succeeded\", \"Failed\"))\n    by subscriptionId, subscriptionName, pricingTier\n| extend Status = case(\n    pricingTier =~ \"Free\", \"Plan disabled\",\n    pricingTier !~ \"Standard\", \"Plan not reported\",\n    failed > 0, \"Operation failed\",\n    operationUnknown > 0, \"Operation not successful\",\n    enabled > 0 and disabled > 0, \"Conflicting\",\n    reported == 0, \"Not reported\",\n    unknown > 0, \"Unknown\",\n    enabled > 0, \"Enabled\",\n    disabled > 0, \"Disabled\",\n    \"Unknown\")\n| order by subscriptionName asc, subscriptionId asc\n| project subscriptionId, Status",
+        "query": "resourcecontainers\n| where type =~ \"microsoft.resources/subscriptions\"\n| project subscriptionId, subscriptionName = name\n| join kind=leftouter (\n    securityresources\n| where type =~ \"microsoft.security/pricings\"\n| where id =~ strcat(\"/subscriptions/\", subscriptionId, \"/providers/Microsoft.Security/pricings/\", name)\n    | where name =~ \"CloudPosture\"\n    | project subscriptionId, pricingTier = tostring(properties.pricingTier), extensions = properties.extensions\n) on subscriptionId\n| extend targetExtension = \"AgentlessServerlessPosture\"\n| mv-expand extension = iff(array_length(extensions) > 0, extensions, dynamic([{}]))\n| extend matched = targetExtension =~ tostring(extension.name), rawState = tolower(tostring(extension.isEnabled))\n| summarize reported = countif(matched),\n    enabled = countif(matched and rawState == \"true\"),\n    disabled = countif(matched and rawState == \"false\"),\n    unknown = countif(matched and rawState !in (\"true\", \"false\")),\n    failed = countif(matched and extension.operationStatus.code =~ \"Failed\"),\n    operationUnknown = countif(matched and isnotempty(tostring(extension.operationStatus.code)) and tostring(extension.operationStatus.code) !in~ (\"Succeeded\", \"Failed\"))\n    by subscriptionId, subscriptionName, pricingTier\n| extend Status = case(\n    pricingTier =~ \"Free\", \"Plan disabled\",\n    pricingTier !~ \"Standard\", \"Plan not reported\",\n    failed > 0, \"Operation failed\",\n    operationUnknown > 0, \"Operation not successful\",\n    enabled > 0 and disabled > 0, \"Conflicting\",\n    reported == 0, \"Not reported\",\n    unknown > 0, \"Unknown\",\n    enabled > 0, \"Enabled\",\n    disabled > 0, \"Disabled\",\n    \"Unknown\")\n| order by subscriptionName asc, subscriptionId asc\n| project Subscription = coalesce(subscriptionName, subscriptionId), subscriptionId, Status",
         "size": 1,
         "queryType": 1,
         "resourceType": "microsoft.resourcegraph/resources",
@@ -1462,11 +1552,8 @@
           "rowLimit": 1000,
           "formatters": [
             {
-              "columnMatch": "subscriptionId",
-              "formatter": 15,
-              "formatOptions": {
-                "showIcon": true
-              }
+              "columnMatch": "Subscription",
+              "formatter": 0
             },
             {
               "columnMatch": "Status",
@@ -1516,12 +1603,16 @@
           ],
           "labelSettings": [
             {
-              "columnId": "subscriptionId",
+              "columnId": "Subscription",
               "label": "Subscription"
             },
             {
               "columnId": "Status",
               "label": "Status"
+            },
+            {
+              "columnId": "subscriptionId",
+              "label": "Subscription ID"
             }
           ]
         }
@@ -1542,7 +1633,7 @@
       "content": {
         "version": "KqlItem/1.0",
         "title": "Serverless containers",
-        "query": "resourcecontainers\n| where type =~ \"microsoft.resources/subscriptions\"\n| project subscriptionId, subscriptionName = name\n| join kind=leftouter (\n    securityresources\n| where type =~ \"microsoft.security/pricings\"\n| where id =~ strcat(\"/subscriptions/\", subscriptionId, \"/providers/Microsoft.Security/pricings/\", name)\n    | where name =~ \"CloudPosture\"\n    | project subscriptionId, pricingTier = tostring(properties.pricingTier), extensions = properties.extensions\n) on subscriptionId\n| extend targetExtension = \"ServerlessContainers\"\n| mv-expand extension = iff(array_length(extensions) > 0, extensions, dynamic([{}]))\n| extend matched = targetExtension =~ tostring(extension.name), rawState = tolower(tostring(extension.isEnabled))\n| summarize reported = countif(matched),\n    enabled = countif(matched and rawState == \"true\"),\n    disabled = countif(matched and rawState == \"false\"),\n    unknown = countif(matched and rawState !in (\"true\", \"false\")),\n    failed = countif(matched and extension.operationStatus.code =~ \"Failed\"),\n    operationUnknown = countif(matched and isnotempty(tostring(extension.operationStatus.code)) and tostring(extension.operationStatus.code) !in~ (\"Succeeded\", \"Failed\"))\n    by subscriptionId, subscriptionName, pricingTier\n| extend Status = case(\n    pricingTier =~ \"Free\", \"Plan disabled\",\n    pricingTier !~ \"Standard\", \"Plan not reported\",\n    failed > 0, \"Operation failed\",\n    operationUnknown > 0, \"Operation not successful\",\n    enabled > 0 and disabled > 0, \"Conflicting\",\n    reported == 0, \"Not reported\",\n    unknown > 0, \"Unknown\",\n    enabled > 0, \"Enabled\",\n    disabled > 0, \"Disabled\",\n    \"Unknown\")\n| order by subscriptionName asc, subscriptionId asc\n| project subscriptionId, Status",
+        "query": "resourcecontainers\n| where type =~ \"microsoft.resources/subscriptions\"\n| project subscriptionId, subscriptionName = name\n| join kind=leftouter (\n    securityresources\n| where type =~ \"microsoft.security/pricings\"\n| where id =~ strcat(\"/subscriptions/\", subscriptionId, \"/providers/Microsoft.Security/pricings/\", name)\n    | where name =~ \"CloudPosture\"\n    | project subscriptionId, pricingTier = tostring(properties.pricingTier), extensions = properties.extensions\n) on subscriptionId\n| extend targetExtension = \"ServerlessContainers\"\n| mv-expand extension = iff(array_length(extensions) > 0, extensions, dynamic([{}]))\n| extend matched = targetExtension =~ tostring(extension.name), rawState = tolower(tostring(extension.isEnabled))\n| summarize reported = countif(matched),\n    enabled = countif(matched and rawState == \"true\"),\n    disabled = countif(matched and rawState == \"false\"),\n    unknown = countif(matched and rawState !in (\"true\", \"false\")),\n    failed = countif(matched and extension.operationStatus.code =~ \"Failed\"),\n    operationUnknown = countif(matched and isnotempty(tostring(extension.operationStatus.code)) and tostring(extension.operationStatus.code) !in~ (\"Succeeded\", \"Failed\"))\n    by subscriptionId, subscriptionName, pricingTier\n| extend Status = case(\n    pricingTier =~ \"Free\", \"Plan disabled\",\n    pricingTier !~ \"Standard\", \"Plan not reported\",\n    failed > 0, \"Operation failed\",\n    operationUnknown > 0, \"Operation not successful\",\n    enabled > 0 and disabled > 0, \"Conflicting\",\n    reported == 0, \"Not reported\",\n    unknown > 0, \"Unknown\",\n    enabled > 0, \"Enabled\",\n    disabled > 0, \"Disabled\",\n    \"Unknown\")\n| order by subscriptionName asc, subscriptionId asc\n| project Subscription = coalesce(subscriptionName, subscriptionId), subscriptionId, Status",
         "size": 1,
         "queryType": 1,
         "resourceType": "microsoft.resourcegraph/resources",
@@ -1556,11 +1647,8 @@
           "rowLimit": 1000,
           "formatters": [
             {
-              "columnMatch": "subscriptionId",
-              "formatter": 15,
-              "formatOptions": {
-                "showIcon": true
-              }
+              "columnMatch": "Subscription",
+              "formatter": 0
             },
             {
               "columnMatch": "Status",
@@ -1610,12 +1698,16 @@
           ],
           "labelSettings": [
             {
-              "columnId": "subscriptionId",
+              "columnId": "Subscription",
               "label": "Subscription"
             },
             {
               "columnId": "Status",
               "label": "Status"
+            },
+            {
+              "columnId": "subscriptionId",
+              "label": "Subscription ID"
             }
           ]
         }
@@ -1707,7 +1799,7 @@
               "title": "Raw subscription-level extension inventory",
               "showExportToExcel": true,
               "exportToExcelOptions": "all",
-              "query": "securityresources\n| where type =~ \"microsoft.security/pricings\"\n| where id =~ strcat(\"/subscriptions/\", subscriptionId, \"/providers/Microsoft.Security/pricings/\", name)\n| extend hasExtensions = coalesce(array_length(properties.extensions), 0) > 0\n| mv-expand extension = iff(hasExtensions, properties.extensions, dynamic([{}]))\n| extend rawEnablement = tostring(extension.isEnabled), rawConfiguration = tostring(extension.additionalExtensionProperties),\n    rawOperation = tostring(extension.operationStatus), operationCode = tostring(extension.operationStatus.code)\n| project subscriptionId, Plan = name,\n    PricingTier = iff(isempty(tostring(properties.pricingTier)), \"Not reported\", tostring(properties.pricingTier)),\n    SubPlan = iff(isempty(tostring(properties.subPlan)), \"Optional field not supplied\", tostring(properties.subPlan)),\n    ExtensionName = case(not(hasExtensions), \"No extensions reported\", isempty(tostring(extension.name)), \"Name not reported\", tostring(extension.name)),\n    ReportedEnablement = case(not(hasExtensions), \"Not applicable\", isempty(rawEnablement), \"Not reported\", rawEnablement),\n    OperationCode = case(not(hasExtensions), \"Not applicable\", isempty(operationCode), \"No operation result supplied\", operationCode),\n    Configuration = case(not(hasExtensions), \"Not applicable\", isempty(rawConfiguration), \"No additional settings supplied\", rawConfiguration),\n    OperationStatus = case(not(hasExtensions), \"Not applicable\", isempty(rawOperation), \"No operation result supplied\", rawOperation),\n    RawExtension = tostring(extension), PricingId = id,\n    ReportedFields = case(not(hasExtensions), \"No extension object\",\n        isnotempty(rawConfiguration) and isnotempty(rawOperation), \"Enablement, settings and operation\",\n        isnotempty(rawConfiguration), \"Enablement and settings\",\n        isnotempty(rawOperation), \"Enablement and operation\", \"Optional settings and operation absent\")\n| order by Plan asc, ExtensionName asc, subscriptionId asc",
+              "query": "securityresources\n| where type =~ \"microsoft.security/pricings\"\n| where id =~ strcat(\"/subscriptions/\", subscriptionId, \"/providers/Microsoft.Security/pricings/\", name)\n| extend hasExtensions = coalesce(array_length(properties.extensions), 0) > 0\n| mv-expand extension = iff(hasExtensions, properties.extensions, dynamic([{}]))\n| extend rawEnablement = tostring(extension.isEnabled), rawConfiguration = tostring(extension.additionalExtensionProperties),\n    rawOperation = tostring(extension.operationStatus), operationCode = tostring(extension.operationStatus.code)\n| project subscriptionId, Plan = name,\n    PricingTier = iff(isempty(tostring(properties.pricingTier)), \"Not reported\", tostring(properties.pricingTier)),\n    SubPlan = iff(isempty(tostring(properties.subPlan)), \"Optional field not supplied\", tostring(properties.subPlan)),\n    ExtensionName = case(not(hasExtensions), \"No extensions reported\", isempty(tostring(extension.name)), \"Name not reported\", tostring(extension.name)),\n    ReportedEnablement = case(not(hasExtensions), \"Not applicable\", isempty(rawEnablement), \"Not reported\", rawEnablement),\n    OperationCode = case(not(hasExtensions), \"Not applicable\", isempty(operationCode), \"No operation result supplied\", operationCode),\n    Configuration = case(not(hasExtensions), \"Not applicable\", isempty(rawConfiguration), \"No additional settings supplied\", rawConfiguration),\n    OperationStatus = case(not(hasExtensions), \"Not applicable\", isempty(rawOperation), \"No operation result supplied\", rawOperation),\n    RawExtension = tostring(extension), PricingId = id,\n    ReportedFields = case(not(hasExtensions), \"No extension object\",\n        isnotempty(rawConfiguration) and isnotempty(rawOperation), \"Enablement, settings and operation\",\n        isnotempty(rawConfiguration), \"Enablement and settings\",\n        isnotempty(rawOperation), \"Enablement and operation\", \"Optional settings and operation absent\")\n| join kind=leftouter (\n    resourcecontainers\n    | where type =~ \"microsoft.resources/subscriptions\"\n    | project subscriptionId, subscriptionName = name\n) on subscriptionId\n| extend Subscription = coalesce(subscriptionName, subscriptionId)\n| order by Plan asc, ExtensionName asc, subscriptionId asc\n| project Subscription, subscriptionId, Plan, PricingTier, SubPlan, ExtensionName, ReportedEnablement, OperationCode, Configuration, OperationStatus, RawExtension, PricingId, ReportedFields",
               "size": 0,
               "queryType": 1,
               "resourceType": "microsoft.resourcegraph/resources",
@@ -1721,11 +1813,8 @@
                 "rowLimit": 1000,
                 "formatters": [
                   {
-                    "columnMatch": "subscriptionId",
-                    "formatter": 15,
-                    "formatOptions": {
-                      "showIcon": true
-                    }
+                    "columnMatch": "Subscription",
+                    "formatter": 0
                   },
                   {
                     "columnMatch": "SubPlan",
@@ -1759,7 +1848,7 @@
                 ],
                 "labelSettings": [
                   {
-                    "columnId": "subscriptionId",
+                    "columnId": "Subscription",
                     "label": "Subscription"
                   },
                   {
@@ -1805,6 +1894,10 @@
                   {
                     "columnId": "ReportedFields",
                     "label": "Reported extension fields"
+                  },
+                  {
+                    "columnId": "subscriptionId",
+                    "label": "Subscription ID"
                   }
                 ]
               }
@@ -1888,17 +1981,17 @@
               "json": "**Entity types:** Counts are distinct reported name/type pairs across attack-path instances, not necessarily distinct resources. Select a type card to list its reported entities and related attack paths. Names and types come from Defender; unrecognized types retain their reported names."
             },
             "conditionalVisibility": {
-              "parameterName": "tab",
+              "parameterName": "ShowAdditionalInformation",
               "comparison": "isEqualTo",
-              "value": "attackpath"
+              "value": "On"
             }
           }
         ]
       },
       "conditionalVisibility": {
-        "parameterName": "ShowAdditionalInformation",
+        "parameterName": "tab",
         "comparison": "isEqualTo",
-        "value": "On"
+        "value": "attackpath"
       }
     },
     {
@@ -2172,17 +2265,17 @@
               "json": "Select a risk card to filter the attack-path type and instance lists below. A group uses its highest eligible reported risk; type cards count reported instances, so their counts can differ from the grouped risk totals. Use **Show all risk categories** to clear the risk filter. Select a type or instance card to investigate it; click the same card again to clear that selection. If changing risk hides a selected type, clear the risk filter to find and deselect it."
             },
             "conditionalVisibility": {
-              "parameterName": "tab",
+              "parameterName": "ShowAdditionalInformation",
               "comparison": "isEqualTo",
-              "value": "attackpath"
+              "value": "On"
             }
           }
         ]
       },
       "conditionalVisibility": {
-        "parameterName": "ShowAdditionalInformation",
+        "parameterName": "tab",
         "comparison": "isEqualTo",
-        "value": "On"
+        "value": "attackpath"
       }
     },
     {
@@ -2773,18 +2866,18 @@
               "style": "info"
             },
             "conditionalVisibility": {
-              "parameterName": "tab",
+              "parameterName": "ShowAdditionalInformation",
               "comparison": "isEqualTo",
-              "value": "assessment"
+              "value": "On"
             },
             "name": "text - 38"
           }
         ]
       },
       "conditionalVisibility": {
-        "parameterName": "ShowAdditionalInformation",
+        "parameterName": "tab",
         "comparison": "isEqualTo",
-        "value": "On"
+        "value": "assessment"
       }
     },
     {
@@ -2845,17 +2938,17 @@
               "json": "**Unhealthy recommendations:** The count shows affected attack paths, not affected resources. Select **Open recommendation** to review it in Defender for Cloud; the workbook does not change settings or assignments."
             },
             "conditionalVisibility": {
-              "parameterName": "tab",
+              "parameterName": "ShowAdditionalInformation",
               "comparison": "isEqualTo",
-              "value": "assessment"
+              "value": "On"
             }
           }
         ]
       },
       "conditionalVisibility": {
-        "parameterName": "ShowAdditionalInformation",
+        "parameterName": "tab",
         "comparison": "isEqualTo",
-        "value": "On"
+        "value": "assessment"
       }
     },
     {
@@ -2977,17 +3070,17 @@
               "json": "**Governance rule matches:** These tables check only explicit recommendation-ID conditions in the first condition of each rule. A match in the selected scope does not prove that the rule applies to a particular resource; a missing match does not prove that no rule applies. Select **Open recommendation** to review it in Defender for Cloud; use Defender for Cloud Governance to review or change assignments and rules. This workbook is read-only."
             },
             "conditionalVisibility": {
-              "parameterName": "tab",
+              "parameterName": "ShowAdditionalInformation",
               "comparison": "isEqualTo",
-              "value": "assessment"
+              "value": "On"
             }
           }
         ]
       },
       "conditionalVisibility": {
-        "parameterName": "ShowAdditionalInformation",
+        "parameterName": "tab",
         "comparison": "isEqualTo",
-        "value": "On"
+        "value": "assessment"
       }
     },
     {
@@ -3422,18 +3515,18 @@
               "json": "These Resource Graph views include recommendations and detailed findings, not only attack-path recommendations. Missing data does not prove that a capability is enabled, supported, scanned, or healthy.\n\nStatus and findings search filter records on the server. Totals and charts cover the entire matching scope before list limits; zero-count categories are hidden, and nonzero unknown statuses remain visible. The combined state mix counts records, not distinct resources.\n\nSearch group names, select a group, then select a recommendation or detailed finding for its complete context. The inventory shows at most 100 groups and each record list at most 100; completeness messages warn when more match. Narrow server-side filters to find omitted records.\n\nThe selected detail sheet includes complete remediation and reported properties, with CSV export and full-value inspection. Context can be sensitive; review access before exporting. A recommendation need not have child detailed findings. Some product-specific experiences require their product portals."
             },
             "conditionalVisibility": {
-              "parameterName": "tab",
+              "parameterName": "ShowAdditionalInformation",
               "comparison": "isEqualTo",
-              "value": "findings"
+              "value": "On"
             },
             "name": "all_findings_guidance"
           }
         ]
       },
       "conditionalVisibility": {
-        "parameterName": "ShowAdditionalInformation",
+        "parameterName": "tab",
         "comparison": "isEqualTo",
-        "value": "On"
+        "value": "findings"
       }
     },
     {
@@ -3654,17 +3747,17 @@
               "json": "Type any part of a recommendation or finding name below. This search runs against **all matching groups before** the 100-card display limit. Clear it to browse the largest groups again. To search resource IDs or vulnerability identifiers, use **Findings search** above; use **Subscriptions** at the top to change scope."
             },
             "conditionalVisibility": {
-              "parameterName": "tab",
+              "parameterName": "ShowAdditionalInformation",
               "comparison": "isEqualTo",
-              "value": "findings"
+              "value": "On"
             }
           }
         ]
       },
       "conditionalVisibility": {
-        "parameterName": "ShowAdditionalInformation",
+        "parameterName": "tab",
         "comparison": "isEqualTo",
-        "value": "On"
+        "value": "findings"
       }
     },
     {
@@ -4143,6 +4236,306 @@
         "comparison": "isEqualTo",
         "value": "findings"
       }
+    },
+    {
+      "type": 12,
+      "content": {
+        "version": "NotebookGroup/1.0",
+        "groupType": "editable",
+        "items": [
+          {
+            "type": 1,
+            "content": {
+              "json": "## XDR Exposure & Runtime (Advanced Hunting)\nCross-domain Microsoft Defender XDR Advanced Hunting views combining Exposure Graph, XDR alerts, MDE TVM vulnerabilities and OS hardening, and Entra ID identity risk. Use the **Time range** parameter above for time-scoped panels (Exposure Graph reflects current state).\n\n- **Entra ID P2**: Sign-in risk signals in the toxic identity-to-cloud view (`EntraIdSignInEvents`) require **Microsoft Entra ID P2** (Identity Protection).\n- **AI & DevOps**: Switch to **AI & DevOps Supply Chain** below for AI workload, agent identity, and DevOps-to-Kubernetes supply-chain posture.\n- **Optional workspace-dependent view**: **Azure Control-Plane Drift (`AzureActivity`)** is opt-in below because it requires `AzureActivity` logs ingested via a connected Microsoft Sentinel / Log Analytics workspace."
+            },
+            "name": "xdr_enrichment_intro"
+          },
+          {
+            "type": 11,
+            "content": {
+              "version": "LinkItem/1.0",
+              "style": "pills",
+              "links": [
+                {
+                  "id": "2c8e1f4a-9b7d-4e3c-a512-8f7e6d5c4b3a",
+                  "cellValue": "XdrAhView",
+                  "linkTarget": "parameter",
+                  "linkLabel": "Core Exposure & Runtime",
+                  "subTarget": "core",
+                  "style": "link"
+                },
+                {
+                  "id": "7a5d3e1c-4f8b-4a2e-9c61-3e2d1c0b9a8f",
+                  "cellValue": "XdrAhView",
+                  "linkTarget": "parameter",
+                  "linkLabel": "AI & DevOps Supply Chain",
+                  "subTarget": "ai_devops",
+                  "style": "link"
+                }
+              ]
+            },
+            "name": "xdr_ah_view_selector"
+          },
+          {
+            "type": 12,
+            "content": {
+              "version": "NotebookGroup/1.0",
+              "groupType": "editable",
+              "items": [
+                {
+                  "type": 3,
+                  "content": {
+                    "version": "KqlItem/1.0",
+                    "query": "let FindingsByTarget = ExposureGraphEdges\n| where EdgeLabel == \"affecting\"\n| summarize Recommendations=dcountif(SourceNodeId, SourceNodeLabel == \"mdcSecurityRecommendation\"), CVEs=dcountif(SourceNodeId, SourceNodeLabel == \"Cve\") by NodeId=TargetNodeId;\nExposureGraphNodes\n| where isnotempty(NodeProperties.rawData.exposedToInternet)\n| extend RawData = NodeProperties.rawData\n| extend ExposureObj = RawData.exposedToInternet\n| extend ExposureWidth = tostring(ExposureObj.exposureWidth), ExposureSummary = tostring(ExposureObj.decisionEvidence.summary), EffectiveRules = tostring(ExposureObj.effectiveRules), CritNum = toint(RawData.criticalityLevel.criticalityLevel), HasCrit = isnotempty(RawData.criticalityLevel), PublicIP = tostring(RawData.publicIP), Region = tostring(RawData.nativeEnvironmentRegionName), Cloud = case(Categories has \"environmentAws\", \"AWS\", Categories has \"environmentGcp\", \"GCP\", Categories has \"environmentAzure\", \"Azure\", \"Other\")\n| extend Criticality = case(HasCrit and CritNum == 0, \"Very High (0)\", CritNum == 1, \"High (1)\", CritNum == 2, \"Medium (2)\", CritNum == 3, \"Low (3)\", \"Unclassified\"), WidthRank = case(ExposureWidth =~ \"high\", 0, ExposureWidth =~ \"medium\", 1, ExposureWidth =~ \"low\", 2, 3), CritRank = case(HasCrit and CritNum == 0, 0, CritNum == 1, 1, CritNum == 2, 2, CritNum == 3, 3, 9)\n| join kind=leftouter FindingsByTarget on NodeId\n| extend Recommendations = coalesce(Recommendations, 0), CVEs = coalesce(CVEs, 0)\n| project Cloud, NodeLabel, NodeName, Criticality, ExposureWidth, PublicIP, Region, Recommendations, CVEs, ExposureSummary, EffectiveRules, WidthRank, CritRank\n| order by WidthRank asc, CritRank asc, Recommendations desc, CVEs desc\n| project-away WidthRank, CritRank",
+                    "size": 0,
+                    "title": "Multi-Cloud Internet-Exposed Assets with Exact Exposure Evidence & Findings",
+                    "noDataMessage": "No internet-exposed cloud assets returned from ExposureGraphNodes.",
+                    "showExportToExcel": true,
+                    "showAnalytics": true,
+                    "queryType": "advancedHunting",
+                    "visualization": "table",
+                    "gridSettings": {
+                      "filter": true
+                    }
+                  },
+                  "name": "xdr_ah_internet_exposed_assets"
+                },
+                {
+                  "type": 3,
+                  "content": {
+                    "version": "KqlItem/1.0",
+                    "query": "let GraphNodes = ExposureGraphNodes\n| where NodeLabel in (\"Microsoft Entra OAuth App\", \"ai-agent\", \"agent\", \"K8s-container\", \"K8s-serviceaccount\", \"microsoft.compute/virtualmachines\", \"serviceprincipal\", \"managedidentity\", \"user\", \"subscriptions\", \"microsoft.keyvault/vaults\", \"microsoft.storage/storageaccounts\", \"microsoft.containerregistry/registries\", \"microsoft.containerservice/managedclusters\", \"eks.cluster\", \"microsoft.cognitiveservices/accounts\")\n| extend CritNum = toint(NodeProperties.rawData.criticalityLevel.criticalityLevel), IsExposed = isnotempty(NodeProperties.rawData.exposedToInternet), HasCrit = isnotempty(NodeProperties.rawData.criticalityLevel)\n| project NodeId, NodeLabel, NodeName, CritNum, HasCrit, IsExposed;\nlet GraphEdges = ExposureGraphEdges\n| where EdgeLabel in (\"can authenticate as\", \"can impersonate as\", \"has credentials of\", \"has role on\", \"grants access to\")\n| where SourceNodeLabel in (\"Microsoft Entra OAuth App\", \"ai-agent\", \"agent\", \"K8s-container\", \"K8s-serviceaccount\", \"microsoft.compute/virtualmachines\", \"serviceprincipal\", \"managedidentity\", \"user\")\n| where TargetNodeLabel in (\"serviceprincipal\", \"managedidentity\", \"user\", \"K8s-serviceaccount\", \"subscriptions\", \"microsoft.keyvault/vaults\", \"microsoft.storage/storageaccounts\", \"microsoft.containerregistry/registries\", \"microsoft.containerservice/managedclusters\", \"eks.cluster\", \"microsoft.cognitiveservices/accounts\");\nGraphEdges\n| make-graph SourceNodeId --> TargetNodeId with GraphNodes on NodeId\n| graph-match (entry)-[e1]->(choke)-[e2]->(target)\n    where e1.EdgeLabel in (\"can authenticate as\", \"can impersonate as\", \"has credentials of\")\n      and e2.EdgeLabel in (\"has role on\", \"can impersonate as\", \"grants access to\")\n      and target.NodeLabel in (\"subscriptions\", \"microsoft.keyvault/vaults\", \"microsoft.storage/storageaccounts\", \"microsoft.containerregistry/registries\", \"microsoft.containerservice/managedclusters\", \"eks.cluster\", \"microsoft.cognitiveservices/accounts\", \"user\")\n    project EntryLabel=entry.NodeLabel, EntryName=entry.NodeName, Hop1=e1.EdgeLabel, ChokeLabel=choke.NodeLabel, ChokeName=choke.NodeName, Hop2=e2.EdgeLabel, TargetLabel=target.NodeLabel, TargetName=target.NodeName, TargetExposed=target.IsExposed, TargetCritical=iff(target.HasCrit and target.CritNum <= 1, 1, 0)\n| summarize AttackPaths=count(), EntryPoints=dcount(EntryName), EntryTypes=make_set(EntryLabel, 5), TargetsReached=dcount(TargetName), TargetTypes=make_set(TargetLabel, 6), ExposedTargets=dcountif(TargetName, TargetExposed), CriticalTargets=dcountif(TargetName, TargetCritical == 1), SamplePaths=make_set(strcat(EntryName, \" -[\", Hop1, \"]-> \", ChokeName, \" -[\", Hop2, \"]-> \", TargetName), 3) by ChokeLabel, ChokeName\n| order by AttackPaths desc, TargetsReached desc\n| take 50",
+                    "size": 0,
+                    "title": "Live Multi-Hop Attack Paths & Choke-Point Priority Matrix",
+                    "noDataMessage": "No multi-hop attack path choke points found in ExposureGraph.",
+                    "showExportToExcel": true,
+                    "showAnalytics": true,
+                    "queryType": "advancedHunting",
+                    "visualization": "table",
+                    "gridSettings": {
+                      "filter": true
+                    }
+                  },
+                  "name": "xdr_ah_multihop_attack_paths_chokepoints"
+                },
+                {
+                  "type": 3,
+                  "content": {
+                    "version": "KqlItem/1.0",
+                    "query": "let Alerts30d = AlertInfo\n| where TimeGenerated > ago(30d)\n| summarize arg_max(TimeGenerated, Title, Severity, Category, ServiceSource) by AlertId;\nlet Evidence30d = AlertEvidence\n| where TimeGenerated > ago(30d)\n| extend ParsedAf = parse_json(AdditionalFields)\n| extend CloudResId = tolower(coalesce(tostring(ParsedAf.ResourceId), tostring(ParsedAf.AzureResourceId)))\n| project AlertId, DeviceId=tolower(DeviceId), AccountObjectId=tolower(AccountObjectId), CloudResId;\nlet ResourceMatches = ExposureGraphNodes\n| where Categories has \"environmentCloud\" and NodeLabel !in (\"mdcSecurityRecommendation\", \"Cve\")\n| mv-expand eid = EntityIds\n| where tostring(eid.type) == \"AzureResourceId\"\n| extend CloudResId = tolower(tostring(eid.id))\n| join kind=inner (Evidence30d | where isnotempty(CloudResId)) on CloudResId\n| project NodeId, NodeName, NodeLabel, MatchScope=\"CloudResource\", IsExposed=iff(isnotempty(NodeProperties.rawData.exposedToInternet) or isnotempty(NodeProperties.rawData.publicIP), 1, 0), CritObj=NodeProperties.rawData.criticalityLevel, AlertId;\nlet ComputeMatches = ExposureGraphNodes\n| where NodeLabel in (\"microsoft.compute/virtualmachines\", \"microsoft.hybridcompute/machines\", \"ec2.instance\", \"compute.instances\", \"device\")\n| mv-expand eid = EntityIds\n| where tostring(eid.type) == \"SenseDeviceId\"\n| extend DeviceId = tolower(tostring(eid.id))\n| join kind=inner (Evidence30d | where isnotempty(DeviceId)) on DeviceId\n| project NodeId, NodeName, NodeLabel, MatchScope=\"CloudCompute/Device\", IsExposed=iff(isnotempty(NodeProperties.rawData.exposedToInternet) or isnotempty(NodeProperties.rawData.publicIP), 1, 0), CritObj=NodeProperties.rawData.criticalityLevel, AlertId;\nlet CloudPrivUsers = ExposureGraphEdges\n| where SourceNodeLabel == \"user\" and EdgeLabel == \"has role on\" and TargetNodeLabel in (\"subscriptions\", \"microsoft.keyvault/vaults\", \"microsoft.storage/storageaccounts\", \"microsoft.compute/virtualmachines\", \"microsoft.cognitiveservices/accounts\")\n| summarize CloudRoles=dcount(TargetNodeId) by NodeId=SourceNodeId;\nlet UserMatches = ExposureGraphNodes\n| where NodeLabel == \"user\"\n| join kind=inner CloudPrivUsers on NodeId\n| mv-expand eid = EntityIds\n| where tostring(eid.type) == \"AadObjectId\"\n| extend AccountObjectId = tolower(extract(\"objectid=([^;]+)\", 1, tostring(eid.id)))\n| join kind=inner (Evidence30d | where isnotempty(AccountObjectId)) on AccountObjectId\n| project NodeId, NodeName, NodeLabel, MatchScope=\"CloudPrivilegedUser\", IsExposed=0, CritObj=NodeProperties.rawData.criticalityLevel, AlertId;\nunion ResourceMatches, ComputeMatches, UserMatches\n| summarize MatchScopes=make_set(MatchScope), IsExposed=max(IsExposed), CritObj=take_any(CritObj) by NodeId, NodeLabel, NodeName, AlertId\n| join kind=inner Alerts30d on AlertId\n| extend CritNum = toint(CritObj.criticalityLevel)\n| extend Criticality = case(isnotempty(CritObj) and CritNum == 0, \"Very High (0)\", CritNum == 1, \"High (1)\", CritNum == 2, \"Medium (2)\", CritNum == 3, \"Low (3)\", \"Unclassified\")\n| summarize AlertCount=dcount(AlertId), HighAlerts=dcountif(AlertId, Severity == \"High\"), MediumAlerts=dcountif(AlertId, Severity == \"Medium\"), MatchScopes=make_set(MatchScopes, 4), ServiceSources=make_set(ServiceSource, 6), Categories=make_set(Category, 6), SampleTitles=make_set(Title, 3), LatestAlert=max(TimeGenerated) by NodeLabel, NodeName, IsExposed, Criticality\n| order by HighAlerts desc, AlertCount desc",
+                    "size": 0,
+                    "title": "Active Cross-Domain XDR Alerts on Exposed Cloud Assets & Privileged Identities",
+                    "noDataMessage": "No matching cross-domain XDR alerts found for cloud assets or privileged cloud identities in the selected time range.",
+                    "showExportToExcel": true,
+                    "showAnalytics": true,
+                    "queryType": "advancedHunting",
+                    "visualization": "table",
+                    "gridSettings": {
+                      "filter": true
+                    },
+                    "timeContextFromParameter": "TimeRange"
+                  },
+                  "name": "xdr_ah_active_alerts_exposed_assets"
+                },
+                {
+                  "type": 3,
+                  "content": {
+                    "version": "KqlItem/1.0",
+                    "query": "let CloudVms = ExposureGraphNodes\n| where NodeLabel in (\"microsoft.compute/virtualmachines\", \"microsoft.hybridcompute/machines\", \"ec2.instance\", \"compute.instances\")\n| mv-expand eid = EntityIds\n| where tostring(eid.type) == \"SenseDeviceId\"\n| extend RawData = NodeProperties.rawData\n| extend DeviceId = tostring(eid.id), PublicIP = tostring(RawData.publicIP), ExposureScore = tostring(RawData.exposureScore), RiskScore = tostring(RawData.riskScore), OS = tostring(RawData.osPlatformFriendlyName), CritNum = toint(RawData.criticalityLevel.criticalityLevel), HasCrit = isnotempty(RawData.criticalityLevel), InternetExposed = isnotempty(RawData.exposedToInternet), OpenRules = tostring(RawData.exposedToInternet.effectiveRules)\n| summarize arg_max(InternetExposed, *) by DeviceId;\nlet VulnSummary = DeviceTvmSoftwareVulnerabilities\n| join kind=leftouter (DeviceTvmSoftwareVulnerabilitiesKB | project CveId, IsExploitAvailable, CvssScore, VulnerabilityDescription) on CveId\n| summarize TotalCVEs=dcount(CveId), CriticalCVEs=dcountif(CveId, VulnerabilitySeverityLevel == \"Critical\"), HighCVEs=dcountif(CveId, VulnerabilitySeverityLevel == \"High\"), ExploitableCVEs=dcountif(CveId, IsExploitAvailable == 1), ExploitableCritHigh=dcountif(CveId, IsExploitAvailable == 1 and VulnerabilitySeverityLevel in (\"Critical\", \"High\")), MaxCVSS=max(CvssScore), TopExploitableCVEs=make_set_if(CveId, IsExploitAvailable == 1 and VulnerabilitySeverityLevel == \"Critical\", 5) by DeviceId;\nlet HardeningSummary = DeviceTvmSecureConfigurationAssessment\n| where IsApplicable == 1 and IsCompliant == 0\n| join kind=leftouter (DeviceTvmSecureConfigurationAssessmentKB | project ConfigurationId, ConfigurationName, ConfigurationCategory) on ConfigurationId\n| summarize FailedHardeningChecks=dcount(ConfigurationId), SampleFailedControls=make_set(ConfigurationName, 4) by DeviceId;\nCloudVms\n| join kind=inner VulnSummary on DeviceId\n| join kind=leftouter HardeningSummary on DeviceId\n| extend Criticality = case(HasCrit and CritNum == 0, \"Very High (0)\", CritNum == 1, \"High (1)\", CritNum == 2, \"Medium (2)\", CritNum == 3, \"Low (3)\", \"Unclassified\"), FailedHardeningChecks = coalesce(FailedHardeningChecks, 0)\n| project NodeName, OS, PublicIP, InternetExposed, Criticality, ExposureScore, RiskScore, ExploitableCritHigh, CriticalCVEs, HighCVEs, MaxCVSS, FailedHardeningChecks, TopExploitableCVEs, SampleFailedControls, OpenRules\n| order by InternetExposed desc, ExploitableCritHigh desc, CriticalCVEs desc\n| take 50",
+                    "size": 0,
+                    "title": "Runtime Exploitable CVEs & OS Hardening Drift on Public-Facing Cloud VMs",
+                    "noDataMessage": "No cloud VMs with MDE TVM vulnerability or hardening records found.",
+                    "showExportToExcel": true,
+                    "showAnalytics": true,
+                    "queryType": "advancedHunting",
+                    "visualization": "table",
+                    "gridSettings": {
+                      "filter": true
+                    }
+                  },
+                  "name": "xdr_ah_tvm_exploitable_cves_hardening"
+                },
+                {
+                  "type": 1,
+                  "content": {
+                    "json": "> **Prerequisite — Microsoft Entra ID P2:** Sign-in risk signals from `EntraIdSignInEvents` in the view below require **Microsoft Entra ID P2** (Identity Protection); tenants without P2 may see empty sign-in risk columns."
+                  },
+                  "name": "xdr_ah_identity_p2_note"
+                },
+                {
+                  "type": 3,
+                  "content": {
+                    "version": "KqlItem/1.0",
+                    "query": "let CloudRoleUsers = ExposureGraphEdges\n| where SourceNodeLabel == \"user\" and EdgeLabel == \"has role on\"\n| where TargetNodeLabel in (\"subscriptions\", \"microsoft.keyvault/vaults\", \"microsoft.storage/storageaccounts\", \"microsoft.compute/virtualmachines\", \"microsoft.cognitiveservices/accounts\", \"microsoft.containerservice/managedclusters\")\n| extend IsInactiveRole = tobool(EdgeProperties.rawData.isIdentityInactive)\n| summarize CloudTargets=dcount(TargetNodeId), TargetTypes=make_set(TargetNodeLabel, 6), TargetSample=make_set(TargetNodeName, 4), HasInactiveCloudRole=max(iff(IsInactiveRole, 1, 0)) by NodeId=SourceNodeId, UserName=SourceNodeName;\nlet CloudUserMap = ExposureGraphNodes\n| where NodeLabel == \"user\"\n| join kind=inner CloudRoleUsers on NodeId\n| mv-expand eid = EntityIds\n| where tostring(eid.type) == \"AadObjectId\"\n| extend AccountObjectId = tolower(extract(\"objectid=([^;]+)\", 1, tostring(eid.id))), CritNum = toint(NodeProperties.rawData.criticalityLevel.criticalityLevel), HasCrit = isnotempty(NodeProperties.rawData.criticalityLevel)\n| extend Criticality = case(HasCrit and CritNum == 0, \"Very High (0)\", CritNum == 1, \"High (1)\", CritNum == 2, \"Medium (2)\", CritNum == 3, \"Low (3)\", \"Unclassified\")\n| project AccountObjectId, UserName, Criticality, CloudTargets, TargetTypes, TargetSample, HasInactiveCloudRole;\nlet LatestIdentity = IdentityInfo\n| where TimeGenerated > ago(14d)\n| summarize arg_max(TimeGenerated, AccountUpn, Department, JobTitle, IsAccountEnabled, AssignedRoles) by AccountObjectId=tolower(AccountObjectId);\nlet SignInRisk7d = EntraIdSignInEvents\n| where TimeGenerated > ago(7d)\n| where ErrorCode != 0 or RiskLevelDuringSignIn in (50, 100) or RiskLevelAggregated in (50, 100) or ConditionalAccessStatus == 1\n| summarize RiskyOrFailedEvents=count(), HighRiskSignIns=countif(RiskLevelDuringSignIn == 100 or RiskLevelAggregated == 100), MedRiskSignIns=countif(RiskLevelDuringSignIn == 50 or RiskLevelAggregated == 50), FailedSignIns=countif(ErrorCode != 0), CAFailures=countif(ConditionalAccessStatus == 1), Countries=make_set_if(Country, isnotempty(Country), 6), Apps=make_set_if(Application, isnotempty(Application), 4) by AccountObjectId=tolower(AccountObjectId);\nCloudUserMap\n| join kind=inner SignInRisk7d on AccountObjectId\n| join kind=leftouter LatestIdentity on AccountObjectId\n| project UserName, AccountUpn, Criticality, IsAccountEnabled, Department, CloudTargets, TargetTypes, HasInactiveCloudRole, HighRiskSignIns, MedRiskSignIns, CAFailures, FailedSignIns, Countries, AssignedRoles, TargetSample\n| order by HighRiskSignIns desc, MedRiskSignIns desc, CAFailures desc, FailedSignIns desc\n| take 50",
+                    "size": 0,
+                    "title": "Toxic Identity-to-Cloud Risk — Privileged Cloud Users with Stale Roles & Risky Sign-Ins",
+                    "noDataMessage": "No privileged cloud users with risky or failed sign-ins found in the selected time range.",
+                    "showExportToExcel": true,
+                    "showAnalytics": true,
+                    "queryType": "advancedHunting",
+                    "visualization": "table",
+                    "gridSettings": {
+                      "filter": true
+                    },
+                    "timeContextFromParameter": "TimeRange"
+                  },
+                  "name": "xdr_ah_toxic_identity_cloud_risk"
+                }
+              ]
+            },
+            "conditionalVisibility": {
+              "parameterName": "XdrAhView",
+              "comparison": "isEqualTo",
+              "value": "core"
+            },
+            "name": "xdr_ah_core_group"
+          },
+          {
+            "type": 12,
+            "content": {
+              "version": "NotebookGroup/1.0",
+              "groupType": "editable",
+              "items": [
+                {
+                  "type": 3,
+                  "content": {
+                    "version": "KqlItem/1.0",
+                    "query": "let Findings = ExposureGraphEdges\n| where EdgeLabel == \"affecting\"\n| summarize Recommendations=dcountif(SourceNodeId, SourceNodeLabel == \"mdcSecurityRecommendation\"), CVEs=dcountif(SourceNodeId, SourceNodeLabel == \"Cve\") by NodeId=TargetNodeId;\nlet AuthEdges = ExposureGraphEdges\n| where EdgeLabel in (\"can authenticate as\", \"pushes\")\n| summarize OutEdges=dcount(TargetNodeId) by NodeId=SourceNodeId;\nExposureGraphNodes\n| where NodeLabel in (\"microsoft.cognitiveservices/accounts\", \"microsoft.cognitiveservices/accounts_openai\", \"microsoft.search/searchservices\", \"ai-agent\", \"agent\", \"mcp/server\", \"baseModel\", \"githubrepository\", \"githubworkflow\", \"azuredevopsrepository\", \"azuredevopspipeline\", \"ado-serviceConnection\", \"container-image\", \"K8s-container\", \"microsoft.containerregistry/registries\", \"microsoft.containerservice/managedclusters\", \"eks.cluster\")\n| extend IsExposed = isnotempty(NodeProperties.rawData.exposedToInternet), CritNum = toint(NodeProperties.rawData.criticalityLevel.criticalityLevel), HasCrit = isnotempty(NodeProperties.rawData.criticalityLevel), Domain = iff(NodeLabel in (\"microsoft.cognitiveservices/accounts\", \"microsoft.cognitiveservices/accounts_openai\", \"microsoft.search/searchservices\", \"ai-agent\", \"agent\", \"mcp/server\", \"baseModel\"), \"AI Infrastructure & Agents\", \"DevOps & Container Supply Chain\")\n| join kind=leftouter Findings on NodeId\n| join kind=leftouter AuthEdges on NodeId\n| summarize TotalNodes=count(), InternetExposed=countif(IsExposed), VeryHighOrHighCrit=countif(HasCrit and CritNum <= 1), WithIdentityOrPushEdges=countif(OutEdges > 0), TotalRecommendations=sum(coalesce(Recommendations, 0)), TotalCVEs=sum(coalesce(CVEs, 0)), SampleAssets=make_set(NodeName, 3) by Domain, AssetType=NodeLabel\n| order by Domain asc, TotalNodes desc",
+                    "size": 0,
+                    "title": "AI Workload, AI Agent Identity & DevOps-to-Kubernetes Supply-Chain Posture",
+                    "noDataMessage": "No AI infrastructure, AI agent, or DevOps-to-Kubernetes nodes found in ExposureGraphNodes.",
+                    "showExportToExcel": true,
+                    "showAnalytics": true,
+                    "queryType": "advancedHunting",
+                    "visualization": "table",
+                    "gridSettings": {
+                      "filter": true
+                    }
+                  },
+                  "name": "xdr_ah_ai_devops_k8s_supply_chain"
+                }
+              ]
+            },
+            "conditionalVisibility": {
+              "parameterName": "XdrAhView",
+              "comparison": "isEqualTo",
+              "value": "ai_devops"
+            },
+            "name": "xdr_ah_ai_devops_group"
+          },
+          {
+            "type": 1,
+            "content": {
+              "json": "Select a **Workspace** above to view Azure control-plane drift. The other Advanced Hunting views do not require a workspace."
+            },
+            "conditionalVisibility": {
+              "parameterName": "Workspace",
+              "comparison": "isEqualTo",
+              "value": ""
+            },
+            "name": "xdr_ah_select_drift_workspace"
+          },
+          {
+            "type": 12,
+            "content": {
+              "version": "NotebookGroup/1.0",
+              "groupType": "editable",
+              "title": "Optional: Azure Control-Plane Drift (AzureActivity — Workspace-Dependent)",
+              "items": [
+                {
+                  "type": 1,
+                  "content": {
+                    "json": "This optional view correlates Exposure Graph nodes with `AzureActivity` control-plane operations and requires `AzureActivity` logs ingested via a connected Microsoft Sentinel / Log Analytics workspace."
+                  },
+                  "name": "xdr_ah_azure_activity_note"
+                },
+                {
+                  "type": 11,
+                  "content": {
+                    "version": "LinkItem/1.0",
+                    "style": "toolbar",
+                    "links": [
+                      {
+                        "id": "9f3b2e7d-1c4a-4d8e-b623-5a4b3c2d1e0f",
+                        "cellValue": "ShowAzureActivityDrift",
+                        "linkTarget": "parameter",
+                        "linkLabel": "Show AzureActivity control-plane drift view",
+                        "subTarget": "true",
+                        "style": "link"
+                      }
+                    ]
+                  },
+                  "conditionalVisibility": {
+                    "parameterName": "ShowAzureActivityDrift",
+                    "comparison": "isNotEqualTo",
+                    "value": "true"
+                  },
+                  "name": "show_azure_activity_drift"
+                },
+                {
+                  "type": 11,
+                  "content": {
+                    "version": "LinkItem/1.0",
+                    "style": "toolbar",
+                    "links": [
+                      {
+                        "id": "4e1a8c5b-7d2f-4b9a-8e34-6c5d4e3f2a1b",
+                        "cellValue": "ShowAzureActivityDrift",
+                        "linkTarget": "parameter",
+                        "linkLabel": "Hide AzureActivity control-plane drift view",
+                        "subTarget": "false",
+                        "style": "link"
+                      }
+                    ]
+                  },
+                  "conditionalVisibility": {
+                    "parameterName": "ShowAzureActivityDrift",
+                    "comparison": "isEqualTo",
+                    "value": "true"
+                  },
+                  "name": "hide_azure_activity_drift"
+                },
+                {
+                  "type": 3,
+                  "content": {
+                    "version": "KqlItem/1.0",
+                    "query": "{\"__advancedHuntingSettings\":true,\"query\":\"let CloudAssets = ExposureGraphNodes\\n| where Categories has \\\"environmentCloud\\\" and NodeLabel !in (\\\"mdcSecurityRecommendation\\\", \\\"Cve\\\")\\n| mv-expand eid = EntityIds\\n| where tostring(eid.type) == \\\"AzureResourceId\\\"\\n| extend ResourceId = tolower(tostring(eid.id)), IsExposed = isnotempty(NodeProperties.rawData.exposedToInternet), CritNum = toint(NodeProperties.rawData.criticalityLevel.criticalityLevel), HasCrit = isnotempty(NodeProperties.rawData.criticalityLevel)\\n| extend Criticality = case(HasCrit and CritNum == 0, \\\"Very High (0)\\\", CritNum == 1, \\\"High (1)\\\", CritNum == 2, \\\"Medium (2)\\\", CritNum == 3, \\\"Low (3)\\\", \\\"Unclassified\\\")\\n| summarize arg_max(IsExposed, NodeName, NodeLabel, Criticality) by ResourceId;\\nAzureActivity\\n| where TimeGenerated > ago(30d)\\n| where ActivityStatusValue =~ \\\"Success\\\"\\n| where OperationNameValue has_any (\\\"listKeys/action\\\", \\\"listAccountSas/action\\\", \\\"roleAssignments/write\\\", \\\"roleAssignments/delete\\\", \\\"virtualMachines/runCommand/action\\\", \\\"networkSecurityGroups\\\", \\\"securityRules\\\", \\\"firewallRules\\\", \\\"Microsoft.Security/defenderForStorageSettings/write\\\", \\\"Microsoft.Security/advancedThreatProtectionSettings/write\\\", \\\"Microsoft.Security/pricings/write\\\", \\\"vaults/write\\\", \\\"vaults/accessPolicies\\\", \\\"policyExemptions/write\\\", \\\"listClusterAdminCredential\\\")\\n| extend ResourceId = tolower(coalesce(_ResourceId, ResourceId))\\n| extend RiskCategory = case(OperationNameValue has_any (\\\"listKeys\\\", \\\"listAccountSas\\\", \\\"listClusterAdminCredential\\\"), \\\"Credential/Key Access\\\", OperationNameValue has \\\"roleAssignments\\\", \\\"RBAC Change\\\", OperationNameValue has \\\"runCommand\\\", \\\"Remote Execution\\\", OperationNameValue has \\\"Microsoft.Security/\\\", \\\"Defender Settings Drift\\\", OperationNameValue has_any (\\\"networkSecurityGroups\\\", \\\"securityRules\\\", \\\"firewallRules\\\"), \\\"Network Exposure Drift\\\", \\\"Other High-Risk Control Plane\\\")\\n| join kind=leftouter CloudAssets on ResourceId\\n| summarize Events=count(), Callers=make_set(Caller, 5), DistinctCallers=dcount(Caller), FirstSeen=min(TimeGenerated), LastSeen=max(TimeGenerated) by RiskCategory, OperationNameValue, TargetResource=coalesce(NodeName, Resource), ResourceType=coalesce(NodeLabel, ResourceProviderValue), IsExposed=coalesce(IsExposed, false), Criticality=coalesce(Criticality, \\\"Unclassified\\\")\\n| order by IsExposed desc, Events desc\\n| take 50\",\"selectedWorkspaceIds\":[\"{Workspace}\"]}",
+                    "size": 0,
+                    "title": "Real-Time Cloud Posture Drift & High-Risk Control-Plane Operations",
+                    "noDataMessage": "No high-risk Azure control-plane operations found in AzureActivity for the selected time range.",
+                    "showExportToExcel": true,
+                    "showAnalytics": true,
+                    "queryType": "advancedHunting",
+                    "visualization": "table",
+                    "gridSettings": {
+                      "filter": true
+                    },
+                    "timeContextFromParameter": "TimeRange"
+                  },
+                  "name": "xdr_ah_cloud_posture_drift_control_plane",
+                  "conditionalVisibility": {
+                    "parameterName": "ShowAzureActivityDrift",
+                    "comparison": "isEqualTo",
+                    "value": "true"
+                  }
+                }
+              ]
+            },
+            "conditionalVisibility": {
+              "parameterName": "Workspace",
+              "comparison": "isNotEqualTo",
+              "value": ""
+            },
+            "name": "xdr_ah_azure_activity_group"
+          }
+        ]
+      },
+      "conditionalVisibility": {
+        "parameterName": "tab",
+        "comparison": "isEqualTo",
+        "value": "xdr_enrichment"
+      },
+      "name": "xdr_enrichment_group"
     }
   ],
   "isLocked": false,
@@ -4158,8 +4551,47 @@
   "contentProvenance": {
     "format": "public-workbook-v1",
     "origin": "sentinel-migration",
-    "requiredWorkloads": [],
-    "requiredDataConnectors": [],
+    "requiredWorkloads": [
+      {
+        "workload": "entraid",
+        "dataTypes": [
+          "EntraIdSignInEvents"
+        ]
+      },
+      {
+        "workload": "mde",
+        "dataTypes": [
+          "DeviceTvmSecureConfigurationAssessment",
+          "DeviceTvmSecureConfigurationAssessmentKB",
+          "DeviceTvmSoftwareVulnerabilities",
+          "DeviceTvmSoftwareVulnerabilitiesKB"
+        ]
+      },
+      {
+        "workload": "mtp",
+        "dataTypes": [
+          "AlertEvidence",
+          "AlertInfo",
+          "ExposureGraphEdges",
+          "ExposureGraphNodes",
+          "IdentityInfo"
+        ]
+      },
+      {
+        "workload": "sentinel",
+        "dataTypes": [
+          "AzureActivity"
+        ]
+      }
+    ],
+    "requiredDataConnectors": [
+      {
+        "connectorId": "AzureActivity",
+        "dataTypes": [
+          "AzureActivity"
+        ]
+      }
+    ],
     "requiredWorkspaceFunctions": []
   }
 }
