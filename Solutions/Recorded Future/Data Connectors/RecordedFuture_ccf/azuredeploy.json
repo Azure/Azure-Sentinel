@@ -1,0 +1,1338 @@
+{
+    "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+    "contentVersion": "1.0.0.0",
+    "metadata": {
+        "_comment": "Contains copies of the CCF source files and of package resources. See ../README.md before editing.",
+        "title": "Recorded Future - CCF Connector",
+        "description": "Installs the Recorded Future CCF connector without Content Hub. Afterwards, open the tile and use Add connection.",
+        "lastUpdateTime": "2026-12-22T00:00:00.000Z",
+        "support": {
+            "tier": "Partner"
+        },
+        "author": {
+            "name": "Recorded Future"
+        },
+        "releaseNotes": [
+            {
+                "version": "1.0",
+                "title": "Initial version",
+                "notes": [
+                    "Deploys the Recorded Future (via Codeless Connector Framework) tile, the content templates Add connection uses, the data collection endpoint recorded-future-dce (shared with Log Ingestion), the RecordedFuturePlaybookAlerts_V2_CL table and the RecordedFutureCCFDCR data collection rule."
+                ]
+            }
+        ]
+    },
+    "parameters": {
+        "log_analytics_workspace_name": {
+            "type": "string",
+            "metadata": {
+                "description": "Required. Name of the Log Analytics Workspace where the tables will be created. Must be in the same resource group as this deployment."
+            }
+        },
+        "log_analytics_workspace_location": {
+            "type": "string",
+            "defaultValue": "[resourceGroup().location]",
+            "metadata": {
+                "description": "Location of the Log Analytics Workspace. Defaults to the resource group location."
+            }
+        }
+    },
+    "variables": {
+        "DceName": "recorded-future-dce",
+        "email": "support@recordedfuture.com",
+        "_email": "[variables('email')]",
+        "_solutionName": "Recorded Future",
+        "_solutionVersion": "3.2.24",
+        "solutionId": "recordedfuture1605638642586.recorded_future_sentinel_solution",
+        "_solutionId": "[variables('solutionId')]",
+        "dataConnectorCCPVersion": "3.2.24",
+        "_dataConnectorContentIdConnectorDefinition2": "RecordedFutureCCF",
+        "_dataConnectorContentIdConnections2": "RecordedFutureCCFConnections",
+        "dataConnectorTemplateNameConnections2": "[concat(parameters('log_analytics_workspace_name'),'-dc-',uniquestring(variables('_dataConnectorContentIdConnections2')))]",
+        "blanks": "[replace('b', 'b', '')]",
+        "dataCollectionEndpointId2": "[format('{0}/providers/Microsoft.Insights/dataCollectionEndpoints/{1}', resourceGroup().id, parameters('log_analytics_workspace_name'))]",
+        "workspaceResourceId": "[resourceId('microsoft.OperationalInsights/Workspaces', parameters('log_analytics_workspace_name'))]",
+        "dataConnectorTemplateNameConnectorDefinition2": "[concat(parameters('log_analytics_workspace_name'),'-dc-',uniquestring(variables('_dataConnectorContentIdConnectorDefinition2')))]"
+    },
+    "resources": [
+        {
+            "type": "Microsoft.Insights/dataCollectionEndpoints",
+            "apiVersion": "2024-03-11",
+            "name": "[variables('DceName')]",
+            "location": "[parameters('log_analytics_workspace_location')]",
+            "properties": {}
+        },
+        {
+            "type": "Microsoft.OperationalInsights/workspaces/tables",
+            "apiVersion": "2025-02-01",
+            "name": "[concat(parameters('log_analytics_workspace_name'), '/RecordedFuturePlaybookAlerts_V2_CL')]",
+            "properties": {
+                "schema": {
+                    "name": "RecordedFuturePlaybookAlerts_V2_CL",
+                    "description": "Recorded Future Playbook Alerts.",
+                    "columns": [
+                        {
+                            "name": "TimeGenerated",
+                            "type": "datetime",
+                            "description": "Time the record was ingested."
+                        },
+                        {
+                            "name": "alert_title",
+                            "type": "string",
+                            "description": "Playbook alert title."
+                        },
+                        {
+                            "name": "id",
+                            "type": "string",
+                            "description": "Playbook alert ID."
+                        },
+                        {
+                            "name": "category",
+                            "type": "string",
+                            "description": "Playbook alert category, for example domain_abuse or cyber_vulnerability."
+                        },
+                        {
+                            "name": "rule_label",
+                            "type": "string",
+                            "description": "Label of the alerting rule that created the playbook alert."
+                        },
+                        {
+                            "name": "status",
+                            "type": "string",
+                            "description": "Playbook alert status, for example New, InProgress, Dismissed or Resolved."
+                        },
+                        {
+                            "name": "priority",
+                            "type": "string",
+                            "description": "Playbook alert priority: High, Moderate or Informational."
+                        },
+                        {
+                            "name": "created_date",
+                            "type": "datetime",
+                            "description": "Time the playbook alert was created in Recorded Future."
+                        },
+                        {
+                            "name": "updated_date",
+                            "type": "datetime",
+                            "description": "Time the playbook alert was last updated in Recorded Future."
+                        },
+                        {
+                            "name": "targets",
+                            "type": "string",
+                            "description": "Entities the playbook alert is about, such as domains, vulnerabilities or assets."
+                        },
+                        {
+                            "name": "evidence_summary",
+                            "type": "string",
+                            "description": "Summary of the evidence behind the playbook alert."
+                        },
+                        {
+                            "name": "alert_description",
+                            "type": "string",
+                            "description": "Description of the playbook alert."
+                        },
+                        {
+                            "name": "link",
+                            "type": "string",
+                            "description": "URL of the playbook alert in the Recorded Future portal."
+                        },
+                        {
+                            "name": "owner_organisation_details",
+                            "type": "dynamic",
+                            "description": "Organisation that owns the alert, for enterprises with multiple organisations."
+                        }
+                    ]
+                },
+                "retentionInDays": 90,
+                "plan": "Analytics"
+            }
+        },
+        {
+            "type": "Microsoft.Insights/dataCollectionRules",
+            "apiVersion": "2024-03-11",
+            "name": "RecordedFutureCCFDCR",
+            "location": "[parameters('log_analytics_workspace_location')]",
+            "dependsOn": [
+                "[resourceId('Microsoft.Insights/dataCollectionEndpoints', variables('DceName'))]",
+                "[resourceId('Microsoft.OperationalInsights/workspaces/tables', parameters('log_analytics_workspace_name'), 'RecordedFuturePlaybookAlerts_V2_CL')]"
+            ],
+            "properties": {
+                "dataCollectionEndpointId": "[resourceId('Microsoft.Insights/dataCollectionEndpoints', variables('DceName'))]",
+                "streamDeclarations": {
+                    "Custom-RecordedFuturePlaybookAlerts_V2_CL": {
+                        "columns": [
+                            {
+                                "name": "TimeGenerated",
+                                "type": "datetime"
+                            },
+                            {
+                                "name": "alert_title",
+                                "type": "string"
+                            },
+                            {
+                                "name": "id",
+                                "type": "string"
+                            },
+                            {
+                                "name": "category",
+                                "type": "string"
+                            },
+                            {
+                                "name": "rule_label",
+                                "type": "string"
+                            },
+                            {
+                                "name": "status",
+                                "type": "string"
+                            },
+                            {
+                                "name": "priority",
+                                "type": "string"
+                            },
+                            {
+                                "name": "created_date",
+                                "type": "datetime"
+                            },
+                            {
+                                "name": "updated_date",
+                                "type": "datetime"
+                            },
+                            {
+                                "name": "targets",
+                                "type": "string"
+                            },
+                            {
+                                "name": "evidence_summary",
+                                "type": "string"
+                            },
+                            {
+                                "name": "alert_description",
+                                "type": "string"
+                            },
+                            {
+                                "name": "link",
+                                "type": "string"
+                            },
+                            {
+                                "name": "owner_organisation_details",
+                                "type": "dynamic"
+                            }
+                        ]
+                    }
+                },
+                "destinations": {
+                    "logAnalytics": [
+                        {
+                            "workspaceResourceId": "[resourceId('Microsoft.OperationalInsights/workspaces', parameters('log_analytics_workspace_name'))]",
+                            "name": "workspace"
+                        }
+                    ]
+                },
+                "dataFlows": [
+                    {
+                        "streams": [
+                            "Custom-RecordedFuturePlaybookAlerts_V2_CL"
+                        ],
+                        "destinations": [
+                            "workspace"
+                        ],
+                        "transformKql": "source | project TimeGenerated = datetime(null), alert_title = tostring(alert_title), id = tostring(id), category = tostring(category), rule_label = tostring(rule_label), status = tostring(status), priority = tostring(priority), created_date = todatetime(created_date), updated_date = todatetime(updated_date), targets = tostring(targets), evidence_summary = tostring(evidence_summary), alert_description = tostring(alert_description), link = tostring(link), owner_organisation_details = todynamic(tostring(owner_organisation_details))",
+                        "outputStream": "Custom-RecordedFuturePlaybookAlerts_V2_CL"
+                    }
+                ]
+            }
+        },
+        {
+            "name": "[concat(parameters('log_analytics_workspace_name'), '/Microsoft.SecurityInsights/RecordedFutureCCF')]",
+            "apiVersion": "2022-09-01-preview",
+            "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectorDefinitions",
+            "location": "[parameters('log_analytics_workspace_location')]",
+            "kind": "Customizable",
+            "properties": {
+                "connectorUiConfig": {
+                    "id": "RecordedFutureCCF",
+                    "title": "Recorded Future (via Codeless Connector Framework)",
+                    "publisher": "Recorded Future",
+                    "descriptionMarkdown": "Imports [Recorded Future](https://www.recordedfuture.com/) data into Microsoft Sentinel using the Codeless Connector Framework (CCF). Pick the data types to import when adding a connection.\n\n**Playbook Alerts**: imports [Recorded Future Playbook Alerts](https://support.recordedfuture.com/hc/en-us/articles/13152506878739-Playbook-Alerting-Rules) every 5 minutes into the `RecordedFuturePlaybookAlerts_V2_CL` table, optionally filtered by category, priority and status.",
+                    "graphQueriesTableName": "RecordedFuturePlaybookAlerts_V2_CL",
+                    "graphQueries": [
+                        {
+                            "metricName": "Total playbook alerts received",
+                            "legend": "RecordedFuturePlaybookAlerts_V2_CL",
+                            "baseQuery": "{{graphQueriesTableName}}"
+                        }
+                    ],
+                    "sampleQueries": [
+                        {
+                            "description": "Recent playbook alerts",
+                            "query": "RecordedFuturePlaybookAlerts_V2_CL\n| sort by TimeGenerated desc\n| take 100"
+                        },
+                        {
+                            "description": "Latest state of each playbook alert",
+                            "query": "RecordedFuturePlaybookAlerts_V2_CL\n| summarize arg_max(updated_date, *) by id"
+                        },
+                        {
+                            "description": "Playbook alerts without duplicates (one row per alert update)",
+                            "query": "RecordedFuturePlaybookAlerts_V2_CL\n| summarize arg_max(TimeGenerated, *) by id, updated_date"
+                        }
+                    ],
+                    "dataTypes": [
+                        {
+                            "name": "RecordedFuturePlaybookAlerts_V2_CL",
+                            "lastDataReceivedQuery": "RecordedFuturePlaybookAlerts_V2_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+                        }
+                    ],
+                    "connectivityCriteria": [
+                        {
+                            "type": "HasDataConnectors"
+                        }
+                    ],
+                    "availability": {
+                        "isPreview": false,
+                        "status": 1
+                    },
+                    "permissions": {
+                        "resourceProvider": [
+                            {
+                                "provider": "Microsoft.OperationalInsights/workspaces",
+                                "permissionsDisplayText": "Read and Write permissions are required.",
+                                "providerDisplayName": "Workspace",
+                                "scope": "Workspace",
+                                "requiredPermissions": {
+                                    "write": true,
+                                    "read": true,
+                                    "delete": true
+                                }
+                            }
+                        ],
+                        "customs": [
+                            {
+                                "name": "Recorded Future API token",
+                                "description": "An API token with access to Playbook Alerts."
+                            },
+                            {
+                                "name": "Microsoft Sentinel Contributor",
+                                "description": "Required on the workspace to add a connection."
+                            }
+                        ]
+                    },
+                    "instructionSteps": [
+                        {
+                            "title": "1. Disable the Logic App importer",
+                            "description": "If the `RecordedFuture-Playbook-Alert-Importer` Logic App is running, disable it before adding a Playbook Alerts connection, otherwise alerts are imported twice."
+                        },
+                        {
+                            "title": "2. Add a connection",
+                            "description": "Select **Add connection**, enter a connection name and your Recorded Future API token, pick one data type and optional filters, then **Connect**. Playbook Alerts are polled every 5 minutes.",
+                            "instructions": [
+                                {
+                                    "type": "DataConnectorsGrid",
+                                    "parameters": {
+                                        "mapping": [
+                                            {
+                                                "columnName": "Name",
+                                                "columnValue": "properties.addOnAttributes.friendlyName"
+                                            },
+                                            {
+                                                "columnName": "Data type",
+                                                "columnValue": "properties.addOnAttributes.dataType"
+                                            },
+                                            {
+                                                "columnName": "Filters",
+                                                "columnValue": "properties.addOnAttributes.filters"
+                                            }
+                                        ],
+                                        "menuItems": [
+                                            "DeleteConnector"
+                                        ]
+                                    }
+                                },
+                                {
+                                    "type": "ContextPane",
+                                    "parameters": {
+                                        "label": "Add connection",
+                                        "title": "Add Recorded Future connection",
+                                        "subtitle": "Import Recorded Future data",
+                                        "contextPaneType": "DataConnectorsContextPane",
+                                        "isPrimary": true,
+                                        "instructionSteps": [
+                                            {
+                                                "instructions": [
+                                                    {
+                                                        "type": "Textbox",
+                                                        "parameters": {
+                                                            "label": "Connection name",
+                                                            "placeholder": "e.g. All playbook alerts",
+                                                            "type": "text",
+                                                            "name": "friendlyName",
+                                                            "validations": {
+                                                                "required": true
+                                                            }
+                                                        }
+                                                    },
+                                                    {
+                                                        "type": "InfoMessage",
+                                                        "parameters": {
+                                                            "text": "Adding or replacing a connection requires the **Microsoft Sentinel Contributor** role on the workspace (or Contributor on its resource group). Without it, Connect fails with a permissions error.",
+                                                            "visible": true,
+                                                            "inline": true
+                                                        }
+                                                    },
+                                                    {
+                                                        "type": "InfoMessage",
+                                                        "parameters": {
+                                                            "text": "Each connection imports one data type; add one connection per data type. Re-adding a connection with the same name replaces it (settings can't be edited in place). Connections of the same data type with overlapping filters ingest the same alerts twice; one connection is usually enough. Empty filters = all.",
+                                                            "visible": true,
+                                                            "inline": true
+                                                        }
+                                                    },
+                                                    {
+                                                        "type": "Markdown",
+                                                        "parameters": {
+                                                            "content": "## Recorded Future API\n\nEnter your Recorded Future API token."
+                                                        }
+                                                    },
+                                                    {
+                                                        "type": "Textbox",
+                                                        "parameters": {
+                                                            "label": "API Token",
+                                                            "placeholder": "Recorded Future API token",
+                                                            "type": "password",
+                                                            "name": "apiKey",
+                                                            "validations": {
+                                                                "required": true
+                                                            }
+                                                        }
+                                                    },
+                                                    {
+                                                        "type": "Textbox",
+                                                        "parameters": {
+                                                            "label": "API base URL",
+                                                            "placeholder": "https://api.recordedfuture.com/gw/azure",
+                                                            "type": "text",
+                                                            "name": "apiBaseUrl",
+                                                            "defaultValue": "https://api.recordedfuture.com/gw/azure",
+                                                            "description": "Should typically not be changed.",
+                                                            "validations": {
+                                                                "required": true
+                                                            }
+                                                        }
+                                                    },
+                                                    {
+                                                        "type": "Markdown",
+                                                        "parameters": {
+                                                            "content": "## Data type\n\nChoose the Recorded Future data this connection imports (one data type per connection)."
+                                                        }
+                                                    },
+                                                    {
+                                                        "type": "Dropdown",
+                                                        "parameters": {
+                                                            "label": "Data type",
+                                                            "name": "dataTypes",
+                                                            "options": [
+                                                                {
+                                                                    "key": "PlaybookAlerts",
+                                                                    "text": "Playbook Alerts (RecordedFuturePlaybookAlerts_V2_CL)"
+                                                                }
+                                                            ],
+                                                            "placeholder": "Select a data type",
+                                                            "isMultiSelect": false,
+                                                            "required": true,
+                                                            "defaultAllSelected": true
+                                                        }
+                                                    },
+                                                    {
+                                                        "type": "Markdown",
+                                                        "parameters": {
+                                                            "content": "## Playbook Alerts filters\n\nOptional. Leave a filter empty to import all values."
+                                                        }
+                                                    },
+                                                    {
+                                                        "type": "Dropdown",
+                                                        "parameters": {
+                                                            "label": "Categories (optional)",
+                                                            "name": "categories",
+                                                            "options": [
+                                                                {
+                                                                    "key": "code_repo_leakage",
+                                                                    "text": "code_repo_leakage"
+                                                                },
+                                                                {
+                                                                    "key": "cyber_vulnerability",
+                                                                    "text": "cyber_vulnerability"
+                                                                },
+                                                                {
+                                                                    "key": "dark_web",
+                                                                    "text": "dark_web"
+                                                                },
+                                                                {
+                                                                    "key": "domain_abuse",
+                                                                    "text": "domain_abuse"
+                                                                },
+                                                                {
+                                                                    "key": "identity_novel_exposures",
+                                                                    "text": "identity_novel_exposures"
+                                                                },
+                                                                {
+                                                                    "key": "malicious_sites",
+                                                                    "text": "malicious_sites"
+                                                                },
+                                                                {
+                                                                    "key": "socmed_impersonation",
+                                                                    "text": "socmed_impersonation"
+                                                                },
+                                                                {
+                                                                    "key": "third_party_risk",
+                                                                    "text": "third_party_risk"
+                                                                }
+                                                            ],
+                                                            "placeholder": "All categories",
+                                                            "isMultiSelect": true,
+                                                            "required": false,
+                                                            "defaultAllSelected": false
+                                                        }
+                                                    },
+                                                    {
+                                                        "type": "Dropdown",
+                                                        "parameters": {
+                                                            "label": "Priorities (optional)",
+                                                            "name": "priorities",
+                                                            "options": [
+                                                                {
+                                                                    "key": "High",
+                                                                    "text": "High"
+                                                                },
+                                                                {
+                                                                    "key": "Moderate",
+                                                                    "text": "Moderate"
+                                                                },
+                                                                {
+                                                                    "key": "Informational",
+                                                                    "text": "Informational"
+                                                                }
+                                                            ],
+                                                            "placeholder": "All priorities",
+                                                            "isMultiSelect": true,
+                                                            "required": false,
+                                                            "defaultAllSelected": false
+                                                        }
+                                                    },
+                                                    {
+                                                        "type": "Dropdown",
+                                                        "parameters": {
+                                                            "label": "Statuses (optional)",
+                                                            "name": "statuses",
+                                                            "options": [
+                                                                {
+                                                                    "key": "New",
+                                                                    "text": "New"
+                                                                },
+                                                                {
+                                                                    "key": "InProgress",
+                                                                    "text": "In Progress"
+                                                                },
+                                                                {
+                                                                    "key": "Dismissed",
+                                                                    "text": "Dismissed"
+                                                                },
+                                                                {
+                                                                    "key": "Resolved",
+                                                                    "text": "Resolved"
+                                                                }
+                                                            ],
+                                                            "placeholder": "All statuses",
+                                                            "isMultiSelect": true,
+                                                            "required": false,
+                                                            "defaultAllSelected": false
+                                                        }
+                                                    }
+                                                ]
+                                            }
+                                        ]
+                                    }
+                                }
+                            ]
+                        },
+                        {
+                            "title": "3. Troubleshooting",
+                            "description": "**Something went wrong?** Usually the API token is wrong or expired: delete the connection and add it again with a valid token. Missed polls are caught up automatically. To see errors, turn on health monitoring in workspace settings and run `SentinelHealth | where SentinelResourceType == \"Data connector\" | project TimeGenerated, SentinelResourceName, Status, Description, Reason`."
+                        }
+                    ]
+                }
+            }
+        },
+        {
+            "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+            "apiVersion": "2023-04-01-preview",
+            "name": "[concat(parameters('log_analytics_workspace_name'),'/Microsoft.SecurityInsights/', variables('dataConnectorTemplateNameConnectorDefinition2'), variables('dataConnectorCCPVersion'))]",
+            "location": "[parameters('log_analytics_workspace_location')]",
+            "dependsOn": [
+                "[resourceId('Microsoft.OperationalInsights/workspaces/providers/dataConnectorDefinitions', parameters('log_analytics_workspace_name'), 'Microsoft.SecurityInsights', 'RecordedFutureCCF')]"
+            ],
+            "properties": {
+                "contentId": "[variables('_dataConnectorContentIdConnectorDefinition2')]",
+                "displayName": "Recorded Future (via Codeless Connector Framework)",
+                "contentKind": "DataConnector",
+                "mainTemplate": {
+                    "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                    "contentVersion": "[variables('dataConnectorCCPVersion')]",
+                    "parameters": {},
+                    "variables": {},
+                    "resources": [
+                        {
+                            "name": "[concat(parameters('log_analytics_workspace_name'),'/Microsoft.SecurityInsights/',variables('_dataConnectorContentIdConnectorDefinition2'))]",
+                            "apiVersion": "2022-09-01-preview",
+                            "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectorDefinitions",
+                            "location": "[parameters('log_analytics_workspace_location')]",
+                            "kind": "Customizable",
+                            "properties": {
+                                "connectorUiConfig": {
+                                    "id": "RecordedFutureCCF",
+                                    "title": "Recorded Future (via Codeless Connector Framework)",
+                                    "publisher": "Recorded Future",
+                                    "descriptionMarkdown": "Imports [Recorded Future](https://www.recordedfuture.com/) data into Microsoft Sentinel using the Codeless Connector Framework (CCF). Pick the data types to import when adding a connection.\n\n**Playbook Alerts**: imports [Recorded Future Playbook Alerts](https://support.recordedfuture.com/hc/en-us/articles/13152506878739-Playbook-Alerting-Rules) every 5 minutes into the `RecordedFuturePlaybookAlerts_V2_CL` table, optionally filtered by category, priority and status.",
+                                    "graphQueriesTableName": "RecordedFuturePlaybookAlerts_V2_CL",
+                                    "graphQueries": [
+                                        {
+                                            "metricName": "Total playbook alerts received",
+                                            "legend": "RecordedFuturePlaybookAlerts_V2_CL",
+                                            "baseQuery": "{{graphQueriesTableName}}"
+                                        }
+                                    ],
+                                    "sampleQueries": [
+                                        {
+                                            "description": "Recent playbook alerts",
+                                            "query": "RecordedFuturePlaybookAlerts_V2_CL\n| sort by TimeGenerated desc\n| take 100"
+                                        },
+                                        {
+                                            "description": "Latest state of each playbook alert",
+                                            "query": "RecordedFuturePlaybookAlerts_V2_CL\n| summarize arg_max(updated_date, *) by id"
+                                        },
+                                        {
+                                            "description": "Playbook alerts without duplicates (one row per alert update)",
+                                            "query": "RecordedFuturePlaybookAlerts_V2_CL\n| summarize arg_max(TimeGenerated, *) by id, updated_date"
+                                        }
+                                    ],
+                                    "dataTypes": [
+                                        {
+                                            "name": "RecordedFuturePlaybookAlerts_V2_CL",
+                                            "lastDataReceivedQuery": "RecordedFuturePlaybookAlerts_V2_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+                                        }
+                                    ],
+                                    "connectivityCriteria": [
+                                        {
+                                            "type": "HasDataConnectors"
+                                        }
+                                    ],
+                                    "availability": {
+                                        "isPreview": false,
+                                        "status": 1
+                                    },
+                                    "permissions": {
+                                        "resourceProvider": [
+                                            {
+                                                "provider": "Microsoft.OperationalInsights/workspaces",
+                                                "permissionsDisplayText": "Read and Write permissions are required.",
+                                                "providerDisplayName": "Workspace",
+                                                "scope": "Workspace",
+                                                "requiredPermissions": {
+                                                    "write": true,
+                                                    "read": true,
+                                                    "delete": true
+                                                }
+                                            }
+                                        ],
+                                        "customs": [
+                                            {
+                                                "name": "Recorded Future API token",
+                                                "description": "An API token with access to Playbook Alerts."
+                                            },
+                                            {
+                                                "name": "Microsoft Sentinel Contributor",
+                                                "description": "Required on the workspace to add a connection."
+                                            }
+                                        ]
+                                    },
+                                    "instructionSteps": [
+                                        {
+                                            "title": "1. Disable the Logic App importer",
+                                            "description": "If the `RecordedFuture-Playbook-Alert-Importer` Logic App is running, disable it before adding a Playbook Alerts connection, otherwise alerts are imported twice."
+                                        },
+                                        {
+                                            "title": "2. Add a connection",
+                                            "description": "Select **Add connection**, enter a connection name and your Recorded Future API token, pick one data type and optional filters, then **Connect**. Playbook Alerts are polled every 5 minutes.",
+                                            "instructions": [
+                                                {
+                                                    "type": "DataConnectorsGrid",
+                                                    "parameters": {
+                                                        "mapping": [
+                                                            {
+                                                                "columnName": "Name",
+                                                                "columnValue": "properties.addOnAttributes.friendlyName"
+                                                            },
+                                                            {
+                                                                "columnName": "Data type",
+                                                                "columnValue": "properties.addOnAttributes.dataType"
+                                                            },
+                                                            {
+                                                                "columnName": "Filters",
+                                                                "columnValue": "properties.addOnAttributes.filters"
+                                                            }
+                                                        ],
+                                                        "menuItems": [
+                                                            "DeleteConnector"
+                                                        ]
+                                                    }
+                                                },
+                                                {
+                                                    "type": "ContextPane",
+                                                    "parameters": {
+                                                        "label": "Add connection",
+                                                        "title": "Add Recorded Future connection",
+                                                        "subtitle": "Import Recorded Future data",
+                                                        "contextPaneType": "DataConnectorsContextPane",
+                                                        "isPrimary": true,
+                                                        "instructionSteps": [
+                                                            {
+                                                                "instructions": [
+                                                                    {
+                                                                        "type": "Textbox",
+                                                                        "parameters": {
+                                                                            "label": "Connection name",
+                                                                            "placeholder": "e.g. All playbook alerts",
+                                                                            "type": "text",
+                                                                            "name": "friendlyName",
+                                                                            "validations": {
+                                                                                "required": true
+                                                                            }
+                                                                        }
+                                                                    },
+                                                                    {
+                                                                        "type": "InfoMessage",
+                                                                        "parameters": {
+                                                                            "text": "Adding or replacing a connection requires the **Microsoft Sentinel Contributor** role on the workspace (or Contributor on its resource group). Without it, Connect fails with a permissions error.",
+                                                                            "visible": true,
+                                                                            "inline": true
+                                                                        }
+                                                                    },
+                                                                    {
+                                                                        "type": "InfoMessage",
+                                                                        "parameters": {
+                                                                            "text": "Each connection imports one data type; add one connection per data type. Re-adding a connection with the same name replaces it (settings can't be edited in place). Connections of the same data type with overlapping filters ingest the same alerts twice; one connection is usually enough. Empty filters = all.",
+                                                                            "visible": true,
+                                                                            "inline": true
+                                                                        }
+                                                                    },
+                                                                    {
+                                                                        "type": "Markdown",
+                                                                        "parameters": {
+                                                                            "content": "## Recorded Future API\n\nEnter your Recorded Future API token."
+                                                                        }
+                                                                    },
+                                                                    {
+                                                                        "type": "Textbox",
+                                                                        "parameters": {
+                                                                            "label": "API Token",
+                                                                            "placeholder": "Recorded Future API token",
+                                                                            "type": "password",
+                                                                            "name": "apiKey",
+                                                                            "validations": {
+                                                                                "required": true
+                                                                            }
+                                                                        }
+                                                                    },
+                                                                    {
+                                                                        "type": "Textbox",
+                                                                        "parameters": {
+                                                                            "label": "API base URL",
+                                                                            "placeholder": "https://api.recordedfuture.com/gw/azure",
+                                                                            "type": "text",
+                                                                            "name": "apiBaseUrl",
+                                                                            "defaultValue": "https://api.recordedfuture.com/gw/azure",
+                                                                            "description": "Should typically not be changed.",
+                                                                            "validations": {
+                                                                                "required": true
+                                                                            }
+                                                                        }
+                                                                    },
+                                                                    {
+                                                                        "type": "Markdown",
+                                                                        "parameters": {
+                                                                            "content": "## Data type\n\nChoose the Recorded Future data this connection imports (one data type per connection)."
+                                                                        }
+                                                                    },
+                                                                    {
+                                                                        "type": "Dropdown",
+                                                                        "parameters": {
+                                                                            "label": "Data type",
+                                                                            "name": "dataTypes",
+                                                                            "options": [
+                                                                                {
+                                                                                    "key": "PlaybookAlerts",
+                                                                                    "text": "Playbook Alerts (RecordedFuturePlaybookAlerts_V2_CL)"
+                                                                                }
+                                                                            ],
+                                                                            "placeholder": "Select a data type",
+                                                                            "isMultiSelect": false,
+                                                                            "required": true,
+                                                                            "defaultAllSelected": true
+                                                                        }
+                                                                    },
+                                                                    {
+                                                                        "type": "Markdown",
+                                                                        "parameters": {
+                                                                            "content": "## Playbook Alerts filters\n\nOptional. Leave a filter empty to import all values."
+                                                                        }
+                                                                    },
+                                                                    {
+                                                                        "type": "Dropdown",
+                                                                        "parameters": {
+                                                                            "label": "Categories (optional)",
+                                                                            "name": "categories",
+                                                                            "options": [
+                                                                                {
+                                                                                    "key": "code_repo_leakage",
+                                                                                    "text": "code_repo_leakage"
+                                                                                },
+                                                                                {
+                                                                                    "key": "cyber_vulnerability",
+                                                                                    "text": "cyber_vulnerability"
+                                                                                },
+                                                                                {
+                                                                                    "key": "dark_web",
+                                                                                    "text": "dark_web"
+                                                                                },
+                                                                                {
+                                                                                    "key": "domain_abuse",
+                                                                                    "text": "domain_abuse"
+                                                                                },
+                                                                                {
+                                                                                    "key": "identity_novel_exposures",
+                                                                                    "text": "identity_novel_exposures"
+                                                                                },
+                                                                                {
+                                                                                    "key": "malicious_sites",
+                                                                                    "text": "malicious_sites"
+                                                                                },
+                                                                                {
+                                                                                    "key": "socmed_impersonation",
+                                                                                    "text": "socmed_impersonation"
+                                                                                },
+                                                                                {
+                                                                                    "key": "third_party_risk",
+                                                                                    "text": "third_party_risk"
+                                                                                }
+                                                                            ],
+                                                                            "placeholder": "All categories",
+                                                                            "isMultiSelect": true,
+                                                                            "required": false,
+                                                                            "defaultAllSelected": false
+                                                                        }
+                                                                    },
+                                                                    {
+                                                                        "type": "Dropdown",
+                                                                        "parameters": {
+                                                                            "label": "Priorities (optional)",
+                                                                            "name": "priorities",
+                                                                            "options": [
+                                                                                {
+                                                                                    "key": "High",
+                                                                                    "text": "High"
+                                                                                },
+                                                                                {
+                                                                                    "key": "Moderate",
+                                                                                    "text": "Moderate"
+                                                                                },
+                                                                                {
+                                                                                    "key": "Informational",
+                                                                                    "text": "Informational"
+                                                                                }
+                                                                            ],
+                                                                            "placeholder": "All priorities",
+                                                                            "isMultiSelect": true,
+                                                                            "required": false,
+                                                                            "defaultAllSelected": false
+                                                                        }
+                                                                    },
+                                                                    {
+                                                                        "type": "Dropdown",
+                                                                        "parameters": {
+                                                                            "label": "Statuses (optional)",
+                                                                            "name": "statuses",
+                                                                            "options": [
+                                                                                {
+                                                                                    "key": "New",
+                                                                                    "text": "New"
+                                                                                },
+                                                                                {
+                                                                                    "key": "InProgress",
+                                                                                    "text": "In Progress"
+                                                                                },
+                                                                                {
+                                                                                    "key": "Dismissed",
+                                                                                    "text": "Dismissed"
+                                                                                },
+                                                                                {
+                                                                                    "key": "Resolved",
+                                                                                    "text": "Resolved"
+                                                                                }
+                                                                            ],
+                                                                            "placeholder": "All statuses",
+                                                                            "isMultiSelect": true,
+                                                                            "required": false,
+                                                                            "defaultAllSelected": false
+                                                                        }
+                                                                    }
+                                                                ]
+                                                            }
+                                                        ]
+                                                    }
+                                                }
+                                            ]
+                                        },
+                                        {
+                                            "title": "3. Troubleshooting",
+                                            "description": "**Something went wrong?** Usually the API token is wrong or expired: delete the connection and add it again with a valid token. Missed polls are caught up automatically. To see errors, turn on health monitoring in workspace settings and run `SentinelHealth | where SentinelResourceType == \"Data connector\" | project TimeGenerated, SentinelResourceName, Status, Description, Reason`."
+                                        }
+                                    ]
+                                }
+                            }
+                        },
+                        {
+                            "name": "[concat(parameters('log_analytics_workspace_name'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnectorDefinition2')))]",
+                            "apiVersion": "2022-01-01-preview",
+                            "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+                            "properties": {
+                                "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('log_analytics_workspace_name')), 'Microsoft.SecurityInsights/dataConnectorDefinitions', variables('_dataConnectorContentIdConnectorDefinition2'))]",
+                                "contentId": "[variables('_dataConnectorContentIdConnectorDefinition2')]",
+                                "kind": "DataConnector",
+                                "version": "[variables('dataConnectorCCPVersion')]",
+                                "source": {
+                                    "sourceId": "[variables('_solutionId')]",
+                                    "name": "[variables('_solutionName')]",
+                                    "kind": "Solution"
+                                },
+                                "author": {
+                                    "name": "Recorded Future Premier Integrations",
+                                    "email": "[variables('_email')]"
+                                },
+                                "support": {
+                                    "name": "Recorded Future Support Team",
+                                    "email": "support@recordedfuture.com",
+                                    "tier": "Partner",
+                                    "link": "http://support.recordedfuture.com/"
+                                },
+                                "dependencies": {
+                                    "criteria": [
+                                        {
+                                            "version": "[variables('dataConnectorCCPVersion')]",
+                                            "contentId": "[variables('_dataConnectorContentIdConnections2')]",
+                                            "kind": "ResourcesDataConnector"
+                                        }
+                                    ]
+                                }
+                            }
+                        },
+                        {
+                            "name": "RecordedFutureCCFDCR",
+                            "apiVersion": "2022-06-01",
+                            "type": "Microsoft.Insights/dataCollectionRules",
+                            "location": "[parameters('log_analytics_workspace_location')]",
+                            "kind": "[variables('blanks')]",
+                            "properties": {
+                                "dataCollectionEndpointId": "[variables('dataCollectionEndpointId2')]",
+                                "streamDeclarations": {
+                                    "Custom-RecordedFuturePlaybookAlerts_V2_CL": {
+                                        "columns": [
+                                            {
+                                                "name": "TimeGenerated",
+                                                "type": "datetime"
+                                            },
+                                            {
+                                                "name": "alert_title",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "id",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "category",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "rule_label",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "status",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "priority",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "created_date",
+                                                "type": "datetime"
+                                            },
+                                            {
+                                                "name": "updated_date",
+                                                "type": "datetime"
+                                            },
+                                            {
+                                                "name": "targets",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "evidence_summary",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "alert_description",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "link",
+                                                "type": "string"
+                                            },
+                                            {
+                                                "name": "owner_organisation_details",
+                                                "type": "dynamic"
+                                            }
+                                        ]
+                                    }
+                                },
+                                "destinations": {
+                                    "logAnalytics": [
+                                        {
+                                            "workspaceResourceId": "[variables('workspaceResourceId')]",
+                                            "name": "workspace"
+                                        }
+                                    ]
+                                },
+                                "dataFlows": [
+                                    {
+                                        "streams": [
+                                            "Custom-RecordedFuturePlaybookAlerts_V2_CL"
+                                        ],
+                                        "destinations": [
+                                            "workspace"
+                                        ],
+                                        "transformKql": "source | project TimeGenerated = datetime(null), alert_title = tostring(alert_title), id = tostring(id), category = tostring(category), rule_label = tostring(rule_label), status = tostring(status), priority = tostring(priority), created_date = todatetime(created_date), updated_date = todatetime(updated_date), targets = tostring(targets), evidence_summary = tostring(evidence_summary), alert_description = tostring(alert_description), link = tostring(link), owner_organisation_details = todynamic(tostring(owner_organisation_details))",
+                                        "outputStream": "Custom-RecordedFuturePlaybookAlerts_V2_CL"
+                                    }
+                                ]
+                            }
+                        },
+                        {
+                            "name": "RecordedFuturePlaybookAlerts_V2_CL",
+                            "apiVersion": "2022-10-01",
+                            "type": "Microsoft.OperationalInsights/workspaces/tables",
+                            "location": "[parameters('log_analytics_workspace_location')]",
+                            "kind": null,
+                            "properties": {
+                                "schema": {
+                                    "name": "RecordedFuturePlaybookAlerts_V2_CL",
+                                    "description": "Recorded Future Playbook Alerts.",
+                                    "columns": [
+                                        {
+                                            "name": "TimeGenerated",
+                                            "type": "datetime",
+                                            "description": "Time the record was ingested."
+                                        },
+                                        {
+                                            "name": "alert_title",
+                                            "type": "string",
+                                            "description": "Playbook alert title."
+                                        },
+                                        {
+                                            "name": "id",
+                                            "type": "string",
+                                            "description": "Playbook alert ID."
+                                        },
+                                        {
+                                            "name": "category",
+                                            "type": "string",
+                                            "description": "Playbook alert category, for example domain_abuse or cyber_vulnerability."
+                                        },
+                                        {
+                                            "name": "rule_label",
+                                            "type": "string",
+                                            "description": "Label of the alerting rule that created the playbook alert."
+                                        },
+                                        {
+                                            "name": "status",
+                                            "type": "string",
+                                            "description": "Playbook alert status, for example New, InProgress, Dismissed or Resolved."
+                                        },
+                                        {
+                                            "name": "priority",
+                                            "type": "string",
+                                            "description": "Playbook alert priority: High, Moderate or Informational."
+                                        },
+                                        {
+                                            "name": "created_date",
+                                            "type": "datetime",
+                                            "description": "Time the playbook alert was created in Recorded Future."
+                                        },
+                                        {
+                                            "name": "updated_date",
+                                            "type": "datetime",
+                                            "description": "Time the playbook alert was last updated in Recorded Future."
+                                        },
+                                        {
+                                            "name": "targets",
+                                            "type": "string",
+                                            "description": "Entities the playbook alert is about, such as domains, vulnerabilities or assets."
+                                        },
+                                        {
+                                            "name": "evidence_summary",
+                                            "type": "string",
+                                            "description": "Summary of the evidence behind the playbook alert."
+                                        },
+                                        {
+                                            "name": "alert_description",
+                                            "type": "string",
+                                            "description": "Description of the playbook alert."
+                                        },
+                                        {
+                                            "name": "link",
+                                            "type": "string",
+                                            "description": "URL of the playbook alert in the Recorded Future portal."
+                                        },
+                                        {
+                                            "name": "owner_organisation_details",
+                                            "type": "dynamic",
+                                            "description": "Organisation that owns the alert, for enterprises with multiple organisations."
+                                        }
+                                    ]
+                                },
+                                "retentionInDays": 90,
+                                "plan": "Analytics"
+                            }
+                        }
+                    ]
+                },
+                "packageKind": "Solution",
+                "packageVersion": "[variables('_solutionVersion')]",
+                "packageName": "[variables('_solutionName')]",
+                "contentProductId": "[concat(take(variables('_solutionId'), 50),'-','dc','-', uniqueString(concat(variables('_solutionId'),'-','DataConnector','-',variables('_dataConnectorContentIdConnectorDefinition2'),'-', variables('dataConnectorCCPVersion'))))]",
+                "packageId": "[variables('_solutionId')]",
+                "contentSchemaVersion": "3.0.0",
+                "version": "[variables('dataConnectorCCPVersion')]"
+            }
+        },
+        {
+            "name": "[concat(parameters('log_analytics_workspace_name'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnectorDefinition2')))]",
+            "apiVersion": "2022-01-01-preview",
+            "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+            "properties": {
+                "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('log_analytics_workspace_name')), 'Microsoft.SecurityInsights/dataConnectorDefinitions', variables('_dataConnectorContentIdConnectorDefinition2'))]",
+                "contentId": "[variables('_dataConnectorContentIdConnectorDefinition2')]",
+                "kind": "DataConnector",
+                "version": "[variables('dataConnectorCCPVersion')]",
+                "source": {
+                    "sourceId": "[variables('_solutionId')]",
+                    "name": "[variables('_solutionName')]",
+                    "kind": "Solution"
+                },
+                "author": {
+                    "name": "Recorded Future Premier Integrations",
+                    "email": "[variables('_email')]"
+                },
+                "support": {
+                    "name": "Recorded Future Support Team",
+                    "email": "support@recordedfuture.com",
+                    "tier": "Partner",
+                    "link": "http://support.recordedfuture.com/"
+                },
+                "dependencies": {
+                    "criteria": [
+                        {
+                            "version": "[variables('dataConnectorCCPVersion')]",
+                            "contentId": "[variables('_dataConnectorContentIdConnections2')]",
+                            "kind": "ResourcesDataConnector"
+                        }
+                    ]
+                }
+            },
+            "dependsOn": [
+                "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('log_analytics_workspace_name')), 'Microsoft.SecurityInsights/dataConnectorDefinitions', variables('_dataConnectorContentIdConnectorDefinition2'))]"
+            ]
+        },
+        {
+            "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+            "apiVersion": "2023-04-01-preview",
+            "name": "[concat(parameters('log_analytics_workspace_name'),'/Microsoft.SecurityInsights/', variables('dataConnectorTemplateNameConnections2'), variables('dataConnectorCCPVersion'))]",
+            "location": "[parameters('log_analytics_workspace_location')]",
+            "properties": {
+                "contentId": "[variables('_dataConnectorContentIdConnections2')]",
+                "displayName": "Recorded Future (via Codeless Connector Framework)",
+                "contentKind": "ResourcesDataConnector",
+                "mainTemplate": {
+                    "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                    "contentVersion": "[variables('dataConnectorCCPVersion')]",
+                    "parameters": {
+                        "guidValue": {
+                            "defaultValue": "[[newGuid()]",
+                            "type": "securestring"
+                        },
+                        "innerWorkspace": {
+                            "defaultValue": "[parameters('log_analytics_workspace_name')]",
+                            "type": "securestring"
+                        },
+                        "connectorDefinitionName": {
+                            "defaultValue": "Recorded Future (via Codeless Connector Framework)",
+                            "type": "securestring",
+                            "minLength": 1
+                        },
+                        "workspace": {
+                            "defaultValue": "[parameters('log_analytics_workspace_name')]",
+                            "type": "securestring"
+                        },
+                        "dcrConfig": {
+                            "defaultValue": {
+                                "dataCollectionEndpoint": "data collection Endpoint",
+                                "dataCollectionRuleImmutableId": "data collection rule immutableId"
+                            },
+                            "type": "object"
+                        },
+                        "friendlyName": {
+                            "defaultValue": "friendlyName",
+                            "type": "securestring",
+                            "minLength": 1
+                        },
+                        "apiKey": {
+                            "defaultValue": "apiKey",
+                            "type": "securestring",
+                            "minLength": 1
+                        },
+                        "apiBaseUrl": {
+                            "defaultValue": "apiBaseUrl",
+                            "type": "securestring",
+                            "minLength": 1
+                        },
+                        "dataTypes": {
+                            "defaultValue": ["PlaybookAlerts"],
+                            "type": "array"
+                        },
+                        "categories": {
+                            "defaultValue": [],
+                            "type": "array"
+                        },
+                        "priorities": {
+                            "defaultValue": [],
+                            "type": "array"
+                        },
+                        "statuses": {
+                            "defaultValue": [],
+                            "type": "array"
+                        }
+                    },
+                    "variables": {
+                        "_dataConnectorContentIdConnections2": "[variables('_dataConnectorContentIdConnections2')]"
+                    },
+                    "resources": [
+                        {
+                            "name": "[concat(parameters('log_analytics_workspace_name'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnections2')))]",
+                            "apiVersion": "2022-01-01-preview",
+                            "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+                            "properties": {
+                                "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('log_analytics_workspace_name')), 'Microsoft.SecurityInsights/dataConnectors', variables('_dataConnectorContentIdConnections2'))]",
+                                "contentId": "[variables('_dataConnectorContentIdConnections2')]",
+                                "kind": "ResourcesDataConnector",
+                                "version": "[variables('dataConnectorCCPVersion')]",
+                                "source": {
+                                    "sourceId": "[variables('_solutionId')]",
+                                    "name": "[variables('_solutionName')]",
+                                    "kind": "Solution"
+                                },
+                                "author": {
+                                    "name": "Recorded Future Premier Integrations",
+                                    "email": "[variables('_email')]"
+                                },
+                                "support": {
+                                    "name": "Recorded Future Support Team",
+                                    "email": "support@recordedfuture.com",
+                                    "tier": "Partner",
+                                    "link": "http://support.recordedfuture.com/"
+                                }
+                            }
+                        },
+                        {
+                            "name": "[[concat(parameters('innerWorkspace'),'/Microsoft.SecurityInsights/', 'RecordedFuturePBA', uniqueString(parameters('friendlyName')))]",
+                            "apiVersion": "2023-02-01-preview",
+                            "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectors",
+                            "location": "[parameters('log_analytics_workspace_location')]",
+                            "kind": "RestApiPoller",
+                            "properties": {
+                                "connectorDefinitionName": "RecordedFutureCCF",
+                                "dataType": "RecordedFuturePlaybookAlerts_V2_CL",
+                                "dcrConfig": {
+                                    "streamName": "Custom-RecordedFuturePlaybookAlerts_V2_CL",
+                                    "dataCollectionEndpoint": "[[parameters('dcrConfig').dataCollectionEndpoint]",
+                                    "dataCollectionRuleImmutableId": "[[parameters('dcrConfig').dataCollectionRuleImmutableId]"
+                                },
+                                "auth": {
+                                    "type": "APIKey",
+                                    "ApiKey": "[[parameters('apiKey')]",
+                                    "ApiKeyName": "X-RFToken"
+                                },
+                                "request": {
+                                    "apiEndpoint": "[[concat(if(startsWith(parameters('apiBaseUrl'), 'https://'), parameters('apiBaseUrl'), 'https://api.recordedfuture.com/gw/azure'), '/playbook-alert/export')]",
+                                    "httpMethod": "GET",
+                                    "queryWindowInMin": 5,
+                                    "queryTimeFormat": "yyyy-MM-ddTHH:mm:ssZ",
+                                    "startTimeAttributeName": "updated_from",
+                                    "endTimeAttributeName": "updated_until",
+                                    "rateLimitQPS": 5,
+                                    "retryCount": 3,
+                                    "timeoutInSeconds": 120,
+                                    "headers": {
+                                        "Accept": "application/json",
+                                        "User-Agent": "RecordedFuture-Sentinel-CCF"
+                                    },
+                                    "queryParameters": {
+                                        "limit": 25,
+                                        "categories": "[[join(parameters('categories'), ',')]",
+                                        "priorities": "[[join(parameters('priorities'), ',')]",
+                                        "statuses": "[[join(parameters('statuses'), ',')]"
+                                    }
+                                },
+                                "response": {
+                                    "eventsJsonPaths": [
+                                        "$.data"
+                                    ],
+                                    "format": "json"
+                                },
+                                "paging": {
+                                    "pagingType": "NextPageToken",
+                                    "nextPageTokenJsonPath": "$.next",
+                                    "nextPageParaName": "next",
+                                    "pagingInfoPlacement": "QueryString"
+                                },
+                                "addOnAttributes": {
+                                    "friendlyName": "[[parameters('friendlyName')]",
+                                    "dataType": "Playbook Alerts",
+                                    "filters": "[[concat('Categories: ', if(empty(parameters('categories')), 'All', join(parameters('categories'), ',')), '; Priorities: ', if(empty(parameters('priorities')), 'All', join(parameters('priorities'), ',')), '; Statuses: ', if(empty(parameters('statuses')), 'All', join(parameters('statuses'), ',')))]"
+                                }
+                            },
+                            "condition": "[[contains(parameters('dataTypes'), 'PlaybookAlerts')]"
+                        }
+                    ]
+                },
+                "packageKind": "Solution",
+                "packageVersion": "[variables('_solutionVersion')]",
+                "packageName": "[variables('_solutionName')]",
+                "contentProductId": "[concat(take(variables('_solutionId'), 50),'-','rdc','-', uniqueString(concat(variables('_solutionId'),'-','ResourcesDataConnector','-',variables('_dataConnectorContentIdConnections2'),'-', variables('dataConnectorCCPVersion'))))]",
+                "packageId": "[variables('_solutionId')]",
+                "contentSchemaVersion": "3.0.0",
+                "version": "[variables('dataConnectorCCPVersion')]"
+            },
+            "dependsOn": [
+                "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('log_analytics_workspace_name')), 'Microsoft.SecurityInsights/dataConnectorDefinitions', variables('_dataConnectorContentIdConnectorDefinition2'))]"
+            ]
+        }
+    ]
+}
