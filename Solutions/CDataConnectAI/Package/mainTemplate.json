@@ -1,0 +1,1104 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "author": "CData Software - support@cdata.com",
+    "comments": "Solution template for CDataConnectAI"
+  },
+  "parameters": {
+    "location": {
+      "type": "string",
+      "minLength": 1,
+      "defaultValue": "[resourceGroup().location]",
+      "metadata": {
+        "description": "Not used, but needed to pass arm-ttk test `Location-Should-Not-Be-Hardcoded`.  We instead use the `workspace-location` which is derived from the LA workspace"
+      }
+    },
+    "workspace-location": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "[concat('Region to deploy solution resources -- separate from location selection',parameters('location'))]"
+      }
+    },
+    "workspace": {
+      "defaultValue": "",
+      "type": "string",
+      "metadata": {
+        "description": "Workspace name for Log Analytics where Microsoft Sentinel is setup"
+      }
+    },
+    "resourceGroupName": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().name]",
+      "metadata": {
+        "description": "resource group name where Microsoft Sentinel is setup"
+      }
+    },
+    "subscription": {
+      "type": "string",
+      "defaultValue": "[last(split(subscription().id, '/'))]",
+      "metadata": {
+        "description": "subscription id where Microsoft Sentinel is setup"
+      }
+    },
+    "DeployDataConnector": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the data connectors carried by this solution, together with their metadata and catalog entries (ContentKind DataConnector, ResourceDataConnector and DataType)."
+      }
+    }
+  },
+  "variables": {
+    "email": "support@cdata.com",
+    "_email": "[variables('email')]",
+    "_solutionName": "CDataConnectAI",
+    "_solutionVersion": "3.2.2",
+    "solutionId": "cdatasoftware.azure-sentinel-solution-cdataconnectai",
+    "_solutionId": "[variables('solutionId')]",
+    "workspaceResourceId": "[resourceId('microsoft.OperationalInsights/Workspaces', parameters('workspace'))]",
+    "dataConnectorCCPVersion": "3.2.2",
+    "_dataConnectorContentIdConnectorDefinition1": "CDataConnectAIPush",
+    "dataConnectorTemplateNameConnectorDefinition1": "[concat(parameters('workspace'),'-dc-',uniquestring(variables('_dataConnectorContentIdConnectorDefinition1')))]",
+    "_dataConnectorContentIdConnections1": "CDataConnectAIPushConnections",
+    "dataConnectorTemplateNameConnections1": "[concat(parameters('workspace'),'-dc-',uniquestring(variables('_dataConnectorContentIdConnections1')))]",
+    "dataCollectionEndpointId1": "[concat('/subscriptions/',parameters('subscription'),'/resourceGroups/',parameters('resourceGroupName'),'/providers/Microsoft.Insights/dataCollectionEndpoints/',parameters('workspace'))]",
+    "blanks": "[replace('b', 'b', '')]",
+    "_solutioncontentProductId": "[concat(take(variables('_solutionId'),50),'-','sl','-', uniqueString(concat(variables('_solutionId'),'-','Solution','-',variables('_solutionId'),'-', variables('_solutionVersion'))))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('dataConnectorTemplateNameConnectorDefinition1'), variables('dataConnectorCCPVersion'))]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+        "displayName": "CData Connect AI",
+        "contentKind": "DataConnector",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('dataConnectorCCPVersion')]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',variables('_dataConnectorContentIdConnectorDefinition1'))]",
+              "apiVersion": "2022-09-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectorDefinitions",
+              "location": "[parameters('workspace-location')]",
+              "kind": "Customizable",
+              "properties": {
+                "connectorUiConfig": {
+                  "id": "CDataConnectAIPush",
+                  "title": "CData Connect AI",
+                  "publisher": "CData Software",
+                  "logo": "CDataConnectAI.svg",
+                  "descriptionMarkdown": "The CData Connect AI connector sends the CData Connect AI audit log to `CDataAudit_CL` and the query log to `CDataQuery_CL`, the same events as the Audit Logs and Query Logs pages in CData Connect AI. CData Connect AI pushes the rows through the Logs Ingestion API to the data collection rule that this connector deploys.",
+                  "graphQueries": [
+                    {
+                      "metricName": "Rows in CDataAudit_CL",
+                      "legend": "CDataAudit_CL",
+                      "baseQuery": "CDataAudit_CL"
+                    },
+                    {
+                      "metricName": "Rows in CDataQuery_CL",
+                      "legend": "CDataQuery_CL",
+                      "baseQuery": "CDataQuery_CL"
+                    }
+                  ],
+                  "sampleQueries": [
+                    {
+                      "description": "The latest rows in CDataAudit_CL",
+                      "query": "CDataAudit_CL\n| where TimeGenerated > ago(24h)\n| sort by TimeGenerated desc"
+                    },
+                    {
+                      "description": "The latest rows in CDataQuery_CL",
+                      "query": "CDataQuery_CL\n| where TimeGenerated > ago(24h)\n| sort by TimeGenerated desc"
+                    }
+                  ],
+                  "dataTypes": [
+                    {
+                      "name": "CDataAudit_CL",
+                      "lastDataReceivedQuery": "CDataAudit_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+                    },
+                    {
+                      "name": "CDataQuery_CL",
+                      "lastDataReceivedQuery": "CDataQuery_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+                    }
+                  ],
+                  "connectivityCriteria": [
+                    {
+                      "type": "IsConnectedQuery",
+                      "value": [
+                        "union isfuzzy=true (CDataAudit_CL | summarize LastLogReceived = max(TimeGenerated)), (CDataQuery_CL | summarize LastLogReceived = max(TimeGenerated)) | summarize LastLogReceived = max(LastLogReceived) | project IsConnected = LastLogReceived > ago(7d)"
+                      ]
+                    }
+                  ],
+                  "availability": {
+                    "isPreview": false
+                  },
+                  "permissions": {
+                    "resourceProvider": [
+                      {
+                        "provider": "Microsoft.OperationalInsights/workspaces",
+                        "permissionsDisplayText": "Read and write permissions on the workspace are required.",
+                        "providerDisplayName": "Workspace",
+                        "scope": "Workspace",
+                        "requiredPermissions": {
+                          "write": true,
+                          "read": true,
+                          "delete": false
+                        }
+                      }
+                    ],
+                    "customs": [
+                      {
+                        "name": "Microsoft Entra ID",
+                        "description": "Permission to create an app registration in Microsoft Entra ID, typically the Application Developer role or higher."
+                      },
+                      {
+                        "name": "Role assignment",
+                        "description": "Permission to assign the Monitoring Metrics Publisher role on the data collection rule, typically Owner or User Access Administrator on the resource group."
+                      }
+                    ]
+                  },
+                  "instructionSteps": [
+                    {
+                      "title": "1. Deploy the connector's resources",
+                      "description": "Deploy creates the CDataAudit_CL and CDataQuery_CL tables, a data collection rule that routes each stream to its table, and a Microsoft Entra app registration with the Monitoring Metrics Publisher role on that rule.",
+                      "instructions": [
+                        {
+                          "type": "DeployPushConnectorButton",
+                          "parameters": {
+                            "label": "Deploy CData Connect AI connector resources",
+                            "applicationDisplayName": "CData Connect AI connector for Microsoft Sentinel"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "title": "2. Add a Microsoft Sentinel endpoint in CData Connect AI",
+                      "description": "Copy the first five values into the Microsoft Sentinel endpoint form in CData Connect AI. The stream names are for reference only: the form has no stream field. Copy the secret now: this page does not show it again.",
+                      "instructions": [
+                        {
+                          "type": "CopyableLabel",
+                          "parameters": {
+                            "label": "Tenant ID",
+                            "fillWith": [
+                              "TenantId"
+                            ]
+                          }
+                        },
+                        {
+                          "type": "CopyableLabel",
+                          "parameters": {
+                            "label": "Application (client) ID",
+                            "fillWith": [
+                              "ApplicationId"
+                            ],
+                            "placeholder": "Deploy the push connector to get this value"
+                          }
+                        },
+                        {
+                          "type": "CopyableLabel",
+                          "parameters": {
+                            "label": "Client secret",
+                            "fillWith": [
+                              "ApplicationSecret"
+                            ],
+                            "placeholder": "Deploy the push connector to get this value"
+                          }
+                        },
+                        {
+                          "type": "CopyableLabel",
+                          "parameters": {
+                            "label": "Logs Ingestion Endpoint",
+                            "fillWith": [
+                              "DataCollectionEndpoint"
+                            ],
+                            "placeholder": "Deploy the push connector to get this value"
+                          }
+                        },
+                        {
+                          "type": "CopyableLabel",
+                          "parameters": {
+                            "label": "DCR Immutable ID",
+                            "fillWith": [
+                              "DataCollectionRuleId"
+                            ],
+                            "placeholder": "Deploy the push connector to get this value"
+                          }
+                        },
+                        {
+                          "type": "CopyableLabel",
+                          "parameters": {
+                            "label": "Stream for CDataAudit_CL",
+                            "value": "Custom-CDataAudit_CL"
+                          }
+                        },
+                        {
+                          "type": "CopyableLabel",
+                          "parameters": {
+                            "label": "Stream for CDataQuery_CL",
+                            "value": "Custom-CDataQuery_CL"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              },
+              "condition": "[parameters('DeployDataConnector')]"
+            },
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnectorDefinition1')))]",
+              "apiVersion": "2022-01-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "properties": {
+                "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectorDefinitions', variables('_dataConnectorContentIdConnectorDefinition1'))]",
+                "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+                "kind": "DataConnector",
+                "version": "[variables('dataConnectorCCPVersion')]",
+                "source": {
+                  "sourceId": "[variables('_solutionId')]",
+                  "name": "[variables('_solutionName')]",
+                  "kind": "Solution"
+                },
+                "author": {
+                  "name": "CData Software",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "CData Software",
+                  "email": "support@cdata.com",
+                  "tier": "Partner",
+                  "link": "https://www.cdata.com/support/"
+                },
+                "dependencies": {
+                  "criteria": [
+                    {
+                      "version": "[variables('dataConnectorCCPVersion')]",
+                      "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+                      "kind": "ResourcesDataConnector"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "CDataConnectAIDCR",
+              "apiVersion": "2022-06-01",
+              "type": "Microsoft.Insights/dataCollectionRules",
+              "location": "[parameters('workspace-location')]",
+              "kind": "[variables('blanks')]",
+              "properties": {
+                "dataCollectionEndpointId": "[variables('dataCollectionEndpointId1')]",
+                "streamDeclarations": {
+                  "Custom-CDataAudit_CL": {
+                    "columns": [
+                      {
+                        "name": "TimeGenerated",
+                        "type": "datetime"
+                      },
+                      {
+                        "name": "event_time",
+                        "type": "datetime"
+                      },
+                      {
+                        "name": "account_id",
+                        "type": "string"
+                      },
+                      {
+                        "name": "schema_version",
+                        "type": "string"
+                      },
+                      {
+                        "name": "user_id",
+                        "type": "string"
+                      },
+                      {
+                        "name": "workspace",
+                        "type": "string"
+                      },
+                      {
+                        "name": "event_id",
+                        "type": "string"
+                      },
+                      {
+                        "name": "event_type",
+                        "type": "string"
+                      },
+                      {
+                        "name": "event_type_code",
+                        "type": "string"
+                      },
+                      {
+                        "name": "user",
+                        "type": "string"
+                      },
+                      {
+                        "name": "ip_address",
+                        "type": "string"
+                      },
+                      {
+                        "name": "source",
+                        "type": "string"
+                      },
+                      {
+                        "name": "target_resource",
+                        "type": "string"
+                      },
+                      {
+                        "name": "target_type",
+                        "type": "string"
+                      },
+                      {
+                        "name": "related_resource",
+                        "type": "string"
+                      },
+                      {
+                        "name": "related_type",
+                        "type": "string"
+                      },
+                      {
+                        "name": "details",
+                        "type": "string"
+                      },
+                      {
+                        "name": "status",
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "Custom-CDataQuery_CL": {
+                    "columns": [
+                      {
+                        "name": "TimeGenerated",
+                        "type": "datetime"
+                      },
+                      {
+                        "name": "event_time",
+                        "type": "datetime"
+                      },
+                      {
+                        "name": "account_id",
+                        "type": "string"
+                      },
+                      {
+                        "name": "schema_version",
+                        "type": "string"
+                      },
+                      {
+                        "name": "user_id",
+                        "type": "string"
+                      },
+                      {
+                        "name": "workspace",
+                        "type": "string"
+                      },
+                      {
+                        "name": "query_id",
+                        "type": "string"
+                      },
+                      {
+                        "name": "log_type",
+                        "type": "string"
+                      },
+                      {
+                        "name": "log_type_code",
+                        "type": "string"
+                      },
+                      {
+                        "name": "user",
+                        "type": "string"
+                      },
+                      {
+                        "name": "status",
+                        "type": "string"
+                      },
+                      {
+                        "name": "connection",
+                        "type": "string"
+                      },
+                      {
+                        "name": "applied_policies",
+                        "type": "string"
+                      },
+                      {
+                        "name": "error_code",
+                        "type": "string"
+                      },
+                      {
+                        "name": "error_message",
+                        "type": "string"
+                      },
+                      {
+                        "name": "duration_ms",
+                        "type": "long"
+                      },
+                      {
+                        "name": "rows_input",
+                        "type": "long"
+                      },
+                      {
+                        "name": "rows_affected",
+                        "type": "long"
+                      },
+                      {
+                        "name": "rows_returned",
+                        "type": "long"
+                      }
+                    ]
+                  }
+                },
+                "destinations": {
+                  "logAnalytics": [
+                    {
+                      "workspaceResourceId": "[variables('workspaceResourceId')]",
+                      "name": "workspace"
+                    }
+                  ]
+                },
+                "dataFlows": [
+                  {
+                    "streams": [
+                      "Custom-CDataAudit_CL"
+                    ],
+                    "destinations": [
+                      "workspace"
+                    ],
+                    "transformKql": "source",
+                    "outputStream": "Custom-CDataAudit_CL"
+                  },
+                  {
+                    "streams": [
+                      "Custom-CDataQuery_CL"
+                    ],
+                    "destinations": [
+                      "workspace"
+                    ],
+                    "transformKql": "source",
+                    "outputStream": "Custom-CDataQuery_CL"
+                  }
+                ]
+              },
+              "dependsOn": [
+                "CDataAudit_CL",
+                "CDataQuery_CL"
+              ]
+            },
+            {
+              "name": "CDataAudit_CL",
+              "apiVersion": "2022-10-01",
+              "type": "Microsoft.OperationalInsights/workspaces/tables",
+              "location": "[parameters('workspace-location')]",
+              "kind": null,
+              "properties": {
+                "plan": "Analytics",
+                "schema": {
+                  "name": "CDataAudit_CL",
+                  "description": "CData Connect AI audit log, schema version 1.0.",
+                  "columns": [
+                    {
+                      "name": "TimeGenerated",
+                      "type": "dateTime",
+                      "description": "When the action happened, in UTC."
+                    },
+                    {
+                      "name": "event_time",
+                      "type": "dateTime",
+                      "description": "When the event happened, even if the row arrived late."
+                    },
+                    {
+                      "name": "account_id",
+                      "type": "string",
+                      "description": "The Connect AI account that the event belongs to."
+                    },
+                    {
+                      "name": "schema_version",
+                      "type": "string",
+                      "description": "The version of the row format."
+                    },
+                    {
+                      "name": "user_id",
+                      "type": "string",
+                      "description": "Connect AI's ID for the user. It stays the same when a name or an email changes."
+                    },
+                    {
+                      "name": "workspace",
+                      "type": "string",
+                      "description": "The workspace of the action. Empty for logins and PII detections."
+                    },
+                    {
+                      "name": "event_id",
+                      "type": "string",
+                      "description": "The unique ID of the action."
+                    },
+                    {
+                      "name": "event_type",
+                      "type": "string",
+                      "description": "The kind of action, as the Logs page names it."
+                    },
+                    {
+                      "name": "event_type_code",
+                      "type": "string",
+                      "description": "The code name of the action, for example UserLogin. It stays the same when the UI text changes."
+                    },
+                    {
+                      "name": "user",
+                      "type": "string",
+                      "description": "The email of the person who did the action, or the name of a service for an automatic action."
+                    },
+                    {
+                      "name": "ip_address",
+                      "type": "string",
+                      "description": "The IP address that the action came from. Empty for an action by CData staff."
+                    },
+                    {
+                      "name": "source",
+                      "type": "string",
+                      "description": "Where the action started: Dashboard, MCP, or a Connect AI service."
+                    },
+                    {
+                      "name": "target_resource",
+                      "type": "string",
+                      "description": "The name of the item that the action changed. For a PII detection, the ID of the connection."
+                    },
+                    {
+                      "name": "target_type",
+                      "type": "string",
+                      "description": "The type of target_resource, for example User or Connection."
+                    },
+                    {
+                      "name": "related_resource",
+                      "type": "string",
+                      "description": "The name of a second item that the action involved, for example the connection that a permission was granted on, or its ID when it has no name."
+                    },
+                    {
+                      "name": "related_type",
+                      "type": "string",
+                      "description": "The type of related_resource, for example Connection or Account."
+                    },
+                    {
+                      "name": "details",
+                      "type": "string",
+                      "description": "Extra text about the action, in a different format for each event type."
+                    },
+                    {
+                      "name": "status",
+                      "type": "string",
+                      "description": "Success, or Failure for an action that failed or was denied."
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "CDataQuery_CL",
+              "apiVersion": "2022-10-01",
+              "type": "Microsoft.OperationalInsights/workspaces/tables",
+              "location": "[parameters('workspace-location')]",
+              "kind": null,
+              "properties": {
+                "plan": "Analytics",
+                "schema": {
+                  "name": "CDataQuery_CL",
+                  "description": "CData Connect AI query log, schema version 1.0.",
+                  "columns": [
+                    {
+                      "name": "TimeGenerated",
+                      "type": "dateTime",
+                      "description": "When the query ran, in UTC."
+                    },
+                    {
+                      "name": "event_time",
+                      "type": "dateTime",
+                      "description": "When the event happened, even if the row arrived late."
+                    },
+                    {
+                      "name": "account_id",
+                      "type": "string",
+                      "description": "The Connect AI account that the event belongs to."
+                    },
+                    {
+                      "name": "schema_version",
+                      "type": "string",
+                      "description": "The version of the row format."
+                    },
+                    {
+                      "name": "user_id",
+                      "type": "string",
+                      "description": "Connect AI's ID for the user. It stays the same when a name or an email changes."
+                    },
+                    {
+                      "name": "workspace",
+                      "type": "string",
+                      "description": "The workspace that the query ran in."
+                    },
+                    {
+                      "name": "query_id",
+                      "type": "string",
+                      "description": "The unique ID of the query."
+                    },
+                    {
+                      "name": "log_type",
+                      "type": "string",
+                      "description": "The kind of request, as the Logs page names it: a query, a metadata call, a connection test, a cache job and others."
+                    },
+                    {
+                      "name": "log_type_code",
+                      "type": "string",
+                      "description": "The code name of the request type. It stays the same when the UI text changes."
+                    },
+                    {
+                      "name": "user",
+                      "type": "string",
+                      "description": "The email of the person who ran the query, or the name of a service for an automatic job."
+                    },
+                    {
+                      "name": "status",
+                      "type": "string",
+                      "description": "Success, or Failure when the query returned an error."
+                    },
+                    {
+                      "name": "connection",
+                      "type": "string",
+                      "description": "The names of the connections that the query used, separated by commas."
+                    },
+                    {
+                      "name": "applied_policies",
+                      "type": "string",
+                      "description": "The access policies that applied to the query, each by its ID with its outcomes, for example p-1 (Granted, Columns masked). Empty when no access policy ran."
+                    },
+                    {
+                      "name": "error_code",
+                      "type": "string",
+                      "description": "Connect AI's error code when the query failed."
+                    },
+                    {
+                      "name": "error_message",
+                      "type": "string",
+                      "description": "The error text when the query failed, including the data source's own error."
+                    },
+                    {
+                      "name": "duration_ms",
+                      "type": "long",
+                      "description": "How long the query took, in milliseconds."
+                    },
+                    {
+                      "name": "rows_input",
+                      "type": "long",
+                      "description": "The rows that the query sent to the data source."
+                    },
+                    {
+                      "name": "rows_affected",
+                      "type": "long",
+                      "description": "The rows that the query changed."
+                    },
+                    {
+                      "name": "rows_returned",
+                      "type": "long",
+                      "description": "The rows that the query returned."
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "contentProductId": "[concat(take(variables('_solutionId'), 50),'-','dc','-', uniqueString(concat(variables('_solutionId'),'-','DataConnector','-',variables('_dataConnectorContentIdConnectorDefinition1'),'-', variables('dataConnectorCCPVersion'))))]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "version": "[variables('dataConnectorCCPVersion')]"
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',variables('_dataConnectorContentIdConnectorDefinition1'))]",
+      "apiVersion": "2022-09-01-preview",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectorDefinitions",
+      "location": "[parameters('workspace-location')]",
+      "kind": "Customizable",
+      "properties": {
+        "connectorUiConfig": {
+          "id": "CDataConnectAIPush",
+          "title": "CData Connect AI",
+          "publisher": "CData Software",
+          "logo": "CDataConnectAI.svg",
+          "descriptionMarkdown": "The CData Connect AI connector sends the CData Connect AI audit log to `CDataAudit_CL` and the query log to `CDataQuery_CL`, the same events as the Audit Logs and Query Logs pages in CData Connect AI. CData Connect AI pushes the rows through the Logs Ingestion API to the data collection rule that this connector deploys.",
+          "graphQueries": [
+            {
+              "metricName": "Rows in CDataAudit_CL",
+              "legend": "CDataAudit_CL",
+              "baseQuery": "CDataAudit_CL"
+            },
+            {
+              "metricName": "Rows in CDataQuery_CL",
+              "legend": "CDataQuery_CL",
+              "baseQuery": "CDataQuery_CL"
+            }
+          ],
+          "sampleQueries": [
+            {
+              "description": "The latest rows in CDataAudit_CL",
+              "query": "CDataAudit_CL\n| where TimeGenerated > ago(24h)\n| sort by TimeGenerated desc"
+            },
+            {
+              "description": "The latest rows in CDataQuery_CL",
+              "query": "CDataQuery_CL\n| where TimeGenerated > ago(24h)\n| sort by TimeGenerated desc"
+            }
+          ],
+          "dataTypes": [
+            {
+              "name": "CDataAudit_CL",
+              "lastDataReceivedQuery": "CDataAudit_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+            },
+            {
+              "name": "CDataQuery_CL",
+              "lastDataReceivedQuery": "CDataQuery_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+            }
+          ],
+          "connectivityCriteria": [
+            {
+              "type": "IsConnectedQuery",
+              "value": [
+                "union isfuzzy=true (CDataAudit_CL | summarize LastLogReceived = max(TimeGenerated)), (CDataQuery_CL | summarize LastLogReceived = max(TimeGenerated)) | summarize LastLogReceived = max(LastLogReceived) | project IsConnected = LastLogReceived > ago(7d)"
+              ]
+            }
+          ],
+          "availability": {
+            "isPreview": false
+          },
+          "permissions": {
+            "resourceProvider": [
+              {
+                "provider": "Microsoft.OperationalInsights/workspaces",
+                "permissionsDisplayText": "Read and write permissions on the workspace are required.",
+                "providerDisplayName": "Workspace",
+                "scope": "Workspace",
+                "requiredPermissions": {
+                  "write": true,
+                  "read": true,
+                  "delete": false
+                }
+              }
+            ],
+            "customs": [
+              {
+                "name": "Microsoft Entra ID",
+                "description": "Permission to create an app registration in Microsoft Entra ID, typically the Application Developer role or higher."
+              },
+              {
+                "name": "Role assignment",
+                "description": "Permission to assign the Monitoring Metrics Publisher role on the data collection rule, typically Owner or User Access Administrator on the resource group."
+              }
+            ]
+          },
+          "instructionSteps": [
+            {
+              "title": "1. Deploy the connector's resources",
+              "description": "Deploy creates the CDataAudit_CL and CDataQuery_CL tables, a data collection rule that routes each stream to its table, and a Microsoft Entra app registration with the Monitoring Metrics Publisher role on that rule.",
+              "instructions": [
+                {
+                  "type": "DeployPushConnectorButton",
+                  "parameters": {
+                    "label": "Deploy CData Connect AI connector resources",
+                    "applicationDisplayName": "CData Connect AI connector for Microsoft Sentinel"
+                  }
+                }
+              ]
+            },
+            {
+              "title": "2. Add a Microsoft Sentinel endpoint in CData Connect AI",
+              "description": "Copy the first five values into the Microsoft Sentinel endpoint form in CData Connect AI. The stream names are for reference only: the form has no stream field. Copy the secret now: this page does not show it again.",
+              "instructions": [
+                {
+                  "type": "CopyableLabel",
+                  "parameters": {
+                    "label": "Tenant ID",
+                    "fillWith": [
+                      "TenantId"
+                    ]
+                  }
+                },
+                {
+                  "type": "CopyableLabel",
+                  "parameters": {
+                    "label": "Application (client) ID",
+                    "fillWith": [
+                      "ApplicationId"
+                    ],
+                    "placeholder": "Deploy the push connector to get this value"
+                  }
+                },
+                {
+                  "type": "CopyableLabel",
+                  "parameters": {
+                    "label": "Client secret",
+                    "fillWith": [
+                      "ApplicationSecret"
+                    ],
+                    "placeholder": "Deploy the push connector to get this value"
+                  }
+                },
+                {
+                  "type": "CopyableLabel",
+                  "parameters": {
+                    "label": "Logs Ingestion Endpoint",
+                    "fillWith": [
+                      "DataCollectionEndpoint"
+                    ],
+                    "placeholder": "Deploy the push connector to get this value"
+                  }
+                },
+                {
+                  "type": "CopyableLabel",
+                  "parameters": {
+                    "label": "DCR Immutable ID",
+                    "fillWith": [
+                      "DataCollectionRuleId"
+                    ],
+                    "placeholder": "Deploy the push connector to get this value"
+                  }
+                },
+                {
+                  "type": "CopyableLabel",
+                  "parameters": {
+                    "label": "Stream for CDataAudit_CL",
+                    "value": "Custom-CDataAudit_CL"
+                  }
+                },
+                {
+                  "type": "CopyableLabel",
+                  "parameters": {
+                    "label": "Stream for CDataQuery_CL",
+                    "value": "Custom-CDataQuery_CL"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnectorDefinition1')))]",
+      "apiVersion": "2022-01-01-preview",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+      "properties": {
+        "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectorDefinitions', variables('_dataConnectorContentIdConnectorDefinition1'))]",
+        "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+        "kind": "DataConnector",
+        "version": "[variables('dataConnectorCCPVersion')]",
+        "source": {
+          "sourceId": "[variables('_solutionId')]",
+          "name": "[variables('_solutionName')]",
+          "kind": "Solution"
+        },
+        "author": {
+          "name": "CData Software",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "CData Software",
+          "email": "support@cdata.com",
+          "tier": "Partner",
+          "link": "https://www.cdata.com/support/"
+        },
+        "dependencies": {
+          "criteria": [
+            {
+              "version": "[variables('dataConnectorCCPVersion')]",
+              "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+              "kind": "ResourcesDataConnector"
+            }
+          ]
+        }
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('dataConnectorTemplateNameConnections1'), variables('dataConnectorCCPVersion'))]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+        "displayName": "CData Connect AI",
+        "contentKind": "ResourcesDataConnector",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('dataConnectorCCPVersion')]",
+          "parameters": {
+            "guidValue": {
+              "defaultValue": "[[newGuid()]",
+              "type": "securestring"
+            },
+            "innerWorkspace": {
+              "defaultValue": "[parameters('workspace')]",
+              "type": "securestring"
+            },
+            "auth": {
+              "type": "object",
+              "defaultValue": {
+                "appId": "[[parameters('auth').appId]]",
+                "servicePrincipalId": "[[parameters('auth').servicePrincipalId]]"
+              }
+            },
+            "connectorDefinitionName": {
+              "defaultValue": "CData Connect AI",
+              "type": "securestring",
+              "minLength": 1
+            },
+            "workspace": {
+              "defaultValue": "[parameters('workspace')]",
+              "type": "securestring"
+            },
+            "dcrConfig": {
+              "defaultValue": {
+                "dataCollectionEndpoint": "data collection Endpoint",
+                "dataCollectionRuleImmutableId": "data collection rule immutableId"
+              },
+              "type": "object"
+            }
+          },
+          "variables": {
+            "_dataConnectorContentIdConnections1": "[variables('_dataConnectorContentIdConnections1')]"
+          },
+          "resources": [
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnections1')))]",
+              "apiVersion": "2022-01-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "properties": {
+                "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectors', variables('_dataConnectorContentIdConnections1'))]",
+                "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+                "kind": "ResourcesDataConnector",
+                "version": "[variables('dataConnectorCCPVersion')]",
+                "source": {
+                  "sourceId": "[variables('_solutionId')]",
+                  "name": "[variables('_solutionName')]",
+                  "kind": "Solution"
+                },
+                "author": {
+                  "name": "CData Software",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "CData Software",
+                  "email": "support@cdata.com",
+                  "tier": "Partner",
+                  "link": "https://www.cdata.com/support/"
+                }
+              }
+            },
+            {
+              "name": "[[concat(parameters('innerWorkspace'),'/Microsoft.SecurityInsights/', 'CDataConnectAIPushConnector', parameters('guidValue'))]",
+              "apiVersion": "2023-02-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectors",
+              "location": "[parameters('workspace-location')]",
+              "kind": "Push",
+              "properties": {
+                "connectorDefinitionName": "CDataConnectAIPush",
+                "dcrConfig": {
+                  "dataCollectionRuleId": "{{dataCollectionRuleId}}",
+                  "dataCollectionEndpoint": "[[parameters('dcrConfig').dataCollectionEndpoint]",
+                  "dataCollectionRuleImmutableId": "[[parameters('dcrConfig').dataCollectionRuleImmutableId]",
+                  "streamName": "Custom-CDataAudit_CL"
+                },
+                "auth": {
+                  "type": "Push",
+                  "appId": "[[parameters('auth').appId]",
+                  "servicePrincipalId": "[[parameters('auth').servicePrincipalId]"
+                },
+                "request": {
+                  "RetryCount": 1
+                },
+                "response": {
+                  "eventsJsonPaths": [
+                    "$.messages"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "contentProductId": "[concat(take(variables('_solutionId'), 50),'-','rdc','-', uniqueString(concat(variables('_solutionId'),'-','ResourcesDataConnector','-',variables('_dataConnectorContentIdConnections1'),'-', variables('dataConnectorCCPVersion'))))]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "version": "[variables('dataConnectorCCPVersion')]"
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentPackages",
+      "apiVersion": "2023-04-01-preview",
+      "location": "[parameters('workspace-location')]",
+      "properties": {
+        "version": "3.2.2",
+        "kind": "Solution",
+        "contentSchemaVersion": "3.0.0",
+        "displayName": "CDataConnectAI",
+        "publisherDisplayName": "CData Software",
+        "descriptionHtml": "<p><strong>Note:</strong> Please refer to the following before installing the solution:</p>\n<p>• Review the solution <a href=\"https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/CDataConnectAI/ReleaseNotes.md\">Release Notes</a></p>\n<p>• There may be <a href=\"https://aka.ms/sentinelsolutionsknownissues\">known issues</a> pertaining to this Solution, please refer to them before installing.</p>\n<p>The CData Connect AI solution for Microsoft Sentinel sends the CData Connect AI audit log and query log into Microsoft Sentinel, the same events as the Audit Logs and Query Logs pages in CData Connect AI, so that security teams can see who signed in, who changed what, and which queries ran against connected data sources.</p>\n<p><strong>Underlying Microsoft Technologies used:</strong></p>\n<p>This solution takes a dependency on the following technologies, and some of these dependencies either may be in Preview state or might result in additional ingestion or operational costs:</p>\n<ol type=\"a\">\n<li><a href=\"https://learn.microsoft.com/azure/azure-monitor/logs/logs-ingestion-api-overview\">Azure Monitor Logs Ingestion API</a></li>\n</ol>\n<p><strong>Data Connectors:</strong> 1</p>\n<p><a href=\"https://aka.ms/azuresentinel\">Learn more about Microsoft Sentinel</a> | <a href=\"https://aka.ms/azuresentinelsolutionsdoc\">Learn more about Solutions</a></p>\n",
+        "contentKind": "Solution",
+        "contentProductId": "[variables('_solutioncontentProductId')]",
+        "id": "[variables('_solutioncontentProductId')]",
+        "icon": "<img src=\"https://raw.githubusercontent.com/Azure/Azure-Sentinel/master/Logos/CDataConnectAI.svg\" width=\"75px\" height=\"75px\">",
+        "contentId": "[variables('_solutionId')]",
+        "parentId": "[variables('_solutionId')]",
+        "source": {
+          "kind": "Solution",
+          "name": "CDataConnectAI",
+          "sourceId": "[variables('_solutionId')]"
+        },
+        "author": {
+          "name": "CData Software",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "CData Software",
+          "email": "support@cdata.com",
+          "tier": "Partner",
+          "link": "https://www.cdata.com/support/"
+        },
+        "dependencies": {
+          "operator": "AND",
+          "criteria": [
+            {
+              "kind": "DataConnector",
+              "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+              "version": "[variables('dataConnectorCCPVersion')]"
+            }
+          ]
+        },
+        "firstPublishDate": "2026-12-15",
+        "providers": [
+          "CData Software"
+        ],
+        "categories": {
+          "domains": [
+            "Security - Others"
+          ]
+        }
+      },
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('_solutionId'))]"
+    }
+  ],
+  "outputs": {}
+}
