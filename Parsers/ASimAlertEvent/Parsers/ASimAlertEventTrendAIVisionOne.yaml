@@ -1,0 +1,205 @@
+Parser:
+  Title: Alert Event ASIM parser for TrendAI VisionOne
+  Version: '0.1.0'
+  LastUpdated: Dec 21, 2026
+Product:
+  Name: TrendAI Vision One
+Normalization:
+  Schema: AlertEvent
+  Version: '1.0.0'
+References:
+- Title: ASIM Alert Event Schema
+  Link: https://aka.ms/ASimAlertEventDoc
+- Title: ASIM
+  Link: https://aka.ms/AboutASIM
+- Title: Developer
+  Link: https://www.bluevoyant.com/
+Description: |
+  This ASIM parser supports normalizing TrendAI Workbench Alerts ingested in TrendAI_XDR_WORKBENCH_V2_CL table (via Codeless Connector Framework) to the ASIM Alert normalized schema.
+ParserName: ASimAlertEventTrendAIVisionOne
+EquivalentBuiltInParser: _ASim_AlertEvent_TrendAIVisionOne
+ParserParams:
+  - Name: disabled
+    Type: bool
+    Default: false
+  - Name: pack
+    Type: bool
+    Default: false
+ParserQuery: |
+  let parser = (
+      disabled: bool = false,
+      pack: bool = false
+  ){
+  TrendAI_XDR_WORKBENCH_V2_CL
+  | where not(disabled)
+  | project-rename 
+      EventStartTime = createdTime_t
+      , EventEndTime = updatedTime_t
+      , EventUid = workbenchId_s
+      , EventMessage = description_s
+      , EventOwner = xdrCustomerID_g
+      , RuleName = model_s
+      , AlertName = workbenchName_s
+      , ThreatName = MalwareName_s
+      , EventReportUrl = workbenchLink_s
+      , ProcessCommandLine = ProcessCommandLine_s
+      , FileName = FileName_s
+      , FilePath = FileDirectory_s
+      , Url = URL_s
+      , RegistryKey = RegistryKey_s
+      , RegistryValue = RegistryValueName_s
+      , RegistryValueData = RegistryValue_s
+  | extend
+      EventResult = "Success"
+      , EventType = "Alert"
+      , EventVendor = "TrendAI"
+      , EventProduct = "Vision One"
+      , EventSchema = "AlertEvent"
+      , EventSchemaVersion = "1.0.0"
+      , EventCount = int(1)
+      , ThreatRiskLevel = toint(priorityScore_d)
+      , RuleNumber = toint(modelId_g)
+      , AlertOriginalStatus = alertStatus_s
+  | extend 
+      AlertStatus = 
+          case(
+              alertStatus_s in~("new","in_progress"), "Active",
+              alertStatus_s =~ "resolved", "Closed",
+              "Active"
+          )
+      , AlertVerdict = 
+          case(
+              investigationResult_s =~ "True Positive", "True Positive",
+              investigationResult_s =~ "False Positive", "False Positive",
+              investigationResult_s has "Benign", "Benign Positive",
+              "Unknown"
+          )
+      , EventSeverity = 
+          case(
+              severity_s in~ ("high", "critical"), "High",
+              severity_s =~ "medium", "Medium",
+              severity_s =~ "low", "Low",
+              severity_s =~ "informational", "Informational",
+              ""
+          )
+  //parse host and user
+  | extend 
+      Username = extract(@'(?i)"entityType":"account","entityValue":"([^"]+)"', 1, tostring(entities))
+      , DvcIpAddr = extract(@'(?i)"entityType":"host".*"ips":\["([^"]+)', 1, tostring(entities))
+      , host_ = extract(@'(?i)"entityType":"host".*"name":"([^"]+)"', 1, tostring(entities))
+  | extend 
+      DvcHostname = 
+          case (
+              host_ contains "\\", split(host_,"\\")[1],
+              host_ contains ".", split(host_,".")[0],
+              host_
+          )
+      , DvcDomain = 
+          case (
+              host_ contains "\\", split(host_,"\\")[0],
+              host_ contains ".", tostring(strcat_array(array_slice(split(host_,"."), 1, -1), '.')),
+              ""
+          )
+      , DvcDomainType = 
+          case(
+              host_ contains "\\", "Windows",
+              host_ contains ".", "FQDN",
+              ""
+          )
+      , UsernameType = 
+          case(
+              Username contains "@", "UPN",
+              Username contains "\\", "Windows",
+              Username contains "OU=", "DN",
+              "Simple"
+          )
+  //parse mitre
+  | extend AttackTechniques = replace_string(strcat_array(extract_all(@'(?i)"mitreTechniqueIds":\[([^\]]+)]', tostring(matchedRules)),", ") ,"\"","") 
+  //additional details
+  | extend AdditionalFields = 
+      iff(pack == true,
+          bag_pack(
+              "AlertTriggerTimestamp_t", alertTriggerTimestamp_t,
+              "IncidentId", incidentId_s,
+              "InvestigationStatus", investigationStatus_s,
+              "AlertOriginalVerdict", investigationResult_s,
+              "AlertProvider",alertProvider_s,
+              "ModelType", modelType_s,
+              "SchemaVersion", schemaVersion_s,
+              "SourceSystem", SourceSystem,
+              "TenantId", TenantId,
+              "WorkbenchCompleteTimestamp", workbenchCompleteTimestamp_t,
+              "UserAccountNTDomain", UserAccountNTDomain_s,
+              "MailboxPrimaryAddress", MailboxPrimaryAddress_s,
+              "FileHashValue",FileHashValue_s,
+              "DomainNameIOC", DomainName_s,
+              "IPAddressIOC", IPAddress,
+              "ImpactScope", impactScope_s,
+              "RawData", RawData,
+              "Indicators", indicators,
+              "Entities", entities,
+              "MatchedRules", matchedRules
+          )
+          , dynamic({}))
+  //alias
+  | extend 
+      AlertDescription = EventMessage
+      , AlertId = EventUid
+      , Dvc = DvcHostname
+      , Rule = RuleName
+      , Hostname = DvcHostname
+      , IpAddr = DvcIpAddr
+      , User = Username
+  | project
+      TimeGenerated
+      , EventSeverity
+      , AlertId
+      , AlertName
+      , AlertDescription
+      , AlertVerdict
+      , AlertStatus
+      , AlertOriginalStatus
+      , ThreatRiskLevel
+      , DvcHostname
+      , DvcDomain
+      , DvcDomainType
+      , DvcIpAddr
+      , Username
+      , UsernameType
+      , ProcessCommandLine
+      , FileName
+      , FilePath
+      , Url
+      , RegistryKey
+      , RegistryValue
+      , RegistryValueData
+      , IpAddr
+      , User
+      , ThreatName
+      , AttackTechniques
+      , Rule
+      , RuleNumber
+      , RuleName
+      , EventReportUrl
+      , EventUid
+      , EventType
+      , EventCount
+      , EventMessage
+      , EventStartTime
+      , EventEndTime
+      , EventProduct
+      , EventVendor
+      , EventResult
+      , EventSchema
+      , EventSchemaVersion
+      , EventOwner
+      , Type
+      , Dvc
+      , Hostname
+      , AdditionalFields 
+  };
+  parser
+  (
+      disabled = disabled
+      , pack = pack
+  )
