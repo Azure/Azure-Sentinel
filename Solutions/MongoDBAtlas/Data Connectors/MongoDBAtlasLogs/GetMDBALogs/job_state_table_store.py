@@ -4,6 +4,7 @@ Manages storage for the last time stamp of retrieved MongoDB logs.
 
 import logging
 from azure.data.tables import TableClient, UpdateMode
+from azure.core import MatchConditions
 from azure.core.exceptions import (
     ResourceNotFoundError,
     ResourceExistsError,
@@ -59,6 +60,17 @@ class JobStateTableStore:
                 return table_client.get_entity(pk, rk)
             except ResourceNotFoundError:
                 return None
+
+    def replace(self, pk: str, rk: str, data: str, etag: str):
+        with TableClient.from_connection_string(
+            self.connection_string, self.table_name
+        ) as table_client:
+            return table_client.update_entity(
+                entity={"PartitionKey": pk, "RowKey": rk, "data": data},
+                mode=UpdateMode.REPLACE,
+                etag=etag,
+                match_condition=MatchConditions.IfNotModified,
+            )
 
     def upsert(self, pk: str, rk: str, data: dict = None):
         logging.info("JobStateTableStore.upsert called pk: %s, rk: %s", pk, rk)

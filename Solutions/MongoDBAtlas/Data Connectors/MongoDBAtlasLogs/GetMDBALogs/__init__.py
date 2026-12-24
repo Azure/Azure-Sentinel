@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import logging
 import base64
 import json
+import multiprocessing
 import os
 import time
 import gzip
@@ -12,6 +13,8 @@ from concurrent.futures import (
     ThreadPoolExecutor,
     ProcessPoolExecutor,
     as_completed,
+    wait,
+    FIRST_COMPLETED,
     TimeoutError,
 )
 from typing import Type, Union
@@ -24,6 +27,7 @@ from azure.monitor.ingestion import LogsIngestionClient
 from dotenv import load_dotenv
 
 from .job_state_table_store import JobStateTableStore
+from .execution_lock import ExecutionLock
 
 # Executor type configuration
 # For future usage if CPU intensive work is added to the parallelized workers,
@@ -239,18 +243,20 @@ class AzureSentinel:
                 cluster_id,
                 self.table_name,
             )
-            return None
+            return None, None
 
         data = table_entity_dict.get("data")
         if data is None:
-            return None
+            raise ValueError(f"Missing checkpoint data for cluster {cluster_id}")
 
         data_dict = json.loads(data)
         last_time_stamp = data_dict.get("lastTimeStamp")
 
-        return last_time_stamp
+        if not isinstance(last_time_stamp, int):
+            raise ValueError(f"Invalid checkpoint for cluster {cluster_id}")
+        return last_time_stamp, table_entity_dict.metadata["etag"]
 
-    def put_last_update_time(self, cluster_id, last_update_time):
+    def put_last_update_time(self, cluster_id, last_update_time, etag=None):
         """
         Updates JobStatus table with last_update_time for a specific cluster_id.
         Each cluster has its own row: PartitionKey="LastRead", RowKey=cluster_id
@@ -261,26 +267,13 @@ class AzureSentinel:
         )
         data = {"lastTimeStamp": last_update_time}
 
-        try:
-            self.job_state_table_store.upsert(
-                pk=self.last_read_pk, rk=cluster_id, data=json.dumps(data)
+        if etag is None:
+            self.job_state_table_store.post(
+                self.last_read_pk, cluster_id, {"data": json.dumps(data)}
             )
-            logging.info(
-                "[Cluster %s] LastTimeStamp updated to %s", cluster_id, last_update_time
-            )
-        except Exception as e:
-            # Table might not exist, create it and retry
-            logging.info(
-                "[Cluster %s] Failed to upsert entry, table might not exist. Will create table and retry: %s",
-                cluster_id,
-                e,
-            )
-            self.job_state_table_store.create()
-            self.job_state_table_store.upsert(
-                pk=self.last_read_pk, rk=cluster_id, data=json.dumps(data)
-            )
-            logging.info(
-                "[Cluster %s] LastTimeStamp updated to %s (after creating table)"
+        else:
+            self.job_state_table_store.replace(
+                self.last_read_pk, cluster_id, json.dumps(data), etag
             )
 
 
@@ -489,7 +482,7 @@ class MongoDbConnection:
         Retrieves logs from MongoDB Atlas API within a time frame for a specific cluster.
         :param cluster_id: the MongoDB cluster ID to fetch logs from.
         :param start_date: time in seconds since epoch of earliest log message to retrieve.
-        :param end_date: time in seconds since epoch of latest log message to retrieve.
+        :param end_date: exclusive upper bound in seconds since epoch.
         :return JSON object of response status and either log_entries containing all matched log entries or error
         """
 
@@ -497,7 +490,7 @@ class MongoDbConnection:
 
         mongodb_url = (
             f"https://cloud.mongodb.com/api/atlas/v2/groups/{self.mdba_group_id}/clusters/{cluster_id}/logs/"
-            f"mongodb.gz?startDate={start_date}&endDate={end_date}"
+            f"mongodb.gz?startDate={max(0, start_date - 1)}&endDate={end_date}"
         )
 
         headers = {
@@ -542,6 +535,13 @@ class MongoDbConnection:
                                 self.skipped_entries += 1
                                 continue
 
+                            timestamp = raw_entry["t"]["$date"]
+                            log_time = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+                            if log_time.tzinfo is None:
+                                raise ValueError("Log timestamp has no timezone")
+                            if not start_date <= log_time.timestamp() < end_date:
+                                continue
+
                             transformed = self._transform_log(raw_entry, cluster_id)
                             log_entries.append(transformed)
                             self.included_entries += 1
@@ -563,7 +563,7 @@ class MongoDbConnection:
             logging.error("get_cluster_logs  exception %s", e, exc_info=True)
             return {"status": "error", "error": str(e)}
 
-    def submit_cluster_fetch_jobs(self, executor, azure_sentinel):
+    def submit_cluster_fetch_jobs(self, executor, azure_sentinel, execution_lock):
         """
         Submits fetch jobs for all clusters to the executor.
         Determines individual time ranges for each cluster and submits fetch futures.
@@ -576,7 +576,7 @@ class MongoDbConnection:
         cluster_time_ranges = {}
 
         for cluster_id in self.mdba_cluster_ids:
-            last_update_time = azure_sentinel.get_last_update_time(cluster_id)
+            last_update_time, etag = azure_sentinel.get_last_update_time(cluster_id)
             logging.info(
                 f"[Cluster %s] last_update_time: %s, current_time_in_seconds: %s",
                 cluster_id,
@@ -586,16 +586,18 @@ class MongoDbConnection:
 
             if last_update_time is None:
                 # First time through, do not retrieve logs and initialize timestamp only
-                azure_sentinel.put_last_update_time(cluster_id, current_time_in_seconds)
+                execution_lock.ensure_owned()
+                azure_sentinel.put_last_update_time(cluster_id, current_time_in_seconds - 1)
                 logging.info(
                     "[Cluster %s] First run. Timestamp initialized to %s",
                     cluster_id,
-                    current_time_in_seconds,
+                    current_time_in_seconds - 1,
                 )
             else:
                 # Each cluster gets its own time range based on its last update
                 start_time = last_update_time + 1
-                cluster_time_ranges[cluster_id] = (start_time, current_time_in_seconds)
+                if start_time < current_time_in_seconds:
+                    cluster_time_ranges[cluster_id] = (start_time, current_time_in_seconds, etag)
 
         # Early exit if there are no logs to retrieve
         if not cluster_time_ranges:
@@ -616,7 +618,7 @@ class MongoDbConnection:
             executor.submit(
                 self.get_cluster_logs, cluster_id, start_time, end_time
             ): cluster_id
-            for cluster_id, (start_time, end_time) in cluster_time_ranges.items()
+            for cluster_id, (start_time, end_time, etag) in cluster_time_ranges.items()
         }
 
         return {
@@ -625,209 +627,78 @@ class MongoDbConnection:
             "current_time_in_seconds": current_time_in_seconds,
         }
 
-    def _process_fetch_results(
-        self,
-        future,
-        cluster_id,
-        uploader,
-        azure_sentinel,
-        current_time_in_seconds,
-        cluster_upload_futures,
-        cluster_fetch_stats,
-    ):
-        """
-        Process a completed fetch future for a cluster.
-        If successful, immediately queues upload job for the fetched logs.
-
-        :param future: The completed fetch future.
-        :param cluster_id: The cluster this fetch belongs to.
-        :param uploader: The Uploader instance to queue uploads.
-        :param azure_sentinel: The AzureSentinel instance for timestamp updates.
-        :param current_time_in_seconds: Timestamp to use for updates.
-        :param cluster_upload_futures: Dict to store upload futures per cluster.
-        :param cluster_fetch_stats: Dict to store fetch stats.
-        """
-
-        try:
-            result = future.result(timeout=self.timeout)
-            cluster_fetch_stats[cluster_id] = result
-
-            if result.get("status") == 200:
-                logs = result.get("logs", [])
-                logging.info(
-                    "[Cluster %s] Successfully fetched %d logs.", cluster_id, len(logs)
-                )
-
-                # Immediately chunk and queue uploads for this cluster's logs
-                if logs:
-                    chunks = azure_sentinel._process_and_chunk_logs(logs)
-                    logging.info(
-                        "[Cluster %s] Queueing %d upload chunks.",
-                        cluster_id,
-                        len(chunks),
-                    )
-                    cluster_upload_futures[cluster_id] = []
-                    for chunk in chunks:
-                        upload_future = uploader.add_to_upload_list(chunk)
-                        cluster_upload_futures[cluster_id].append(upload_future)
-                else:
-                    # No logs fetched, simple update timestamp
-                    azure_sentinel.put_last_update_time(
-                        cluster_id, current_time_in_seconds
-                    )
-                    logging.info(
-                        "[Cluster %s] No logs. Last timestamp updated to %s",
-                        cluster_id,
-                        current_time_in_seconds,
-                    )
-            else:
-                logging.error(
-                    "[Cluster %s] Failed to fetch logs: %s",
-                    cluster_id,
-                    result.get("error", "Unknown error"),
-                )
-        except TimeoutError:
-            logging.error("[Cluster %s] Timed out fetching logs", cluster_id)
-            cluster_fetch_stats[cluster_id] = {
-                "status": "timeout",
-                "error": "Request timed out",
-            }
-        except Exception as e:
-            logging.exception("[Cluster %s] Exception fetching logs: %s", cluster_id, e)
-            cluster_fetch_stats[cluster_id] = {"status": "error", "error": str(e)}
-
-    def _process_upload_results(
-        self, cluster_upload_futures, uploader, azure_sentinel, current_time_in_seconds
-    ):
-        """
-        Wait for all upload jobs to complete and update timestamps for successful clusters.
-
-        :param cluster_upload_futures: Dict mapping cluster_id to list of upload futures.
-        :param azure_sentinel: The AzureSentinel instance for timestamp management.
-        :param current_time_in_seconds: The Timestamp to use for updates
-        :return: Tuple of (upload_chunk_count, upload_fail_count)
-        """
-
-        upload_chunk_count = 0
-        upload_fail_count = 0
-
-        total_upload_futures = sum(
-            len(futures) for futures in cluster_upload_futures.values()
-        )
-        logging.info("Waiting for %d upload jobs to finish", total_upload_futures)
-
-        for cluster_id, upload_futures in cluster_upload_futures.items():
-            cluster_upload_success = True
-            for upload_future in upload_futures:
-                try:
-                    success = upload_future.result(timeout=uploader.upload_timeout)
-                    if success:
-                        upload_chunk_count += 1
-                        logging.debug("[Cluster %s] Upload chunk complete.", cluster_id)
-                    else:
-                        upload_fail_count += 1
-                        cluster_upload_success = False
-                        logging.warning(
-                            "[Cluster %s] Upload chunk failed (handled in worker).",
-                            cluster_id,
-                        )
-                except TimeoutError:
-                    logging.error("[Cluster %s] Upload timed out.", cluster_id)
-                    upload_fail_count += 1
-                    cluster_upload_success = False
-                except Exception as e:
-                    logging.exception(
-                        "[Cluster %s] Upload failed with unexpected exception: %s",
-                        cluster_id,
-                        e,
-                    )
-                    upload_fail_count += 1
-                    cluster_upload_success = False
-
-            # Only update timestamp if all uploads for this cluster succeeded
-            if cluster_upload_success and len(upload_futures) > 0:
-                azure_sentinel.put_last_update_time(cluster_id, current_time_in_seconds)
-                logging.info(
-                    "[Cluster %s] All uploads succeeded. Timestamp updated to %s.",
-                    cluster_id,
-                    current_time_in_seconds,
-                )
-            elif not cluster_upload_success:
-                logging.warning(
-                    "[Cluster %s] Some uploads failed. Timestamp not updated - will retry on next run.",
-                    cluster_id,
-                )
-
-        return upload_chunk_count, upload_fail_count
-
     def check_for_mdba_log_activity(self):
-        """
-        Retrieves logs from MongoDB and sends them to Sentinel
-
-        Orchestrates the complete log fetch and upload workflow:
-        - Submit fetch jobs for all clusters to executor.
-        - As fetch jobs complete, queue upload jobs for that cluster.
-        - Wait for all upload jobs to complete.
-        - Update last timestamps for clusters that have successfully completed all uploads.
-        """
-
+        """Fetch and upload each cluster window under a shared execution lease."""
         azure_sentinel = AzureSentinel(self.config)
-        # Set max workers to be at most 20 -> 10 max clusters for each fetch + upload
+        with ExecutionLock(self.config.get("azure_main_storage"), self.mdba_group_id) as lock:
+            azure_sentinel.job_state_table_store.create()
+            self._run_windows(azure_sentinel, lock)
+
+    def _run_windows(self, azure_sentinel, lock):
         max_workers = min(len(self.mdba_cluster_ids) + 10, 20)
-        cluster_fetch_stats = {}
-        cluster_upload_futures = {}
-
-        with EXECUTOR_TYPE(max_workers=max_workers) as executor:
+        succeeded = failed = 0
+        failures = False
+        options = {"max_workers": max_workers}
+        if EXECUTOR_TYPE is ProcessPoolExecutor:
+            options["mp_context"] = multiprocessing.get_context("spawn")
+        with EXECUTOR_TYPE(**options) as executor:
             uploader = Uploader(self.config, executor=executor)
+            info = self.submit_cluster_fetch_jobs(executor, azure_sentinel, lock)
+            fetches = info["future_to_cluster"]
+            ranges = info["cluster_time_ranges"]
+            uploads = {}
+            remaining = {}
+            failed_clusters = set()
 
-            # Submit all fetch jobs
-            fetch_info = self.submit_cluster_fetch_jobs(executor, azure_sentinel)
-            future_to_cluster = fetch_info["future_to_cluster"]
-            current_time_in_seconds = fetch_info["current_time_in_seconds"]
+            def checkpoint(cluster_id):
+                lock.ensure_owned()
+                _, end, etag = ranges[cluster_id]
+                azure_sentinel.put_last_update_time(cluster_id, end - 1, etag)
 
-            if not future_to_cluster:
-                logging.info("No fetch jobs to process.")
-                return
+            while fetches or uploads:
+                done, _ = wait(set(fetches) | set(uploads), return_when=FIRST_COMPLETED)
+                for future in done:
+                    if future in fetches:
+                        cluster_id = fetches.pop(future)
+                        result = future.result()
+                        if result.get("status") != 200:
+                            logging.error("[Cluster %s] Fetch failed: %s", cluster_id, result)
+                            failures = True
+                            continue
+                        chunks = azure_sentinel._process_and_chunk_logs(result["logs"])
+                        if not chunks:
+                            checkpoint(cluster_id)
+                            continue
+                        lock.ensure_owned()
+                        remaining[cluster_id] = len(chunks)
+                        for chunk in chunks:
+                            uploads[uploader.add_to_upload_list(chunk)] = cluster_id
+                    else:
+                        cluster_id = uploads.pop(future)
+                        try:
+                            success = future.result()
+                        except Exception:
+                            logging.exception("[Cluster %s] Upload failed", cluster_id)
+                            success = False
+                        if success:
+                            succeeded += 1
+                        else:
+                            failed += 1
+                            failures = True
+                            failed_clusters.add(cluster_id)
+                        remaining[cluster_id] -= 1
+                        if remaining[cluster_id] == 0:
+                            if cluster_id not in failed_clusters:
+                                checkpoint(cluster_id)
+                            else:
+                                logging.error("[Cluster %s] Checkpoint retained for retry", cluster_id)
 
-            logging.info("Processing %d fetch jobs", len(future_to_cluster))
-
-            # Process fetch results as they complete and immediately queue uploads
-            for future in as_completed(future_to_cluster):
-                cluster_id = future_to_cluster[future]
-                self._process_fetch_results(
-                    future,
-                    cluster_id,
-                    uploader,
-                    azure_sentinel,
-                    current_time_in_seconds,
-                    cluster_upload_futures,
-                    cluster_fetch_stats,
-                )
-
-            # Wait for all upload jobs to complete and update timestamps on successful clusters
-            upload_chunk_count, upload_fail_count = self._process_upload_results(
-                cluster_upload_futures,
-                uploader,
-                azure_sentinel,
-                current_time_in_seconds,
-            )
-
-        # Store upload stats
         self.azure_sentinel_stats = {
-            "upload_chunk_count": upload_chunk_count,
-            "upload_fail_count": upload_fail_count,
+            "upload_chunk_count": succeeded,
+            "upload_fail_count": failed,
         }
-
-        # Log upload summary
-        logging.info(
-            "Upload complete: %d chunks succeeded, %d chunks failed",
-            upload_chunk_count,
-            upload_fail_count,
-        )
-        for cluster_id, stats in cluster_fetch_stats.items():
-            logging.info(
-                "[Cluster %s] Fetch results: %s", cluster_id, stats.get("status")
-            )
+        if failures:
+            raise RuntimeError("One or more MongoDB Atlas windows failed; see logs")
 
     def get_monitoring_statistics(self) -> dict:
         """Health monitoring statistics"""
@@ -844,14 +715,14 @@ class MongoDbConnection:
 
 def _parse_cluster_ids(raw_cluster_ids):
     logging.info("Parsing ClusterIds from: %s", repr(raw_cluster_ids))
-    cluster_ids = [
+    cluster_ids = list(dict.fromkeys(
         cid.strip()
         for cid in raw_cluster_ids.replace("\r\n", "\n")
         .replace("\r", "\n")
         .replace(" ", "\n")
         .split("\n")
         if cid.strip()
-    ]
+    ))
     if not cluster_ids:
         raise ValueError("MDBA_CLUSTER_ID must contain at least one cluster ID")
 
@@ -980,10 +851,7 @@ def main(mytimer: func.TimerRequest = None) -> None:
 
     conn = MongoDbConnection(config)
 
-    try:
-        conn.check_for_mdba_log_activity()
-    except Exception as e:
-        logging.error("An error occurred: %s", e)
+    conn.check_for_mdba_log_activity()
 
     utc_timestamp_final = datetime.now()
     time_diff = (utc_timestamp_final - utc_timestamp_start).total_seconds()
