@@ -1,12 +1,21 @@
 """Client for the Censys supply chain API (risk events and suppliers)."""
+import datetime
 import time
-from typing import Dict, Iterator, List, Optional
+from typing import Dict, Iterator, List, NamedTuple, Optional
 
 import requests
 
 from . import consts
-from .exceptions import CensysAuthError, CensysCursorExpired, CensysException, CensysTimeBudgetReached
+from .exceptions import (CensysAuthError, CensysCursorExpired, CensysException, CensysPageTokenInvalid,
+                         CensysTimeBudgetReached)
 from .logger import applogger
+
+
+class EventsPage(NamedTuple):
+    """One page of risk events with the token of the next page (None on the last page)."""
+    events: List[dict]
+    next_page_token: Optional[str]
+    requested_at: datetime.datetime
 
 
 class CensysClient:
@@ -73,6 +82,8 @@ class CensysClient:
             if status == 404:
                 raise CensysException("Censys returned 404: the organization has no default supply chain. "
                                       "Check the OrganizationId setting.")
+            if status == 400 and params.get("page_token"):
+                raise CensysPageTokenInvalid(f"Censys rejected the page token (HTTP 400): {resp.text[:300]}")
             if status == 410:
                 raise CensysCursorExpired("The checkpoint is older than the Censys retention window (HTTP 410).")
             if status in (429, 500, 502, 503, 504):
@@ -105,11 +116,14 @@ class CensysClient:
         return body
 
     def iter_pages(self, inserted_after_time: str, inserted_after_event_id: Optional[str],
-                   filters: Dict[str, str]) -> Iterator[List[dict]]:
+                   filters: Dict[str, str], page_token: Optional[str] = None) -> Iterator[EventsPage]:
         """Yield each page of events, oldest first, until the last page (no next_page_token).
 
+        The API returns one page per time window, so a page can be empty while next_page_token is set: the
+        read only ends when it reaches the present. Every page is yielded, empty ones included, with its
+        next_page_token, so the caller can save the token and a later run can continue the same read.
         Every request of one read keeps the same inserted_after_time and inserted_after_event_id, as the API
-        requires when page_token is used.
+        requires when page_token is used. page_token continues a read that a previous run saved.
         """
         base = {
             "organization_id": self.organization_id,
@@ -119,18 +133,21 @@ class CensysClient:
         if inserted_after_event_id:
             base["inserted_after_event_id"] = inserted_after_event_id
         base.update(filters)
-        page_token = None
+        seen = set()
         while True:
             params = dict(base)
             if page_token:
                 params["page_token"] = page_token
+            requested_at = datetime.datetime.now(datetime.timezone.utc)
             result = (self.get_page(params) or {}).get("result") or {}
-            events = result.get("risk_events") or []
-            if events:
-                yield events
-            page_token = result.get("next_page_token")
+            page_token = result.get("next_page_token") or None
+            yield EventsPage(result.get("risk_events") or [], page_token, requested_at)
             if not page_token:
                 return
+            if page_token in seen:
+                raise CensysException("Censys returned the same risk events page token twice, stopping to avoid "
+                                      "a loop.")
+            seen.add(page_token)
 
     def iter_suppliers(self) -> Iterator[List[dict]]:
         """Yield each page of suppliers of the default supply chain until the last page (no next_page_token)."""
