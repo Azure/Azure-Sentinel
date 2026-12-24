@@ -10,20 +10,30 @@ namespace Kqlvalidations.Tests
     {
         protected const int TestFolderDepth = 6;
 
+        private readonly string _basePath;
+
+        protected YamlFilesLoader(string basePath = null)
+        {
+            _basePath = basePath;
+        }
+
+        protected string BasePath => _basePath ?? Utils.GetTestDirectory(TestFolderDepth);
+
         protected abstract List<string> GetDirectoryPaths();
+
+        protected virtual bool ShouldIncludeFile(string filePath) => true;
 
         //declare load all files on optional parameter loadAllFiles
 
         public List<string> GetFilesNames(bool loadAllFiles = false)
         {
-            var gitHubApiClient = GitHubApiClient.Create();
-
             if (loadAllFiles)
             {
                 // Load all files without PR filter
                 return GetAllFiles();
             }
 
+            var gitHubApiClient = GitHubApiClient.Create();
             int prNumber = gitHubApiClient.GetPullRequestNumber();
 
             if (prNumber == 0)
@@ -51,23 +61,25 @@ namespace Kqlvalidations.Tests
             return GetAllFiles();
         }
 
-        private List<string> GetAllFiles()
+        internal List<string> GetAllFiles()
         {
             return GetDirectoryPaths()
                 .SelectMany(directoryPath => Directory.GetFiles(directoryPath, "*.yaml", SearchOption.AllDirectories))
                 .Where(file => !Utils.IsPrivateSolutionContentPath(file))
+                .Where(ShouldIncludeFile)
                 .ToList();
         }
 
-        private List<string> GetValidFiles(IReadOnlyList<PullRequestFile> prFiles)
+        internal List<string> GetValidFiles(IReadOnlyList<PullRequestFile> prFiles)
         {
-            var basePath = Utils.GetTestDirectory(TestFolderDepth);
+            var basePath = BasePath;
             var prFilesListModified = prFiles.Select(file => Path.Combine(basePath, file.FileName.Replace('/', Path.DirectorySeparatorChar))).ToList();
 
             var validFiles = GetDirectoryPaths()
                 .SelectMany(directoryPath => Directory.GetFiles(directoryPath, "*.yaml", SearchOption.AllDirectories))
                 .Where(file => !Utils.IsPrivateSolutionContentPath(file))
-                .Where(file => prFilesListModified.Any(prFile => file.Contains(prFile)))
+                .Where(ShouldIncludeFile)
+                .Where(file => prFilesListModified.Any(prFile => string.Equals(file, prFile, StringComparison.OrdinalIgnoreCase)))
                 .ToList();
 
             if (validFiles.Count == 0)

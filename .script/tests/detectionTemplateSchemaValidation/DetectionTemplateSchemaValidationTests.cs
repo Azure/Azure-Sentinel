@@ -15,7 +15,6 @@ namespace Kqlvalidations.Tests
 {
     public class DetectionTemplateSchemaValidationTests
     {
-        private static readonly List<string> DetectionPaths = DetectionsYamlFilesTestData.GetDetectionPaths();
         private static readonly string RootDetectionPaths = DetectionsYamlFilesTestData.GetRootPath();
 
         [Theory]
@@ -28,7 +27,7 @@ namespace Kqlvalidations.Tests
                 return;
             }
 
-            var yamlFilePaths = GetYamlFilePathsByFileName(detectionsYamlFileName);
+            var yamlFilePaths = GetYamlFilePaths(detectionsYamlFileName);
             foreach (var yamlFilePath in yamlFilePaths)
             {
                 var yaml = File.ReadAllText(yamlFilePath);
@@ -146,18 +145,25 @@ namespace Kqlvalidations.Tests
             var AllFiles = Directory.GetFiles(detectionPath[0], "*", SearchOption.AllDirectories).ToList();
             AllFiles.AddRange(Directory.GetFiles(detectionPath[1], "*", SearchOption.AllDirectories).ToList()
                 .Where(s => s.Contains("Analytic Rules") && !DetectionsYamlFilesTestData.IsPrivateSolutionContentPath(s)));
+            AssertAllFilesAreYamls(AllFiles, yamlFiles);
+        }
+
+        internal static void AssertAllFilesAreYamls(ICollection<string> allFiles, ICollection<string> yamlFiles)
+        {
             var numberOfNotYamlFiles = 1; //This is the readme.md file in the directory
-            Assert.True(AllFiles.Count == yamlFiles.Count + numberOfNotYamlFiles, $"All the files in detections and solution (Analytics rules) folder are supposed to end with .yaml");
+            Assert.True(allFiles.Count == yamlFiles.Count + numberOfNotYamlFiles, $"All the files in detections and solution (Analytics rules) folder are supposed to end with .yaml");
         }
 
         [Fact]
         public void Validate_DetectionTemplates_NoSameTemplateIdTwice()
         {
             List<string> detectionPath = DetectionsYamlFilesTestData.GetDetectionPaths();
-            var yamlFiles = Directory.GetFiles(detectionPath[0], "*.yaml", SearchOption.AllDirectories).Where(s => !s.Contains("CiscoUmbrella")).ToList(); // Removing duplicate CiscoUmbrella detections. already present in solution folder
+            var yamlFiles = Directory.GetFiles(detectionPath[0], "*.yaml", SearchOption.AllDirectories)
+                .Where(s => !s.Contains("CiscoUmbrella")
+                    && !DetectionsYamlFilesTestData.IsStandaloneCustomDetection(RootDetectionPaths, s)).ToList(); // Removing duplicate CiscoUmbrella detections. already present in solution folder
             yamlFiles.AddRange(Directory.GetFiles(detectionPath[1], "*.yaml", SearchOption.AllDirectories).ToList()
                 .Where(s => s.Contains("Analytic Rules") && !DetectionsYamlFilesTestData.IsPrivateSolutionContentPath(s)));
-            var templatesAsStrings = yamlFiles.Select(yaml => GetYamlFileAsString(Path.GetFileName(yaml)));
+            var templatesAsStrings = yamlFiles.Select(File.ReadAllText);
 
             var templatesAsObjects = templatesAsStrings.Select(yaml => JObject.Parse(ConvertYamlToJson(yaml)));
             var templatesAsObjectsAfterSkipping = templatesAsObjects.Where(s => !TemplatesSchemaValidationsReader.WhiteListStructureTestsTemplateIds.Contains(s["id"].Value<string>()));
@@ -201,51 +207,19 @@ namespace Kqlvalidations.Tests
             Assert.True(isRuleKindValid, $"Invalid rule kind '{ruleKind}' encountered in template '{detectionsYamlFileName}'. Valid rule kinds are: {string.Join(", ", validRuleKinds)}");
         }
 
-        private List<string> GetYamlFilePathsByFileName(string detectionsYamlFileName)
+        private List<string> GetYamlFilePaths(string detectionsYamlFileName)
         {
-            var yamlFilePaths = new List<string>();
-            var filesList = Directory.GetFiles(RootDetectionPaths, detectionsYamlFileName, SearchOption.AllDirectories)
-                .Where(s => (s.Contains("\\Detections\\") || s.Contains("/Detections/") || s.Contains("Analytic Rules"))
-                    && !DetectionsYamlFilesTestData.IsPrivateSolutionContentPath(s))
-                .ToList();
-
-            if (filesList.Any())
-            {
-                yamlFilePaths.AddRange(filesList);
-            }
-
-            return yamlFilePaths;
+            return new List<string> { Path.Join(RootDetectionPaths, detectionsYamlFileName) };
         }
 
         private string GetYamlFileAsString(string detectionsYamlFileName)
         {
-            var detectionsYamlFile = "";
-            // Get file present in detection folder or else check in solution analytics rules folder
-            try
-            {
-                detectionsYamlFile = Directory.GetFiles(RootDetectionPaths, detectionsYamlFileName, SearchOption.AllDirectories)
-                    .Where(s => (s.Contains("\\Detections\\") || s.Contains("/Detections/"))
-                        && !DetectionsYamlFilesTestData.IsPrivateSolutionContentPath(s))
-                    .Single();
-            }
-            catch (Exception e) when (e.Message.Contains("Sequence contains no elements"))
-            {
-                detectionsYamlFile = Directory.GetFiles(RootDetectionPaths, detectionsYamlFileName, SearchOption.AllDirectories)
-                    .Where(s => s.Contains("Analytic Rules")
-                        && !DetectionsYamlFilesTestData.IsPrivateSolutionContentPath(s))
-                    .Single();
-            }
-            catch (Exception e) when (e.Message.Contains("Sequence contains more than one element"))
-            {
-                throw new Exception($"Should not have 2 templates with the same name , problematic name is {detectionsYamlFileName}");
-            }
-
-            return File.ReadAllText(detectionsYamlFile);
+            return File.ReadAllText(Path.Join(RootDetectionPaths, detectionsYamlFileName));
         }
 
         public static string ConvertYamlToJson(string yaml)
         {
-            var deserializer = new Deserializer();
+            var deserializer = new DeserializerBuilder().Build();
             var yamlObject = deserializer.Deserialize<object>(yaml);
 
             using (var jsonObject = new StringWriter())

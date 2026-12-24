@@ -9,11 +9,15 @@ namespace Kqlvalidations.Tests
 {
     public class DetectionsYamlFilesTestData : TheoryData<string>
     {
-        public DetectionsYamlFilesTestData()
+        public DetectionsYamlFilesTestData() : this(false)
+        {
+        }
+
+        protected DetectionsYamlFilesTestData(bool customDetections)
         {
             List<string> detectionPaths = GetDetectionPaths();
-            var files = GetDetectionFiles(detectionPaths);
-            files.ForEach(f => AddData(Path.GetFileName(f)));
+            var files = GetDetectionFiles(detectionPaths, customDetections);
+            files.ForEach(f => AddData(f == "NoFile.yaml" ? f : Path.GetRelativePath(GetRootPath(), f)));
         }
 
         public static List<string> GetDetectionPaths()
@@ -107,7 +111,15 @@ namespace Kqlvalidations.Tests
                     || segment.Equals("Evidence", StringComparison.OrdinalIgnoreCase));
         }
 
-        private static List<string> GetDetectionFiles(List<string> detectionPaths)
+        public static bool IsStandaloneCustomDetection(string rootPath, string filePath)
+        {
+            var customRoot = Path.GetFullPath(Path.Join(rootPath, "Detections", "Custom Detections"));
+            var relativePath = Path.GetRelativePath(customRoot, Path.GetFullPath(filePath));
+            return !Path.IsPathRooted(relativePath) && relativePath != ".."
+                && !relativePath.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+        }
+
+        private static List<string> GetDetectionFiles(List<string> detectionPaths, bool customDetections)
         {
             int prNumber = 0;
             int.TryParse(Environment.GetEnvironmentVariable("PRNUM"), out prNumber);
@@ -116,7 +128,8 @@ namespace Kqlvalidations.Tests
             var files = Directory.GetFiles(detectionPaths[0], "*.yaml", SearchOption.AllDirectories)
                 .Concat(Directory.GetFiles(detectionPaths[1], "*.yaml", SearchOption.AllDirectories)
                 .Where(s => s.Contains("Analytic Rules") && !IsPrivateSolutionContentPath(s)))
-                .Where(s => !IsPrivateSolutionContentPath(s));
+                .Where(s => !IsPrivateSolutionContentPath(s))
+                .Where(s => IsStandaloneCustomDetection(GetRootPath(), s) == customDetections);
 
             if (prNumber != 0)
             {
@@ -131,6 +144,7 @@ namespace Kqlvalidations.Tests
                 {
                     Console.WriteLine("Error occured while getting the files from PR. Error message: " + ex.Message + " Stack trace: " + ex.StackTrace);
                 }
+
             }
 
             var fileList = files.ToList();
@@ -170,6 +184,12 @@ namespace Kqlvalidations.Tests
                     .ToHashSet();
             }
         }
+    }
 
+    public class CustomDetectionsYamlFilesTestData : DetectionsYamlFilesTestData
+    {
+        public CustomDetectionsYamlFilesTestData() : base(true)
+        {
+        }
     }
 }

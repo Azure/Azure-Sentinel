@@ -35,6 +35,11 @@ namespace Kqlvalidations.Tests
             _queryValidator = SharedQueryValidator.Value;
         }
 
+        internal KqlValidationTests(IKqlQueryAnalyzer queryValidator)
+        {
+            _queryValidator = queryValidator;
+        }
+
         private static IKqlQueryAnalyzer BuildQueryValidator()
         {
             var customTablesPath = Path.Combine(Utils.GetTestDirectory(TestFolderDepth), "CustomTables");
@@ -150,18 +155,27 @@ namespace Kqlvalidations.Tests
         [ClassData(typeof(XdrDetectionsYamlFilesTestData))]
         public void Validate_XdrDetectionQueries_HaveValidKql(string detectionYamlFileName, string encodedFilePath)
         {
-            if (detectionYamlFileName == "NoFile.yaml")
+            if (detectionYamlFileName == "NoFile.yaml" && Utils.DecodeBase64(encodedFilePath) == "NoFile.yaml")
             {
                 Assert.True(true);
                 return;
             }
 
+            ValidateXdrDetectionQuery(detectionYamlFileName, encodedFilePath,
+                Utils.GetTestDirectory(TestFolderDepthForSolutionParsers));
+        }
+
+        internal void ValidateXdrDetectionQuery(string detectionYamlFileName, string encodedFilePath, string contentRoot)
+        {
             var decodedPath = Utils.DecodeBase64(encodedFilePath);
             var res = ReadAndDeserializeYaml(encodedFilePath);
             var id = ExtractXdrRuleId(res, detectionYamlFileName);
             var originalRuleId = ExtractXdrOriginalRuleId(res, id);
 
-            if (ShouldSkipTemplateValidation(id) || (!string.IsNullOrWhiteSpace(originalRuleId) && ShouldSkipTemplateValidation(originalRuleId)))
+            var isStandalone = XdrDetectionsYamlFilesLoader.IsStandaloneXdrDetection(
+                contentRoot, decodedPath);
+            if (!isStandalone && (ShouldSkipTemplateValidation(id)
+                || (!string.IsNullOrWhiteSpace(originalRuleId) && ShouldSkipTemplateValidation(originalRuleId))))
             {
                 return;
             }
