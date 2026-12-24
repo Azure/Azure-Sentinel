@@ -96,6 +96,12 @@ pip install azure-kusto-data azure-kusto-ingest azure-identity
 
 ## Running the Scripts
 
+### Fields Used on artifact pages
+
+Content, parser and ASIM parser pages list the input columns read from each table, including columns used outside filters. For example, [AADUserInfo](https://oshezaf.github.io/sentinelninja/Solutions%20Docs/parsers/aaduserinfo.html) lists `DisplayName_s`, not its output alias `DisplayName`. Multiple queries in one workbook contribute a single deduplicated list per table. **Selection Criteria** still describes filters. A blank field list means no explicit input was resolved, not that the query reads no data.
+
+Run the mapper before generating these pages. It writes [local field maps](script-docs/map_solutions_connectors_tables.md#input-fields-by-table) under `.cache/` alongside the corresponding CSVs. The published CSVs alone do not contain the lists. Generate Markdown and HTML from the same local snapshot; do not publish the cache.
+
 ### Recommended Order
 
 For a complete refresh of all data:
@@ -107,28 +113,28 @@ python collect_table_info.py
 # 2. Generate connector/solution/table mappings (uses tables_reference.csv)
 python map_solutions_connectors_tables.py
 
-# 3. Generate documentation (markdown + interactive HTML + HTML entity pages)
+# 3. Generate documentation outside this checkout (Markdown, index and HTML pages)
 python generate_connector_docs.py --skip-input-generation \
-    --output-dir "path/to/docs" \
-    --html-output-dir "path/to/site-root" \
+    --output-dir "$SITE_ROOT/Solutions Docs" \
+    --html-output-dir "$SITE_ROOT" \
     --html-docs-path "Solutions Docs/" \
     --html-index-url "https://your-site.github.io/repo/index.html"
 ```
 
-Or let the documentation generator handle everything (runs steps 1-2 automatically):
+Set `SITE_ROOT` to the external site directory and replace the example index URL with the deployed URL. To reuse collected reference data, start at step 2. Alternatively, let the documentation generator run steps 1-2 automatically:
 
 ```bash
 python generate_connector_docs.py \
-    --output-dir "path/to/docs" \
-    --html-output-dir "path/to/site-root" \
+    --output-dir "$SITE_ROOT/Solutions Docs" \
+    --html-output-dir "$SITE_ROOT" \
     --html-docs-path "Solutions Docs/" \
     --html-index-url "https://your-site.github.io/repo/index.html"
 ```
 
-For markdown-only output (no HTML):
+For a local preview with Markdown and HTML in the same external directory:
 
 ```bash
-python generate_connector_docs.py --skip-input-generation --output-dir "path/to/output"
+python generate_connector_docs.py --skip-input-generation --output-dir "$SITE_ROOT" --html-output-dir "$SITE_ROOT"
 ```
 
 To refresh and publish ASIM field data and the ASIM Schema Browser:
@@ -138,7 +144,8 @@ To refresh and publish ASIM field data and the ASIM Schema Browser:
 python collect_asim_fields.py --refresh-cache
 
 # Generate the interactive ASIM Schema Browser (asim-browser.html)
-python generate_asim_browser.py --output-dir "path/to/site-root"
+python generate_asim_browser.py --output-dir "$SITE_ROOT" --docs-base-path "Solutions Docs/" \
+    --index-url "https://your-site.github.io/repo/index.html" --link-extension ".html"
 ```
 
 Alternatively, `python map_solutions_connectors_tables.py --force-refresh asim` will automatically re-run `collect_asim_fields.py` with `--refresh-cache`.
@@ -163,7 +170,7 @@ The diagram shows how data flows through the Solutions Analyzer:
 3. **Scripts** (orange) - Python processing:
    - `collect_table_info.py` fetches and caches online table metadata
    - `collect_asim_fields.py` collects ASIM field definitions from documentation, tester, and physical table schemas
-   - `map_solutions_connectors_tables.py` analyzes local sources and generates CSVs
+   - `map_solutions_connectors_tables.py` analyzes local sources and generates CSVs and local per-table field maps
    - `generate_connector_docs.py` produces markdown documentation
    - `generate_interactive_docs.py` produces interactive HTML index (`index.html`) and converts markdown pages to styled HTML entity pages
    - `generate_asim_browser.py` produces the interactive ASIM Schema Browser (`asim-browser.html`)
@@ -200,6 +207,12 @@ See the script documentation for details:
 ---
 
 ## Version History
+
+### v9.17 - KQL input fields on artifact pages
+
+**Table usage and content sources:**
+- Show **Fields Used** per table on content, parser and ASIM parser pages without changing published CSV or Kusto schemas.
+- Replace the Defender content provenance section with a **Source** link to the original item for conversions only. **GitHub** links to the current item. Remove Evidence State from content pages without removing the underlying evidence.
 
 ### v9.16 - Staged Kusto snapshot refresh
 

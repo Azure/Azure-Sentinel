@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple, Union
 from urllib.parse import quote, unquote
 
+from kql_field_usage import analyze_fields, write_fields
+
 try:
     import urllib.request
     import urllib.error
@@ -5886,7 +5888,7 @@ def _extract_parser_record(
     """
     # Check cache first
     cached = get_cached_analysis(file_path, "parsers")
-    if cached is not None:
+    if cached is not None and "_field_queries" in cached and "_field_params" in cached:
         # Update solution info in cached result (may have changed)
         cached["solution_name"] = solution_name
         cached["solution_folder"] = solution_folder
@@ -5903,14 +5905,20 @@ def _extract_parser_record(
     is_yaml = suffix in ('.yaml', '.yml')
     
     # Extract parser names
+    field_params = []
     if is_yaml:
         lines = content.splitlines()
         parser_names = list(_extract_parser_names_from_lines(lines))
         queries = _extract_function_queries_from_lines(lines)
         query = "\n".join(queries) if queries else ""
+        if "FunctionParams:" in content:
+            params = (read_yaml_safe(file_path) or {}).get("FunctionParams")
+            if isinstance(params, list):
+                field_params = [p["Name"] for p in params if isinstance(p, dict) and p.get("Name")]
     else:
         parser_names = list(_extract_legacy_parser_names(file_path))
         query = _extract_legacy_parser_query(file_path)
+        queries = [query] if query else []
     
     if not parser_names:
         # Use filename as fallback
@@ -5987,6 +5995,8 @@ def _extract_parser_record(
         "parser_category": category,
         "description": description,
         "tables": ", ".join(sorted(valid_tables)),
+        "_field_queries": queries,
+        "_field_params": field_params,
         "filter_fields": filter_fields_str,
         "source_file": source_file,
         "github_url": github_url,
@@ -6353,7 +6363,7 @@ def _process_asim_parser_file(
     
     # Check cache first
     cached = get_cached_analysis(yaml_path, "asim")
-    if cached is not None:
+    if cached is not None and "_field_queries" in cached:
         return cached
     
     try:
@@ -6453,6 +6463,7 @@ def _process_asim_parser_file(
             "product_name": product_info.get("Name", ""),
             "description": description.strip() if description else "",
             "tables": ";".join(sorted(tables)) if tables else "",
+            "_field_queries": [parser_query] if parser_query else [],
             "sub_parsers": ";".join(sub_parsers_list) if sub_parsers_list else "",
             "parser_params": ";".join(params_list) if params_list else "",
             "filter_fields": filter_fields_str,
@@ -8456,7 +8467,9 @@ def extract_content_item_from_yaml(
     
     # Check cache first
     cached = get_cached_analysis(yaml_path, "standalone")
-    if cached is not None:
+    if cached is not None and "content_query" in cached:
+        # Standalone cleanup drops content_query; never mutate the cached source.
+        cached = cached.copy()
         # Update solution info in cached result
         cached["solution_name"] = solution_name
         cached["solution_folder"] = solution_folder
@@ -8768,7 +8781,9 @@ def extract_content_item_from_workbook(
     
     # Check cache first
     cached = get_cached_analysis(json_path, "standalone")
-    if cached is not None and content_type == "workbook":
+    if (cached is not None and content_type == "workbook"
+            and "content_query" in cached and "_content_queries" in cached):
+        cached = cached.copy()
         if (
             "_workbook_normalized_json" not in cached
             or "_workbook_name_explicit" not in cached
@@ -9469,6 +9484,7 @@ def extract_content_item_from_playbook(
         # Internal-only field (leading underscore) -- ignored by the content_items.csv
         # DictWriter and consumed later to emit playbook_connectors.csv.
         "_logic_app_connectors": logic_app_connectors,
+        "_field_queries": queries,
     }
 
 
@@ -9556,7 +9572,7 @@ def collect_content_items(
         item.setdefault("source_content_id", "")
         item.setdefault("source_content_type", "")
         item.setdefault("source_content_path", "")
-        item.setdefault("_content_queries", [item["content_query"]] if item.get("content_query") else [])
+        _retain_content_queries(item)
         item.setdefault("_content_dependencies", [])
         if content_type in XDR_CONTENT_TYPES:
             normalized_kind = (
@@ -10523,6 +10539,71 @@ def parse_args(default_repo_root: Path) -> argparse.Namespace:
     return parser.parse_args()
 
 
+def _retain_content_queries(item: Dict[str, Any]) -> List[str]:
+    """Preserve single-query records before removing the CSV-excluded source text."""
+    queries = item.get("_content_queries")
+    if not queries:
+        query = item.get("content_query")
+        queries = [query] if query else []
+        item["_content_queries"] = queries
+    return queries
+
+
+def analyze_artifact_fields(
+    parsers: List[Dict[str, Any]],
+    content: List[Dict[str, Any]],
+    schema_rows: Iterable[Dict[str, str]],
+    expanded_aliases: Optional[Dict[str, Set[str]]] = None,
+) -> None:
+    """Resolve reads after the mapper has assembled custom and documented schemas."""
+    schemas: Dict[str, Set[str]] = defaultdict(set)
+    for row in schema_rows:
+        schemas[row["table_name"].lower()].add(row["column_name"])
+
+    by_name = defaultdict(list)
+    for parser in parsers:
+        tables = [t.strip() for t in re.split("[;,]", parser["tables"])]
+        parameters = parser.get("_field_params") or [p.partition(":")[0] for p in parser.get("parser_params", "").split(";")]
+        parser["_table_fields"] = analyze_fields(
+            parser["_field_queries"], tables, schemas, parameters, parser_definition=True
+        )
+        for name in parser.get("parser_names") or [parser["parser_name"]]:
+            by_name[normalize_parser_name(name)].append(parser)
+
+    for item in content:
+        queries = item.get("_field_queries") or item.get("_content_queries", [])
+        # Table discovery may have resolved a parser alias after collecting the
+        # query. Mirror that expansion without treating its outputs as inputs.
+        tables = set(item.get("_field_tables", []))
+        sources = set(item.get("_field_sources", []))
+        if expanded_aliases:
+            for alias in tables.intersection(expanded_aliases):
+                tables.remove(alias)
+                tables.update(expanded_aliases[alias])
+                sources.update((t, alias) for t in expanded_aliases[alias])
+            sources = {(t, p) for t, p in sources if t not in expanded_aliases}
+        # The CSV tracks only one parser per table. A second parser in a join
+        # can read additional inputs from the same already-detected table.
+        other_sources = set()
+        fields = analyze_fields(queries, tables, schemas, other_sources=other_sources)
+        read_tables = {t.lower() for t in tables}
+        for name in other_sources:
+            for parser in by_name.get(normalize_parser_name(name), []):
+                sources.update((t, name) for t in read_tables.intersection(parser["_table_fields"]))
+        # A parser call reads its underlying fields, not the normalized output
+        # names used by the caller. Don't guess between same-named parsers.
+        for table, parser_name in sources:
+            candidates = by_name[normalize_parser_name(parser_name)]
+            local = [p for p in candidates if p.get("solution_folder") == item.get("solution_folder")]
+            key = table.lower()
+            inputs = {tuple(p["_table_fields"].get(key, [])) for p in local or candidates}
+            if len(inputs) == 1:
+                columns = inputs.pop()
+                if columns:
+                    fields[key] = sorted(set(fields.get(key, [])) | set(columns), key=lambda c: (c.lower(), c))
+        item["_table_fields"] = fields
+
+
 def main() -> None:
     global KNOWN_TABLES_LOWER, KNOWN_TABLES_PROPER_CASE
     # Script is in Tools/Solutions Analyzer, repo root is 2 levels up
@@ -10695,11 +10776,9 @@ def main() -> None:
             item_table_usage: Dict[str, set] = defaultdict(set)
             
             # Extract read tables from queries, also get rejected candidates and parser mappings
-            queries = item.get("_content_queries") or []
-            if not queries:
-                query = item.get("content_query", "")
-                queries = [query] if query else []
+            queries = _retain_content_queries(item)
             table_to_parser: Dict[str, str] = {}  # Track which parser each table came from
+            field_sources = set()
             rejected_tables: Set[str] = set()
             for query_index, query in enumerate(queries):
                 tables, query_rejected_tables, query_table_to_parser = extract_tables_from_content_query(
@@ -10711,6 +10790,7 @@ def main() -> None:
                         item_table_usage[table].add("read")
                 for table, parser_name in query_table_to_parser.items():
                     table_to_parser.setdefault(table, parser_name)
+                    field_sources.add((table, parser_name))
                 rejected_tables.update(query_rejected_tables)
 
             if queries:
@@ -10788,6 +10868,8 @@ def main() -> None:
             
             # Remove query and write_tables from output to keep CSV manageable
             item_for_csv = {k: v for k, v in item.items() if k not in ("content_query", "content_write_tables")}
+            item_for_csv["_field_tables"] = [t for t, usage in item_table_usage.items() if "read" in usage]
+            item_for_csv["_field_sources"] = sorted(field_sources)
             
             # Mark solution-sourced content items
             item_for_csv["content_source"] = "Solution"
@@ -12593,9 +12675,12 @@ def main() -> None:
         write_tables = [t.strip() for t in write_tables_raw.split(',') if t.strip()] if write_tables_raw else []
         if query or write_tables:
             # Extract read tables from query using global parsers
-            read_tables, _ = extract_tables_from_content_query(
-                query, global_parser_names, global_parser_table_map, return_rejected=True
+            read_tables, _, field_sources = extract_tables_from_content_query(
+                query, global_parser_names, global_parser_table_map, return_rejected=True, return_parser_map=True
             )
+            _retain_content_queries(item)
+            item["_field_tables"] = sorted(read_tables)
+            item["_field_sources"] = list(field_sources.items())
             for table in read_tables:
                 # Normalize table name to proper case from reference
                 normalized_table = normalize_table_case(table)
@@ -14161,6 +14246,15 @@ def main() -> None:
         writer = csv.DictWriter(csvfile, fieldnames=CONTENT_TABLES_MAPPING_FIELDNAMES, quoting=csv.QUOTE_ALL)
         writer.writeheader()
         writer.writerows(content_table_mappings)
+
+    log_print("Analyzing input fields for parser and content table rows...")
+    analyze_artifact_fields(
+        all_parser_records + asim_parser_records, all_content_items, table_schemas_data,
+        {alias: _expand_parser_to_real_tables(alias) for alias in _phantom_parser_tables},
+    )
+    write_fields(parsers_csv_path, all_parser_records)
+    write_fields(asim_parsers_csv_path, asim_parser_records)
+    write_fields(content_items_path, all_content_items)
 
     # Write playbook (Logic App) connectors CSV. One row per
     # (playbook, api_name, api_kind) -- multiple connection instances of the
