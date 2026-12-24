@@ -1,0 +1,76 @@
+id: 89d5f531-ba64-467f-a632-fc0e9cc46698
+name: CTE - AI Security - External AI attack
+description: |
+  Cybereinforce AI Security detected an external autonomous-AI attack on an endpoint: commands driven by a web shell / exploited web application, a remote session, or an implant with no user behind them, run at machine pace through a recognisable attack chain. The incident severity follows the detection severity (a critical detection raises a High incident; Microsoft Sentinel has no Critical tier). Investigate the host, contain the entry point, and treat every credential on the device as exposed.
+severity: High
+requiredDataConnectors:
+  - connectorId: cybereinforce_cte
+    dataTypes:
+      - CybereinforceCTE_CL
+queryFrequency: 5m
+queryPeriod: 5m
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - InitialAccess
+  - Execution
+  - Persistence
+  - Discovery
+  - CredentialAccess
+relevantTechniques:
+  - T1190
+  - T1505.003
+  - T1059
+  - T1083
+  - T1087
+  - T1552.001
+  - T1078
+query: |
+  CybereinforceCTE_CL
+  | where Product == "AgenticSecurity"
+  | where EventType == "cas.incident.external_ai_attack"
+  | extend d = parse_json(Details)
+  | extend
+      IncidentId = tostring(d.incidentId),
+      Title = tostring(d['title']),
+      HostName = iff(isnotempty(tostring(d.hostname)), tostring(d.hostname), tostring(d.deviceId)),
+      DeviceId = tostring(d.deviceId),
+      AccountName = extract(@"([^\\]+)$", 1, tostring(d.user)),
+      AccountDomain = extract(@"^([^\\]+)\\", 1, tostring(d.user)),
+      DetectionSeverity = tostring(d.severity),
+      Score = toint(d.score),
+      Pace = tostring(d.pace),
+      DecoyUsed = tobool(d.decoyUsed),
+      CanaryFollowed = tobool(d.canaryFollowed),
+      OriginReason = tostring(d.originReason),
+      ProcessChain = tostring(d.processChain),
+      Techniques = tostring(strcat_array(todynamic(d.techniques), ", ")),
+      ResponseTaken = tostring(d.response),
+      Summary = tostring(d.summary)
+  | extend AlertSeverity = case(DetectionSeverity == "critical", "High", DetectionSeverity == "high", "High", DetectionSeverity == "medium", "Medium", "Low")
+  | project TimeGenerated, TenantId, IncidentId, Title, HostName, DeviceId, AccountName, AccountDomain, DetectionSeverity, AlertSeverity, Score, Pace, DecoyUsed, CanaryFollowed, OriginReason, ProcessChain, Techniques, ResponseTaken, Summary, Severity, Category, Source
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: HostName
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountName
+      - identifier: NTDomain
+        columnName: AccountDomain
+alertDetailsOverride:
+  alertDisplayNameFormat: '{{Title}}'
+  alertDescriptionFormat: 'Cybereinforce AI Security detected an external autonomous-AI attack. Why external: {{OriginReason}} Process chain: {{ProcessChain}}. {{Summary}}'
+  alertSeverityColumnName: AlertSeverity
+customDetails:
+  IncidentId: IncidentId
+  DetectionSeverity: DetectionSeverity
+  Score: Score
+  Pace: Pace
+  DecoyUsed: DecoyUsed
+  CanaryFollowed: CanaryFollowed
+  Response: ResponseTaken
+version: 1.0.0
+kind: Scheduled
