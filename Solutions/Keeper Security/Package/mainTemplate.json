@@ -49,13 +49,48 @@
       "metadata": {
         "description": "Name for the workbook"
       }
+    },
+    "DeployAnalyticsRule": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the Microsoft Sentinel analytic rules carried by this solution (ContentKind AnalyticsRule and its AnalyticsRuleTemplate registration face)."
+      }
+    },
+    "DeployWorkbook": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the Microsoft Sentinel workbook content and its Content Hub registration carried by this solution (ContentKind Workbook and WorkbookTemplate)."
+      }
+    },
+    "DeployDefenderWorkbook": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Deploy Defender Workbooks and their Content Hub registrations independently of Microsoft Sentinel DeployWorkbook. Candidate provider contract requires approved lab installation, readback and update verification."
+      }
+    },
+    "DeployDataConnector": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the data connectors carried by this solution, together with their metadata and catalog entries (ContentKind DataConnector, ResourceDataConnector and DataType)."
+      }
+    },
+    "DeployCustomDetection": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Deploy the XDR-native custom detection resources and their Content Hub registrations (ContentKind CustomDetection and CustomDetectionTemplate). Independent of DeployAnalyticsRule: both kinds can be selected together. Existing analytic-rule instances are not disabled or removed. CD enabled or disabled status is controlled separately from this deployment switch."
+      }
     }
   },
   "variables": {
     "email": "jsantos@keepersecurity.com",
     "_email": "[variables('email')]",
     "_solutionName": "Keeper Security",
-    "_solutionVersion": "3.0.1",
+    "_solutionVersion": "3.2.2",
     "solutionId": "keepersecurity.keeper-security-integration",
     "_solutionId": "[variables('solutionId')]",
     "analyticRuleObject1": {
@@ -73,7 +108,7 @@
       "_analyticRulecontentProductId2": "[concat(take(variables('_solutionId'),50),'-','ar','-', uniqueString(concat(variables('_solutionId'),'-','AnalyticsRule','-','75ffc8a4-86db-4f48-8506-cb4c049be484','-', '1.0.3')))]"
     },
     "workspaceResourceId": "[resourceId('microsoft.OperationalInsights/Workspaces', parameters('workspace'))]",
-    "dataConnectorCCPVersion": "1.0.0",
+    "dataConnectorCCPVersion": "3.2.2",
     "_dataConnectorContentIdConnectorDefinition1": "KeeperSecurityPush2",
     "dataConnectorTemplateNameConnectorDefinition1": "[concat(parameters('workspace'),'-dc-',uniquestring(variables('_dataConnectorContentIdConnectorDefinition1')))]",
     "_dataConnectorContentIdConnections1": "KeeperSecurityPush2Connections",
@@ -98,7 +133,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "Keeper Security - Alternate Master Password_AnalyticalRules Analytics Rule with template version 3.0.1",
+        "description": "Keeper Security - Alternate Master Password_AnalyticalRules Analytics Rule with template version 3.2.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('analyticRuleObject1').analyticRuleVersion1]",
@@ -122,48 +157,51 @@
                 "status": "Available",
                 "requiredDataConnectors": [
                   {
+                    "connectorId": "KeeperSecurityPush2",
                     "dataTypes": [
                       "KeeperSecurityEventNewLogs_CL"
-                    ],
-                    "connectorId": "KeeperSecurityPush2"
+                    ]
                   }
                 ],
                 "tactics": [
                   "Persistence"
                 ],
+                "techniques": [
+                  "T1556"
+                ],
                 "entityMappings": [
                   {
+                    "entityType": "Account",
                     "fieldMappings": [
                       {
-                        "columnName": "Username",
-                        "identifier": "FullName"
+                        "identifier": "FullName",
+                        "columnName": "Username"
                       }
-                    ],
-                    "entityType": "Account"
+                    ]
                   },
                   {
+                    "entityType": "IP",
                     "fieldMappings": [
                       {
-                        "columnName": "RemoteAddress",
-                        "identifier": "Address"
+                        "identifier": "Address",
+                        "columnName": "RemoteAddress"
                       }
-                    ],
-                    "entityType": "IP"
+                    ]
                   }
                 ],
                 "eventGroupingSettings": {
                   "aggregationKind": "AlertPerResult"
                 },
                 "alertDetailsOverride": {
-                  "alertDescriptionFormat": "{{AuditEvent}} has been captured in the Keeper Security Event Logs",
-                  "alertDisplayNameFormat": "{{AuditEvent}} on {{RemoteAddress}}"
+                  "alertDescriptionFormat": "\u007b\u007bAuditEvent\u007d\u007d has been captured in the Keeper Security Event Logs",
+                  "alertDisplayNameFormat": "\u007b\u007bAuditEvent\u007d\u007d on \u007b\u007bRemoteAddress\u007d\u007d"
                 },
                 "incidentConfiguration": {
                   "groupingConfiguration": {
-                    "reopenClosedIncident": false,
                     "lookbackDuration": "PT5H",
+                    "matchingMethod": "AllEntities",
                     "enabled": false,
-                    "matchingMethod": "AllEntities"
+                    "reopenClosedIncident": false
                   },
                   "createIncident": true
                 }
@@ -209,7 +247,8 @@
         "contentProductId": "[variables('analyticRuleObject1')._analyticRulecontentProductId1]",
         "id": "[variables('analyticRuleObject1')._analyticRulecontentProductId1]",
         "version": "[variables('analyticRuleObject1').analyticRuleVersion1]"
-      }
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
     },
     {
       "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
@@ -220,7 +259,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "Keeper Security - User MFA Changed_AnalyticalRules Analytics Rule with template version 3.0.1",
+        "description": "Keeper Security - User MFA Changed_AnalyticalRules Analytics Rule with template version 3.2.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('analyticRuleObject2').analyticRuleVersion2]",
@@ -244,48 +283,51 @@
                 "status": "Available",
                 "requiredDataConnectors": [
                   {
+                    "connectorId": "KeeperSecurityPush2",
                     "dataTypes": [
                       "KeeperSecurityEventNewLogs_CL"
-                    ],
-                    "connectorId": "KeeperSecurityPush2"
+                    ]
                   }
                 ],
                 "tactics": [
                   "Persistence"
                 ],
+                "techniques": [
+                  "T1556"
+                ],
                 "entityMappings": [
                   {
+                    "entityType": "Account",
                     "fieldMappings": [
                       {
-                        "columnName": "Username",
-                        "identifier": "FullName"
+                        "identifier": "FullName",
+                        "columnName": "Username"
                       }
-                    ],
-                    "entityType": "Account"
+                    ]
                   },
                   {
+                    "entityType": "IP",
                     "fieldMappings": [
                       {
-                        "columnName": "RemoteAddress",
-                        "identifier": "Address"
+                        "identifier": "Address",
+                        "columnName": "RemoteAddress"
                       }
-                    ],
-                    "entityType": "IP"
+                    ]
                   }
                 ],
                 "eventGroupingSettings": {
                   "aggregationKind": "AlertPerResult"
                 },
                 "alertDetailsOverride": {
-                  "alertDescriptionFormat": "{{AuditEvent}} has been captured in the Keeper Security Event Logs",
-                  "alertDisplayNameFormat": "{{AuditEvent}} on {{RemoteAddress}}"
+                  "alertDescriptionFormat": "\u007b\u007bAuditEvent\u007d\u007d has been captured in the Keeper Security Event Logs",
+                  "alertDisplayNameFormat": "\u007b\u007bAuditEvent\u007d\u007d on \u007b\u007bRemoteAddress\u007d\u007d"
                 },
                 "incidentConfiguration": {
                   "groupingConfiguration": {
-                    "reopenClosedIncident": false,
                     "lookbackDuration": "PT5H",
+                    "matchingMethod": "AllEntities",
                     "enabled": false,
-                    "matchingMethod": "AllEntities"
+                    "reopenClosedIncident": false
                   },
                   "createIncident": true
                 }
@@ -331,7 +373,8 @@
         "contentProductId": "[variables('analyticRuleObject2')._analyticRulecontentProductId2]",
         "id": "[variables('analyticRuleObject2')._analyticRulecontentProductId2]",
         "version": "[variables('analyticRuleObject2').analyticRuleVersion2]"
-      }
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
     },
     {
       "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
@@ -514,7 +557,8 @@
                     }
                   ]
                 }
-              }
+              },
+              "condition": "[parameters('DeployDataConnector')]"
             },
             {
               "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnectorDefinition1')))]",
@@ -683,7 +727,8 @@
         "packageId": "[variables('_solutionId')]",
         "contentSchemaVersion": "3.0.0",
         "version": "[variables('dataConnectorCCPVersion')]"
-      }
+      },
+      "condition": "[parameters('DeployDataConnector')]"
     },
     {
       "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',variables('_dataConnectorContentIdConnectorDefinition1'))]",
@@ -848,7 +893,8 @@
             }
           ]
         }
-      }
+      },
+      "condition": "[parameters('DeployDataConnector')]"
     },
     {
       "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnectorDefinition1')))]",
@@ -883,7 +929,8 @@
             }
           ]
         }
-      }
+      },
+      "condition": "[parameters('DeployDataConnector')]"
     },
     {
       "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
@@ -1000,7 +1047,8 @@
         "packageId": "[variables('_solutionId')]",
         "contentSchemaVersion": "3.0.0",
         "version": "[variables('dataConnectorCCPVersion')]"
-      }
+      },
+      "condition": "[parameters('DeployDataConnector')]"
     },
     {
       "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
@@ -1011,7 +1059,7 @@
         "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
       ],
       "properties": {
-        "description": "KeeperSecurityDashboard Workbook with template version 3.0.1",
+        "description": "KeeperSecurityDashboard Workbook with template version 3.2.2",
         "mainTemplate": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
           "contentVersion": "[variables('workbookVersion1')]",
@@ -1029,7 +1077,7 @@
               },
               "properties": {
                 "displayName": "[parameters('workbook1-name')]",
-                "serializedData": "{\"version\":\"Notebook/1.0\",\"items\":[{\"type\":1,\"content\":{\"json\":\"## Keeper Security Audit Logs Analysis\"},\"name\":\"text - 1\"},{\"type\":9,\"content\":{\"version\":\"KqlParameterItem/1.0\",\"crossComponentResources\":[\"{Subscription}\"],\"parameters\":[{\"id\":\"1ca69445-60fc-4806-b43d-ac7e6aad630a\",\"version\":\"KqlParameterItem/1.0\",\"name\":\"Subscription\",\"type\":6,\"isRequired\":true,\"value\":\"/subscriptions/8c6a2ccf-3647-416c-b18c-4d9299c73e59\",\"typeSettings\":{\"includeAll\":false},\"label\":\"☁️ Subscription\"},{\"id\":\"e94aafa3-c5d9-4523-89f0-4e87aa754511\",\"version\":\"KqlParameterItem/1.0\",\"name\":\"Workspace\",\"type\":5,\"isRequired\":true,\"query\":\"Resources \\n| where type =~ \\\"microsoft.operationalinsights/workspaces\\\" \\n| order by name \\n| project id, name, selected=row_number()==1, group=resourceGroup\",\"crossComponentResources\":[\"{Subscription}\"],\"typeSettings\":{\"resourceTypeFilter\":{\"microsoft.operationalinsights/workspaces\":true}},\"queryType\":1,\"resourceType\":\"microsoft.resourcegraph/resources\",\"label\":\"🗂️ Workspace\",\"value\":\"\"},{\"id\":\"c4b69c01-2263-4ada-8d9c-43433b739ff3\",\"version\":\"KqlParameterItem/1.0\",\"name\":\"TimeRange\",\"type\":4,\"isRequired\":true,\"value\":{\"durationMs\":2592000000},\"typeSettings\":{\"selectableValues\":[{\"durationMs\":3600000},{\"durationMs\":14400000},{\"durationMs\":43200000},{\"durationMs\":86400000},{\"durationMs\":172800000},{\"durationMs\":604800000},{\"durationMs\":1209600000},{\"durationMs\":2592000000}],\"allowCustom\":true},\"label\":\"⏱️ Time Range\"}],\"style\":\"above\",\"queryType\":1,\"resourceType\":\"microsoft.resourcegraph/resources\"},\"name\":\"parameters - 1\"},{\"type\":11,\"content\":{\"version\":\"LinkItem/1.0\",\"style\":\"tabs\",\"links\":[{\"id\":\"182ff415-dc4f-42d3-a39a-eab397510bc7\",\"cellValue\":\"selectedTab\",\"linkTarget\":\"parameter\",\"linkLabel\":\"Overview\",\"subTarget\":\"Overview\",\"style\":\"link\"},{\"id\":\"0d78c03f-f8d7-40da-8761-3ef454b14ad8\",\"cellValue\":\"selectedTab\",\"linkTarget\":\"parameter\",\"linkLabel\":\"User Analysis\",\"subTarget\":\"UserAnalysis\",\"style\":\"link\"},{\"id\":\"security-events-tab\",\"cellValue\":\"selectedTab\",\"linkTarget\":\"parameter\",\"linkLabel\":\"Security Events\",\"subTarget\":\"SecurityEvents\",\"style\":\"link\"}]},\"name\":\"links - tabs\"},{\"type\":12,\"content\":{\"version\":\"NotebookGroup/1.0\",\"groupType\":\"editable\",\"title\":\"Overview\",\"loadType\":\"always\",\"items\":[{\"type\":3,\"content\":{\"version\":\"KqlItem/1.0\",\"query\":\"KeeperSecurityEventNewLogs_CL\\n| summarize count() by bin(TimeGenerated, 1h), Category\\n| order by TimeGenerated asc\",\"size\":1,\"title\":\"Events Over Time by Category\",\"timeContextFromParameter\":\"TimeRange\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"areachart\"},\"name\":\"events-timeline\"},{\"type\":3,\"content\":{\"version\":\"KqlItem/1.0\",\"query\":\"KeeperSecurityEventNewLogs_CL\\n| where isnotempty(RemoteAddress)\\n| extend GeoIP = geo_info_from_ip_address(RemoteAddress)\\n| extend Country = tostring(GeoIP.country), City = tostring(GeoIP.city)\\n| extend Latitude = toreal(GeoIP.latitude), Longitude = toreal(GeoIP.longitude)\\n| where isnotempty(Country)\\n| summarize EventCount = count() by Country, City, Latitude, Longitude\\n| top 20 by EventCount\",\"size\":0,\"title\":\"Geographic Distribution of Events\",\"timeContextFromParameter\":\"TimeRange\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"map\",\"mapSettings\":{\"locInfo\":\"CountryRegion\",\"locInfoColumn\":\"Country\",\"sizeSettings\":\"EventCount\",\"sizeAggregation\":\"Sum\",\"legendMetric\":\"EventCount\",\"legendAggregation\":\"Sum\",\"itemColorSettings\":{\"nodeColorField\":\"EventCount\",\"colorAggregation\":\"Sum\",\"type\":\"heatmap\",\"heatmapPalette\":\"greenRed\"}}},\"customWidth\":\"50\",\"name\":\"geographic-map\"},{\"type\":3,\"content\":{\"version\":\"KqlItem/1.0\",\"query\":\"KeeperSecurityEventNewLogs_CL\\n| distinct Username\\n| count\",\"size\":4,\"title\":\"Active Users\",\"timeContextFromParameter\":\"TimeRange\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"tiles\",\"tileSettings\":{\"titleContent\":{\"formatter\":1},\"leftContent\":{\"columnMatch\":\"Count\",\"formatter\":12,\"formatOptions\":{\"palette\":\"auto\"}},\"showBorder\":false}},\"customWidth\":\"25\",\"name\":\"active-users-tile\"},{\"type\":3,\"content\":{\"version\":\"KqlItem/1.0\",\"query\":\"KeeperSecurityEventNewLogs_CL\\n| summarize TotalEvents = count()\\n| extend TotalEvents\",\"size\":4,\"title\":\"Total Events\",\"timeContextFromParameter\":\"TimeRange\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"tiles\",\"tileSettings\":{\"titleContent\":{\"formatter\":1},\"leftContent\":{\"columnMatch\":\"TotalEvents\",\"formatter\":12,\"formatOptions\":{\"palette\":\"auto\"}},\"showBorder\":false}},\"customWidth\":\"25\",\"name\":\"total-events-tile\"},{\"type\":3,\"content\":{\"version\":\"KqlItem/1.0\",\"query\":\"KeeperSecurityEventNewLogs_CL\\n| summarize count() by Category\\n| order by count_ desc\",\"size\":1,\"title\":\"Events by Category\",\"timeContextFromParameter\":\"TimeRange\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"piechart\"},\"customWidth\":\"50\",\"name\":\"events-by-category\"},{\"type\":3,\"content\":{\"version\":\"KqlItem/1.0\",\"query\":\"KeeperSecurityEventNewLogs_CL\\n| summarize count() by AuditEvent\\n| order by count_ desc\\n| limit 10\",\"size\":1,\"title\":\"Top 10 Audit Events\",\"timeContextFromParameter\":\"TimeRange\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"barchart\"},\"customWidth\":\"50\",\"name\":\"top-audit-events\"}]},\"conditionalVisibility\":{\"parameterName\":\"selectedTab\",\"comparison\":\"isEqualTo\",\"value\":\"Overview\"},\"name\":\"Group: Overview\"},{\"type\":12,\"content\":{\"version\":\"NotebookGroup/1.0\",\"groupType\":\"editable\",\"title\":\"User Analysis\",\"items\":[{\"type\":9,\"content\":{\"version\":\"KqlParameterItem/1.0\",\"parameters\":[{\"id\":\"user-selection-method\",\"version\":\"KqlParameterItem/1.0\",\"name\":\"UserSelectionMethod\",\"label\":\"Select User Method\",\"type\":10,\"isRequired\":true,\"typeSettings\":{\"showDefault\":false},\"jsonData\":\"[\\n {\\\"value\\\": \\\"name\\\", \\\"label\\\": \\\"Select User by Name\\\", \\\"selected\\\":true },\\n {\\\"value\\\": \\\"search\\\", \\\"label\\\": \\\"Search User\\\"}\\n]\",\"timeContext\":{\"durationMs\":86400000}}],\"style\":\"above\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\"},\"name\":\"user-selection-method\"},{\"type\":9,\"content\":{\"version\":\"KqlParameterItem/1.0\",\"parameters\":[{\"id\":\"selected-username\",\"version\":\"KqlParameterItem/1.0\",\"name\":\"SelectedUsername\",\"label\":\"Select User\",\"type\":2,\"isRequired\":true,\"query\":\"KeeperSecurityEventNewLogs_CL\\n| where TimeGenerated {TimeRange:query}\\n| where isnotempty(Username)\\n| summarize Count = count() by Username\\n| order by Count desc, Username asc\\n| project Value = Username, Label = strcat(Username, ' - ', Count, ' events'), Selected = false\",\"typeSettings\":{\"showDefault\":false},\"timeContext\":{\"durationMs\":2592000000},\"timeContextFromParameter\":\"TimeRange\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"value\":\"\"}],\"style\":\"above\",\"doNotRunWhenHidden\":true,\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\"},\"conditionalVisibility\":{\"parameterName\":\"UserSelectionMethod\",\"comparison\":\"isEqualTo\",\"value\":\"name\"},\"name\":\"user-selection-dropdown\"},{\"type\":3,\"content\":{\"version\":\"KqlItem/1.0\",\"query\":\"KeeperSecurityEventNewLogs_CL\\n| where Username == '{SelectedUsername:query}'\\n| where isnotempty(RemoteAddress)\\n| extend GeoIP = geo_info_from_ip_address(RemoteAddress)\\n| extend Country = tostring(GeoIP.country), City = tostring(GeoIP.city)\\n| extend Latitude = toreal(GeoIP.latitude), Longitude = toreal(GeoIP.longitude)\\n| where isnotempty(Country) and isnotempty(Latitude)\\n| summarize EventCount = count() by Country, City, Latitude, Longitude\\n| order by EventCount desc\\n\",\"size\":0,\"title\":\"User Geographic Activity:\",\"timeContextFromParameter\":\"TimeRange\",\"exportToExcelOptions\":\"all\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"map\",\"mapSettings\":{\"locInfo\":\"LatLong\",\"latitude\":\"Latitude\",\"longitude\":\"Longitude\",\"sizeSettings\":\"EventCount\",\"sizeAggregation\":\"Sum\",\"labelSettings\":\"City\",\"legendMetric\":\"EventCount\",\"legendAggregation\":\"Sum\",\"itemColorSettings\":{\"type\":\"heatmap\",\"colorAggregation\":\"Sum\",\"nodeColorField\":\"EventCount\",\"heatmapPalette\":\"categorical\"}}},\"customWidth\":\"50\",\"name\":\"user-geographic-activity\"},{\"type\":3,\"content\":{\"version\":\"KqlItem/1.0\",\"query\":\"KeeperSecurityEventNewLogs_CL\\n| where Username == '{SelectedUsername:query}'\\n| summarize count() by bin(TimeGenerated, 1h)\\n| order by TimeGenerated asc\",\"size\":1,\"title\":\"User Activity Pattern: {SelectedUsername}\",\"timeContextFromParameter\":\"TimeRange\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"areachart\"},\"customWidth\":\"50\",\"name\":\"user-activity-pattern\"},{\"type\":3,\"content\":{\"version\":\"KqlItem/1.0\",\"query\":\"KeeperSecurityEventNewLogs_CL\\n| where Username == '{SelectedUsername:query}'\\n| extend GeoIP = geo_info_from_ip_address(RemoteAddress)\\n| extend Country = tostring(GeoIP.country), City = tostring(GeoIP.city)\\n| project TimeGenerated, Username, AuditEvent, Category, RemoteAddress, City, Country, ClientVersion, Data\\n| order by TimeGenerated desc\",\"size\":1,\"title\":\"Detailed Activity for User: {SelectedUsername}\",\"timeContextFromParameter\":\"TimeRange\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"table\",\"gridSettings\":{\"formatters\":[{\"columnMatch\":\"TimeGenerated\",\"formatter\":6},{\"columnMatch\":\"RemoteAddress\",\"formatter\":18,\"formatOptions\":{\"thresholdsOptions\":\"colors\",\"thresholdsGrid\":[{\"operator\":\"Default\",\"representation\":\"gray\"}]}}],\"filter\":true}},\"name\":\"user-detailed-activity\"},{\"type\":3,\"content\":{\"version\":\"KqlItem/1.0\",\"query\":\"KeeperSecurityEventNewLogs_CL\\n| where Username == '{SelectedUsername:query}'\\n| summarize count() by Category\\n| order by count_ desc\",\"size\":4,\"title\":\"Event Categories for {SelectedUsername}\",\"timeContextFromParameter\":\"TimeRange\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"piechart\"},\"customWidth\":\"50\",\"name\":\"user-event-categories\"},{\"type\":3,\"content\":{\"version\":\"KqlItem/1.0\",\"query\":\"KeeperSecurityEventNewLogs_CL\\n| where Username == '{SelectedUsername}'\\n| summarize count() by AuditEvent\\n| order by count_ desc\\n| limit 10\",\"size\":4,\"title\":\"Top Audit Events: {SelectedUsername}\",\"timeContextFromParameter\":\"TimeRange\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"piechart\"},\"customWidth\":\"50\",\"name\":\"user-top-events\"}]},\"conditionalVisibility\":{\"parameterName\":\"selectedTab\",\"comparison\":\"isEqualTo\",\"value\":\"UserAnalysis\"},\"name\":\"Group: UserAnalysis\"},{\"type\":12,\"content\":{\"version\":\"NotebookGroup/1.0\",\"groupType\":\"editable\",\"title\":\"Security Events\",\"items\":[{\"type\":3,\"content\":{\"version\":\"KqlItem/1.0\",\"query\":\"KeeperSecurityEventNewLogs_CL\\n| extend GeoIP = geo_info_from_ip_address(RemoteAddress)\\n| extend Country = tostring(GeoIP.country)\\n| where isnotempty(Country)\\n| summarize UniqueUsers = dcount(Username), TotalEvents = count() by Country\\n| order by TotalEvents desc\\n| limit 20\",\"size\":1,\"title\":\"Security Events by Country\",\"timeContextFromParameter\":\"TimeRange\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"table\",\"gridSettings\":{\"formatters\":[{\"columnMatch\":\"TotalEvents\",\"formatter\":3,\"formatOptions\":{\"palette\":\"greenRed\"}},{\"columnMatch\":\"UniqueUsers\",\"formatter\":3,\"formatOptions\":{\"palette\":\"blue\"}}]}},\"customWidth\":\"50\",\"name\":\"security-events-by-country\"},{\"type\":3,\"content\":{\"version\":\"KqlItem/1.0\",\"query\":\"KeeperSecurityEventNewLogs_CL\\n| summarize EventCount = count() by Username\\n| order by EventCount desc\\n| limit 20\",\"size\":1,\"title\":\"Most Active Users\",\"timeContextFromParameter\":\"TimeRange\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"barchart\"},\"customWidth\":\"50\",\"name\":\"most-active-users\"},{\"type\":3,\"content\":{\"version\":\"KqlItem/1.0\",\"query\":\"KeeperSecurityEventNewLogs_CL\\n| extend Hour = datetime_part('hour', TimeGenerated)\\n| summarize EventCount = count() by Hour\\n| order by Hour asc\",\"size\":1,\"title\":\"Activity by Hour of Day\",\"timeContextFromParameter\":\"TimeRange\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"columnchart\"},\"name\":\"activity-by-hour\"},{\"type\":3,\"content\":{\"version\":\"KqlItem/1.0\",\"query\":\"KeeperSecurityEventNewLogs_CL\\n| summarize EventCount = count() by RemoteAddress\\n| order by EventCount desc\\n| limit 20\",\"size\":1,\"title\":\"Top Source IP Addresses\",\"timeContextFromParameter\":\"TimeRange\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"table\",\"gridSettings\":{\"formatters\":[{\"columnMatch\":\"RemoteAddress\",\"formatter\":18,\"formatOptions\":{\"thresholdsOptions\":\"colors\",\"thresholdsGrid\":[{\"operator\":\"Default\",\"representation\":\"gray\"}]}},{\"columnMatch\":\"EventCount\",\"formatter\":3,\"formatOptions\":{\"palette\":\"greenRed\"}}]}},\"name\":\"top-source-ips\"}]},\"conditionalVisibility\":{\"parameterName\":\"selectedTab\",\"comparison\":\"isEqualTo\",\"value\":\"SecurityEvents\"},\"name\":\"Group: SecurityEvents\"}],\"fromTemplateId\":\"sentinel-KeeperSecurityDashboard\",\"$schema\":\"https://github.com/Microsoft/Application-Insights-Workbooks/blob/master/schema/workbook.json\"}\n",
+                "serializedData": "\u007b\"version\":\"Notebook/1.0\",\"items\":[\u007b\"type\":1,\"content\":\u007b\"json\":\"## Keeper Security Audit Logs Analysis\"\u007d,\"name\":\"text - 1\"\u007d,\u007b\"type\":9,\"content\":\u007b\"version\":\"KqlParameterItem/1.0\",\"crossComponentResources\":[\"\u007bSubscription\u007d\"],\"parameters\":[\u007b\"id\":\"1ca69445-60fc-4806-b43d-ac7e6aad630a\",\"version\":\"KqlParameterItem/1.0\",\"name\":\"Subscription\",\"type\":6,\"isRequired\":true,\"value\":\"/subscriptions/8c6a2ccf-3647-416c-b18c-4d9299c73e59\",\"typeSettings\":\u007b\"includeAll\":false\u007d,\"label\":\"☁️ Subscription\"\u007d,\u007b\"id\":\"e94aafa3-c5d9-4523-89f0-4e87aa754511\",\"version\":\"KqlParameterItem/1.0\",\"name\":\"Workspace\",\"type\":5,\"isRequired\":true,\"query\":\"Resources \\n| where type =~ \\\"microsoft.operationalinsights/workspaces\\\" \\n| order by name \\n| project id, name, selected=row_number()==1, group=resourceGroup\",\"crossComponentResources\":[\"\u007bSubscription\u007d\"],\"typeSettings\":\u007b\"resourceTypeFilter\":\u007b\"microsoft.operationalinsights/workspaces\":true\u007d\u007d,\"queryType\":1,\"resourceType\":\"microsoft.resourcegraph/resources\",\"label\":\"🗂️ Workspace\",\"value\":\"\"\u007d,\u007b\"id\":\"c4b69c01-2263-4ada-8d9c-43433b739ff3\",\"version\":\"KqlParameterItem/1.0\",\"name\":\"TimeRange\",\"type\":4,\"isRequired\":true,\"value\":\u007b\"durationMs\":2592000000\u007d,\"typeSettings\":\u007b\"selectableValues\":[\u007b\"durationMs\":3600000\u007d,\u007b\"durationMs\":14400000\u007d,\u007b\"durationMs\":43200000\u007d,\u007b\"durationMs\":86400000\u007d,\u007b\"durationMs\":172800000\u007d,\u007b\"durationMs\":604800000\u007d,\u007b\"durationMs\":1209600000\u007d,\u007b\"durationMs\":2592000000\u007d],\"allowCustom\":true\u007d,\"label\":\"⏱️ Time Range\"\u007d],\"style\":\"above\",\"queryType\":1,\"resourceType\":\"microsoft.resourcegraph/resources\"\u007d,\"name\":\"parameters - 1\"\u007d,\u007b\"type\":11,\"content\":\u007b\"version\":\"LinkItem/1.0\",\"style\":\"tabs\",\"links\":[\u007b\"id\":\"182ff415-dc4f-42d3-a39a-eab397510bc7\",\"cellValue\":\"selectedTab\",\"linkTarget\":\"parameter\",\"linkLabel\":\"Overview\",\"subTarget\":\"Overview\",\"style\":\"link\"\u007d,\u007b\"id\":\"0d78c03f-f8d7-40da-8761-3ef454b14ad8\",\"cellValue\":\"selectedTab\",\"linkTarget\":\"parameter\",\"linkLabel\":\"User Analysis\",\"subTarget\":\"UserAnalysis\",\"style\":\"link\"\u007d,\u007b\"id\":\"security-events-tab\",\"cellValue\":\"selectedTab\",\"linkTarget\":\"parameter\",\"linkLabel\":\"Security Events\",\"subTarget\":\"SecurityEvents\",\"style\":\"link\"\u007d]\u007d,\"name\":\"links - tabs\"\u007d,\u007b\"type\":12,\"content\":\u007b\"version\":\"NotebookGroup/1.0\",\"groupType\":\"editable\",\"title\":\"Overview\",\"loadType\":\"always\",\"items\":[\u007b\"type\":3,\"content\":\u007b\"version\":\"KqlItem/1.0\",\"query\":\"KeeperSecurityEventNewLogs_CL\\n| summarize count() by bin(TimeGenerated, 1h), Category\\n| order by TimeGenerated asc\",\"size\":1,\"title\":\"Events Over Time by Category\",\"timeContextFromParameter\":\"TimeRange\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"areachart\"\u007d,\"name\":\"events-timeline\"\u007d,\u007b\"type\":3,\"content\":\u007b\"version\":\"KqlItem/1.0\",\"query\":\"KeeperSecurityEventNewLogs_CL\\n| where isnotempty(RemoteAddress)\\n| extend GeoIP = geo_info_from_ip_address(RemoteAddress)\\n| extend Country = tostring(GeoIP.country), City = tostring(GeoIP.city)\\n| extend Latitude = toreal(GeoIP.latitude), Longitude = toreal(GeoIP.longitude)\\n| where isnotempty(Country)\\n| summarize EventCount = count() by Country, City, Latitude, Longitude\\n| top 20 by EventCount\",\"size\":0,\"title\":\"Geographic Distribution of Events\",\"timeContextFromParameter\":\"TimeRange\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"map\",\"mapSettings\":\u007b\"locInfo\":\"CountryRegion\",\"locInfoColumn\":\"Country\",\"sizeSettings\":\"EventCount\",\"sizeAggregation\":\"Sum\",\"legendMetric\":\"EventCount\",\"legendAggregation\":\"Sum\",\"itemColorSettings\":\u007b\"nodeColorField\":\"EventCount\",\"colorAggregation\":\"Sum\",\"type\":\"heatmap\",\"heatmapPalette\":\"greenRed\"\u007d\u007d\u007d,\"customWidth\":\"50\",\"name\":\"geographic-map\"\u007d,\u007b\"type\":3,\"content\":\u007b\"version\":\"KqlItem/1.0\",\"query\":\"KeeperSecurityEventNewLogs_CL\\n| distinct Username\\n| count\",\"size\":4,\"title\":\"Active Users\",\"timeContextFromParameter\":\"TimeRange\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"tiles\",\"tileSettings\":\u007b\"titleContent\":\u007b\"formatter\":1\u007d,\"leftContent\":\u007b\"columnMatch\":\"Count\",\"formatter\":12,\"formatOptions\":\u007b\"palette\":\"auto\"\u007d\u007d,\"showBorder\":false\u007d\u007d,\"customWidth\":\"25\",\"name\":\"active-users-tile\"\u007d,\u007b\"type\":3,\"content\":\u007b\"version\":\"KqlItem/1.0\",\"query\":\"KeeperSecurityEventNewLogs_CL\\n| summarize TotalEvents = count()\\n| extend TotalEvents\",\"size\":4,\"title\":\"Total Events\",\"timeContextFromParameter\":\"TimeRange\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"tiles\",\"tileSettings\":\u007b\"titleContent\":\u007b\"formatter\":1\u007d,\"leftContent\":\u007b\"columnMatch\":\"TotalEvents\",\"formatter\":12,\"formatOptions\":\u007b\"palette\":\"auto\"\u007d\u007d,\"showBorder\":false\u007d\u007d,\"customWidth\":\"25\",\"name\":\"total-events-tile\"\u007d,\u007b\"type\":3,\"content\":\u007b\"version\":\"KqlItem/1.0\",\"query\":\"KeeperSecurityEventNewLogs_CL\\n| summarize count() by Category\\n| order by count_ desc\",\"size\":1,\"title\":\"Events by Category\",\"timeContextFromParameter\":\"TimeRange\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"piechart\"\u007d,\"customWidth\":\"50\",\"name\":\"events-by-category\"\u007d,\u007b\"type\":3,\"content\":\u007b\"version\":\"KqlItem/1.0\",\"query\":\"KeeperSecurityEventNewLogs_CL\\n| summarize count() by AuditEvent\\n| order by count_ desc\\n| limit 10\",\"size\":1,\"title\":\"Top 10 Audit Events\",\"timeContextFromParameter\":\"TimeRange\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"barchart\"\u007d,\"customWidth\":\"50\",\"name\":\"top-audit-events\"\u007d]\u007d,\"conditionalVisibility\":\u007b\"parameterName\":\"selectedTab\",\"comparison\":\"isEqualTo\",\"value\":\"Overview\"\u007d,\"name\":\"Group: Overview\"\u007d,\u007b\"type\":12,\"content\":\u007b\"version\":\"NotebookGroup/1.0\",\"groupType\":\"editable\",\"title\":\"User Analysis\",\"items\":[\u007b\"type\":9,\"content\":\u007b\"version\":\"KqlParameterItem/1.0\",\"parameters\":[\u007b\"id\":\"user-selection-method\",\"version\":\"KqlParameterItem/1.0\",\"name\":\"UserSelectionMethod\",\"label\":\"Select User Method\",\"type\":10,\"isRequired\":true,\"typeSettings\":\u007b\"showDefault\":false\u007d,\"jsonData\":\"[\\n \u007b\\\"value\\\": \\\"name\\\", \\\"label\\\": \\\"Select User by Name\\\", \\\"selected\\\":true \u007d,\\n \u007b\\\"value\\\": \\\"search\\\", \\\"label\\\": \\\"Search User\\\"\u007d\\n]\",\"timeContext\":\u007b\"durationMs\":86400000\u007d\u007d],\"style\":\"above\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\"\u007d,\"name\":\"user-selection-method\"\u007d,\u007b\"type\":9,\"content\":\u007b\"version\":\"KqlParameterItem/1.0\",\"parameters\":[\u007b\"id\":\"selected-username\",\"version\":\"KqlParameterItem/1.0\",\"name\":\"SelectedUsername\",\"label\":\"Select User\",\"type\":2,\"isRequired\":true,\"query\":\"KeeperSecurityEventNewLogs_CL\\n| where TimeGenerated \u007bTimeRange:query\u007d\\n| where isnotempty(Username)\\n| summarize Count = count() by Username\\n| order by Count desc, Username asc\\n| project Value = Username, Label = strcat(Username, ' - ', Count, ' events'), Selected = false\",\"typeSettings\":\u007b\"showDefault\":false\u007d,\"timeContext\":\u007b\"durationMs\":2592000000\u007d,\"timeContextFromParameter\":\"TimeRange\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"value\":\"\"\u007d],\"style\":\"above\",\"doNotRunWhenHidden\":true,\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\"\u007d,\"conditionalVisibility\":\u007b\"parameterName\":\"UserSelectionMethod\",\"comparison\":\"isEqualTo\",\"value\":\"name\"\u007d,\"name\":\"user-selection-dropdown\"\u007d,\u007b\"type\":3,\"content\":\u007b\"version\":\"KqlItem/1.0\",\"query\":\"KeeperSecurityEventNewLogs_CL\\n| where Username == '\u007bSelectedUsername:query\u007d'\\n| where isnotempty(RemoteAddress)\\n| extend GeoIP = geo_info_from_ip_address(RemoteAddress)\\n| extend Country = tostring(GeoIP.country), City = tostring(GeoIP.city)\\n| extend Latitude = toreal(GeoIP.latitude), Longitude = toreal(GeoIP.longitude)\\n| where isnotempty(Country) and isnotempty(Latitude)\\n| summarize EventCount = count() by Country, City, Latitude, Longitude\\n| order by EventCount desc\\n\",\"size\":0,\"title\":\"User Geographic Activity:\",\"timeContextFromParameter\":\"TimeRange\",\"exportToExcelOptions\":\"all\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"map\",\"mapSettings\":\u007b\"locInfo\":\"LatLong\",\"latitude\":\"Latitude\",\"longitude\":\"Longitude\",\"sizeSettings\":\"EventCount\",\"sizeAggregation\":\"Sum\",\"labelSettings\":\"City\",\"legendMetric\":\"EventCount\",\"legendAggregation\":\"Sum\",\"itemColorSettings\":\u007b\"type\":\"heatmap\",\"colorAggregation\":\"Sum\",\"nodeColorField\":\"EventCount\",\"heatmapPalette\":\"categorical\"\u007d\u007d\u007d,\"customWidth\":\"50\",\"name\":\"user-geographic-activity\"\u007d,\u007b\"type\":3,\"content\":\u007b\"version\":\"KqlItem/1.0\",\"query\":\"KeeperSecurityEventNewLogs_CL\\n| where Username == '\u007bSelectedUsername:query\u007d'\\n| summarize count() by bin(TimeGenerated, 1h)\\n| order by TimeGenerated asc\",\"size\":1,\"title\":\"User Activity Pattern: \u007bSelectedUsername\u007d\",\"timeContextFromParameter\":\"TimeRange\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"areachart\"\u007d,\"customWidth\":\"50\",\"name\":\"user-activity-pattern\"\u007d,\u007b\"type\":3,\"content\":\u007b\"version\":\"KqlItem/1.0\",\"query\":\"KeeperSecurityEventNewLogs_CL\\n| where Username == '\u007bSelectedUsername:query\u007d'\\n| extend GeoIP = geo_info_from_ip_address(RemoteAddress)\\n| extend Country = tostring(GeoIP.country), City = tostring(GeoIP.city)\\n| project TimeGenerated, Username, AuditEvent, Category, RemoteAddress, City, Country, ClientVersion, Data\\n| order by TimeGenerated desc\",\"size\":1,\"title\":\"Detailed Activity for User: \u007bSelectedUsername\u007d\",\"timeContextFromParameter\":\"TimeRange\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"table\",\"gridSettings\":\u007b\"formatters\":[\u007b\"columnMatch\":\"TimeGenerated\",\"formatter\":6\u007d,\u007b\"columnMatch\":\"RemoteAddress\",\"formatter\":18,\"formatOptions\":\u007b\"thresholdsOptions\":\"colors\",\"thresholdsGrid\":[\u007b\"operator\":\"Default\",\"representation\":\"gray\"\u007d]\u007d\u007d],\"filter\":true\u007d\u007d,\"name\":\"user-detailed-activity\"\u007d,\u007b\"type\":3,\"content\":\u007b\"version\":\"KqlItem/1.0\",\"query\":\"KeeperSecurityEventNewLogs_CL\\n| where Username == '\u007bSelectedUsername:query\u007d'\\n| summarize count() by Category\\n| order by count_ desc\",\"size\":4,\"title\":\"Event Categories for \u007bSelectedUsername\u007d\",\"timeContextFromParameter\":\"TimeRange\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"piechart\"\u007d,\"customWidth\":\"50\",\"name\":\"user-event-categories\"\u007d,\u007b\"type\":3,\"content\":\u007b\"version\":\"KqlItem/1.0\",\"query\":\"KeeperSecurityEventNewLogs_CL\\n| where Username == '\u007bSelectedUsername\u007d'\\n| summarize count() by AuditEvent\\n| order by count_ desc\\n| limit 10\",\"size\":4,\"title\":\"Top Audit Events: \u007bSelectedUsername\u007d\",\"timeContextFromParameter\":\"TimeRange\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"piechart\"\u007d,\"customWidth\":\"50\",\"name\":\"user-top-events\"\u007d]\u007d,\"conditionalVisibility\":\u007b\"parameterName\":\"selectedTab\",\"comparison\":\"isEqualTo\",\"value\":\"UserAnalysis\"\u007d,\"name\":\"Group: UserAnalysis\"\u007d,\u007b\"type\":12,\"content\":\u007b\"version\":\"NotebookGroup/1.0\",\"groupType\":\"editable\",\"title\":\"Security Events\",\"items\":[\u007b\"type\":3,\"content\":\u007b\"version\":\"KqlItem/1.0\",\"query\":\"KeeperSecurityEventNewLogs_CL\\n| extend GeoIP = geo_info_from_ip_address(RemoteAddress)\\n| extend Country = tostring(GeoIP.country)\\n| where isnotempty(Country)\\n| summarize UniqueUsers = dcount(Username), TotalEvents = count() by Country\\n| order by TotalEvents desc\\n| limit 20\",\"size\":1,\"title\":\"Security Events by Country\",\"timeContextFromParameter\":\"TimeRange\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"table\",\"gridSettings\":\u007b\"formatters\":[\u007b\"columnMatch\":\"TotalEvents\",\"formatter\":3,\"formatOptions\":\u007b\"palette\":\"greenRed\"\u007d\u007d,\u007b\"columnMatch\":\"UniqueUsers\",\"formatter\":3,\"formatOptions\":\u007b\"palette\":\"blue\"\u007d\u007d]\u007d\u007d,\"customWidth\":\"50\",\"name\":\"security-events-by-country\"\u007d,\u007b\"type\":3,\"content\":\u007b\"version\":\"KqlItem/1.0\",\"query\":\"KeeperSecurityEventNewLogs_CL\\n| summarize EventCount = count() by Username\\n| order by EventCount desc\\n| limit 20\",\"size\":1,\"title\":\"Most Active Users\",\"timeContextFromParameter\":\"TimeRange\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"barchart\"\u007d,\"customWidth\":\"50\",\"name\":\"most-active-users\"\u007d,\u007b\"type\":3,\"content\":\u007b\"version\":\"KqlItem/1.0\",\"query\":\"KeeperSecurityEventNewLogs_CL\\n| extend Hour = datetime_part('hour', TimeGenerated)\\n| summarize EventCount = count() by Hour\\n| order by Hour asc\",\"size\":1,\"title\":\"Activity by Hour of Day\",\"timeContextFromParameter\":\"TimeRange\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"columnchart\"\u007d,\"name\":\"activity-by-hour\"\u007d,\u007b\"type\":3,\"content\":\u007b\"version\":\"KqlItem/1.0\",\"query\":\"KeeperSecurityEventNewLogs_CL\\n| summarize EventCount = count() by RemoteAddress\\n| order by EventCount desc\\n| limit 20\",\"size\":1,\"title\":\"Top Source IP Addresses\",\"timeContextFromParameter\":\"TimeRange\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"table\",\"gridSettings\":\u007b\"formatters\":[\u007b\"columnMatch\":\"RemoteAddress\",\"formatter\":18,\"formatOptions\":\u007b\"thresholdsOptions\":\"colors\",\"thresholdsGrid\":[\u007b\"operator\":\"Default\",\"representation\":\"gray\"\u007d]\u007d\u007d,\u007b\"columnMatch\":\"EventCount\",\"formatter\":3,\"formatOptions\":\u007b\"palette\":\"greenRed\"\u007d\u007d]\u007d\u007d,\"name\":\"top-source-ips\"\u007d]\u007d,\"conditionalVisibility\":\u007b\"parameterName\":\"selectedTab\",\"comparison\":\"isEqualTo\",\"value\":\"SecurityEvents\"\u007d,\"name\":\"Group: SecurityEvents\"\u007d],\"fromTemplateId\":\"sentinel-KeeperSecurityDashboard\",\"$schema\":\"https://github.com/Microsoft/Application-Insights-Workbooks/blob/master/schema/workbook.json\"\u007d\r\n",
                 "version": "1.0",
                 "sourceId": "[variables('workspaceResourceId')]",
                 "category": "sentinel"
@@ -1040,7 +1088,7 @@
               "apiVersion": "2022-01-01-preview",
               "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('Workbook-', last(split(variables('workbookId1'),'/'))))]",
               "properties": {
-                "description": "@{workbookKey=KeeperSecurityDashboard; logoFileName=keeper_security.svg; description=This workbook contains visualizations and insights in the Keeper Security environment.; dataTypesDependencies=System.Object[]; dataConnectorsDependencies=System.Object[]; previewImagesFileNames=System.Object[]; version=1.0.0; title=Keeper Security Dashboard; templateRelativePath=KeeperSecurityDashboard.json; subtitle=; provider=Keeper Security}.description",
+                "description": "@\u007bworkbookKey=KeeperSecurityDashboard; logoFileName=keeper_security.svg; description=This workbook contains visualizations and insights in the Keeper Security environment.; dataTypesDependencies=System.Object[]; dataConnectorsDependencies=System.Object[]; previewImagesFileNames=System.Object[]; version=1.0.0; title=Keeper Security Dashboard; templateRelativePath=KeeperSecurityDashboard.json; subtitle=; provider=Keeper Security\u007d.description",
                 "parentId": "[variables('workbookId1')]",
                 "contentId": "[variables('_workbookContentId1')]",
                 "kind": "Workbook",
@@ -1088,19 +1136,20 @@
         "contentProductId": "[variables('_workbookcontentProductId1')]",
         "id": "[variables('_workbookcontentProductId1')]",
         "version": "[variables('workbookVersion1')]"
-      }
+      },
+      "condition": "[parameters('DeployWorkbook')]"
     },
     {
       "type": "Microsoft.OperationalInsights/workspaces/providers/contentPackages",
       "apiVersion": "2023-04-01-preview",
       "location": "[parameters('workspace-location')]",
       "properties": {
-        "version": "3.0.1",
+        "version": "3.2.2",
         "kind": "Solution",
         "contentSchemaVersion": "3.0.0",
         "displayName": "Keeper Security",
         "publisherDisplayName": "Keeper Security",
-        "descriptionHtml": "<p><strong>Note:</strong> Please refer to the following before installing the solution:</p>\n<p>• Review the solution <a href=\"https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/Keeper%20Security/ReleaseNotes.md\">Release Notes</a></p>\n<p>• There may be <a href=\"https://aka.ms/sentinelsolutionsknownissues\">known issues</a> pertaining to this Solution, please refer to them before installing.</p>\n<p>The <a href=\"https://keepersecurity.com/\">Keeper Security</a> solution for Microsoft Sentinel enables you to ingest <a href=\"https://keepersecurity.com/\">Keeper Security</a> forwarded into Microsoft Sentinel using the Microsoft Sentinel Analytics Workspace.</p>\n<p><strong>Data Connectors:</strong> 1, <strong>Workbooks:</strong> 1, <strong>Analytic Rules:</strong> 2</p>\n<p><a href=\"https://aka.ms/azuresentinel\">Learn more about Microsoft Sentinel</a> | <a href=\"https://aka.ms/azuresentinelsolutionsdoc\">Learn more about Solutions</a></p>\n",
+        "descriptionHtml": "<p><strong>Note:</strong> Please refer to the following before installing the solution:</p>\n<p>• Review the solution <a href=\"https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/Keeper%20Security/ReleaseNotes.md\">Release Notes</a></p>\n<p>• There may be <a href=\"https://aka.ms/sentinelsolutionsknownissues\">known issues</a> pertaining to this Solution, please refer to them before installing.</p>\n<p>The <a href=\"https://keepersecurity.com/\">Keeper Security</a> solution for Microsoft Sentinel enables you to ingest <a href=\"https://keepersecurity.com/\">Keeper Security</a> forwarded into Microsoft Sentinel using the Microsoft Sentinel Analytics Workspace.</p>\n<p><strong>Data Connectors:</strong> 1, <strong>Workbooks:</strong> 1, <strong>Analytic Rules:</strong> 2, <strong>XDR Detections:</strong> 2, <strong>XDR Workbooks:</strong> 1</p>\n<p><a href=\"https://aka.ms/azuresentinel\">Learn more about Microsoft Sentinel</a> | <a href=\"https://aka.ms/azuresentinelsolutionsdoc\">Learn more about Solutions</a></p>\n",
         "contentKind": "Solution",
         "contentProductId": "[variables('_solutioncontentProductId')]",
         "id": "[variables('_solutioncontentProductId')]",
@@ -1144,6 +1193,21 @@
               "kind": "Workbook",
               "contentId": "[variables('_workbookContentId1')]",
               "version": "[variables('workbookVersion1')]"
+            },
+            {
+              "kind": "CustomDetection",
+              "contentId": "xdr-f031fbbc-37d8-4667-b795-d386bf2b5ab2",
+              "version": "3.1.1"
+            },
+            {
+              "kind": "CustomDetection",
+              "contentId": "xdr-75ffc8a4-86db-4f48-8506-cb4c049be484",
+              "version": "3.1.1"
+            },
+            {
+              "kind": "DefenderWorkbook",
+              "contentId": "96269113-da64-5a30-8779-aec7fe0dc951",
+              "version": "3.2.2"
             }
           ]
         },
@@ -1160,6 +1224,1574 @@
         }
       },
       "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('_solutionId'))]"
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "KeeperSecurity-CD-xdr-f031fbbc-37d8-4667-b795-d386bf2b5ab2",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "mode": "Incremental",
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "languageVersion": "2.0",
+          "contentVersion": "1.0.0.0",
+          "imports": {
+            "MicrosoftSecurity": {
+              "provider": "MicrosoftSecurity",
+              "version": "1.0.0"
+            }
+          },
+          "resources": {
+            "detectionRule": {
+              "import": "MicrosoftSecurity",
+              "type": "Microsoft.Security/detectionRules@2026-06-01-preview",
+              "properties": {
+                "detectionAction": {
+                  "alertTemplate": {
+                    "entityMappings": {
+                      "ips": [
+                        {
+                          "addressColumn": "RemoteAddress",
+                          "id": "[if(true(), 'ip1', 'ip1')]"
+                        }
+                      ]
+                    },
+                    "tactics": [
+                      {
+                        "tactic": "Persistence",
+                        "techniques": [
+                          {
+                            "technique": "T1556"
+                          }
+                        ]
+                      }
+                    ],
+                    "severity": "informational",
+                    "customDetails": {
+                      "AccountFullName": "Username"
+                    },
+                    "description": "'Creates an informational incident based on Keeper Security Password Changed data in Microsoft Sentinel'",
+                    "title": "Keeper Security - Password Changed"
+                  }
+                },
+                "id": "[if(true(), 'xdr-f031fbbc-37d8-4667-b795-d386bf2b5ab2', 'xdr-f031fbbc-37d8-4667-b795-d386bf2b5ab2')]",
+                "status": "disabled",
+                "displayName": "Keeper Security - Password Changed",
+                "queryCondition": {
+                  "queryText": "KeeperSecurityEventNewLogs_CL\n| where AuditEvent == \"change_master_password\""
+                },
+                "schedule": {
+                  "frequency": "PT1H"
+                },
+                "contentProvenance": {
+                  "packageId": "[if(true(), 'keepersecurity.keeper-security-integration', 'keepersecurity.keeper-security-integration')]",
+                  "packageVersion": "3.2.2",
+                  "contentId": "xdr-f031fbbc-37d8-4667-b795-d386bf2b5ab2",
+                  "contentVersion": "3.1.1"
+                }
+              }
+            }
+          }
+        }
+      },
+      "condition": "[parameters('DeployCustomDetection')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-cd-',uniquestring('xdr-f031fbbc-37d8-4667-b795-d386bf2b5ab2')))]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Resources/deployments', 'KeeperSecurity-CD-xdr-f031fbbc-37d8-4667-b795-d386bf2b5ab2')]",
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "'Creates an informational incident based on Keeper Security Password Changed data in Microsoft Sentinel'",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "languageVersion": "2.0",
+          "contentVersion": "1.0.0",
+          "imports": {
+            "MicrosoftSecurity": {
+              "provider": "MicrosoftSecurity",
+              "version": "1.0.0"
+            }
+          },
+          "resources": {
+            "detectionRule": {
+              "import": "MicrosoftSecurity",
+              "type": "Microsoft.Security/detectionRules@2026-06-01-preview",
+              "properties": {
+                "detectionAction": {
+                  "alertTemplate": {
+                    "entityMappings": {
+                      "ips": [
+                        {
+                          "addressColumn": "RemoteAddress",
+                          "id": "[if(true(), 'ip1', 'ip1')]"
+                        }
+                      ]
+                    },
+                    "tactics": [
+                      {
+                        "tactic": "Persistence",
+                        "techniques": [
+                          {
+                            "technique": "T1556"
+                          }
+                        ]
+                      }
+                    ],
+                    "severity": "informational",
+                    "customDetails": {
+                      "AccountFullName": "Username"
+                    },
+                    "description": "'Creates an informational incident based on Keeper Security Password Changed data in Microsoft Sentinel'",
+                    "title": "Keeper Security - Password Changed"
+                  }
+                },
+                "id": "[if(true(), 'xdr-f031fbbc-37d8-4667-b795-d386bf2b5ab2', 'xdr-f031fbbc-37d8-4667-b795-d386bf2b5ab2')]",
+                "status": "disabled",
+                "displayName": "Keeper Security - Password Changed",
+                "queryCondition": {
+                  "queryText": "KeeperSecurityEventNewLogs_CL\n| where AuditEvent == \"change_master_password\""
+                },
+                "schedule": {
+                  "frequency": "PT1H"
+                },
+                "contentProvenance": {
+                  "packageId": "[if(true(), 'keepersecurity.keeper-security-integration', 'keepersecurity.keeper-security-integration')]",
+                  "packageVersion": "3.2.2",
+                  "contentId": "xdr-f031fbbc-37d8-4667-b795-d386bf2b5ab2",
+                  "contentVersion": "3.1.1"
+                }
+              }
+            }
+          }
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "xdr-f031fbbc-37d8-4667-b795-d386bf2b5ab2",
+        "contentKind": "CustomDetection",
+        "displayName": "Keeper Security - Password Changed",
+        "contentProductId": "[concat(take(variables('_solutionId'),50),'-','cd','-', uniqueString(concat(variables('_solutionId'),'-','CustomDetection','-','xdr-f031fbbc-37d8-4667-b795-d386bf2b5ab2','-','3.1.1')))]",
+        "id": "[concat(take(variables('_solutionId'),50),'-','cd','-', uniqueString(concat(variables('_solutionId'),'-','CustomDetection','-','xdr-f031fbbc-37d8-4667-b795-d386bf2b5ab2','-','3.1.1')))]",
+        "version": "3.1.1",
+        "contentProvenance": {
+          "packageId": "[if(true(), 'keepersecurity.keeper-security-integration', 'keepersecurity.keeper-security-integration')]",
+          "packageVersion": "3.2.2",
+          "contentId": "xdr-f031fbbc-37d8-4667-b795-d386bf2b5ab2",
+          "contentVersion": "3.1.1",
+          "requiredWorkloads": [
+            {
+              "dataTypes": [
+                "KeeperSecurityEventNewLogs_CL"
+              ],
+              "workload": "sentinel"
+            }
+          ],
+          "requiredDataConnectors": [
+            {
+              "dataTypes": [
+                "KeeperSecurityEventNewLogs_CL"
+              ],
+              "connectorId": "KeeperSecurityPush2"
+            }
+          ]
+        }
+      },
+      "condition": "[parameters('DeployCustomDetection')]"
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "KeeperSecurity-CD-xdr-75ffc8a4-86db-4f48-8506-cb4c049be484",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "mode": "Incremental",
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "languageVersion": "2.0",
+          "contentVersion": "1.0.0.0",
+          "imports": {
+            "MicrosoftSecurity": {
+              "provider": "MicrosoftSecurity",
+              "version": "1.0.0"
+            }
+          },
+          "resources": {
+            "detectionRule": {
+              "import": "MicrosoftSecurity",
+              "type": "Microsoft.Security/detectionRules@2026-06-01-preview",
+              "properties": {
+                "detectionAction": {
+                  "alertTemplate": {
+                    "entityMappings": {
+                      "ips": [
+                        {
+                          "addressColumn": "RemoteAddress",
+                          "id": "[if(true(), 'ip1', 'ip1')]"
+                        }
+                      ]
+                    },
+                    "tactics": [
+                      {
+                        "tactic": "Persistence",
+                        "techniques": [
+                          {
+                            "technique": "T1556"
+                          }
+                        ]
+                      }
+                    ],
+                    "severity": "informational",
+                    "customDetails": {
+                      "AccountFullName": "Username"
+                    },
+                    "description": "'Creates an informational incident based on Keeper Security User MFA Changed data in Microsoft Sentinel'",
+                    "title": "Keeper Security - User MFA Changed"
+                  }
+                },
+                "id": "[if(true(), 'xdr-75ffc8a4-86db-4f48-8506-cb4c049be484', 'xdr-75ffc8a4-86db-4f48-8506-cb4c049be484')]",
+                "status": "disabled",
+                "displayName": "Keeper Security - User MFA Changed",
+                "queryCondition": {
+                  "queryText": "KeeperSecurityEventNewLogs_CL\n| where AuditEvent in (```set_two_factor_off```, ```set_two_factor_on```)"
+                },
+                "schedule": {
+                  "frequency": "PT1H"
+                },
+                "contentProvenance": {
+                  "packageId": "[if(true(), 'keepersecurity.keeper-security-integration', 'keepersecurity.keeper-security-integration')]",
+                  "packageVersion": "3.2.2",
+                  "contentId": "xdr-75ffc8a4-86db-4f48-8506-cb4c049be484",
+                  "contentVersion": "3.1.1"
+                }
+              }
+            }
+          }
+        }
+      },
+      "condition": "[parameters('DeployCustomDetection')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-cd-',uniquestring('xdr-75ffc8a4-86db-4f48-8506-cb4c049be484')))]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Resources/deployments', 'KeeperSecurity-CD-xdr-75ffc8a4-86db-4f48-8506-cb4c049be484')]",
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "'Creates an informational incident based on Keeper Security User MFA Changed data in Microsoft Sentinel'",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "languageVersion": "2.0",
+          "contentVersion": "1.0.0",
+          "imports": {
+            "MicrosoftSecurity": {
+              "provider": "MicrosoftSecurity",
+              "version": "1.0.0"
+            }
+          },
+          "resources": {
+            "detectionRule": {
+              "import": "MicrosoftSecurity",
+              "type": "Microsoft.Security/detectionRules@2026-06-01-preview",
+              "properties": {
+                "detectionAction": {
+                  "alertTemplate": {
+                    "entityMappings": {
+                      "ips": [
+                        {
+                          "addressColumn": "RemoteAddress",
+                          "id": "[if(true(), 'ip1', 'ip1')]"
+                        }
+                      ]
+                    },
+                    "tactics": [
+                      {
+                        "tactic": "Persistence",
+                        "techniques": [
+                          {
+                            "technique": "T1556"
+                          }
+                        ]
+                      }
+                    ],
+                    "severity": "informational",
+                    "customDetails": {
+                      "AccountFullName": "Username"
+                    },
+                    "description": "'Creates an informational incident based on Keeper Security User MFA Changed data in Microsoft Sentinel'",
+                    "title": "Keeper Security - User MFA Changed"
+                  }
+                },
+                "id": "[if(true(), 'xdr-75ffc8a4-86db-4f48-8506-cb4c049be484', 'xdr-75ffc8a4-86db-4f48-8506-cb4c049be484')]",
+                "status": "disabled",
+                "displayName": "Keeper Security - User MFA Changed",
+                "queryCondition": {
+                  "queryText": "KeeperSecurityEventNewLogs_CL\n| where AuditEvent in (```set_two_factor_off```, ```set_two_factor_on```)"
+                },
+                "schedule": {
+                  "frequency": "PT1H"
+                },
+                "contentProvenance": {
+                  "packageId": "[if(true(), 'keepersecurity.keeper-security-integration', 'keepersecurity.keeper-security-integration')]",
+                  "packageVersion": "3.2.2",
+                  "contentId": "xdr-75ffc8a4-86db-4f48-8506-cb4c049be484",
+                  "contentVersion": "3.1.1"
+                }
+              }
+            }
+          }
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "xdr-75ffc8a4-86db-4f48-8506-cb4c049be484",
+        "contentKind": "CustomDetection",
+        "displayName": "Keeper Security - User MFA Changed",
+        "contentProductId": "[concat(take(variables('_solutionId'),50),'-','cd','-', uniqueString(concat(variables('_solutionId'),'-','CustomDetection','-','xdr-75ffc8a4-86db-4f48-8506-cb4c049be484','-','3.1.1')))]",
+        "id": "[concat(take(variables('_solutionId'),50),'-','cd','-', uniqueString(concat(variables('_solutionId'),'-','CustomDetection','-','xdr-75ffc8a4-86db-4f48-8506-cb4c049be484','-','3.1.1')))]",
+        "version": "3.1.1",
+        "contentProvenance": {
+          "packageId": "[if(true(), 'keepersecurity.keeper-security-integration', 'keepersecurity.keeper-security-integration')]",
+          "packageVersion": "3.2.2",
+          "contentId": "xdr-75ffc8a4-86db-4f48-8506-cb4c049be484",
+          "contentVersion": "3.1.1",
+          "requiredWorkloads": [
+            {
+              "dataTypes": [
+                "KeeperSecurityEventNewLogs_CL"
+              ],
+              "workload": "sentinel"
+            }
+          ],
+          "requiredDataConnectors": [
+            {
+              "dataTypes": [
+                "KeeperSecurityEventNewLogs_CL"
+              ],
+              "connectorId": "KeeperSecurityPush2"
+            }
+          ]
+        }
+      },
+      "condition": "[parameters('DeployCustomDetection')]"
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "DefenderWorkbook-729afb91a7a6dfce8e647a8195482267",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "mode": "Incremental",
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "languageVersion": "2.0",
+          "contentVersion": "1.0.0.0",
+          "imports": {
+            "MicrosoftSecurity": {
+              "provider": "MicrosoftSecurity",
+              "version": "1.0.0"
+            }
+          },
+          "resources": {
+            "workbook": {
+              "import": "MicrosoftSecurity",
+              "type": "Microsoft.Security/workbooks@2026-06-01-preview",
+              "properties": {
+                "id": "e1fbb706-c991-5690-9789-0dcd3968c43a",
+                "name": "Keeper Security Dashboard",
+                "content": {
+                  "version": "Notebook/1.0",
+                  "items": [
+                    {
+                      "type": 1,
+                      "content": {
+                        "json": "## Keeper Security Audit Logs Analysis"
+                      },
+                      "name": "text - 1"
+                    },
+                    {
+                      "type": 9,
+                      "content": {
+                        "version": "KqlParameterItem/1.0",
+                        "parameters": [
+                          {
+                            "id": "c4b69c01-2263-4ada-8d9c-43433b739ff3",
+                            "version": "KqlParameterItem/1.0",
+                            "name": "TimeRange",
+                            "type": 4,
+                            "isRequired": true,
+                            "value": {
+                              "durationMs": 2592000000
+                            },
+                            "typeSettings": {
+                              "selectableValues": [
+                                {
+                                  "durationMs": 3600000
+                                },
+                                {
+                                  "durationMs": 14400000
+                                },
+                                {
+                                  "durationMs": 43200000
+                                },
+                                {
+                                  "durationMs": 86400000
+                                },
+                                {
+                                  "durationMs": 172800000
+                                },
+                                {
+                                  "durationMs": 604800000
+                                },
+                                {
+                                  "durationMs": 1209600000
+                                },
+                                {
+                                  "durationMs": 2592000000
+                                }
+                              ],
+                              "allowCustom": true
+                            },
+                            "label": "⏱️ Time Range"
+                          }
+                        ],
+                        "style": "above"
+                      },
+                      "name": "parameters - 1"
+                    },
+                    {
+                      "type": 11,
+                      "content": {
+                        "version": "LinkItem/1.0",
+                        "style": "tabs",
+                        "links": [
+                          {
+                            "id": "182ff415-dc4f-42d3-a39a-eab397510bc7",
+                            "cellValue": "selectedTab",
+                            "linkTarget": "parameter",
+                            "linkLabel": "Overview",
+                            "subTarget": "Overview",
+                            "style": "link"
+                          },
+                          {
+                            "id": "0d78c03f-f8d7-40da-8761-3ef454b14ad8",
+                            "cellValue": "selectedTab",
+                            "linkTarget": "parameter",
+                            "linkLabel": "User Analysis",
+                            "subTarget": "UserAnalysis",
+                            "style": "link"
+                          },
+                          {
+                            "id": "security-events-tab",
+                            "cellValue": "selectedTab",
+                            "linkTarget": "parameter",
+                            "linkLabel": "Security Events",
+                            "subTarget": "SecurityEvents",
+                            "style": "link"
+                          }
+                        ]
+                      },
+                      "name": "links - tabs"
+                    },
+                    {
+                      "type": 12,
+                      "content": {
+                        "version": "NotebookGroup/1.0",
+                        "groupType": "editable",
+                        "title": "Overview",
+                        "loadType": "always",
+                        "items": [
+                          {
+                            "type": 3,
+                            "content": {
+                              "version": "KqlItem/1.0",
+                              "query": "KeeperSecurityEventNewLogs_CL\n| summarize count() by bin(TimeGenerated, 1h), Category\n| order by TimeGenerated asc",
+                              "size": 1,
+                              "title": "Events Over Time by Category",
+                              "timeContextFromParameter": "TimeRange",
+                              "queryType": "advancedHunting",
+                              "visualization": "areachart"
+                            },
+                            "name": "events-timeline"
+                          },
+                          {
+                            "type": 3,
+                            "content": {
+                              "version": "KqlItem/1.0",
+                              "query": "KeeperSecurityEventNewLogs_CL\n| where isnotempty(RemoteAddress)\n| extend GeoIP = geo_info_from_ip_address(RemoteAddress)\n| extend Country = tostring(GeoIP.country), City = tostring(GeoIP.city)\n| extend Latitude = toreal(GeoIP.latitude), Longitude = toreal(GeoIP.longitude)\n| where isnotempty(Country)\n| summarize EventCount = count() by Country, City, Latitude, Longitude\n| top 20 by EventCount",
+                              "size": 0,
+                              "title": "Geographic Distribution of Events",
+                              "timeContextFromParameter": "TimeRange",
+                              "queryType": "advancedHunting",
+                              "visualization": "map",
+                              "mapSettings": {
+                                "locInfo": "CountryRegion",
+                                "locInfoColumn": "Country",
+                                "sizeSettings": "EventCount",
+                                "sizeAggregation": "Sum",
+                                "legendMetric": "EventCount",
+                                "legendAggregation": "Sum",
+                                "itemColorSettings": {
+                                  "nodeColorField": "EventCount",
+                                  "colorAggregation": "Sum",
+                                  "type": "heatmap",
+                                  "heatmapPalette": "greenRed"
+                                }
+                              }
+                            },
+                            "customWidth": "50",
+                            "name": "geographic-map"
+                          },
+                          {
+                            "type": 3,
+                            "content": {
+                              "version": "KqlItem/1.0",
+                              "query": "KeeperSecurityEventNewLogs_CL\n| distinct Username\n| count",
+                              "size": 4,
+                              "title": "Active Users",
+                              "timeContextFromParameter": "TimeRange",
+                              "queryType": "advancedHunting",
+                              "visualization": "tiles",
+                              "tileSettings": {
+                                "titleContent": {
+                                  "formatter": 1
+                                },
+                                "leftContent": {
+                                  "columnMatch": "Count",
+                                  "formatter": 12,
+                                  "formatOptions": {
+                                    "palette": "auto"
+                                  }
+                                },
+                                "showBorder": false
+                              }
+                            },
+                            "customWidth": "25",
+                            "name": "active-users-tile"
+                          },
+                          {
+                            "type": 3,
+                            "content": {
+                              "version": "KqlItem/1.0",
+                              "query": "KeeperSecurityEventNewLogs_CL\n| summarize TotalEvents = count()\n| extend TotalEvents",
+                              "size": 4,
+                              "title": "Total Events",
+                              "timeContextFromParameter": "TimeRange",
+                              "queryType": "advancedHunting",
+                              "visualization": "tiles",
+                              "tileSettings": {
+                                "titleContent": {
+                                  "formatter": 1
+                                },
+                                "leftContent": {
+                                  "columnMatch": "TotalEvents",
+                                  "formatter": 12,
+                                  "formatOptions": {
+                                    "palette": "auto"
+                                  }
+                                },
+                                "showBorder": false
+                              }
+                            },
+                            "customWidth": "25",
+                            "name": "total-events-tile"
+                          },
+                          {
+                            "type": 3,
+                            "content": {
+                              "version": "KqlItem/1.0",
+                              "query": "KeeperSecurityEventNewLogs_CL\n| summarize count() by Category\n| order by count_ desc",
+                              "size": 1,
+                              "title": "Events by Category",
+                              "timeContextFromParameter": "TimeRange",
+                              "queryType": "advancedHunting",
+                              "visualization": "piechart"
+                            },
+                            "customWidth": "50",
+                            "name": "events-by-category"
+                          },
+                          {
+                            "type": 3,
+                            "content": {
+                              "version": "KqlItem/1.0",
+                              "query": "KeeperSecurityEventNewLogs_CL\n| summarize count() by AuditEvent\n| order by count_ desc\n| limit 10",
+                              "size": 1,
+                              "title": "Top 10 Audit Events",
+                              "timeContextFromParameter": "TimeRange",
+                              "queryType": "advancedHunting",
+                              "visualization": "barchart"
+                            },
+                            "customWidth": "50",
+                            "name": "top-audit-events"
+                          }
+                        ]
+                      },
+                      "conditionalVisibility": {
+                        "parameterName": "selectedTab",
+                        "comparison": "isEqualTo",
+                        "value": "Overview"
+                      },
+                      "name": "Group: Overview"
+                    },
+                    {
+                      "type": 12,
+                      "content": {
+                        "version": "NotebookGroup/1.0",
+                        "groupType": "editable",
+                        "title": "User Analysis",
+                        "items": [
+                          {
+                            "type": 9,
+                            "content": {
+                              "version": "KqlParameterItem/1.0",
+                              "parameters": [
+                                {
+                                  "id": "user-selection-method",
+                                  "version": "KqlParameterItem/1.0",
+                                  "name": "UserSelectionMethod",
+                                  "label": "Select User Method",
+                                  "type": 10,
+                                  "isRequired": true,
+                                  "typeSettings": {
+                                    "showDefault": false
+                                  },
+                                  "jsonData": "[[\n \u007b\"value\": \"name\", \"label\": \"Select User by Name\", \"selected\":true \u007d,\n \u007b\"value\": \"search\", \"label\": \"Search User\"\u007d\n]",
+                                  "timeContext": {
+                                    "durationMs": 86400000
+                                  }
+                                }
+                              ],
+                              "style": "above"
+                            },
+                            "name": "user-selection-method"
+                          },
+                          {
+                            "type": 9,
+                            "content": {
+                              "version": "KqlParameterItem/1.0",
+                              "parameters": [
+                                {
+                                  "id": "selected-username",
+                                  "version": "KqlParameterItem/1.0",
+                                  "name": "SelectedUsername",
+                                  "label": "Select User",
+                                  "type": 2,
+                                  "isRequired": true,
+                                  "query": "KeeperSecurityEventNewLogs_CL\n| where TimeGenerated \u007bTimeRange:query\u007d\n| where isnotempty(Username)\n| summarize Count = count() by Username\n| order by Count desc, Username asc\n| project Value = Username, Label = strcat(Username, ' - ', Count, ' events'), Selected = false",
+                                  "typeSettings": {
+                                    "showDefault": false
+                                  },
+                                  "timeContext": {
+                                    "durationMs": 2592000000
+                                  },
+                                  "timeContextFromParameter": "TimeRange",
+                                  "queryType": "advancedHunting",
+                                  "value": ""
+                                }
+                              ],
+                              "style": "above",
+                              "doNotRunWhenHidden": true
+                            },
+                            "conditionalVisibility": {
+                              "parameterName": "UserSelectionMethod",
+                              "comparison": "isEqualTo",
+                              "value": "name"
+                            },
+                            "name": "user-selection-dropdown"
+                          },
+                          {
+                            "type": 3,
+                            "content": {
+                              "version": "KqlItem/1.0",
+                              "query": "KeeperSecurityEventNewLogs_CL\n| where Username == '\u007bSelectedUsername:query\u007d'\n| where isnotempty(RemoteAddress)\n| extend GeoIP = geo_info_from_ip_address(RemoteAddress)\n| extend Country = tostring(GeoIP.country), City = tostring(GeoIP.city)\n| extend Latitude = toreal(GeoIP.latitude), Longitude = toreal(GeoIP.longitude)\n| where isnotempty(Country) and isnotempty(Latitude)\n| summarize EventCount = count() by Country, City, Latitude, Longitude\n| order by EventCount desc\n",
+                              "size": 0,
+                              "title": "User Geographic Activity:",
+                              "timeContextFromParameter": "TimeRange",
+                              "exportToExcelOptions": "all",
+                              "queryType": "advancedHunting",
+                              "visualization": "map",
+                              "mapSettings": {
+                                "locInfo": "LatLong",
+                                "latitude": "Latitude",
+                                "longitude": "Longitude",
+                                "sizeSettings": "EventCount",
+                                "sizeAggregation": "Sum",
+                                "labelSettings": "City",
+                                "legendMetric": "EventCount",
+                                "legendAggregation": "Sum",
+                                "itemColorSettings": {
+                                  "type": "heatmap",
+                                  "colorAggregation": "Sum",
+                                  "nodeColorField": "EventCount",
+                                  "heatmapPalette": "categorical"
+                                }
+                              }
+                            },
+                            "customWidth": "50",
+                            "name": "user-geographic-activity"
+                          },
+                          {
+                            "type": 3,
+                            "content": {
+                              "version": "KqlItem/1.0",
+                              "query": "KeeperSecurityEventNewLogs_CL\n| where Username == '\u007bSelectedUsername:query\u007d'\n| summarize count() by bin(TimeGenerated, 1h)\n| order by TimeGenerated asc",
+                              "size": 1,
+                              "title": "User Activity Pattern: \u007bSelectedUsername\u007d",
+                              "timeContextFromParameter": "TimeRange",
+                              "queryType": "advancedHunting",
+                              "visualization": "areachart"
+                            },
+                            "customWidth": "50",
+                            "name": "user-activity-pattern"
+                          },
+                          {
+                            "type": 3,
+                            "content": {
+                              "version": "KqlItem/1.0",
+                              "query": "KeeperSecurityEventNewLogs_CL\n| where Username == '\u007bSelectedUsername:query\u007d'\n| extend GeoIP = geo_info_from_ip_address(RemoteAddress)\n| extend Country = tostring(GeoIP.country), City = tostring(GeoIP.city)\n| project TimeGenerated, Username, AuditEvent, Category, RemoteAddress, City, Country, ClientVersion, Data\n| order by TimeGenerated desc",
+                              "size": 1,
+                              "title": "Detailed Activity for User: \u007bSelectedUsername\u007d",
+                              "timeContextFromParameter": "TimeRange",
+                              "queryType": "advancedHunting",
+                              "visualization": "table",
+                              "gridSettings": {
+                                "formatters": [
+                                  {
+                                    "columnMatch": "TimeGenerated",
+                                    "formatter": 6
+                                  },
+                                  {
+                                    "columnMatch": "RemoteAddress",
+                                    "formatter": 18,
+                                    "formatOptions": {
+                                      "thresholdsOptions": "colors",
+                                      "thresholdsGrid": [
+                                        {
+                                          "operator": "Default",
+                                          "representation": "gray"
+                                        }
+                                      ]
+                                    }
+                                  }
+                                ],
+                                "filter": true
+                              }
+                            },
+                            "name": "user-detailed-activity"
+                          },
+                          {
+                            "type": 3,
+                            "content": {
+                              "version": "KqlItem/1.0",
+                              "query": "KeeperSecurityEventNewLogs_CL\n| where Username == '\u007bSelectedUsername:query\u007d'\n| summarize count() by Category\n| order by count_ desc",
+                              "size": 4,
+                              "title": "Event Categories for \u007bSelectedUsername\u007d",
+                              "timeContextFromParameter": "TimeRange",
+                              "queryType": "advancedHunting",
+                              "visualization": "piechart"
+                            },
+                            "customWidth": "50",
+                            "name": "user-event-categories"
+                          },
+                          {
+                            "type": 3,
+                            "content": {
+                              "version": "KqlItem/1.0",
+                              "query": "KeeperSecurityEventNewLogs_CL\n| where Username == '\u007bSelectedUsername\u007d'\n| summarize count() by AuditEvent\n| order by count_ desc\n| limit 10",
+                              "size": 4,
+                              "title": "Top Audit Events: \u007bSelectedUsername\u007d",
+                              "timeContextFromParameter": "TimeRange",
+                              "queryType": "advancedHunting",
+                              "visualization": "piechart"
+                            },
+                            "customWidth": "50",
+                            "name": "user-top-events"
+                          }
+                        ]
+                      },
+                      "conditionalVisibility": {
+                        "parameterName": "selectedTab",
+                        "comparison": "isEqualTo",
+                        "value": "UserAnalysis"
+                      },
+                      "name": "Group: UserAnalysis"
+                    },
+                    {
+                      "type": 12,
+                      "content": {
+                        "version": "NotebookGroup/1.0",
+                        "groupType": "editable",
+                        "title": "Security Events",
+                        "items": [
+                          {
+                            "type": 3,
+                            "content": {
+                              "version": "KqlItem/1.0",
+                              "query": "KeeperSecurityEventNewLogs_CL\n| extend GeoIP = geo_info_from_ip_address(RemoteAddress)\n| extend Country = tostring(GeoIP.country)\n| where isnotempty(Country)\n| summarize UniqueUsers = dcount(Username), TotalEvents = count() by Country\n| order by TotalEvents desc\n| limit 20",
+                              "size": 1,
+                              "title": "Security Events by Country",
+                              "timeContextFromParameter": "TimeRange",
+                              "queryType": "advancedHunting",
+                              "visualization": "table",
+                              "gridSettings": {
+                                "formatters": [
+                                  {
+                                    "columnMatch": "TotalEvents",
+                                    "formatter": 3,
+                                    "formatOptions": {
+                                      "palette": "greenRed"
+                                    }
+                                  },
+                                  {
+                                    "columnMatch": "UniqueUsers",
+                                    "formatter": 3,
+                                    "formatOptions": {
+                                      "palette": "blue"
+                                    }
+                                  }
+                                ]
+                              }
+                            },
+                            "customWidth": "50",
+                            "name": "security-events-by-country"
+                          },
+                          {
+                            "type": 3,
+                            "content": {
+                              "version": "KqlItem/1.0",
+                              "query": "KeeperSecurityEventNewLogs_CL\n| summarize EventCount = count() by Username\n| order by EventCount desc\n| limit 20",
+                              "size": 1,
+                              "title": "Most Active Users",
+                              "timeContextFromParameter": "TimeRange",
+                              "queryType": "advancedHunting",
+                              "visualization": "barchart"
+                            },
+                            "customWidth": "50",
+                            "name": "most-active-users"
+                          },
+                          {
+                            "type": 3,
+                            "content": {
+                              "version": "KqlItem/1.0",
+                              "query": "KeeperSecurityEventNewLogs_CL\n| extend Hour = datetime_part('hour', TimeGenerated)\n| summarize EventCount = count() by Hour\n| order by Hour asc",
+                              "size": 1,
+                              "title": "Activity by Hour of Day",
+                              "timeContextFromParameter": "TimeRange",
+                              "queryType": "advancedHunting",
+                              "visualization": "columnchart"
+                            },
+                            "name": "activity-by-hour"
+                          },
+                          {
+                            "type": 3,
+                            "content": {
+                              "version": "KqlItem/1.0",
+                              "query": "KeeperSecurityEventNewLogs_CL\n| summarize EventCount = count() by RemoteAddress\n| order by EventCount desc\n| limit 20",
+                              "size": 1,
+                              "title": "Top Source IP Addresses",
+                              "timeContextFromParameter": "TimeRange",
+                              "queryType": "advancedHunting",
+                              "visualization": "table",
+                              "gridSettings": {
+                                "formatters": [
+                                  {
+                                    "columnMatch": "RemoteAddress",
+                                    "formatter": 18,
+                                    "formatOptions": {
+                                      "thresholdsOptions": "colors",
+                                      "thresholdsGrid": [
+                                        {
+                                          "operator": "Default",
+                                          "representation": "gray"
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  {
+                                    "columnMatch": "EventCount",
+                                    "formatter": 3,
+                                    "formatOptions": {
+                                      "palette": "greenRed"
+                                    }
+                                  }
+                                ]
+                              }
+                            },
+                            "name": "top-source-ips"
+                          }
+                        ]
+                      },
+                      "conditionalVisibility": {
+                        "parameterName": "selectedTab",
+                        "comparison": "isEqualTo",
+                        "value": "SecurityEvents"
+                      },
+                      "name": "Group: SecurityEvents"
+                    }
+                  ],
+                  "fromTemplateId": "sentinel-KeeperSecurityDashboard",
+                  "$schema": "https://github.com/Microsoft/Application-Insights-Workbooks/blob/master/schema/workbook.json",
+                  "contentProvenance": {
+                    "packageId": "keepersecurity.keeper-security-integration",
+                    "packageVersion": "3.2.2",
+                    "contentId": "96269113-da64-5a30-8779-aec7fe0dc951",
+                    "contentVersion": "3.2.2"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "condition": "[parameters('DeployDefenderWorkbook')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-dwb-',uniqueString('96269113-da64-5a30-8779-aec7fe0dc951')))]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Resources/deployments', 'DefenderWorkbook-729afb91a7a6dfce8e647a8195482267')]",
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "Defender Workbook: Keeper Security Dashboard",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "languageVersion": "2.0",
+          "contentVersion": "1.0.0.0",
+          "imports": {
+            "MicrosoftSecurity": {
+              "provider": "MicrosoftSecurity",
+              "version": "1.0.0"
+            }
+          },
+          "resources": {
+            "workbook": {
+              "import": "MicrosoftSecurity",
+              "type": "Microsoft.Security/workbooks@2026-06-01-preview",
+              "properties": {
+                "id": "e1fbb706-c991-5690-9789-0dcd3968c43a",
+                "name": "Keeper Security Dashboard",
+                "content": {
+                  "version": "Notebook/1.0",
+                  "items": [
+                    {
+                      "type": 1,
+                      "content": {
+                        "json": "## Keeper Security Audit Logs Analysis"
+                      },
+                      "name": "text - 1"
+                    },
+                    {
+                      "type": 9,
+                      "content": {
+                        "version": "KqlParameterItem/1.0",
+                        "parameters": [
+                          {
+                            "id": "c4b69c01-2263-4ada-8d9c-43433b739ff3",
+                            "version": "KqlParameterItem/1.0",
+                            "name": "TimeRange",
+                            "type": 4,
+                            "isRequired": true,
+                            "value": {
+                              "durationMs": 2592000000
+                            },
+                            "typeSettings": {
+                              "selectableValues": [
+                                {
+                                  "durationMs": 3600000
+                                },
+                                {
+                                  "durationMs": 14400000
+                                },
+                                {
+                                  "durationMs": 43200000
+                                },
+                                {
+                                  "durationMs": 86400000
+                                },
+                                {
+                                  "durationMs": 172800000
+                                },
+                                {
+                                  "durationMs": 604800000
+                                },
+                                {
+                                  "durationMs": 1209600000
+                                },
+                                {
+                                  "durationMs": 2592000000
+                                }
+                              ],
+                              "allowCustom": true
+                            },
+                            "label": "⏱️ Time Range"
+                          }
+                        ],
+                        "style": "above"
+                      },
+                      "name": "parameters - 1"
+                    },
+                    {
+                      "type": 11,
+                      "content": {
+                        "version": "LinkItem/1.0",
+                        "style": "tabs",
+                        "links": [
+                          {
+                            "id": "182ff415-dc4f-42d3-a39a-eab397510bc7",
+                            "cellValue": "selectedTab",
+                            "linkTarget": "parameter",
+                            "linkLabel": "Overview",
+                            "subTarget": "Overview",
+                            "style": "link"
+                          },
+                          {
+                            "id": "0d78c03f-f8d7-40da-8761-3ef454b14ad8",
+                            "cellValue": "selectedTab",
+                            "linkTarget": "parameter",
+                            "linkLabel": "User Analysis",
+                            "subTarget": "UserAnalysis",
+                            "style": "link"
+                          },
+                          {
+                            "id": "security-events-tab",
+                            "cellValue": "selectedTab",
+                            "linkTarget": "parameter",
+                            "linkLabel": "Security Events",
+                            "subTarget": "SecurityEvents",
+                            "style": "link"
+                          }
+                        ]
+                      },
+                      "name": "links - tabs"
+                    },
+                    {
+                      "type": 12,
+                      "content": {
+                        "version": "NotebookGroup/1.0",
+                        "groupType": "editable",
+                        "title": "Overview",
+                        "loadType": "always",
+                        "items": [
+                          {
+                            "type": 3,
+                            "content": {
+                              "version": "KqlItem/1.0",
+                              "query": "KeeperSecurityEventNewLogs_CL\n| summarize count() by bin(TimeGenerated, 1h), Category\n| order by TimeGenerated asc",
+                              "size": 1,
+                              "title": "Events Over Time by Category",
+                              "timeContextFromParameter": "TimeRange",
+                              "queryType": "advancedHunting",
+                              "visualization": "areachart"
+                            },
+                            "name": "events-timeline"
+                          },
+                          {
+                            "type": 3,
+                            "content": {
+                              "version": "KqlItem/1.0",
+                              "query": "KeeperSecurityEventNewLogs_CL\n| where isnotempty(RemoteAddress)\n| extend GeoIP = geo_info_from_ip_address(RemoteAddress)\n| extend Country = tostring(GeoIP.country), City = tostring(GeoIP.city)\n| extend Latitude = toreal(GeoIP.latitude), Longitude = toreal(GeoIP.longitude)\n| where isnotempty(Country)\n| summarize EventCount = count() by Country, City, Latitude, Longitude\n| top 20 by EventCount",
+                              "size": 0,
+                              "title": "Geographic Distribution of Events",
+                              "timeContextFromParameter": "TimeRange",
+                              "queryType": "advancedHunting",
+                              "visualization": "map",
+                              "mapSettings": {
+                                "locInfo": "CountryRegion",
+                                "locInfoColumn": "Country",
+                                "sizeSettings": "EventCount",
+                                "sizeAggregation": "Sum",
+                                "legendMetric": "EventCount",
+                                "legendAggregation": "Sum",
+                                "itemColorSettings": {
+                                  "nodeColorField": "EventCount",
+                                  "colorAggregation": "Sum",
+                                  "type": "heatmap",
+                                  "heatmapPalette": "greenRed"
+                                }
+                              }
+                            },
+                            "customWidth": "50",
+                            "name": "geographic-map"
+                          },
+                          {
+                            "type": 3,
+                            "content": {
+                              "version": "KqlItem/1.0",
+                              "query": "KeeperSecurityEventNewLogs_CL\n| distinct Username\n| count",
+                              "size": 4,
+                              "title": "Active Users",
+                              "timeContextFromParameter": "TimeRange",
+                              "queryType": "advancedHunting",
+                              "visualization": "tiles",
+                              "tileSettings": {
+                                "titleContent": {
+                                  "formatter": 1
+                                },
+                                "leftContent": {
+                                  "columnMatch": "Count",
+                                  "formatter": 12,
+                                  "formatOptions": {
+                                    "palette": "auto"
+                                  }
+                                },
+                                "showBorder": false
+                              }
+                            },
+                            "customWidth": "25",
+                            "name": "active-users-tile"
+                          },
+                          {
+                            "type": 3,
+                            "content": {
+                              "version": "KqlItem/1.0",
+                              "query": "KeeperSecurityEventNewLogs_CL\n| summarize TotalEvents = count()\n| extend TotalEvents",
+                              "size": 4,
+                              "title": "Total Events",
+                              "timeContextFromParameter": "TimeRange",
+                              "queryType": "advancedHunting",
+                              "visualization": "tiles",
+                              "tileSettings": {
+                                "titleContent": {
+                                  "formatter": 1
+                                },
+                                "leftContent": {
+                                  "columnMatch": "TotalEvents",
+                                  "formatter": 12,
+                                  "formatOptions": {
+                                    "palette": "auto"
+                                  }
+                                },
+                                "showBorder": false
+                              }
+                            },
+                            "customWidth": "25",
+                            "name": "total-events-tile"
+                          },
+                          {
+                            "type": 3,
+                            "content": {
+                              "version": "KqlItem/1.0",
+                              "query": "KeeperSecurityEventNewLogs_CL\n| summarize count() by Category\n| order by count_ desc",
+                              "size": 1,
+                              "title": "Events by Category",
+                              "timeContextFromParameter": "TimeRange",
+                              "queryType": "advancedHunting",
+                              "visualization": "piechart"
+                            },
+                            "customWidth": "50",
+                            "name": "events-by-category"
+                          },
+                          {
+                            "type": 3,
+                            "content": {
+                              "version": "KqlItem/1.0",
+                              "query": "KeeperSecurityEventNewLogs_CL\n| summarize count() by AuditEvent\n| order by count_ desc\n| limit 10",
+                              "size": 1,
+                              "title": "Top 10 Audit Events",
+                              "timeContextFromParameter": "TimeRange",
+                              "queryType": "advancedHunting",
+                              "visualization": "barchart"
+                            },
+                            "customWidth": "50",
+                            "name": "top-audit-events"
+                          }
+                        ]
+                      },
+                      "conditionalVisibility": {
+                        "parameterName": "selectedTab",
+                        "comparison": "isEqualTo",
+                        "value": "Overview"
+                      },
+                      "name": "Group: Overview"
+                    },
+                    {
+                      "type": 12,
+                      "content": {
+                        "version": "NotebookGroup/1.0",
+                        "groupType": "editable",
+                        "title": "User Analysis",
+                        "items": [
+                          {
+                            "type": 9,
+                            "content": {
+                              "version": "KqlParameterItem/1.0",
+                              "parameters": [
+                                {
+                                  "id": "user-selection-method",
+                                  "version": "KqlParameterItem/1.0",
+                                  "name": "UserSelectionMethod",
+                                  "label": "Select User Method",
+                                  "type": 10,
+                                  "isRequired": true,
+                                  "typeSettings": {
+                                    "showDefault": false
+                                  },
+                                  "jsonData": "[[\n \u007b\"value\": \"name\", \"label\": \"Select User by Name\", \"selected\":true \u007d,\n \u007b\"value\": \"search\", \"label\": \"Search User\"\u007d\n]",
+                                  "timeContext": {
+                                    "durationMs": 86400000
+                                  }
+                                }
+                              ],
+                              "style": "above"
+                            },
+                            "name": "user-selection-method"
+                          },
+                          {
+                            "type": 9,
+                            "content": {
+                              "version": "KqlParameterItem/1.0",
+                              "parameters": [
+                                {
+                                  "id": "selected-username",
+                                  "version": "KqlParameterItem/1.0",
+                                  "name": "SelectedUsername",
+                                  "label": "Select User",
+                                  "type": 2,
+                                  "isRequired": true,
+                                  "query": "KeeperSecurityEventNewLogs_CL\n| where TimeGenerated \u007bTimeRange:query\u007d\n| where isnotempty(Username)\n| summarize Count = count() by Username\n| order by Count desc, Username asc\n| project Value = Username, Label = strcat(Username, ' - ', Count, ' events'), Selected = false",
+                                  "typeSettings": {
+                                    "showDefault": false
+                                  },
+                                  "timeContext": {
+                                    "durationMs": 2592000000
+                                  },
+                                  "timeContextFromParameter": "TimeRange",
+                                  "queryType": "advancedHunting",
+                                  "value": ""
+                                }
+                              ],
+                              "style": "above",
+                              "doNotRunWhenHidden": true
+                            },
+                            "conditionalVisibility": {
+                              "parameterName": "UserSelectionMethod",
+                              "comparison": "isEqualTo",
+                              "value": "name"
+                            },
+                            "name": "user-selection-dropdown"
+                          },
+                          {
+                            "type": 3,
+                            "content": {
+                              "version": "KqlItem/1.0",
+                              "query": "KeeperSecurityEventNewLogs_CL\n| where Username == '\u007bSelectedUsername:query\u007d'\n| where isnotempty(RemoteAddress)\n| extend GeoIP = geo_info_from_ip_address(RemoteAddress)\n| extend Country = tostring(GeoIP.country), City = tostring(GeoIP.city)\n| extend Latitude = toreal(GeoIP.latitude), Longitude = toreal(GeoIP.longitude)\n| where isnotempty(Country) and isnotempty(Latitude)\n| summarize EventCount = count() by Country, City, Latitude, Longitude\n| order by EventCount desc\n",
+                              "size": 0,
+                              "title": "User Geographic Activity:",
+                              "timeContextFromParameter": "TimeRange",
+                              "exportToExcelOptions": "all",
+                              "queryType": "advancedHunting",
+                              "visualization": "map",
+                              "mapSettings": {
+                                "locInfo": "LatLong",
+                                "latitude": "Latitude",
+                                "longitude": "Longitude",
+                                "sizeSettings": "EventCount",
+                                "sizeAggregation": "Sum",
+                                "labelSettings": "City",
+                                "legendMetric": "EventCount",
+                                "legendAggregation": "Sum",
+                                "itemColorSettings": {
+                                  "type": "heatmap",
+                                  "colorAggregation": "Sum",
+                                  "nodeColorField": "EventCount",
+                                  "heatmapPalette": "categorical"
+                                }
+                              }
+                            },
+                            "customWidth": "50",
+                            "name": "user-geographic-activity"
+                          },
+                          {
+                            "type": 3,
+                            "content": {
+                              "version": "KqlItem/1.0",
+                              "query": "KeeperSecurityEventNewLogs_CL\n| where Username == '\u007bSelectedUsername:query\u007d'\n| summarize count() by bin(TimeGenerated, 1h)\n| order by TimeGenerated asc",
+                              "size": 1,
+                              "title": "User Activity Pattern: \u007bSelectedUsername\u007d",
+                              "timeContextFromParameter": "TimeRange",
+                              "queryType": "advancedHunting",
+                              "visualization": "areachart"
+                            },
+                            "customWidth": "50",
+                            "name": "user-activity-pattern"
+                          },
+                          {
+                            "type": 3,
+                            "content": {
+                              "version": "KqlItem/1.0",
+                              "query": "KeeperSecurityEventNewLogs_CL\n| where Username == '\u007bSelectedUsername:query\u007d'\n| extend GeoIP = geo_info_from_ip_address(RemoteAddress)\n| extend Country = tostring(GeoIP.country), City = tostring(GeoIP.city)\n| project TimeGenerated, Username, AuditEvent, Category, RemoteAddress, City, Country, ClientVersion, Data\n| order by TimeGenerated desc",
+                              "size": 1,
+                              "title": "Detailed Activity for User: \u007bSelectedUsername\u007d",
+                              "timeContextFromParameter": "TimeRange",
+                              "queryType": "advancedHunting",
+                              "visualization": "table",
+                              "gridSettings": {
+                                "formatters": [
+                                  {
+                                    "columnMatch": "TimeGenerated",
+                                    "formatter": 6
+                                  },
+                                  {
+                                    "columnMatch": "RemoteAddress",
+                                    "formatter": 18,
+                                    "formatOptions": {
+                                      "thresholdsOptions": "colors",
+                                      "thresholdsGrid": [
+                                        {
+                                          "operator": "Default",
+                                          "representation": "gray"
+                                        }
+                                      ]
+                                    }
+                                  }
+                                ],
+                                "filter": true
+                              }
+                            },
+                            "name": "user-detailed-activity"
+                          },
+                          {
+                            "type": 3,
+                            "content": {
+                              "version": "KqlItem/1.0",
+                              "query": "KeeperSecurityEventNewLogs_CL\n| where Username == '\u007bSelectedUsername:query\u007d'\n| summarize count() by Category\n| order by count_ desc",
+                              "size": 4,
+                              "title": "Event Categories for \u007bSelectedUsername\u007d",
+                              "timeContextFromParameter": "TimeRange",
+                              "queryType": "advancedHunting",
+                              "visualization": "piechart"
+                            },
+                            "customWidth": "50",
+                            "name": "user-event-categories"
+                          },
+                          {
+                            "type": 3,
+                            "content": {
+                              "version": "KqlItem/1.0",
+                              "query": "KeeperSecurityEventNewLogs_CL\n| where Username == '\u007bSelectedUsername\u007d'\n| summarize count() by AuditEvent\n| order by count_ desc\n| limit 10",
+                              "size": 4,
+                              "title": "Top Audit Events: \u007bSelectedUsername\u007d",
+                              "timeContextFromParameter": "TimeRange",
+                              "queryType": "advancedHunting",
+                              "visualization": "piechart"
+                            },
+                            "customWidth": "50",
+                            "name": "user-top-events"
+                          }
+                        ]
+                      },
+                      "conditionalVisibility": {
+                        "parameterName": "selectedTab",
+                        "comparison": "isEqualTo",
+                        "value": "UserAnalysis"
+                      },
+                      "name": "Group: UserAnalysis"
+                    },
+                    {
+                      "type": 12,
+                      "content": {
+                        "version": "NotebookGroup/1.0",
+                        "groupType": "editable",
+                        "title": "Security Events",
+                        "items": [
+                          {
+                            "type": 3,
+                            "content": {
+                              "version": "KqlItem/1.0",
+                              "query": "KeeperSecurityEventNewLogs_CL\n| extend GeoIP = geo_info_from_ip_address(RemoteAddress)\n| extend Country = tostring(GeoIP.country)\n| where isnotempty(Country)\n| summarize UniqueUsers = dcount(Username), TotalEvents = count() by Country\n| order by TotalEvents desc\n| limit 20",
+                              "size": 1,
+                              "title": "Security Events by Country",
+                              "timeContextFromParameter": "TimeRange",
+                              "queryType": "advancedHunting",
+                              "visualization": "table",
+                              "gridSettings": {
+                                "formatters": [
+                                  {
+                                    "columnMatch": "TotalEvents",
+                                    "formatter": 3,
+                                    "formatOptions": {
+                                      "palette": "greenRed"
+                                    }
+                                  },
+                                  {
+                                    "columnMatch": "UniqueUsers",
+                                    "formatter": 3,
+                                    "formatOptions": {
+                                      "palette": "blue"
+                                    }
+                                  }
+                                ]
+                              }
+                            },
+                            "customWidth": "50",
+                            "name": "security-events-by-country"
+                          },
+                          {
+                            "type": 3,
+                            "content": {
+                              "version": "KqlItem/1.0",
+                              "query": "KeeperSecurityEventNewLogs_CL\n| summarize EventCount = count() by Username\n| order by EventCount desc\n| limit 20",
+                              "size": 1,
+                              "title": "Most Active Users",
+                              "timeContextFromParameter": "TimeRange",
+                              "queryType": "advancedHunting",
+                              "visualization": "barchart"
+                            },
+                            "customWidth": "50",
+                            "name": "most-active-users"
+                          },
+                          {
+                            "type": 3,
+                            "content": {
+                              "version": "KqlItem/1.0",
+                              "query": "KeeperSecurityEventNewLogs_CL\n| extend Hour = datetime_part('hour', TimeGenerated)\n| summarize EventCount = count() by Hour\n| order by Hour asc",
+                              "size": 1,
+                              "title": "Activity by Hour of Day",
+                              "timeContextFromParameter": "TimeRange",
+                              "queryType": "advancedHunting",
+                              "visualization": "columnchart"
+                            },
+                            "name": "activity-by-hour"
+                          },
+                          {
+                            "type": 3,
+                            "content": {
+                              "version": "KqlItem/1.0",
+                              "query": "KeeperSecurityEventNewLogs_CL\n| summarize EventCount = count() by RemoteAddress\n| order by EventCount desc\n| limit 20",
+                              "size": 1,
+                              "title": "Top Source IP Addresses",
+                              "timeContextFromParameter": "TimeRange",
+                              "queryType": "advancedHunting",
+                              "visualization": "table",
+                              "gridSettings": {
+                                "formatters": [
+                                  {
+                                    "columnMatch": "RemoteAddress",
+                                    "formatter": 18,
+                                    "formatOptions": {
+                                      "thresholdsOptions": "colors",
+                                      "thresholdsGrid": [
+                                        {
+                                          "operator": "Default",
+                                          "representation": "gray"
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  {
+                                    "columnMatch": "EventCount",
+                                    "formatter": 3,
+                                    "formatOptions": {
+                                      "palette": "greenRed"
+                                    }
+                                  }
+                                ]
+                              }
+                            },
+                            "name": "top-source-ips"
+                          }
+                        ]
+                      },
+                      "conditionalVisibility": {
+                        "parameterName": "selectedTab",
+                        "comparison": "isEqualTo",
+                        "value": "SecurityEvents"
+                      },
+                      "name": "Group: SecurityEvents"
+                    }
+                  ],
+                  "fromTemplateId": "sentinel-KeeperSecurityDashboard",
+                  "$schema": "https://github.com/Microsoft/Application-Insights-Workbooks/blob/master/schema/workbook.json",
+                  "contentProvenance": {
+                    "packageId": "keepersecurity.keeper-security-integration",
+                    "packageVersion": "3.2.2",
+                    "contentId": "96269113-da64-5a30-8779-aec7fe0dc951",
+                    "contentVersion": "3.2.2"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "packageKind": "Solution",
+        "packageVersion": "3.2.2",
+        "packageName": "Keeper Security",
+        "packageId": "keepersecurity.keeper-security-integration",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "96269113-da64-5a30-8779-aec7fe0dc951",
+        "contentKind": "DefenderWorkbook",
+        "displayName": "Keeper Security Dashboard",
+        "contentProductId": "[concat(take(variables('_solutionId'),50),'-','dwb','-', uniqueString(concat(variables('_solutionId'),'-','DefenderWorkbook','-','96269113-da64-5a30-8779-aec7fe0dc951','-','3.2.2')))]",
+        "id": "[concat(take(variables('_solutionId'),50),'-','dwb','-', uniqueString(concat(variables('_solutionId'),'-','DefenderWorkbook','-','96269113-da64-5a30-8779-aec7fe0dc951','-','3.2.2')))]",
+        "version": "3.2.2",
+        "contentProvenance": {
+          "packageId": "keepersecurity.keeper-security-integration",
+          "packageVersion": "3.2.2",
+          "contentId": "96269113-da64-5a30-8779-aec7fe0dc951",
+          "contentVersion": "3.2.2",
+          "requiredWorkloads": [
+            {
+              "workload": "sentinel",
+              "dataTypes": [
+                "KeeperSecurityEventNewLogs_CL"
+              ]
+            }
+          ],
+          "requiredDataConnectors": [
+            {
+              "connectorId": "KeeperSecurityPush2",
+              "dataTypes": [
+                "KeeperSecurityEventNewLogs_CL"
+              ]
+            }
+          ],
+          "requiredWorkspaceFunctions": []
+        }
+      },
+      "condition": "[parameters('DeployDefenderWorkbook')]"
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "pid-fb353514-5483-4f5f-98cf-2469bb110b85-partnercenter",
+      "properties": {
+        "mode": "Incremental",
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "resources": []
+        }
+      }
     }
   ],
   "outputs": {}
