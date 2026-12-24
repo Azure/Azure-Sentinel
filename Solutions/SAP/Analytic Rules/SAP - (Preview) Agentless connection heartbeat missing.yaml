@@ -1,0 +1,65 @@
+id: 2d4ec47d-faf6-46d4-aa69-927aeebc8bf6
+kind: Scheduled
+name: SAP - (Preview) Agentless connection heartbeat missing
+description: |
+  Identifies agentless SAP connections (SAP Integration Suite) that stopped sending their heartbeat. Each agentless connection sends a heartbeat every 10 minutes; this rule alerts when an RFC destination that sent heartbeats during the last two days has not sent one for at least 30 minutes.
+  A missing heartbeat means the connection is no longer running, for example because the iFlow was stopped or undeployed, credentials expired, or the connection was removed or moved to another SAP Integration Suite tenant.
+  A heartbeat confirms that a connection is running, not that the expected SAP client data arrives; use it together with the rule '(Preview) SAP - Medium - Potential audit log gaps per client'.
+  Expect alerts for up to two days after a connection is retired on purpose.
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: SAPCC
+    dataTypes:
+      - SentinelHealth
+queryFrequency: 1h
+queryPeriod: 2d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - DefenseEvasion
+relevantTechniques:
+  - T1562.008
+query: |
+  // Heartbeats older than the lookback are not evaluated. Keep the lookback within the rule's query period.
+  let Lookback = 2d;
+  // Agentless connections send a heartbeat every 10 minutes; 30 minutes = 3 missed heartbeats.
+  let MissingAfter = 30m;
+  SentinelHealth
+  | where TimeGenerated > ago(Lookback)
+  | where OperationName == "SAP Heartbeat"
+  | extend EP = parse_json(tostring(ExtendedProperties))
+  | extend RfcDestinationName = coalesce(tostring(EP.RfcDestinationName), SentinelResourceName)
+  | where isnotempty(RfcDestinationName)
+  | summarize arg_max(TimeGenerated, EP) by RfcDestinationName
+  | where TimeGenerated < ago(MissingAfter)
+  | extend
+      SystemId = tostring(EP.SystemId),
+      ClientId = tostring(EP.ClientId),
+      SystemRole = tostring(EP.ClientCategory),
+      IntegrationSuiteEndpoint = tostring(EP.AgentlessId),
+      AgentlessVersion = tostring(EP.AgentlessVersion)
+  | extend
+      LastHeartbeat = TimeGenerated,
+      MinutesSinceLastHeartbeat = datetime_diff('minute', now(), TimeGenerated),
+      CloudApp = strcat("SAP-", SystemId, "-", ClientId)
+  | project LastHeartbeat, MinutesSinceLastHeartbeat, RfcDestinationName, SystemId, ClientId, SystemRole,
+      IntegrationSuiteEndpoint, AgentlessVersion, CloudApp
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+entityMappings:
+  - entityType: CloudApplication
+    fieldMappings:
+      - identifier: Name
+        columnName: CloudApp
+alertDetailsOverride:
+  alertDisplayNameFormat: 'SAP - Agentless connection {{RfcDestinationName}} stopped sending heartbeats'
+  alertDescriptionFormat: |
+    The agentless connection {{RfcDestinationName}} has not sent a heartbeat for {{MinutesSinceLastHeartbeat}} minutes. Check the iFlow and its message processing logs in SAP Integration Suite, the connection's credentials, and the data connector configuration in Microsoft Sentinel.
+customDetails:
+  RfcDestinationName: RfcDestinationName
+  SystemId: SystemId
+  ClientId: ClientId
+  LastHeartbeat: LastHeartbeat
+  AgentlessVersion: AgentlessVersion
+version: 3.5.10
