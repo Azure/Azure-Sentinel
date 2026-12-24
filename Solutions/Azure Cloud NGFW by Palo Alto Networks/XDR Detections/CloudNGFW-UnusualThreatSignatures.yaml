@@ -1,0 +1,108 @@
+schemaVersion: 1.0.0
+version: 3.1.0
+kind: CustomDetection
+resourceType: Microsoft.Security/detectionRules
+apiVersion: 2026-06-01-preview
+requiredDataConnectors:
+- connectorId: AzureCloudNGFWByPaloAltoNetworks
+  dataTypes:
+  - fluentbit_CL
+contentProvenance:
+  requiredWorkloads:
+  - workload: sentinel
+    dataTypes:
+    - fluentbit_CL
+  requiredDataConnectors:
+  - connectorId: AzureCloudNGFWByPaloAltoNetworks
+    dataTypes:
+    - fluentbit_CL
+  dependencyReviewRequired: false
+  source:
+    platform: Microsoft Sentinel
+    kind: AnalyticsRule
+    id: 89a86f70-615f-4a79-9621-6f68c50f365f
+    path: Analytic Rules/CloudNGFW-UnusualThreatSignatures.yaml
+    version: 1.0.2
+    querySha256: 7f53fed56c5e4dfdadfe8bece2d841391ba9046be8fda5743b82641fe5b65007
+    schedule:
+      queryFrequency: 1h
+      queryPeriod: 7d
+  conversion:
+    tool: sentinel-to-xdr-migration
+    version: 0.1.0
+    status: converted
+    reviewRequired: false
+    reviewReasons: []
+    requiredWorkloads:
+    - sentinel
+    warnings:
+    - 'Schedule assessment: source frequency=1h, lookback=7d; target frequency=PT1H, native lookback=unknown/unconfigured;
+      mixed, Sentinel-only, or unknown query surface; no custom lookback is configured in the payload. See https://learn.microsoft.com/en-us/defender-xdr/custom-detection-rules#lookback'
+    informational: []
+    errors: []
+    originalTactics:
+    - Discovery
+    - Exfiltration
+    - CommandAndControl
+    originalTechniques:
+    - T1046
+    - T1030
+    - T1071.001
+    reviewScope:
+      sourceDocumentSha256: 72fe34368c163875b3aabce8eef79698fda577a562e94cf543069ba16d521872
+      targetQuerySha256: 06cc05a5ac4af5bdc3114b8178e271c722176ec233108f9151add1cfec4b00ce
+properties:
+  id: xdr-89a86f70-615f-4a79-9621-6f68c50f365f
+  displayName: CloudNGFW By Palo Alto Networks - Threat signatures from Unusual IP addresses
+  status: disabled
+  queryCondition:
+    queryText: |-
+      let starttime = 7d;
+      let endtime = 1d;
+      let timeframe = 1h;
+      let HistThreshold = 25;
+      let CurrThreshold = 10;
+      let HistoricalThreats = fluentbit_CL
+      | where ident_s == "THREAT"
+      | extend message = parse_json(Message)
+      | where isnotempty(message.src_ip)
+      | where TimeGenerated between (startofday(ago(starttime))..startofday(ago(endtime)))
+      | where message.sub_type in ('spyware', 'scan', 'file', 'vulnerability', 'flood', 'packet', 'virus','wildfire', 'wildfire-virus')
+      | extend src_ip = tostring(message.src_ip)
+      | summarize TotalEvents = count(), ThreatTypes = make_set(message.sub_type), DestinationIpList = make_set(message.dst), FirstSeen = min(TimeGenerated) , LastSeen = max(TimeGenerated) by src_ip, tostring(message.action), FirewallName_s;
+      let CurrentHourThreats = fluentbit_CL
+      | where ident_s == "THREAT"
+      | extend message = parse_json(Message)
+      | where isnotempty(message.src_ip)
+      | where TimeGenerated > ago(timeframe)
+      | where message.sub_type in ('spyware', 'scan', 'file', 'vulnerability', 'flood', 'packet', 'virus','wildfire', 'wildfire-virus')
+      | extend src_ip = tostring(message.src_ip)
+      | summarize TotalEvents = count(), ThreatTypes = make_set(message.sub_type), DestinationIpList = make_set(message.dst), FirstSeen = min(TimeGenerated) , LastSeen = max(TimeGenerated) by src_ip, tostring(message.action), FirewallName_s;
+      CurrentHourThreats
+      | where TotalEvents < CurrThreshold
+      | join kind = leftanti (HistoricalThreats
+      | where TotalEvents > HistThreshold) on src_ip
+  schedule:
+    frequency: PT1H
+  detectionAction:
+    alertTemplate:
+      title: CloudNGFW By Palo Alto Networks - Threat signatures from Unusual IP addresses
+      description: "'Identifies Palo Alto Threat signatures from unusual IP addresses which are not historically seen. \n\
+        This detection is also leveraged and required for MDE and PAN Fusion scenario\nhttps://docs.microsoft.com/Azure/sentinel/fusion-scenario-reference#network-request-to-tor-anonymization-service-followed-by-anomalous-traffic-flagged-by-palo-alto-networks-firewall'"
+      severity: medium
+      entityMappings:
+        ips:
+        - id: ip1
+          addressColumn: src_ip
+      tactics:
+      - tactic: Discovery
+        techniques:
+        - technique: T1046
+      - tactic: Exfiltration
+        techniques:
+        - technique: T1030
+      - tactic: CommandAndControl
+        techniques:
+        - technique: T1071
+          subTechniques:
+          - T1071.001

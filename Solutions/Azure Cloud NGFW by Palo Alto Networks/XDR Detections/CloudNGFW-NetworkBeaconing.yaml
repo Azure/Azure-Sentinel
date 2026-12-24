@@ -1,0 +1,137 @@
+schemaVersion: 1.0.0
+version: 3.1.1
+kind: CustomDetection
+resourceType: Microsoft.Security/detectionRules
+apiVersion: 2026-06-01-preview
+requiredDataConnectors:
+- connectorId: AzureCloudNGFWByPaloAltoNetworks
+  dataTypes:
+  - fluentbit_CL
+contentProvenance:
+  requiredWorkloads:
+  - workload: sentinel
+    dataTypes:
+    - fluentbit_CL
+  requiredDataConnectors:
+  - connectorId: AzureCloudNGFWByPaloAltoNetworks
+    dataTypes:
+    - fluentbit_CL
+  dependencyReviewRequired: false
+  source:
+    platform: Microsoft Sentinel
+    kind: AnalyticsRule
+    id: f0be259a-34ac-4946-aa15-ca2b115d5feb
+    path: Analytic Rules/CloudNGFW-NetworkBeaconing.yaml
+    version: 1.0.4
+    querySha256: 04915cd79eaaf427978238d9219ac51ef75b4aa5e49099b64e31fe4854ad5ff2
+    schedule:
+      queryFrequency: 1d
+      queryPeriod: 2d
+  conversion:
+    tool: sentinel-to-xdr-migration
+    version: 0.1.0
+    status: converted
+    reviewRequired: false
+    reviewReasons: []
+    requiredWorkloads:
+    - sentinel
+    warnings:
+    - 'Schedule assessment: source frequency=1d, lookback=2d; target frequency=P1D, native lookback=unknown/unconfigured;
+      mixed, Sentinel-only, or unknown query surface; no custom lookback is configured in the payload. See https://learn.microsoft.com/en-us/defender-xdr/custom-detection-rules#lookback'
+    - 'Best-effort entity mapping requires review: source Host.FullName column `FirewallName_s` is provisionally represented
+      by hosts.nameColumn `HostName`; confirm that this column is the intended host identifier. The original value is also
+      retained in customDetails when the query output binding is available; this assumption does not prove entity parity'
+    - Host.FullName value is retained as customDetails.HostFullName from query column `FirewallName_s`, but its target output
+      binding requires runtime-schema verification; custom details do not restore entity identity or correlation
+    - Supplemental customDetails.HostFullName column `FirewallName_s` requires runtime output-schema binding verification
+    - Custom-detail values must remain within the documented combined 4 KB per-alert limit; runtime values are unverified
+      and the service drops all custom details if exceeded
+    informational: []
+    errors: []
+    originalTactics:
+    - CommandAndControl
+    originalTechniques:
+    - T1071
+    - T1571
+    reviewScope:
+      sourceDocumentSha256: 5cb9cbbf971e125f8be42be4c2733128dece92d8d296ecb6c5b12d4fdb0ab5cc
+      targetQuerySha256: afa340d9155632d59638c3930655c42077f88912129ac4f61a910b6218e00956
+    reviewDecisions:
+    - reason: 'Best-effort entity mapping requires review: source Host.FullName column `FirewallName_s` is provisionally represented
+        by hosts.nameColumn `HostName`; confirm that this column is the intended host identifier. The original value is also
+        retained in customDetails when the query output binding is available; this assumption does not prove entity parity'
+      decision: accepted
+      sourceDocumentSha256: 5cb9cbbf971e125f8be42be4c2733128dece92d8d296ecb6c5b12d4fdb0ab5cc
+      targetQuerySha256: afa340d9155632d59638c3930655c42077f88912129ac4f61a910b6218e00956
+    supplementalEntityDetails:
+    - entityType: Host
+      entityIndex: 1
+      identifier: FullName
+      sourceColumn: FirewallName_s
+      column: FirewallName_s
+      status: runtime-binding-pending
+      customDetailKey: HostFullName
+    acceptedReviewReasons:
+    - 'Best-effort entity mapping requires review: source Host.FullName column `FirewallName_s` is provisionally represented
+      by hosts.nameColumn `HostName`; confirm that this column is the intended host identifier. The original value is also
+      retained in customDetails when the query output binding is available; this assumption does not prove entity parity'
+properties:
+  id: xdr-f0be259a-34ac-4946-aa15-ca2b115d5feb
+  displayName: Palo Alto - potential beaconing detected
+  status: disabled
+  queryCondition:
+    queryText: |-
+      let starttime = 2d;
+      let endtime = 1d;
+      let TimeDeltaThreshold = 25;
+      let TotalEventsThreshold = 30;
+      let MostFrequentTimeDeltaThreshold = 25;
+      let PercentBeaconThreshold = 80;
+      fluentbit_CL
+      | where ident_s == "TRAFFIC"
+      | where TimeGenerated between (startofday(ago(starttime))..startofday(ago(endtime)))
+      | where ipv4_is_private(tostring(parse_json(Message).dst_ip)) == false
+      | project TimeGenerated, FirewallName_s, parse_json(Message).src_ip, parse_json(Message).sport, parse_json(Message).dst_ip, parse_json(Message).dport,Message
+      | sort by tostring(parse_json(Message).src_ip) asc, TimeGenerated asc, tostring(parse_json(Message).dst_ip) asc, tostring(parse_json(Message).dport) asc
+      | extend src_ip=tostring(parse_json(Message).src_ip)
+      | serialize
+      | extend nextTimeGenerated = next(TimeGenerated, 1), nextSourceIP = next(src_ip, 1)
+      | extend TimeDeltainSeconds = datetime_diff('second', nextTimeGenerated, TimeGenerated)
+      | where parse_json(Message).src_ip == nextSourceIP
+      | where TimeDeltainSeconds > TimeDeltaThreshold
+      | summarize count() by TimeDeltainSeconds, bin(TimeGenerated, 1h), FirewallName_s, tostring(parse_json(Message).src_ip), tostring(parse_json(Message).dst_ip), tostring(parse_json(Message).dport),Message
+      | summarize (MostFrequentTimeDeltaCount, MostFrequentTimeDeltainSeconds) = arg_max(count_, TimeDeltainSeconds), TotalEvents=sum(count_)
+      by bin(TimeGenerated, 1h), FirewallName_s, tostring(parse_json(Message).src_ip), tostring(parse_json(Message).dst_ip), tostring(parse_json(Message).dport),Message
+      | where TotalEvents > TotalEventsThreshold and MostFrequentTimeDeltaCount > MostFrequentTimeDeltaThreshold
+      | extend BeaconPercent = MostFrequentTimeDeltaCount/toreal(TotalEvents) * 100
+      | where BeaconPercent > PercentBeaconThreshold
+      | extend IPAddress = tostring(parse_json(Message).dst_ip)
+      | extend HostName = tostring(split(FirewallName_s, ".")[0]), DomainIndex = toint(indexof(FirewallName_s, '.'))
+      | extend HostNameDomain = iff(DomainIndex != -1, substring(FirewallName_s, DomainIndex + 1), FirewallName_s)
+  schedule:
+    frequency: P1D
+  detectionAction:
+    alertTemplate:
+      title: Palo Alto - potential beaconing detected
+      description: |-
+        'Identifies beaconing patterns from Palo Alto Network traffic logs based on recurrent timedelta patterns.
+        The query leverages various KQL functions to calculate time deltas and then compares it with total events observed in a day to find percentage of beaconing.
+        This outbound beaconing pattern to untrusted public networks should be investigated for any malware callbacks or data exfiltration attempts.
+        Reference Blog:
+        http://www.austintaylor.io/detect/beaconing/intrusion/detection/system/command/control/flare/elastic/stack/2017/06/10/detect-beaconing-with-flare-elasticsearch-and-intrusion-detect
+      severity: low
+      entityMappings:
+        hosts:
+        - id: host1
+          nameColumn: HostName
+          dnsDomainColumn: HostNameDomain
+        ips:
+        - id: ip1
+          addressColumn: IPAddress
+      tactics:
+      - tactic: CommandAndControl
+        techniques:
+        - technique: T1071
+        - technique: T1571
+      customDetails:
+        HostFullName: FirewallName_s
