@@ -12,6 +12,11 @@ Use it to:
 - **Recover after log pipeline downtime** in SAP Integration Suite, SAP Cloud Connector,
   SAP ERP or the DCE/DCR.
 
+For tenant or endpoint changes, first follow the
+[connection migration procedure](../IntegrationSuite/README.md#changing-an-existing-connections-tenant-or-endpoint).
+It explains cached settings, HTTP 401 windows that automatic retry does not recover,
+and when to run a migration backfill without clamping its intended end time.
+
 > [!IMPORTANT]
 > This tool is provided as-is, as a sample. Test it in a non-production landscape first.
 > Read [Sizing and load protection](#sizing-and-load-protection) before you run any large load.
@@ -178,27 +183,106 @@ Use the `MPLLogID` from the CSV to check the message in the CPI message monitor.
 
 ## Finding gaps
 
-Use time-binned counts to spot empty windows, then export the result as the gap CSV. The query
-uses aligned buckets and only includes completed windows, so it avoids treating a partially
-elapsed current bucket as a gap:
+### Analytics rules for agentless connections
+
+Two scheduled analytics rules for agentless connections are provided in
+[`Analytics/Alerts/Scheduled.json`](../../Analytics/Alerts/Scheduled.json). Import them with the
+[Import Analytics Rules](../../../../Tools/Az.SecurityInsights-Samples/Alert%20Rules/Import%20Analytics%20Rules/README.md)
+sample, or create a scheduled rule from each query with the settings stored in that file:
+
+| Rule | Detects | Runs |
+|---|---|---|
+| `(Preview) SAP - Medium - Agentless connection heartbeat missing` | A connection that sent heartbeats during the last two days has not sent one for at least 30 minutes, for example because the iFlow was stopped, credentials expired or the connection was moved. | Hourly |
+| `(Preview) SAP - Medium - Potential audit log gaps per client` | Completed hours in which a connection sent heartbeats for an SAP system and client, but no `ABAPAuditLog` events arrived for that system and client. Looks back 13 days and reports gaps older than seven days separately, because automatic retry no longer covers them. | Daily |
+
+Both rules find the expected SAP systems and clients from the **SAP Heartbeat** records in
+`SentinelHealth`.
+
+Limits:
+
+- A connection whose destination points to the **wrong SAP client** reports that client in its
+  heartbeat and delivers that client's events. Neither rule can detect this. After every
+  connection change, compare the `ClientId` the connection reports in its `SentinelHealth`
+  heartbeat with the intended destination.
+- A connection that has never sent a heartbeat cannot be discovered.
+- Empty hours are **potential gaps, not proof of lost records** (see below).
+
+> [!IMPORTANT]
+> **Which windows are retried automatically.** The connector retries a collection window only
+> after a transient failure: HTTP 5xx, HTTP 429 or a timeout. Those windows are retried for up
+> to seven days. A window that returns a **successful response (HTTP 2xx) is treated as complete
+> and is never requested again**, even if it contained no events or another client's events.
+> A window that fails with **HTTP 4xx** (for example 400, 401, 403 or 404) is treated as a
+> configuration error and is **discarded without retry**. Recover such windows with this tool.
+
+### List agentless connections and their clients
+
+The **SAP - Agentless connections** workbook shows which SAP system and client each connection
+reports, and when its last heartbeat and last audit event arrived. To check the same in Logs:
+
+```kusto
+let lookback = 1d;
+SentinelHealth
+| where TimeGenerated > ago(lookback)
+| where OperationName == "SAP Heartbeat"
+| extend EP = parse_json(tostring(ExtendedProperties))
+| extend RfcDestinationName = coalesce(tostring(EP.RfcDestinationName), SentinelResourceName),
+    SystemId = tostring(EP.SystemId), ClientId = tostring(EP.ClientId)
+| summarize LastHeartbeat = max(TimeGenerated) by RfcDestinationName, SystemId, ClientId
+| join kind=leftouter (
+    ABAPAuditLog
+    | where TimeGenerated > ago(lookback)
+    | summarize LastAuditEvent = max(TimeGenerated) by SystemId, ClientId
+) on SystemId, ClientId
+| project RfcDestinationName, SystemId, ClientId, LastHeartbeat, LastAuditEvent
+| order by SystemId asc, ClientId asc
+```
+
+### Check gaps ad hoc at a finer granularity
+
+To list empty windows at a finer granularity than the rule's hourly buckets, for example to
+build a backfill CSV, run the query below. It takes the expected SAP systems and clients from
+the connection heartbeats, left-joins per-client event counts and excludes the current bucket
+plus an ingestion delay. Keep `bin_size` at 10 minutes or more, because connections send a
+heartbeat every 10 minutes. Adjust `ingestion_grace` to your observed latency, and set the Logs
+time picker to cover the lookback plus the grace period and one bucket.
 
 ```kusto
 let lookback = 7d;
 let bin_size = 15m;
-let end_utc = bin(now(), bin_size);
+let ingestion_grace = 30m;
+let end_utc = bin(now() - ingestion_grace, bin_size);
 let start_utc = bin(end_utc - lookback, bin_size);
-ABAPAuditLog
+// Expected SAP system/client per window, from the agentless connection heartbeats.
+let ExpectedClients = SentinelHealth
 | where TimeGenerated >= start_utc and TimeGenerated < end_utc
-| make-series Events = count() default = 0 on TimeGenerated
-    from start_utc to end_utc step bin_size
-| mv-expand TimeGenerated to typeof(datetime), Events to typeof(long)
+| where OperationName == "SAP Heartbeat"
+| extend EP = parse_json(tostring(ExtendedProperties))
+| extend SystemId = tostring(EP.SystemId), ClientId = tostring(EP.ClientId),
+    RfcDestinationName = coalesce(tostring(EP.RfcDestinationName), SentinelResourceName)
+| where isnotempty(SystemId) and isnotempty(ClientId)
+| summarize by SystemId, ClientId, RfcDestinationName, StartTimeUTC = bin(TimeGenerated, bin_size);
+let Received = ABAPAuditLog
+| where TimeGenerated >= start_utc and TimeGenerated < end_utc
+| summarize Events = count() by SystemId, ClientId, StartTimeUTC = bin(TimeGenerated, bin_size);
+ExpectedClients
+| join kind=leftouter Received on SystemId, ClientId, StartTimeUTC
+| extend Events = coalesce(Events, tolong(0))
 | where Events == 0
-| project StartTimeUTC = TimeGenerated, EndTimeUTC = TimeGenerated + bin_size
+| project SystemId, ClientId, RfcDestinationName,
+    StartTimeUTC, EndTimeUTC = StartTimeUTC + bin_size, Events
+| order by SystemId asc, ClientId asc, RfcDestinationName asc, StartTimeUTC asc
 ```
 
-Some systems have quiet periods (nights, weekends) that are legitimately empty. Cross-check
-with the connector heartbeat in `SentinelHealth` and the CPI message monitor before you
-reload a window.
+These are **potential gaps, not proof of lost records**. Quiet periods (nights, weekends),
+maintenance and audit configuration can legitimately produce empty windows. Cross-check the
+affected connection in the SAP Integration Suite message monitor and the SAP source records
+before reloading. A nonempty window does not prove that every source record arrived; partial
+loss needs source-to-target reconciliation.
+
+For backfill, select one system/client/landscape at a time, verify its RFC destination,
+and export only `StartTimeUTC,EndTimeUTC` to the gap CSV. The backfill script does not route
+rows using the identity columns and uses one `RfcDestinationName` per invocation.
 
 ## Sizing and load protection
 
@@ -253,13 +337,34 @@ creates **duplicate records**. To avoid this:
 - `-SafetyLagMinutes` prevents the script from loading windows that the live connector is
   currently handling.
 
-If duplicates were ingested, deduplicate in queries, for example with
-`summarize arg_max(TimeGenerated, *) by <unique key columns>`.
+If duplicates were ingested, deduplicate in queries. `ABAPAuditLog` has **no single unique
+event ID**. The following composite key identifies one Security Audit Log entry in most cases.
+Validate it against representative SAP source records (transaction SM20 or RSAU_READ_LOG)
+before you rely on it, because distinct events can share all of these values:
+
+```kusto
+ABAPAuditLog
+| where TimeGenerated between (datetime(2026-12-01) .. datetime(2026-12-02))
+| summarize arg_min(TimeGenerated, *) by SystemId, ClientId, Instance, UpdatedOn, User,
+    MessageId, SapWorkProcessName, SapProcessType, TransactionCode, AbapProgramName,
+    Variable1, Variable2, Variable3, Variable4, Computer, TerminalIpV6
+```
+
+Do not include `AgentId`, `SystemUniqueId`, `TimeGenerated` or `_ItemId` in the key: they
+differ between the original and the duplicate record. Query-time deduplication does not
+delete stored rows or reverse ingestion charges.
+
+---
 
 ## SAP ingestion analysis and exclusion candidates
 
-These queries analyze **already ingested SAP Security Audit Log data** independently of
-the backfill procedure. Use them in the Microsoft Sentinel Logs view to investigate
+> [!NOTE]
+> **Separate topic: ingestion volume tuning.** The sections above find and close collection
+> gaps. This section helps you review SAP ingestion volume and is independent of the
+> backfill procedure.
+
+These queries analyze **already ingested SAP Security Audit Log data**. Use them in the
+Microsoft Sentinel Logs view to investigate
 truncation, understand volume patterns, and identify high-volume accounts for review.
 They do not change collection or configure exclusions.
 

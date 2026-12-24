@@ -12,6 +12,14 @@ Collects ASIM (Advanced Security Information Model) field information from three
 
 The script produces normalized CSV files that serve as the data source for the ASIM Schema Browser and future ASIM documentation.
 
+## Published Documentation Sources
+
+Microsoft Learn pages are fetched directly as Markdown using `?accept=text/markdown`, starting with the [ASIM schema overview](https://learn.microsoft.com/en-us/azure/sentinel/normalization-about-schemas?accept=text/markdown). The public GitHub raw Sentinel mirror is no longer required. Responses must have the `text/markdown` content type before caching; local Markdown files and explicitly supplied GitHub raw bases remain supported.
+
+Schema discovery supports both the legacy three-column catalog and the current four-column catalog with **Schema Name for Tests**. The latter supplies the canonical schema name rather than deriving it from the display label. Extensionless links, event/entity sections, case-insensitive entity labels, and common-field links with or without `.md` are supported.
+
+Published Markdown renders some same-page alias links as plain field names. Alias extraction supports these explicit unformatted target lists as well as legacy links/backticks, and stops before examples or conditional prose.
+
 ## Prerequisites
 
 - Python 3.7 or higher

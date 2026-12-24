@@ -40,8 +40,13 @@ The Solution Connector Tables Analyzer is a comprehensive tool that scans the Az
 - Check Azure Marketplace availability for each solution
 
 **Content Item Analysis**
-- Analyze analytics rules, hunting queries, playbooks, workbooks, watchlists, and summary rules
+- Analyze analytics rules, hunting queries, playbooks, workbooks, Defender custom detections, Defender workbooks, watchlists, and summary rules
 - Extract table references and filter fields from KQL queries
+- Extract each workbook query independently, including recursively nested query items
+- Enrich legacy top-level workbooks from `Workbooks/WorkbooksMetadata.json` without overwriting explicit workbook or solution metadata
+- Consolidate only full parsed-JSON-identical ordinary top-level/solution workbook copies, retaining every matching solution record and recording all alternative top-level GitHub sources; query-equivalent but nonidentical workbooks and Defender workbooks remain distinct
+- For retained same-basename ordinary companions whose extracted query sequences match exactly while parsed JSON differs, emit reciprocal `query_equivalent_nonidentical` source relationships and copy a missing solution description only from the related catalog/source evidence; do not deduplicate the records
+- Reconcile solution-relative manifest paths, XDR package payload/registration pairs, per-item scope, versions, and conversion provenance
 - Classify content by source: Solution, Standalone (community), or GitHub Only (legacy)
 - Associate standalone content with matching connectors based on tables and filters
 
@@ -58,9 +63,9 @@ The Solution Connector Tables Analyzer is a comprehensive tool that scans the Az
 
 ### Output
 
-The script generates 11 CSV files providing different views of the data:
+The script generates CSV files providing different views of the data:
 - **Entity files**: `connectors.csv`, `solutions.csv`, `tables.csv`, `parsers.csv`, `asim_parsers.csv`
-- **Mapping files**: `content_items.csv`, `content_tables_mapping.csv`, `solution_dependencies.csv`, `table_schemas.csv`, `solutions_connectors_tables_mapping_simplified.csv`
+- **Mapping files**: `content_tables_mapping.csv`, `content_dependencies.csv`, `solution_dependencies.csv`, `table_schemas.csv`, `solutions_connectors_tables_mapping_simplified.csv`
 - **Reports**: `solutions_connectors_tables_issues_and_exceptions_report.csv`
 - **Backward compatibility**: `solutions_connectors_tables_mapping.csv`
 
@@ -115,7 +120,17 @@ For ASIM schema field information used by the ASIM browser, run `collect_asim_fi
 python collect_asim_fields.py
 ```
 
-The mapping script automatically re-runs `collect_asim_fields.py` when `--force-refresh=asim` or `--force-refresh=all` is used.
+The mapping script automatically re-runs `collect_asim_fields.py` when
+`--force-refresh=asim` or `--force-refresh=all` is used. The refresh uses the
+repository `ASimTester.csv`, the mapper-generated `table_schemas.csv`, and a
+cache-cleared Microsoft Learn source, stages all generated ASIM datasets in a
+temporary directory, and publishes them only after the collector succeeds and
+the primary field CSV validates.
+
+`--force-refresh=all-offline` refreshes the local ASIM parser inventory cache but
+does not invoke the network-backed ASIM field collector. Explicit ASIM and full
+refreshes fail the mapper run on collector errors instead of reporting success
+while retaining stale generated field metadata.
 
 See [collect_asim_fields.md](collect_asim_fields.md) for details.
 
@@ -149,6 +164,7 @@ python "Tools/Solutions Analyzer/map_solutions_connectors_tables.py" --solutions
 | `--tables-csv` | `tables.csv` | Path for the tables output CSV file (with metadata) |
 | `--content-items-csv` | `content_items.csv` | Path for the content items output CSV file |
 | `--content-tables-mapping-csv` | `content_tables_mapping.csv` | Path for the content-to-tables mapping CSV file |
+| `--content-dependencies-csv` | `content_dependencies.csv` | Path for normalized content dependency/provenance edge CSV |
 | `--asim-parsers-csv` | `asim_parsers.csv` | Path for the ASIM parsers CSV file |
 | `--parsers-csv` | `parsers.csv` | Path for the non-ASIM parsers CSV file |
 | `--solution-dependencies-csv` | `solution_dependencies.csv` | Path for the solution dependencies CSV file |
@@ -161,7 +177,7 @@ python "Tools/Solutions Analyzer/map_solutions_connectors_tables.py" --solutions
 | `--show-detection-methods` | `False` | Include table_detection_methods column showing how each table was detected |
 | `--skip-marketplace` | `False` | Skip Azure Marketplace availability checking |
 | `--refresh-marketplace` | `False` | Force refresh of marketplace cache (ignore cached results) |
-| `--force-refresh` | `""` | Force re-analysis of specified types, ignoring cached results. Comma-separated list of: `asim`, `parsers`, `solutions`, `standalone`, `marketplace`, `tables`, `learn_docs`. Use `all` to refresh everything, or `all-offline` to refresh all except network-dependent types. When `tables` is included, also re-runs `collect_table_info.py` with `--refresh-cache`. When `asim` is included, also re-runs `collect_asim_fields.py` with `--refresh-cache`. When `learn_docs` is included, refetches the Microsoft Learn `data-connectors-reference` anchor index. |
+| `--force-refresh` | `""` | Force re-analysis of specified types, ignoring cached results. Comma-separated list of: `asim`, `parsers`, `solutions`, `standalone`, `marketplace`, `tables`, `learn_docs`. Use `all` to refresh everything, or `all-offline` to refresh all except network-dependent types. When `tables` is included, also re-runs `collect_table_info.py` with `--refresh-cache`. An explicit `asim` or `all` refresh also re-runs `collect_asim_fields.py` with `--refresh-cache` and staged output publication; `all-offline` refreshes local ASIM parser analysis only. Forced collector failures abort the mapper run. When `learn_docs` is included, refetches the Microsoft Learn `data-connectors-reference` anchor index without invoking the ASIM field collector. |
 
 ### Example Usage
 
@@ -305,6 +321,7 @@ The script generates the following CSVs. See [`csv/`](csv/README.md) for full pe
 |------|-------------|-----|
 | `solutions_connectors_tables_mapping_simplified.csv` | (solution × connector × table) | [`csv/solutions_connectors_tables_mapping_simplified.md`](csv/solutions_connectors_tables_mapping_simplified.md) |
 | `content_tables_mapping.csv` | (solution × content × table) with `read`/`write` flag for playbooks | [`csv/content_tables_mapping.md`](csv/content_tables_mapping.md) |
+| `content_dependencies.csv` | (content × normalized dependency/provenance requirement) | [`csv/content_dependencies.md`](csv/content_dependencies.md) |
 | `solution_dependencies.csv` | (solution × dependency) — explicit + ASIM-derived | [`csv/solution_dependencies.md`](csv/solution_dependencies.md) |
 | `table_schemas.csv` | (table × column) — DCR + docs + ARM + KQL validation | [`csv/table_schemas.md`](csv/table_schemas.md) |
 
@@ -362,6 +379,18 @@ To avoid excessive API calls on subsequent runs, marketplace data is cached loca
 Marketplace data adds 19 `mp_*` fields plus the legacy `is_published` and `marketplace_url` fields to [`solutions.csv`](csv/solutions.md). The `is_published` flag is also propagated to [`connectors.csv`](csv/connectors.md), [`content_items.csv`](csv/content_items.md), and the main mapping CSV. For connectors, the propagated solution-level value is overridden to `false` when the connector is absent from a working solution definition file — see [Flagging Connectors Not in the Solution Definition as Unpublished](#flagging-connectors-not-in-the-solution-definition-as-unpublished).
 
 > Solutions without valid `publisher_id` and `offer_id` in `SolutionMetadata.json` cannot be checked and will have empty marketplace fields.
+
+### Hybrid Sentinel / Defender Evidence
+
+`custom_detection` and `defender_workbook` are additive content types. The analyzer preserves the original content columns and legacy `is_published` propagation, then appends:
+
+- logical identity, instance identity, authored/schema/package versions, provider type/API, per-item deployment scope, and query surface;
+- normalized solution-relative source path, repository state, exact manifest selection state, package payload/registration state, and provenance/source relationship;
+- explicit `catalog_state = not_checked` and evidence text because this offline path does not query a Defender Content Hub catalog.
+
+XDR source presence, manifest selection, and package serialization do not imply public publication, tenant installation, activation, or usage. The existing `is_published` field remains the legacy parent-solution Azure Marketplace signal.
+
+The separately emitted `content_dependencies.csv` normalizes declared connector, data type, workload, workspace-function, and source-content relationships. Table edges remain in `content_tables_mapping.csv`; nested workbook queries are processed independently before table rows are consolidated.
 
 ## Detection Logic
 

@@ -1,0 +1,216 @@
+{
+  "version": "Notebook/1.0",
+  "items": [
+    {
+      "type": 1,
+      "content": {
+        "json": "## LocateRisk External Attack Surface\nFindings that LocateRisk sent to this workspace. Each finding counts once, at the time it first arrived. False positives marked in LocateRisk are left out."
+      },
+      "name": "intro"
+    },
+    {
+      "type": 9,
+      "content": {
+        "version": "KqlParameterItem/1.0",
+        "parameters": [
+          {
+            "id": "6f1c1d2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f",
+            "version": "KqlParameterItem/1.0",
+            "name": "TimeRange",
+            "label": "Time range",
+            "type": 4,
+            "isRequired": true,
+            "value": {
+              "durationMs": 7776000000
+            },
+            "typeSettings": {
+              "selectableValues": [
+                {
+                  "durationMs": 604800000
+                },
+                {
+                  "durationMs": 2592000000
+                },
+                {
+                  "durationMs": 7776000000
+                },
+                {
+                  "durationMs": 15552000000
+                }
+              ],
+              "allowCustom": true
+            }
+          },
+          {
+            "id": "7a2b3c4d-5e6f-4a1b-9c2d-3e4f5a6b7c8d",
+            "version": "KqlParameterItem/1.0",
+            "name": "Domain",
+            "type": 2,
+            "multiSelect": true,
+            "quote": "'",
+            "delimiter": ",",
+            "query": "LocateRiskFindings_CL\n| where TimeGenerated {TimeRange}\n| distinct Domain\n| order by Domain asc",
+            "typeSettings": {
+              "additionalResourceOptions": [
+                "value::all"
+              ],
+              "selectAllValue": "*"
+            },
+            "defaultValue": "value::all",
+            "queryType": 0,
+            "resourceType": "microsoft.operationalinsights/workspaces"
+          }
+        ],
+        "style": "pills",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces"
+      },
+      "name": "parameters"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "LocateRiskFindings_CL\n| where TimeGenerated {TimeRange}\n| where not(FalsePositive)\n| summarize arg_min(TimeGenerated, *) by TaskId, Uid\n| where '*' in ({Domain}) or Domain in ({Domain})\n| summarize Findings = count(), HighRisk = countif(Risk >= 4), Systems = dcount(Ip), Domains = dcount(Domain)\n| project Metric = pack_array(pack('Name','Findings','Value',Findings), pack('Name','High risk (4 to 5)','Value',HighRisk), pack('Name','Systems','Value',Systems), pack('Name','Domains','Value',Domains))\n| mv-expand Metric\n| project Name = tostring(Metric.Name), Value = tolong(Metric.Value)",
+        "size": 4,
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "tiles",
+        "tileSettings": {
+          "titleContent": {
+            "columnMatch": "Name",
+            "formatter": 1
+          },
+          "leftContent": {
+            "columnMatch": "Value",
+            "formatter": 12,
+            "formatOptions": {
+              "palette": "auto"
+            }
+          },
+          "showBorder": true
+        }
+      },
+      "name": "tiles"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "LocateRiskFindings_CL\n| where TimeGenerated {TimeRange}\n| where not(FalsePositive)\n| summarize arg_min(TimeGenerated, *) by TaskId, Uid\n| where '*' in ({Domain}) or Domain in ({Domain})\n| extend Category = tostring(split(FindingType, '_')[0])\n| summarize Findings = count() by Category\n| order by Findings desc",
+        "size": 0,
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "barchart",
+        "title": "Findings by category",
+        "customWidth": "50"
+      },
+      "name": "byType"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "LocateRiskFindings_CL\n| where TimeGenerated {TimeRange}\n| where not(FalsePositive)\n| summarize arg_min(TimeGenerated, *) by TaskId, Uid\n| where '*' in ({Domain}) or Domain in ({Domain})\n| extend Severity = case(Risk >= 4, 'High', Risk >= 3, 'Medium', Risk >= 1, 'Low', 'Informational')\n| summarize Findings = count() by Severity",
+        "size": 0,
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "piechart",
+        "title": "Findings by severity",
+        "customWidth": "50"
+      },
+      "name": "byRisk"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "LocateRiskFindings_CL\n| where TimeGenerated {TimeRange}\n| where not(FalsePositive)\n| summarize arg_min(TimeGenerated, *) by TaskId, Uid\n| where '*' in ({Domain}) or Domain in ({Domain})\n| summarize Findings = count() by bin(TimeGenerated, 1d), Severity = case(Risk >= 4, 'High', Risk >= 3, 'Medium', Risk >= 1, 'Low', 'Informational')",
+        "size": 0,
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "columnchart",
+        "title": "New findings per day"
+      },
+      "name": "trend"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "LocateRiskFindings_CL\n| where TimeGenerated {TimeRange}\n| where not(FalsePositive)\n| summarize arg_min(TimeGenerated, *) by TaskId, Uid\n| where '*' in ({Domain}) or Domain in ({Domain})\n| summarize Findings = count(), HighRisk = countif(Risk >= 4), MaxRisk = max(Risk), Types = make_set(FindingType, 10), Hostnames = take_any(Location) by Ip, Domain\n| order by HighRisk desc, Findings desc\n| take 50",
+        "size": 0,
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "table",
+        "title": "Systems with the most findings",
+        "gridSettings": {
+          "formatters": [
+            {
+              "columnMatch": "HighRisk",
+              "formatter": 8,
+              "formatOptions": {
+                "palette": "redBright"
+              }
+            },
+            {
+              "columnMatch": "MaxRisk",
+              "formatter": 18,
+              "formatOptions": {
+                "thresholdsOptions": "colors",
+                "thresholdsGrid": [
+                  {
+                    "operator": ">=",
+                    "thresholdValue": "4",
+                    "representation": "redBright",
+                    "text": "{0}"
+                  },
+                  {
+                    "operator": ">=",
+                    "thresholdValue": "3",
+                    "representation": "orange",
+                    "text": "{0}"
+                  },
+                  {
+                    "operator": "Default",
+                    "representation": "green",
+                    "text": "{0}"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "name": "systems"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "LocateRiskFindings_CL\n| where TimeGenerated {TimeRange}\n| where not(FalsePositive)\n| summarize arg_min(TimeGenerated, *) by TaskId, Uid\n| where '*' in ({Domain}) or Domain in ({Domain})\n| where Risk >= 4\n| project FirstSeen = TimeGenerated, Domain, Ip, Location, FindingType, FindingId, Risk, Details = substring(Details, 0, 200), Link\n| order by Risk desc, FirstSeen desc\n| take 200",
+        "size": 0,
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "table",
+        "title": "High risk findings",
+        "gridSettings": {
+          "formatters": [
+            {
+              "columnMatch": "Link",
+              "formatter": 7,
+              "formatOptions": {
+                "linkTarget": "Url",
+                "linkLabel": "Open in LocateRisk"
+              }
+            }
+          ]
+        }
+      },
+      "name": "high"
+    }
+  ],
+  "fallbackResourceIds": [],
+  "fromTemplateId": "sentinel-LocateRiskEASM",
+  "$schema": "https://github.com/Microsoft/Application-Insights-Workbooks/blob/master/schema/workbook.json"
+}
