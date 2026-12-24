@@ -1,5 +1,9 @@
 # Changelog for ASimWebSession.yaml
 
+## Version 0.5.11
+
+- (2026-12-24) Add the Palo Alto PAN-OS native syslog (Syslog via AMA) Web Session parser `ASimWebSessionPaloAltoPanOSSyslog`.
+
 ## Version 0.5.10
 
 - (2026-12-03) Honor exact workspace watchlist keys and forward raw-event cutoffs without converting built-in identities. - [PR #15979](https://github.com/Azure/Azure-Sentinel/pull/15979)
