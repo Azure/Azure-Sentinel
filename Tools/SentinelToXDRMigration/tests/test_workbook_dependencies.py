@@ -322,6 +322,21 @@ def test_review_writes_supported_config_receipt_not_source_and_converts(solution
     assert json.loads((solution / "Logs/review-1/workbook-review-receipt.json").read_bytes())["actor"] == "test-reviewer"
 
 
+def test_workspace_scope_review_roundtrip(solution):
+    write_query(solution, "AzureActivity | take 1")
+    plan = dependencies.plan_workbook_dependencies(solution)
+    value = decisions(plan, tables=["AzureActivity"])
+    value["queries"][0]["workspaceScope"] = True
+    value["workbooks"][0]["requiredWorkloads"][0]["workload"] = "sentinel"
+    value["workbooks"][0]["requiredDataConnectors"] = [
+        {"connectorId": "AzureActivity", "dataTypes": ["AzureActivity"]}]
+    review(solution, plan, value)
+    settings = json.loads((solution / "Logs/review-1/conversion-config.json").read_bytes())
+    assert settings["workbookResolutions"][SOURCE][POINTER]["workspaceScope"] is True
+    assert convert(solution, settings)["converted"] == 1
+    assert workbooks.validate_workbooks(solution)["valid"] == 1
+
+
 def test_defer_cannot_clear_dependency_review(solution):
     plan = dependencies.plan_workbook_dependencies(solution)
     receipt = review(solution, plan, decisions(plan, decision="defer"))

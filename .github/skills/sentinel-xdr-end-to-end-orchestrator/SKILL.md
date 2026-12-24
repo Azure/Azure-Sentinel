@@ -2,6 +2,7 @@
 name: sentinel-xdr-end-to-end-orchestrator
 description: Orchestrate resumable Sentinel-to-Defender-XDR authoring and optional qualification by following the canonical agent-neutral workflow.
 requiredSkills:
+  - defender-workbook-authoring
   - sentinel-xdr-migration-orchestrator
   - sentinel-xdr-solution-packager
   - sentinel-xdr-solution-deployer
@@ -16,6 +17,13 @@ requiredSkills:
 Read and follow the canonical workflow:
 
 `Tools\SentinelToXDRMigration\agent-workflows\end-to-end-migration.md`
+
+When workbook conversion or authoring is in scope, invoke
+`defender-workbook-authoring` before conversion to identify the source and
+panel scope, then again on the candidate to check bindings and dependencies.
+Return unresolved items to the existing workbook review stage. Do not import
+converted workbooks as native sources. Skip this handoff for detection-only
+runs and unchanged published baselines.
 
 Treat the agent, skills, migration backends, packaging backends, schemas,
 tests, dependency metadata, gates, and capabilities as immutable during every
