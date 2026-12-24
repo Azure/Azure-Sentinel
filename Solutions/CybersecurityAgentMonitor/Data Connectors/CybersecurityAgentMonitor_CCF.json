@@ -1,0 +1,96 @@
+{
+  "kind": "RestApiPoller",
+  "name": "CybersecurityAgentMonitorCCF",
+  "description": "Codeless Connector Framework authoring bundle for remediation and drift telemetry sent to a DCR-backed custom table.",
+  "authoringStatus": "Requires a customer-hosted adapter, secure credential configuration, and Sentinel V3 content packaging before deployment.",
+  "sourceEndpoint": "https://your-function-app.azurewebsites.net/api/telemetry/export",
+  "networkRequirement": "The current Function Apps are private-networked. Sentinel hosted CCF polling needs a source endpoint reachable by the connector service. Use a customer-reviewed adapter and network path; do not expose a Function App directly without a threat-model review.",
+  "outputTable": {
+    "name": "CybersecurityAgentMonitor_CL",
+    "columns": [
+      {"name": "TimeGenerated", "type": "datetime"},
+      {"name": "EventType", "type": "string"},
+      {"name": "Message", "type": "string"},
+      {"name": "RequestId", "type": "string"},
+      {"name": "CorrelationId", "type": "string"},
+      {"name": "Status", "type": "string"},
+      {"name": "ActionId", "type": "string"}
+    ]
+  },
+  "dataCollectionRule": {
+    "location": "{{workspaceLocation}}",
+    "dataCollectionEndpointId": "{{dataCollectionEndpointResourceId}}",
+    "streamDeclarations": {
+      "Custom-CybersecurityAgentMonitorInput": {
+        "columns": [
+          {"name": "TimeGenerated", "type": "datetime"},
+          {"name": "EventType", "type": "string"},
+          {"name": "Message", "type": "string"},
+          {"name": "RequestId", "type": "string"},
+          {"name": "CorrelationId", "type": "string"},
+          {"name": "Status", "type": "string"},
+          {"name": "ActionId", "type": "string"}
+        ]
+      }
+    },
+    "destinations": {"logAnalytics": [{"workspaceResourceId": "{{workspaceResourceId}}", "name": "lawdest"}]},
+    "dataFlows": [{
+      "streams": ["Custom-CybersecurityAgentMonitorInput"],
+      "destinations": ["lawdest"],
+      "transformKql": "source | project TimeGenerated, EventType, Message, RequestId, CorrelationId, Status, ActionId",
+      "outputStream": "Custom-CybersecurityAgentMonitor_CL"
+    }]
+  },
+  "connectorDefinition": {
+    "id": "CybersecurityAgentMonitorCCF",
+    "kind": "Customizable",
+    "title": "Cybersecurity Agent Monitor",
+    "publisher": "Potluri Lalith Chandh",
+    "description": "Ingest remediation, approval, and drift telemetry from a customer-hosted HTTPS adapter.",
+    "connectivityCriteria": [{"type": "hasDataConnectors", "value": ["CybersecurityAgentMonitorCCF"]}],
+    "instructionSteps": [{"type": "ConnectionToggleButton", "parameters": {"connectButtonLabel": "Connect", "disconnectButtonLabel": "Disconnect"}}]
+  },
+  "connectionRule": {
+    "kind": "RestApiPoller",
+    "properties": {
+      "connectorDefinitionName": "CybersecurityAgentMonitorCCF",
+      "dataType": "CybersecurityAgentMonitor_CL",
+      "auth": {
+        "type": "OAuth2",
+        "GrantType": "client_credentials",
+        "TokenEndpoint": "https://login.microsoftonline.com/{{tenantId}}/oauth2/v2.0/token",
+        "ClientId": "[[parameters('ClientId')]]",
+        "ClientSecret": "[[parameters('ClientSecret')]]",
+        "TokenEndpointHeaders": {"Content-Type": "application/x-www-form-urlencoded"},
+        "TokenEndpointQueryParameters": {"grant_type": "client_credentials"}
+      },
+      "request": {
+        "apiEndpoint": "https://your-function-app.azurewebsites.net/api/telemetry/export",
+        "httpMethod": "Get",
+        "queryTimeFormat": "yyyy-MM-ddTHH:mm:ssZ",
+        "queryWindowInMin": 5,
+        "StartTimeAttributeName": "since",
+        "retryCount": 3,
+        "rateLimitQPS": 5,
+        "headers": {"Accept": "application/json"}
+      },
+      "response": {"eventsJsonPaths": ["$.records"], "format": "json"},
+      "dcrConfig": {
+        "dataCollectionEndpoint": "{{dataCollectionEndpointUri}}",
+        "dataCollectionRuleImmutableId": "{{dataCollectionRuleImmutableId}}",
+        "streamName": "Custom-CybersecurityAgentMonitorInput"
+      }
+    }
+  },
+  "secureParameters": {
+    "ClientId": {"type": "securestring", "required": true},
+    "ClientSecret": {"type": "securestring", "required": true}
+  },
+  "requiredPackagingResources": [
+    "Microsoft.OperationalInsights/workspaces/tables",
+    "Microsoft.Insights/dataCollectionRules",
+    "Microsoft.SecurityInsights/dataConnectorDefinitions",
+    "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+    "Microsoft.OperationalInsights/workspaces/providers/contentPackages"
+  ]
+}
