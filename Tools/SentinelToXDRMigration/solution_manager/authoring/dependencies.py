@@ -41,7 +41,7 @@ TABLE_WORKLOADS = {
     "CloudAppEvents": "mda",
     **{table: "sentinel" for table in (
         "Syslog", "SecurityAlert", "SecurityIncident", "SecurityEvent", "WindowsEvent", "Event",
-        "AzureActivity", "AzureDiagnostics", "CommonSecurityLog", "CopilotActivity", "SigninLogs", "AuditLogs",
+        "AzureActivity", "AzureDiagnostics", "CoreAzureBackup", "CommonSecurityLog", "CopilotActivity", "SigninLogs", "AuditLogs",
         "OfficeActivity", "PowerBIActivity", "PowerPlatformAdminActivity", "AWSCloudTrail", "AWSGuardDuty",
         "AADProvisioningLogs", "AADRiskyUsers", "AADUserRiskEvents", "ADFSSignInLogs",
         "RiskyUsers", "UserRiskEvents", "AADManagedIdentitySignInLogs",
