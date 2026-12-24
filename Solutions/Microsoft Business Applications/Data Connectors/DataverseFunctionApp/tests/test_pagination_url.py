@@ -1,5 +1,7 @@
+from email.parser import BytesParser
 import json
 from pathlib import Path
+import re
 import stat
 import unittest
 from unittest.mock import patch
@@ -126,6 +128,24 @@ class DataversePaginationUrlTests(unittest.TestCase):
             f"Linux host cannot read {len(inaccessible)} ZIP members: "
             f"{inaccessible[:5]}",
         )
+
+    def test_deployment_zip_contains_exact_pinned_dependencies(self):
+        source_dir = Path(__file__).resolve().parents[1]
+        bundled_versions = {}
+        with ZipFile(source_dir / "dataversefunction110.zip") as archive:
+            for name in archive.namelist():
+                if name.endswith(".dist-info/METADATA"):
+                    metadata = BytesParser().parsebytes(archive.read(name))
+                    package = re.sub(r"[-_.]+", "-", metadata["Name"]).lower()
+                    bundled_versions.setdefault(package, []).append(metadata["Version"])
+
+        for line in (source_dir / "requirements.txt").read_text().splitlines():
+            if "==" not in line or line.lstrip().startswith("#"):
+                continue
+            package, version = line.strip().split("==")
+            package = re.sub(r"[-_.]+", "-", package).lower()
+            with self.subTest(package=package):
+                self.assertEqual(bundled_versions.get(package), [version])
 
 
 if __name__ == "__main__":
