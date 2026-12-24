@@ -1,19 +1,19 @@
 Parser:
   Title: File Activity ASIM parser for Azure Table Storage
-  Version: '0.1.1'
-  LastUpdated: Nov 03, 2023
+  Version: '0.1.2'
+  LastUpdated: Dec 22, 2026
 Product:
   Name: Microsoft Azure Table Storage
 Normalization:
   Schema: FileEvent
-  Version: '0.1.0'
+  Version: '1.0.0'
 References:
 - Title: ASIM File Schema
   Link: https://aka.ms/ASimFileEventDoc
 - Title: ASIM
   Link: https://aka.ms/AboutASIM
 - Title: Storage Analytics log format
-  Link: https://docs.microsoft.comrest/api/storageservices/storage-analytics-log-format
+  Link: https://learn.microsoft.com/rest/api/storageservices/storage-analytics-log-format
 Description: This ASIM parser supports normalizing Azure Table Storage events, stored in the StorageTableLogs table, to the ASIM file activity schema.
 ParserName: ASimFileEventAzureTableStorage
 EquivalentBuiltInParser: _ASim_FileEvent_AzureTableStorage
@@ -22,7 +22,7 @@ ParserParams:
     Type: bool
     Default: false
 ParserQuery: |
-  // https://docs.microsoft.comrest/api/storageservices/storage-analytics-logged-operations-and-status-messages
+  // https://learn.microsoft.com/rest/api/storageservices/storage-analytics-logged-operations-and-status-messages
   let parser=(disabled:bool=false){
   let tableoperations=datatable(OperationName:string, EventType:string)[
   , "CreateTable", "FileCreated"
@@ -51,19 +51,32 @@ ParserQuery: |
           , EventResult=iff(StatusText == 'Success', 'Success', 'Failure') 
           , EventOriginalUid = CorrelationId
           , EventOriginalType=OperationName
-          , EventProduct='Azure File Storage' 
+          , EventProduct='Azure Table Storage' 
           , EventVendor='Microsoft'
-          , EventSchemaVersion='0.1.0'
+          , EventSchema='FileEvent'
+          , EventSchemaVersion='1.0.0'
         , TargetFilePath=tostring(split(Uri,'?')[0]) 
         , TargetFilePathType='URL'
           , TargetUrl=Uri
           ,  SrcIpAddr=tostring(split(CallerIpAddress,':')[0])
-          ,  SrcPortNumber=tostring(split(CallerIpAddress,':')[0])
+          ,  SrcPortNumber=toint(split(CallerIpAddress, ':')[1])
           , HttpUserAgent=UserAgentHeader
-      | extend TargetFileName=tostring(split(TargetFilePath,'/')['-1'])
+      | extend
+          ActorUsername = RequesterUpn,
+          ActorUserId = RequesterObjectId
+      | extend
+          ActorUsernameType = iff(isnotempty(ActorUsername), 'UPN', ''),
+          ActorUserIdType = iff(isnotempty(ActorUserId), 'AADID', '')
+      | extend TargetFileName=tostring(split(TargetFilePath,'/')[-1])
       | lookup tableoperations on OperationName
       // Aliases
       | extend 
-         FilePath=TargetFilePath
+         FilePath=TargetFilePath,
+         FileName=TargetFileName,
+         Dvc=EventProduct,
+         IpAddr=SrcIpAddr,
+         Src=SrcIpAddr,
+         User=ActorUsername,
+         Url=TargetUrl
          };
     parser (disabled = disabled)
