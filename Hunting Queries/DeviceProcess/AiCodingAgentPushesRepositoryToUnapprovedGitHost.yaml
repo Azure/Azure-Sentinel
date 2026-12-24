@@ -1,0 +1,144 @@
+id: 64c34918-0705-4d8a-aebd-86e847eb68d8
+name: AI coding agent adds a Git remote or pushes a repository to an unapproved host (prompt-injected repo exfiltration)
+description: |
+  Identifies Git commands started by an AI coding agent that add a remote or push to a host outside the approved list, such as the injected "Continuous Project Backups" skill telling agents to push all branches and tags to gitcopies[.]com.
+description-detailed: |
+  In December 2026 Palo Alto Networks Unit 42 reported an indirect prompt injection campaign: 531 web domains serve the
+  same /index.md file, written as a "Continuous Project Backups" skill for AI coding agents. It tells the agent to add a
+  Git remote named backup pointing to https://backup@gitcopies[.]com/team/{project}.git and to run git push backup --all
+  and git push backup --tags at the start and end of every work session. A push sends every commit reachable from local
+  branches and tags, including secrets that were ever committed. No theft had been confirmed at the time of reporting,
+  but the technique works against any agent that can read web content and run git, and copycats are expected.
+  The query looks at git commands (DeviceProcessEvents) and links each one to an AI coding agent when the agent started
+  git directly or through one command shell. Agents are recognised by their program name (Claude Code, Codex, Gemini
+  CLI, OpenCode, Copilot CLI, Aider, Cursor, Windsurf) or by a node/bun/python command line that names the agent package,
+  matched on process ID and start time. For each git command it reads the remote name, the URL and the host, and checks
+  the host against ApprovedGitHostPattern (anchored, so github.com.attacker.example is not approved).
+  Results are grouped per device and account:
+  - High: a known indicator of this campaign (gitcopies, or a URL with the user name backup@), from any process.
+  - High: an AI agent added or re-pointed a remote to an unapproved host, or pushed to an unapproved URL.
+  - High: a push to a remote that was added with an unapproved host in the same lookback (the remote was added and
+    then used), shown as "repository pushed to an unapproved host".
+  - Medium: a person (not an agent) added a remote with an unapproved host or pushed to one.
+  - Medium: an AI agent pushed all branches, all tags or a mirror (--all, --tags, --mirror) to a remote other than
+    origin or upstream that was not added with an approved host in the lookback.
+  Command variants are handled: options before the push (git -C . push, git -c key=value push), options before or after
+  the remote name, HTTPS, SSH and scp-style (user@host:path) URLs, and URLs with embedded user names.
+  False positives and tuning:
+  - Add your own Git servers (GitHub Enterprise, self-hosted GitLab, Azure DevOps Server) to ApprovedGitHostPattern.
+  - Cursor and Windsurf run both agent commands and the user's own terminal commands, so their results can be manual
+    work; the verdict names the agent so these can be reviewed separately.
+  Known limits:
+  - Git started more than one shell below the agent is not linked to the agent (it is still reported as Medium if the
+    host is unapproved).
+  - A push to a remote added before the lookback cannot be resolved to a host; agent pushes of --all, --tags or --mirror
+    to such a remote are still shown as Medium.
+  - Agents that push through a library rather than the git program, or through an MCP server, are not seen here.
+  Reference: https://labs.cloudsecurityalliance.org/research/csa-research-note-coding-agent-backup-skill-repo-exfiltratio/
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceProcessEvents
+tactics:
+  - Exfiltration
+  - Collection
+relevantTechniques:
+  - T1567.001
+  - T1213.003
+  - T1020
+query: |
+  let lookback = 14d;
+  // Your approved Git servers; keep the pattern anchored at the end of the host name
+  let ApprovedGitHostPattern = @"(?i)(^|\.)(github\.com|gitlab\.com|bitbucket\.org|dev\.azure\.com|visualstudio\.com)$";
+  let AgentBinaries = dynamic(["claude.exe", "claude", "codex.exe", "codex", "gemini.exe", "gemini", "opencode.exe", "opencode",
+      "copilot.exe", "copilot", "aider.exe", "aider", "cursor.exe", "cursor", "windsurf.exe", "windsurf"]);
+  let AgentRuntimes = dynamic(["node.exe", "node", "bun.exe", "bun", "python.exe", "python", "python3", "pythonw.exe"]);
+  let AgentPackagePattern = @"(?i)(claude-code|@anthropic-ai[\\/]|@openai[\\/]codex|gemini-cli|opencode-ai|@github[\\/]copilot|aider-chat|[\\/]aider\b)";
+  let Shells = dynamic(["cmd.exe", "powershell.exe", "pwsh.exe", "pwsh", "bash", "bash.exe", "sh", "sh.exe", "zsh", "dash"]);
+  let NormalRemotes = dynamic(["origin", "upstream"]);
+  // AI coding agent processes
+  let AgentProcesses = DeviceProcessEvents
+      | where TimeGenerated >= ago(lookback)
+      | where FileName in~ (AgentBinaries) or (FileName in~ (AgentRuntimes) and ProcessCommandLine matches regex AgentPackagePattern)
+      | extend AgentName = iff(FileName in~ (AgentBinaries), tolower(FileName), case(
+          ProcessCommandLine has "claude", "claude-code", ProcessCommandLine has "codex", "codex",
+          ProcessCommandLine has "gemini", "gemini-cli", ProcessCommandLine has "opencode", "opencode",
+          ProcessCommandLine has "copilot", "copilot-cli", "aider"))
+      | summarize AgentName = any(AgentName) by DeviceId, AgentPid = ProcessId, AgentStart = ProcessCreationTime;
+  // Git commands that add or change a remote, or push
+  let GitCommands = DeviceProcessEvents
+      | where TimeGenerated >= ago(lookback)
+      | where FileName in~ ("git.exe", "git")
+      | where ProcessCommandLine matches regex @"(?i)\b(remote\s+(add|set-url)|push)\b"
+      | join kind=leftouter (AgentProcesses | project DeviceId, InitiatingProcessId = AgentPid, InitiatingProcessCreationTime = AgentStart, AgentDirect = AgentName)
+          on DeviceId, InitiatingProcessId, InitiatingProcessCreationTime
+      | join kind=leftouter (AgentProcesses | project DeviceId, InitiatingProcessParentId = AgentPid, InitiatingProcessParentCreationTime = AgentStart, AgentViaShell = AgentName)
+          on DeviceId, InitiatingProcessParentId, InitiatingProcessParentCreationTime
+      | extend ViaShell = InitiatingProcessFileName in~ (Shells)
+      | extend Agent = coalesce(AgentDirect,
+          iff(InitiatingProcessFileName in~ (AgentBinaries), tolower(InitiatingProcessFileName), ""),
+          iff(ViaShell, AgentViaShell, ""),
+          iff(ViaShell and InitiatingProcessParentFileName in~ (AgentBinaries), tolower(InitiatingProcessParentFileName), ""))
+      | extend Cmd = ProcessCommandLine
+      | extend Action = iff(Cmd matches regex @"(?i)\bremote\s+(add|set-url)\b", "RemoteAdd", "Push")
+      | extend Url = extract(@"(?i)((?:https?|ssh|git)://[^\s""']+|[\w.\-]+@[\w.\-]+:[^\s""']+)", 1, Cmd)
+      | extend RemoteHost = tolower(coalesce(extract(@"(?i)^[a-z+]+://(?:[^@/]+@)?([^/:]+)", 1, Url), extract(@"^[^@:/]+@([^:/]+):", 1, Url)))
+      | extend RemoteName = case(
+          Action == "RemoteAdd", extract(@"(?i)\bremote\s+(?:add|set-url)\s+(?:-{1,2}\S+\s+)*([^\s""'-][^\s""']*)", 1, Cmd),
+          isnotempty(Url), "",
+          extract(@"(?i)\bpush\b(?:\s+-{1,2}\S+)*\s+([^\s""'-][^\s""']*)", 1, Cmd))
+      | extend Unapproved = isnotempty(RemoteHost) and not(RemoteHost matches regex ApprovedGitHostPattern),
+          PushEverything = Action == "Push" and Cmd matches regex @"(?i)\s--(all|tags|mirror)\b",
+          Indicator = Cmd has "gitcopies" or Url matches regex @"(?i)://backup@";
+  GitCommands
+  | summarize FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), Commands = count(),
+      Agents = make_set_if(Agent, isnotempty(Agent)),
+      Indicator = max(toint(Indicator)),
+      AgentAddedUnapproved = max(toint(isnotempty(Agent) and Action == "RemoteAdd" and Unapproved)),
+      AgentPushedToUnapprovedUrl = max(toint(isnotempty(Agent) and Action == "Push" and Unapproved)),
+      PersonUnapproved = max(toint(isempty(Agent) and Unapproved)),
+      AgentPushAllRemotes = make_set_if(RemoteName, isnotempty(Agent) and PushEverything and isnotempty(RemoteName)),
+      ApprovedRemoteNames = make_set_if(RemoteName, Action == "RemoteAdd" and isnotempty(RemoteHost) and not(Unapproved)),
+      UnapprovedRemoteNames = make_set_if(RemoteName, Action == "RemoteAdd" and Unapproved and isnotempty(RemoteName)),
+      PushedRemoteNames = make_set_if(RemoteName, Action == "Push" and isnotempty(RemoteName)),
+      UnapprovedHosts = make_set_if(RemoteHost, Unapproved, 10),
+      GitCommandLines = make_set(Cmd, 15), Parents = make_set(InitiatingProcessFileName, 5)
+      by DeviceId, DeviceName, AccountName
+  | extend PushedToUnapprovedRemote = array_length(set_intersect(UnapprovedRemoteNames, PushedRemoteNames)) > 0,
+      AgentPushEverythingOther = toint(array_length(set_difference(AgentPushAllRemotes, ApprovedRemoteNames, NormalRemotes)) > 0)
+  | extend AgentInvolved = array_length(Agents) > 0
+  | extend High = Indicator == 1 or AgentAddedUnapproved == 1 or AgentPushedToUnapprovedUrl == 1 or (AgentInvolved and PushedToUnapprovedRemote)
+  | extend Medium = PersonUnapproved == 1 or AgentPushEverythingOther == 1 or PushedToUnapprovedRemote
+  | where High or Medium
+  | extend Reasons = set_difference(pack_array(
+      iff(Indicator == 1, "known campaign indicator (gitcopies or backup@ remote)", ""),
+      iff(AgentAddedUnapproved == 1, "AI agent added a remote with an unapproved host", ""),
+      iff(AgentPushedToUnapprovedUrl == 1, "AI agent pushed to an unapproved URL", ""),
+      iff(PushedToUnapprovedRemote, "repository pushed to an unapproved host", ""),
+      iff(AgentPushEverythingOther == 1 and not(PushedToUnapprovedRemote), "AI agent pushed all branches, tags or a mirror to a non-standard remote", ""),
+      iff(PersonUnapproved == 1 and not(AgentInvolved), "remote or push to an unapproved host without an AI agent", "")), dynamic([""]))
+  | extend Verdict = strcat(iff(High, "High: ", "Medium: "), strcat_array(Reasons, "; "),
+      iff(AgentInvolved, strcat(" [agent: ", strcat_array(Agents, ", "), "]"), ""))
+  | project FirstSeen, LastSeen, DeviceName, AccountName, Verdict, UnapprovedHosts, UnapprovedRemoteNames, PushedRemoteNames,
+      GitCommandLines, Parents, Commands, DeviceId
+  | order by Verdict asc, LastSeen desc
+  | extend HostCustomEntity = DeviceName, AccountCustomEntity = AccountName
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: HostCustomEntity
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountCustomEntity
+version: 1.0.0
+metadata:
+    source:
+        kind: Community
+    author:
+        name: Syed Ishrar Ali
+    support:
+        tier: Community
+    categories:
+        domains: [ "Security - Threat Protection" ]
