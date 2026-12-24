@@ -8,6 +8,14 @@ They are not covered by Sentinel whitelists or Sentinel duplicate-ID checks.
 Solution XDR copies are not standalone inputs, and matching basenames do not
 cause unrelated files to be validated.
 
+Only the legacy global duplicate-ID check retains Sentinel Detections-first
+basename lookup. A matching legacy detection is read instead of the solution
+rule; otherwise the unique matching solution rule is read. Standalone XDR files
+are never lookup candidates. This preserves the previous baseline and its
+existing whitelist, but does not prove exact-file repository-wide ID uniqueness:
+solution IDs can be hidden by a legacy detection with the same basename.
+Per-file Sentinel validation and XDR validation remain exact-path based.
+
 The global `.yaml` extension count still includes the entire standalone subtree,
 with the existing single root README allowance. The YamlDotNet upgrade supplies
 native unquoted scalar deserialization and duplicate-key rejection for XDR

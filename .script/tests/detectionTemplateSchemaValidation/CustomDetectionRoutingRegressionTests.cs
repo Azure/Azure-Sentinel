@@ -136,5 +136,50 @@ properties:
             new CustomDetectionSchemaValidationTests()
                 .Validate_CustomDetections_HasValidTemplateStructure(customPaths.Single());
         }
+
+        [Fact]
+        public void LegacyDetectionPrecedenceIsLimitedToTheGlobalIdCheck()
+        {
+            var root = DetectionsYamlFilesTestData.GetRootPath();
+            var fixtureRoot = Path.Join(root, ".script", "tests", "detectionTemplateSchemaValidation",
+                ".routing-regression-" + Guid.NewGuid().ToString("N"));
+            var legacyPath = Path.Join(fixtureRoot, "Detections", "Legacy", "Collision.yaml");
+            var solutionPath = Path.Join(fixtureRoot, "Solutions", "Example", "Analytic Rules", "Collision.yaml");
+            var customPath = Path.Join(fixtureRoot, "Detections", "Custom Detections", "Collision.yaml");
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(legacyPath));
+                Directory.CreateDirectory(Path.GetDirectoryName(solutionPath));
+                Directory.CreateDirectory(Path.GetDirectoryName(customPath));
+                File.WriteAllText(legacyPath, "kind: Scheduled\n");
+                File.WriteAllText(solutionPath, "kind: CustomDetection\n");
+                File.WriteAllText(customPath, ValidCustomDetection);
+
+                Assert.Equal(legacyPath, DetectionTemplateSchemaValidationTests.ResolveLegacyGlobalIdCheckPath(
+                    fixtureRoot, solutionPath, new[] { legacyPath, solutionPath, customPath }));
+                var sentinelTests = new DetectionTemplateSchemaValidationTests();
+                sentinelTests.Validate_DetectionTemplates_RuleKindsAreValid(Path.GetRelativePath(root, legacyPath));
+                Assert.ThrowsAny<Exception>(() => sentinelTests.Validate_DetectionTemplates_RuleKindsAreValid(
+                    Path.GetRelativePath(root, solutionPath)));
+                Assert.True(CustomDetectionSchemaValidationTests.ValidateYaml(File.ReadAllText(customPath)).IsValid);
+            }
+            finally
+            {
+                if (Directory.Exists(fixtureRoot))
+                {
+                    Directory.Delete(fixtureRoot, true);
+                }
+            }
+        }
+
+        [Fact]
+        public void LegacyGlobalLookupFallsBackToSolutionRatherThanStandaloneXdr()
+        {
+            var root = DetectionsYamlFilesTestData.GetRootPath();
+            var solutionPath = Path.Join(root, "Solutions", "Example", "Analytic Rules", "Collision.yaml");
+            var customPath = Path.Join(root, "Detections", "Custom Detections", "Collision.yaml");
+            Assert.Equal(solutionPath, DetectionTemplateSchemaValidationTests.ResolveLegacyGlobalIdCheckPath(
+                root, solutionPath, new[] { solutionPath, customPath }));
+        }
     }
 }

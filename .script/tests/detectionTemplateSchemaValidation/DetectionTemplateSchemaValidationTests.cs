@@ -158,12 +158,17 @@ namespace Kqlvalidations.Tests
         public void Validate_DetectionTemplates_NoSameTemplateIdTwice()
         {
             List<string> detectionPath = DetectionsYamlFilesTestData.GetDetectionPaths();
-            var yamlFiles = Directory.GetFiles(detectionPath[0], "*.yaml", SearchOption.AllDirectories)
-                .Where(s => !s.Contains("CiscoUmbrella")
-                    && !DetectionsYamlFilesTestData.IsStandaloneCustomDetection(RootDetectionPaths, s)).ToList(); // Removing duplicate CiscoUmbrella detections. already present in solution folder
-            yamlFiles.AddRange(Directory.GetFiles(detectionPath[1], "*.yaml", SearchOption.AllDirectories).ToList()
-                .Where(s => s.Contains("Analytic Rules") && !DetectionsYamlFilesTestData.IsPrivateSolutionContentPath(s)));
-            var templatesAsStrings = yamlFiles.Select(File.ReadAllText);
+            var sentinelDetectionFiles = Directory.GetFiles(detectionPath[0], "*.yaml", SearchOption.AllDirectories)
+                .Where(s => !DetectionsYamlFilesTestData.IsStandaloneCustomDetection(RootDetectionPaths, s)
+                    && !DetectionsYamlFilesTestData.IsPrivateSolutionContentPath(s)).ToList();
+            var solutionFiles = Directory.GetFiles(detectionPath[1], "*.yaml", SearchOption.AllDirectories)
+                .Where(s => s.Contains("Analytic Rules") && !DetectionsYamlFilesTestData.IsPrivateSolutionContentPath(s)).ToList();
+            var yamlFiles = sentinelDetectionFiles.Where(s => !s.Contains("CiscoUmbrella")).Concat(solutionFiles);
+            // Retain the historical Detections-first view only for this global uniqueness check.
+            var legacyFilesByName = sentinelDetectionFiles.Concat(solutionFiles)
+                .ToLookup(Path.GetFileName, StringComparer.OrdinalIgnoreCase);
+            var templatesAsStrings = yamlFiles.Select(path => File.ReadAllText(
+                ResolveLegacyGlobalIdCheckPath(RootDetectionPaths, path, legacyFilesByName[Path.GetFileName(path)])));
 
             var templatesAsObjects = templatesAsStrings.Select(yaml => JObject.Parse(ConvertYamlToJson(yaml)));
             var templatesAsObjectsAfterSkipping = templatesAsObjects.Where(s => !TemplatesSchemaValidationsReader.WhiteListStructureTestsTemplateIds.Contains(s["id"].Value<string>()));
@@ -210,6 +215,18 @@ namespace Kqlvalidations.Tests
         private List<string> GetYamlFilePaths(string detectionsYamlFileName)
         {
             return new List<string> { Path.Join(RootDetectionPaths, detectionsYamlFileName) };
+        }
+
+        internal static string ResolveLegacyGlobalIdCheckPath(string rootPath, string yamlFilePath,
+            IEnumerable<string> candidates)
+        {
+            var matchingFiles = candidates.Where(path =>
+                string.Equals(Path.GetFileName(path), Path.GetFileName(yamlFilePath), StringComparison.OrdinalIgnoreCase)
+                && !DetectionsYamlFilesTestData.IsStandaloneCustomDetection(rootPath, path)).ToList();
+            var detectionsRoot = Path.GetFullPath(Path.Join(rootPath, "Detections")) + Path.DirectorySeparatorChar;
+            var detectionFiles = matchingFiles.Where(path =>
+                Path.GetFullPath(path).StartsWith(detectionsRoot, StringComparison.OrdinalIgnoreCase)).ToList();
+            return (detectionFiles.Count > 0 ? detectionFiles : matchingFiles).Single();
         }
 
         private string GetYamlFileAsString(string detectionsYamlFileName)
