@@ -10,6 +10,7 @@ import re
 from typing import Iterator
 
 from . import migrator, rewrite
+from ..catalog import graph_node_sources
 
 AH = "advancedHunting"
 LA = "microsoft.operationalinsights/workspaces"
@@ -639,6 +640,12 @@ def opaque_functions(query: str, *, include_bare: bool = True,
         code_no_flags,
         flags=re.IGNORECASE,
     )
+    code_no_flags = re.sub(
+        r"(\|\s*)(?:graph-match|graph-shortest-paths)\b(?:\s+[A-Za-z_][\w.]*\s*=\s*[\w.*-]+)*\s*(?=\()",
+        r"\1 ",
+        code_no_flags,
+        flags=re.IGNORECASE,
+    )
     calls = set(re.findall(r"(?<![.\w])([A-Za-z_]\w*)\s*\(", code_no_flags))
     calls.update(re.findall(r"\binvoke\s+([A-Za-z_]\w*)", code_no_flags))
     calls.update(name for name, is_call in _union_operands(code) if is_call)
@@ -647,8 +654,12 @@ def opaque_functions(query: str, *, include_bare: bool = True,
     local_vars = _local_tabular_vars(code)
     result = calls - _BUILTINS - _STATEMENT_PREFIXES - local_funcs - local_vars
     result |= _parameter_source_or_call_tokens(query)
+    graph_sources, complete = graph_node_sources(query)
+    if not complete:
+        result.add("unsupported make-graph node expression")
     if include_bare:
         bare = _bare_source_identifiers(code) | (quoted_bare - _BUILTINS - _STATEMENT_PREFIXES - local_vars)
+        bare.update(graph_sources)
         known_tables = (
             set(migrator.mapping_catalog.load_mapping_catalog()["tables"])
             | {t for t in (allowed_tables or ()) if isinstance(t, str) and t}
@@ -810,9 +821,10 @@ def convert_workbook(source: dict, resolutions: dict | None = None,
         resolved = tables
         entry["resolutionEvidence"] = "caller-reviewed tables" if tables is not None else None
         if resolved is None and evidence is None and not preserve_sentinel_tables:
-            bare_sources = _bare_source_identifiers(code)
+            graph_sources, complete = graph_node_sources(raw)
+            bare_sources = _bare_source_identifiers(code) | graph_sources
             alert_tables = {"SecurityAlert", "SecurityIncident", "AlertInfo", "AlertEvidence"}
-            if bare_sources and bare_sources <= alert_tables and not opaque:
+            if complete and bare_sources and bare_sources <= alert_tables and not opaque:
                 resolved = sorted(bare_sources)
                 entry["resolutionEvidence"] = "deterministic SecurityAlert/SecurityIncident to AlertInfo/AlertEvidence migration"
         if evidence is not None:

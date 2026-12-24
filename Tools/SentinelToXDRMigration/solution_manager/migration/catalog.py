@@ -81,6 +81,61 @@ def referenced_custom_tables(query: str) -> set[str]:
     )
 
 
+_TOKEN = re.compile(
+    r"//[^\r\n]*|/\*[\s\S]*?\*/|@'(?:''|[^'])*'|@\"(?:\"\"|[^\"])*\""
+    r"|'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"|[A-Za-z_][A-Za-z0-9_]*|[^\s]"
+)
+
+
+def _tokens(query: str) -> list[str]:
+    return [m[0] for m in _TOKEN.finditer(query) if not m[0].startswith(("//", "/*"))]
+
+
+def _graph_nodes(tokens: list[str]) -> tuple[dict[int, str], bool]:
+    """Bind one or two simple node sources; never infer a partial expression."""
+    nodes = {}
+    for i, token in enumerate(tokens):
+        if token != "|" or [t.lower() for t in tokens[i+1:i+4]] != ["make", "-", "graph"]:
+            continue
+        pos = i + 4
+        while pos < len(tokens) and tokens[pos] not in ("|", ";", ")"):
+            if tokens[pos].lower() == "with":
+                break
+            pos += 1
+        else:
+            continue
+        for _ in range(2):
+            pos += 1
+            start = pos
+            if pos >= len(tokens):
+                return nodes, False
+            name = tokens[pos]
+            if name == "[" and pos + 2 < len(tokens) and tokens[pos + 2] == "]":
+                quoted = tokens[pos + 1]
+                if not quoted.startswith(("'", '"')):
+                    return nodes, False
+                name = quoted[1:-1]
+                pos += 2
+            if (not re.fullmatch(r"[A-Za-z_]\w*", name) or pos + 2 >= len(tokens)
+                    or tokens[pos + 1].lower() != "on"
+                    or not re.fullmatch(r"[A-Za-z_]\w*", tokens[pos + 2])):
+                return nodes, False
+            nodes[start] = name
+            pos += 3
+            if pos == len(tokens) or tokens[pos] in ("|", ";", ")"):
+                break
+            if tokens[pos] != ",":
+                return nodes, False
+        else:
+            return nodes, False
+    return nodes, True
+
+
+def graph_node_sources(query: str) -> tuple[set[str], bool]:
+    nodes, complete = _graph_nodes(_tokens(query))
+    return set(nodes.values()), complete
+
+
 def query_table_references(
     query: str, *, known_tables: Iterable[str] = (),
 ) -> list[dict[str, str | None]]:
@@ -90,15 +145,10 @@ def query_table_references(
     gathering, not a KQL parser; callers must treat unrecognized shapes as
     unresolved rather than guessing an alias or column owner.
     """
-    token_pattern = re.compile(
-        r"//[^\n]*|/\*[\s\S]*?\*/|@'(?:''|[^'])*'|@\"(?:\"\"|[^\"])*\""
-        r"|'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"|[A-Za-z_][A-Za-z0-9_]*|[^\s]"
-    )
-    tokens = [
-        match.group(0)
-        for match in token_pattern.finditer(query)
-        if not match.group(0).startswith(("//", "/*", "'", '"', "@'", '@"'))
-    ]
+    tokens = _tokens(query)
+    nodes, complete = _graph_nodes(tokens)
+    if not complete:
+        return []
     known = {
         table.casefold(): table
         for table in NATIVE_XDR_TABLES | PASSTHROUGH_TABLES.keys() | set(known_tables)
@@ -111,6 +161,10 @@ def query_table_references(
     results: list[dict[str, str | None]] = []
     seen: set[tuple[str, str | None]] = set()
     for index, token in enumerate(tokens):
+        if index in nodes:
+            token = nodes[index]
+            if token.casefold() in let_bindings:
+                continue
         lowered = token.casefold()
         is_custom = re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*_CL", token, re.IGNORECASE)
         is_simple_base = (
@@ -120,9 +174,14 @@ def query_table_references(
             and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", token)
             and (index + 1 == len(tokens) or tokens[index + 1].casefold() == "as" or tokens[index + 1] == "|")
         )
-        if lowered in known or is_custom or is_simple_base:
-            previous = tokens[index - 1].casefold() if index else ""
-            at_start = index == 0 or previous in {"=", "(", ",", ";", "join", "union", "lookup", "from"}
+        previous = tokens[index - 1].casefold() if index else ""
+        is_make_graph_nodes = index in nodes
+        if lowered in known or is_custom or is_simple_base or is_make_graph_nodes:
+            at_start = (
+                index == 0
+                or previous in {"=", "(", ",", ";", "join", "union", "lookup", "from"}
+                or is_make_graph_nodes
+            )
             if not at_start:
                 continue
             canonical = known.get(lowered, token)
