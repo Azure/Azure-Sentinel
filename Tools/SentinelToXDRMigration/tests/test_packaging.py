@@ -609,6 +609,108 @@ class PackagingTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "exactly 1 matching Analytic Rule"):
             _verify_package_selection(self.solution, plan, duplicate, zip_path)
 
+    def test_verify_package_selection_matches_dynamic_custom_detection_depends_on_expressions(self) -> None:
+        source_id = "11111111-1111-1111-1111-111111111111"
+        packaged_id = f"xdr-{source_id}"
+        data_path = self.solution / "Data" / "Solution_Sample.json"
+        data = json.loads(data_path.read_text(encoding="utf-8"))
+        data["Analytic Rules"] = []
+        data["XDR Detections"] = ["XDR Detections/Rule.yaml"]
+        data_path.write_text(json.dumps(data), encoding="utf-8")
+        (self.solution / "XDR Detections" / "Rule.yaml").write_text(
+            "kind: CustomDetection\n", encoding="utf-8",
+        )
+        dynamic_name = (
+            f"[concat('Sample-CD-', uniqueString(parameters('workspace'), "
+            f"parameters('workspaceId'), 'Sample', '{packaged_id}'))]"
+        )
+        dynamic_depends_on = (
+            f"[resourceId('Microsoft.Resources/deployments', {dynamic_name[1:-1]})]"
+        )
+        plan = {
+            "planSha256": "d" * 64,
+            "summary": {
+                "outcome": "full",
+                "originalSourceRuleCount": 1,
+                "originalSourceRuleIds": [source_id],
+                "validatedMigratedSourceRuleCount": 1,
+                "validatedMigratedSourceRuleIds": [source_id],
+            },
+            "selection": {
+                "analyticRules": [],
+                "xdrDetections": ["XDR Detections/Rule.yaml"],
+            },
+            "analyticRules": [],
+            "xdrDetections": [{
+                "id": packaged_id,
+                "sourceId": source_id,
+                "path": "XDR Detections/Rule.yaml",
+                "included": True,
+            }],
+        }
+        template = {
+            "resources": [
+                {
+                    "type": "Microsoft.Resources/deployments",
+                    "name": dynamic_name,
+                    "properties": {
+                        "template": {
+                            "resources": {
+                                "detectionRule": {
+                                    "type": "Microsoft.Security/detectionRules",
+                                    "properties": {
+                                        "id": (
+                                            f"[if(empty(parameters('workspaceId')), '{packaged_id}', "
+                                            f"concat('{packaged_id}', '_', parameters('workspaceId')))]"
+                                        ),
+                                        "workspaceId": "[if(empty(parameters('workspaceId')), json('null'), parameters('workspaceId'))]",
+                                    },
+                                },
+                            },
+                        },
+                    },
+                },
+                {
+                    "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+                    "dependsOn": [
+                        dynamic_depends_on,
+                        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]",
+                    ],
+                    "properties": {
+                        "contentKind": "CustomDetection",
+                        "contentId": packaged_id,
+                        "mainTemplate": {
+                            "resources": {
+                                "detectionRule": {
+                                    "type": "Microsoft.Security/detectionRules",
+                                    "properties": {"id": f"[if(true(), '{packaged_id}', '{packaged_id}')]"},
+                                },
+                            },
+                        },
+                    },
+                },
+            ],
+        }
+        zip_path = self.solution / "Package" / "dynamic-cd-depends-on.zip"
+        with zipfile.ZipFile(zip_path, "w") as archive:
+            archive.writestr("mainTemplate.json", json.dumps(template))
+
+        result = _verify_package_selection(self.solution, plan, template, zip_path)
+        self.assertEqual(0, result["analyticRuleIncluded"])
+        self.assertEqual(1, result["xdrDetectionIncluded"])
+
+        mismatched = json.loads(json.dumps(template))
+        mismatched["resources"][1]["dependsOn"] = [
+            "[resourceId('Microsoft.Resources/deployments', concat('Sample-CD-', uniqueString('other')))]"
+        ]
+        with self.assertRaisesRegex(RuntimeError, r"found 1 installation\(s\), 0 registration\(s\)"):
+            _verify_package_selection(self.solution, plan, mismatched, zip_path)
+
+        missing_dep = json.loads(json.dumps(template))
+        missing_dep["resources"][1]["dependsOn"] = []
+        with self.assertRaisesRegex(RuntimeError, r"found 1 installation\(s\), 0 registration\(s\)"):
+            _verify_package_selection(self.solution, plan, missing_dep, zip_path)
+
     def test_empty_xdr_partial_selection_is_blocked_by_coverage_policy(self) -> None:
         data_path = self.solution / "Data" / "Solution_Sample.json"
         data = json.loads(data_path.read_text(encoding="utf-8"))
