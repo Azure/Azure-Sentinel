@@ -1,0 +1,61 @@
+id: 26e1d6d8-2e8a-4f01-a1cf-bd09e6f3aa29
+name: Possible ransom note distribution across folders
+description: |
+  Finds a process writing the same document name to at least 20 paths across three or more directory branches in one minute. This can indicate ransom note distribution. Check installers and archive extraction before escalating.
+description-detailed: |
+  Requires Windows Sysmon file creation events (Event ID 11) in WindowsEvent. Each branch is the grandparent directory of a file.
+  The hunt uses one-minute windows starting every 30 seconds. Bursts spanning a window boundary can be missed.
+  Review the process, example path and surrounding file activity. Repeated names alone do not establish encryption.
+  Reference: https://thedfirreport.com/2026/02/23/apache-activemq-exploit-leads-to-lockbit-ransomware/
+requiredDataConnectors:
+  - connectorId: WindowsForwardedEvents
+    dataTypes:
+      - WindowsEvent
+tactics:
+  - Impact
+relevantTechniques:
+  - T1486
+query: |
+  let writes = materialize(
+      WindowsEvent
+      | where TimeGenerated >= ago(1d)
+      | where Provider == "Microsoft-Windows-Sysmon" and EventID == 11
+      | extend FilePath = tostring(EventData.TargetFilename)
+      | where FilePath endswith ".txt" or FilePath endswith ".html" or FilePath endswith ".htm" or FilePath endswith ".hta" or FilePath endswith ".rtf"
+      | project TimeGenerated, Computer, ProcessGuid = tostring(EventData.ProcessGuid), Image = tostring(EventData.Image), FilePath = tolower(FilePath)
+      | extend FileName = extract(@"([^\\]+)$", 1, FilePath), Branch = extract(@"^(.+)\\[^\\]+\\[^\\]+$", 1, FilePath)
+      | where isnotempty(Computer) and isnotempty(ProcessGuid) and isnotempty(FileName) and isnotempty(Branch)
+  );
+  // Overlap one-minute windows by 30 seconds to reduce boundary misses.
+  union (writes | extend WindowStart = bin(TimeGenerated, 1m)),
+        (writes | extend WindowStart = bin(TimeGenerated - 30s, 1m) + 30s)
+  // Count each path once per window. Grouping by grandparent separates directory branches.
+  | summarize FirstWrite = min(TimeGenerated), LastWrite = max(TimeGenerated) by Computer, ProcessGuid, Image, FileName, WindowStart, Branch, FilePath
+  | summarize Paths = count(), FirstSeen = min(FirstWrite), LastSeen = max(LastWrite), ExamplePath = take_any(FilePath) by Computer, ProcessGuid, Image, FileName, WindowStart, Branch
+  | summarize PathCount = sum(Paths), BranchCount = count(), StartTime = min(FirstSeen), EndTime = max(LastSeen), SamplePath = take_any(ExamplePath) by Computer, ProcessGuid, Image, FileName, WindowStart
+  | where PathCount >= 20 and BranchCount >= 3
+  // Report one row per process and name. Peaks can come from different qualifying windows.
+  | summarize StartTime = min(StartTime), EndTime = max(EndTime), PeakPaths = max(PathCount), PeakBranches = max(BranchCount), SamplePath = take_any(SamplePath) by Computer, ProcessGuid, Image, FileName
+  | extend HostName = tostring(split(Computer, ".")[0]), DnsDomain = extract(@"^[^.]+\.(.+)$", 1, Computer)
+  | project StartTime, EndTime, Computer, HostName, DnsDomain, Image, ProcessGuid, FileName, PeakPaths, PeakBranches, SamplePath
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: HostName
+      - identifier: DnsDomain
+        columnName: DnsDomain
+customDetails:
+  Writer: Image
+  DocumentName: FileName
+  ExamplePath: SamplePath
+version: 1.0.0
+metadata:
+  source:
+    kind: Community
+  author:
+    name: Asad Maqsood
+  support:
+    tier: Community
+  categories:
+    domains: [ "Security - Threat Protection" ]
