@@ -339,8 +339,9 @@ try {
             -RequireFile
         $contentToImport = Get-Content -LiteralPath $resolvedInputFile.FullPath -Raw -ErrorAction Stop | Out-String | ConvertFrom-Json
         Assert-NoOperationalContent -Content $contentToImport
+        $solutionDisplayName = [string]$contentToImport.Name
         Assert-SolutionName `
-            -SolutionName ([string]$contentToImport.Name) `
+            -SolutionName $solutionDisplayName `
             -SelectedSolutionName $solutionName
         $metadataReference = Resolve-SolutionContentPath `
             -SolutionRoot $solutionFolderBasePath `
@@ -380,8 +381,6 @@ try {
             $global:baseMainTemplate.variables | Add-Member -NotePropertyName "email" -NotePropertyValue $($metadataAuthor[1])
             $global:baseMainTemplate.variables | Add-Member -NotePropertyName "_email" -NotePropertyValue "[variables('email')]"
         }
-
-        $solutionName = $contentToImport.Name
 
         $baseMetadata = Get-Content -LiteralPath $metadataPath -Raw -ErrorAction Stop | Out-String | ConvertFrom-Json
         if ($null -eq $baseMetadata) {
@@ -427,7 +426,8 @@ try {
         Write-Host "Package version identified is $packageVersion"
 
         if ($major -ge 3) {
-            $global:baseMainTemplate.variables | Add-Member -NotePropertyName "_solutionName" -NotePropertyValue $solutionName
+            $templateSolutionName = Get-SolutionCatalogDisplayName -SelectedSolutionName $solutionName -DataFileName $solutionDisplayName
+            $global:baseMainTemplate.variables | Add-Member -NotePropertyName "_solutionName" -NotePropertyValue $templateSolutionName
             $global:baseMainTemplate.variables | Add-Member -NotePropertyName "_solutionVersion" -NotePropertyValue $contentToImport.version
         }
 

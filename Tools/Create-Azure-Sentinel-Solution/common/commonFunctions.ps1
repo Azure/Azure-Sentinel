@@ -1,20 +1,58 @@
 $jsonConversionDepth = 50
 
+function Test-DisplayTitleExceptionFolder {
+    param([Parameter(Mandatory = $true)][string]$SelectedSolutionName)
+
+    # ADO 66312794: only these folders may use a data-file display title.
+    $displayTitleFolders = @(
+        'MicrosoftDefenderForEndpoint'
+        'Microsoft Defender for Office 365'
+        'Microsoft Defender For Identity'
+        'Microsoft Defender for Cloud Apps'
+        'Microsoft Defender for Cloud'
+        'Microsoft Defender XDR'
+    )
+    return $SelectedSolutionName -cin $displayTitleFolders
+}
+
+function Get-SolutionCatalogDisplayName {
+    param(
+        [Parameter(Mandatory = $true)][string]$SelectedSolutionName,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$DataFileName
+    )
+
+    # Preserve the data-file casing when it matches the folder.
+    # Only the approved folders may use a different display title.
+    if (-not [string]::IsNullOrWhiteSpace($DataFileName) -and (
+        (Test-DisplayTitleExceptionFolder -SelectedSolutionName $SelectedSolutionName) -or
+        ($DataFileName -ieq $SelectedSolutionName))) {
+        return $DataFileName
+    }
+
+    return $SelectedSolutionName
+}
+
 function Assert-SolutionName {
     param(
         [Parameter(Mandatory = $true)][string]$SolutionName,
         [Parameter(Mandatory = $true)][string]$SelectedSolutionName
     )
 
-    if ([string]::IsNullOrWhiteSpace($SolutionName) -or
-        $SolutionName -in @('.', '..') -or
-        $SolutionName -match '[/\\:]' -or
-        -not [string]::Equals(
-            $SolutionName,
-            $SelectedSolutionName,
-            [System.StringComparison]::OrdinalIgnoreCase
-        )) {
-        throw "Solution Data Name must match the selected solution folder and must not be a path."
+    foreach ($name in @($SolutionName, $SelectedSolutionName)) {
+        if ([string]::IsNullOrWhiteSpace($name) -or $name -in @('.', '..') -or $name -match '[/\\:]') {
+            throw "Solution Data Name and selected solution folder must be nonempty names, not paths."
+        }
+    }
+
+    if ([string]::Equals($SolutionName, $SelectedSolutionName, [System.StringComparison]::OrdinalIgnoreCase)) {
+        return
+    }
+
+    if (-not (Test-DisplayTitleExceptionFolder -SelectedSolutionName $SelectedSolutionName)) {
+        throw "Solution Data Name must match the selected solution folder."
+    }
+    if ($SolutionName -cnotmatch '^[A-Za-z0-9][A-Za-z0-9 &()-]{0,99}\z') {
+        throw "Invalid solution display title."
     }
 }
 
@@ -779,9 +817,11 @@ function PrepareSolutionMetadata($solutionMetadataRawContent, $contentResourceDe
         $newMetadata.Properties | Add-Member -Name 'icon' -Type NoteProperty -Value $contentToImport.Logo;
     }
         
+    # Content Hub lists the solution by source.name. Only the approved folders use a different title.
+    $sourceDisplayName = Get-SolutionCatalogDisplayName -SelectedSolutionName ([string]$solutionName) -DataFileName ([string]$contentToImport.Name)
     $source = [PSCustomObject]@{
         kind = "Solution";
-        name = "$solutionName";
+        name = $sourceDisplayName;
     };
     $authorDetails = [PSCustomObject]@{
         name = $Author[0];

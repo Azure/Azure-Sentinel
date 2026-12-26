@@ -284,11 +284,11 @@ try {
             $global:baseMainTemplate.variables | Add-Member -NotePropertyName "_email" -NotePropertyValue "[variables('email')]"
         }
 
-        $solutionName = $contentToImport.Name
-        #$metadataPath = "$PSScriptRoot/../../../Solutions/$($contentToImport.Name)/$($contentToImport.Metadata)"
-        $metadataPath = $solutionBasePath + "$($contentToImport.Name)/$($contentToImport.Metadata)"
+        $solutionDisplayName = [string]$contentToImport.Name
+        Assert-SolutionName -SolutionName $solutionDisplayName -SelectedSolutionName $solutionName
+        $metadataPath = Join-Path $solutionFolderBasePath $contentToImport.Metadata
 
-        $baseMetadata = Get-Content -Raw $metadataPath | Out-String | ConvertFrom-Json
+        $baseMetadata = Get-Content -Raw -LiteralPath $metadataPath | Out-String | ConvertFrom-Json
         if ($null -eq $baseMetadata) {
             Write-Host "Please verify if the given path is correct and/or Solution folder name and Data file Name attribute value is correct!"
             exit 1
@@ -331,7 +331,8 @@ try {
         Write-Host "Package version identified is $packageVersion"
 
         if ($major -ge 3) {
-            $global:baseMainTemplate.variables | Add-Member -NotePropertyName "_solutionName" -NotePropertyValue $solutionName
+            $templateSolutionName = Get-SolutionCatalogDisplayName -SelectedSolutionName $solutionName -DataFileName $solutionDisplayName
+            $global:baseMainTemplate.variables | Add-Member -NotePropertyName "_solutionName" -NotePropertyValue $templateSolutionName
             $global:baseMainTemplate.variables | Add-Member -NotePropertyName "_solutionVersion" -NotePropertyValue $contentToImport.version
         }
 
