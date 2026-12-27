@@ -29,6 +29,7 @@ def telemetry_data_types(tables):
 
 TABLE_WORKLOADS = {
     **{table: "mde" for table in NATIVE_XDR_TABLES if table.startswith("Device")},
+    "DeviceTvmSoftwareEvidenceBeta": "mde",
     **{table: "mdo" for table in (
         "EmailAttachmentInfo", "EmailEvents", "EmailPostDeliveryEvents",
         "EmailUrlInfo", "FileMaliciousContentInfo", "MessageEvents",
@@ -37,8 +38,11 @@ TABLE_WORKLOADS = {
     **{table: "mdi" for table in (
         "IdentityDirectoryEvents", "IdentityLogonEvents", "IdentityQueryEvents",
     )},
-    **{table: "mtp" for table in ("AlertInfo", "AlertEvidence", "IdentityInfo")},
+    **{table: "mtp" for table in (
+        "AlertInfo", "AlertEvidence", "ExposureGraphEdges", "ExposureGraphNodes", "IdentityInfo",
+    )},
     "CloudAppEvents": "mda",
+    "EntraIdSignInEvents": "entraid",
     **{table: "sentinel" for table in (
         "Syslog", "SecurityAlert", "SecurityIncident", "SecurityEvent", "WindowsEvent", "Event",
         "AzureActivity", "AzureDiagnostics", "CommonSecurityLog", "CopilotActivity", "SigninLogs", "AuditLogs",
