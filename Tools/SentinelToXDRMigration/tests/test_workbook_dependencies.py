@@ -105,6 +105,63 @@ def test_office_native_tables_have_documented_identity_mappings_and_mdo_workload
     assert unknown == []
 
 
+def test_exposure_graph_entra_and_tvm_native_tables_have_documented_identity_mappings_and_workloads():
+    names = (
+        "DeviceTvmSoftwareEvidenceBeta",
+        "EntraIdSignInEvents",
+        "ExposureGraphEdges",
+        "ExposureGraphNodes",
+    )
+    tables = mapping_catalog.load_mapping_catalog()["tables"]
+    for name in names:
+        assert tables[name]["ahTable"] == name
+        assert tables[name]["tier"] == "1to1"
+    schemas = json.loads(files("sentinel_xdr_migration._workbook_core")
+                         .joinpath("data/ah_schema_catalog.json").read_text())
+    assert not set(names) & set(schemas)
+    records, unknown = workload_records(list(names))
+    assert records == [
+        {"workload": "entraid", "dataTypes": ["EntraIdSignInEvents"]},
+        {"workload": "mde", "dataTypes": ["DeviceTvmSoftwareEvidenceBeta"]},
+        {"workload": "mtp", "dataTypes": ["ExposureGraphEdges", "ExposureGraphNodes"]},
+    ]
+    assert unknown == []
+
+
+def test_graph_match_operator_is_not_flagged_as_opaque_function_without_weakening_match_checks():
+    basic_graph_match = (
+        "ExposureGraphEdges "
+        "| make-graph SourceNodeId --> TargetNodeId with ExposureGraphNodes on NodeId "
+        "| graph-match (entry)-[e1]->(target) "
+        "where entry.NodeLabel == 'vm' "
+        "project EntryName = entry.NodeName, TargetName = target.NodeName"
+    )
+    assert workbook.opaque_functions(basic_graph_match) == set()
+
+    cycles_graph_match = (
+        "ExposureGraphEdges "
+        "| make-graph SourceNodeId --> TargetNodeId with ExposureGraphNodes on NodeId "
+        "| graph-match cycles=none (entry)-[e1]->(target) "
+        "project EntryName = entry.NodeName, TargetName = target.NodeName"
+    )
+    assert workbook.opaque_functions(cycles_graph_match) == set()
+
+    # Negative cases: standalone match(), arithmetic 1-match(), and match() inside graph-match clauses must still be flagged
+    assert "match" in workbook.opaque_functions("ExposureGraphNodes | where match(NodeName)")
+    assert "match" in workbook.opaque_functions("ExposureGraphNodes | extend X = 1-match(NodeName)")
+    assert "match" in workbook.opaque_functions(
+        "ExposureGraphEdges "
+        "| make-graph SourceNodeId --> TargetNodeId with ExposureGraphNodes on NodeId "
+        "| graph-match (entry)-[e1]->(target) where match(entry.NodeName) "
+        "project EntryName = entry.NodeName"
+    )
+    assert "unknown_func" in workbook.opaque_functions(
+        "ExposureGraphEdges "
+        "| make-graph SourceNodeId --> TargetNodeId with ExposureGraphNodes on NodeId "
+        "| graph-match cycles=none unknown_func(entry)"
+    )
+
+
 def test_granularity_scalar_parameter_is_not_a_source_but_table_parameters_are():
     scalar = (
         "let gran = {Granularity}; "

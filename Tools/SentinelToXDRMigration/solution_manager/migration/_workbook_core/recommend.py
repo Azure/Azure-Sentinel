@@ -36,7 +36,7 @@ _AH_TABLE_POOL = {
     "DeviceEvents", "DeviceFileEvents", "DeviceImageLoadEvents", "DeviceLogonEvents",
     "DeviceNetworkEvents", "DeviceProcessEvents", "DeviceRegistryEvents",
     "DeviceFileCertificateInfo", "DeviceInfo", "DeviceNetworkInfo",
-    "DeviceTvmSoftwareInventory", "DeviceTvmSoftwareVulnerabilities",
+    "DeviceTvmSoftwareEvidenceBeta", "DeviceTvmSoftwareInventory", "DeviceTvmSoftwareVulnerabilities",
     "DeviceTvmSecureConfigurationAssessment",
     # Email / collaboration
     "EmailEvents", "EmailAttachmentInfo", "EmailPostDeliveryEvents", "EmailUrlInfo",
@@ -45,8 +45,8 @@ _AH_TABLE_POOL = {
     "CloudAppEvents",
     # Identity
     "IdentityLogonEvents", "IdentityDirectoryEvents", "IdentityQueryEvents", "IdentityInfo",
-    # Alerts
-    "AlertInfo", "AlertEvidence",
+    # Alerts & Exposure Graph
+    "AlertInfo", "AlertEvidence", "ExposureGraphEdges", "ExposureGraphNodes",
     # Entra (AH advanced-hunting Entra tables)
     "EntraIdSignInEvents", "EntraIdSpnSignInEvents", "EntraIdDirectoryAuditEvents",
     "GraphAPIAuditEvents",
