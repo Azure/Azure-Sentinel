@@ -285,6 +285,7 @@ try {
         }
 
         $solutionDisplayName = [string]$contentToImport.Name
+        $catalogSolutionName = $solutionDisplayName
         Assert-SolutionName -SolutionName $solutionDisplayName -SelectedSolutionName $solutionName
         $metadataPath = Join-Path $solutionFolderBasePath $contentToImport.Metadata
 
@@ -331,7 +332,7 @@ try {
         Write-Host "Package version identified is $packageVersion"
 
         if ($major -ge 3) {
-            $templateSolutionName = Get-SolutionCatalogDisplayName -SelectedSolutionName $solutionName -DataFileName $solutionDisplayName
+            $templateSolutionName = Get-SolutionCatalogDisplayName -SelectedSolutionName $solutionName -DataFileName $solutionDisplayName -CurrentCatalogName $catalogSolutionName
             $global:baseMainTemplate.variables | Add-Member -NotePropertyName "_solutionName" -NotePropertyValue $templateSolutionName
             $global:baseMainTemplate.variables | Add-Member -NotePropertyName "_solutionVersion" -NotePropertyValue $contentToImport.version
         }

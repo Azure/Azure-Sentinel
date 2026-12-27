@@ -18,15 +18,17 @@ function Test-DisplayTitleExceptionFolder {
 function Get-SolutionCatalogDisplayName {
     param(
         [Parameter(Mandatory = $true)][string]$SelectedSolutionName,
-        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$DataFileName
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$DataFileName,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$CurrentCatalogName
     )
 
-    # Preserve the data-file casing when it matches the folder.
-    # Only the approved folders may use a different display title.
-    if (-not [string]::IsNullOrWhiteSpace($DataFileName) -and (
-        (Test-DisplayTitleExceptionFolder -SelectedSolutionName $SelectedSolutionName) -or
-        ($DataFileName -ieq $SelectedSolutionName))) {
+    # Only the approved folders replace the title this packager already used.
+    if ((Test-DisplayTitleExceptionFolder -SelectedSolutionName $SelectedSolutionName) -and -not [string]::IsNullOrWhiteSpace($DataFileName)) {
         return $DataFileName
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($CurrentCatalogName)) {
+        return $CurrentCatalogName
     }
 
     return $SelectedSolutionName
@@ -818,7 +820,11 @@ function PrepareSolutionMetadata($solutionMetadataRawContent, $contentResourceDe
     }
         
     # Content Hub lists the solution by source.name. Only the approved folders use a different title.
-    $sourceDisplayName = Get-SolutionCatalogDisplayName -SelectedSolutionName ([string]$solutionName) -DataFileName ([string]$contentToImport.Name)
+    $currentCatalogName = [string]$solutionName
+    if (Test-Path variable:catalogSolutionName) {
+        $currentCatalogName = [string]$catalogSolutionName
+    }
+    $sourceDisplayName = Get-SolutionCatalogDisplayName -SelectedSolutionName ([string]$solutionName) -DataFileName ([string]$contentToImport.Name) -CurrentCatalogName $currentCatalogName
     $source = [PSCustomObject]@{
         kind = "Solution";
         name = $sourceDisplayName;

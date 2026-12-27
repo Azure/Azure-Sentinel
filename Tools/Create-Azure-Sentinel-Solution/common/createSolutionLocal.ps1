@@ -340,6 +340,7 @@ try {
         $contentToImport = Get-Content -LiteralPath $resolvedInputFile.FullPath -Raw -ErrorAction Stop | Out-String | ConvertFrom-Json
         Assert-NoOperationalContent -Content $contentToImport
         $solutionDisplayName = [string]$contentToImport.Name
+        $catalogSolutionName = $solutionDisplayName
         Assert-SolutionName `
             -SolutionName $solutionDisplayName `
             -SelectedSolutionName $solutionName
@@ -426,7 +427,7 @@ try {
         Write-Host "Package version identified is $packageVersion"
 
         if ($major -ge 3) {
-            $templateSolutionName = Get-SolutionCatalogDisplayName -SelectedSolutionName $solutionName -DataFileName $solutionDisplayName
+            $templateSolutionName = Get-SolutionCatalogDisplayName -SelectedSolutionName $solutionName -DataFileName $solutionDisplayName -CurrentCatalogName $catalogSolutionName
             $global:baseMainTemplate.variables | Add-Member -NotePropertyName "_solutionName" -NotePropertyValue $templateSolutionName
             $global:baseMainTemplate.variables | Add-Member -NotePropertyName "_solutionVersion" -NotePropertyValue $contentToImport.version
         }
