@@ -1,0 +1,35 @@
+id: 0d9691bc-d978-5278-bc30-b071d6d4f20e
+name: 'ERPNext - Repeated sign-in failures'
+description: |
+  At least 10 failed sign-ins from one IP address in one hour.
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: ERPNextCCF
+    dataTypes:
+      - ERPNext_Activity_CL
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - CredentialAccess
+relevantTechniques:
+  - T1110
+query: |
+  ERPNextAuthentication
+  | where Operation == "Login" and EventResult == "Failure" and isnotempty(SrcIpAddr)
+  | summarize Failures = count(), Users = make_set(TargetUsername, 50), StartTime = min(TimeGenerated), EndTime = max(TimeGenerated) by SrcIpAddr
+  | where Failures >= 10
+  | extend ActorUsername = tostring(Users[0])
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: ActorUsername
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: SrcIpAddr
+version: 1.0.0
+kind: Scheduled
