@@ -1,0 +1,61 @@
+id: 7c2e9a41-5b8f-4d1a-9e3c-2a6f8d0b1c44
+name: JumpCloud - Admin login without MFA
+version: 1.0.0
+kind: Scheduled
+description: |-
+  Detects successful JumpCloud admin portal login attempts where multi-factor authentication was not used.
+  Successful admin authentication without MFA increases the risk of account takeover and privileged abuse.
+severity: Medium
+requiredDataConnectors:
+  - connectorId: JumpCloudConnectorDefinition
+    dataTypes:
+      - JumpCloudEvents_CL
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - InitialAccess
+  - CredentialAccess
+relevantTechniques:
+  - T1078
+  - T1110
+query: |-
+  JumpCloudEvents_CL
+  | where TimeGenerated > ago(1h)
+  | where EventCode == "admin_login_attempt"
+  | where StatusId == 1 or StatusDetail =~ "success" or isempty(StatusDetail)
+  | where IsMfa == false
+  | extend
+      Administrator = coalesce(InitiatedByEmail, tostring(User.email_addr)),
+      AdminId = coalesce(InitiatedById, tostring(User.uid))
+  | project
+      TimeGenerated,
+      EventId,
+      Administrator,
+      AdminId,
+      ClientIp,
+      AuthMethod,
+      AuthProtocol,
+      OrganizationName,
+      Service
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: Administrator
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: ClientIp
+suppressionEnabled: false
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: 5h
+    matchingMethod: AllEntities
+suppressionDuration: 5h
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
