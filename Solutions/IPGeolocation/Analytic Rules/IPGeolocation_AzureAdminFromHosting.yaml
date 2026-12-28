@@ -1,0 +1,75 @@
+id: 0ad14c32-3030-4b9b-ae78-aaf7f889da27
+name: IPGeolocation.io - Azure administrative activity from a hosting network
+description: |
+  'Finds successful administrative changes in Azure made by user accounts from IP addresses in hosting or cloud networks, as listed by IPGeolocation.io. Attackers often run their tools from rented servers, while administrators usually work from office or home networks.
+  Service principals are skipped. Microsoft networks are skipped by default because Azure Cloud Shell runs there (setting ignored_providers). Needs the IP to Hosting feed (included with IP Security). Trusted networks are skipped.'
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: IPGeolocation
+    dataTypes:
+      - IPGeolocationFeed_CL
+  - connectorId: AzureActivity
+    dataTypes:
+      - AzureActivity
+queryFrequency: 1h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - InitialAccess
+  - Persistence
+relevantTechniques:
+  - T1078
+query: |
+  // Settings you can change
+  let event_lookback = 1h;                    // activity checked per run; keep it equal to the rule frequency
+  let ignored_providers = dynamic(["microsoft"]);   // hosting providers to skip (matched as part of the provider name)
+  let Feed = materialize(
+      IPGeolocation_Latest("ip-hosting", false)
+      | where not(tolower(provider_name) has_any (ignored_providers))
+      | summarize take_any(ip, ip_version, provider_name) by network);
+  let Trusted = materialize(IPGeolocation_TrustedNetworks());
+  let Trusted4 = Trusted | where TrustedNetwork !has ":";
+  let Trusted6 = Trusted | where TrustedNetwork has ":";
+  let Raw = materialize(AzureActivity
+      | where TimeGenerated > ago(event_lookback)
+      | where CategoryValue == "Administrative" and ActivityStatusValue in~ ("Success", "Succeeded")
+      | where Caller has "@"
+      | where isnotempty(CallerIpAddress)
+      | project TimeGenerated, User = Caller, IPAddress = tolower(CallerIpAddress), Operation = OperationNameValue, SubscriptionId, ResourceGroup);
+  let Activity = materialize(union
+      (Raw | where isnotnull(parse_ipv4(IPAddress)) | evaluate ipv4_lookup(Trusted4, IPAddress, TrustedNetwork, return_unmatched = true)),
+      (Raw | where isnull(parse_ipv4(IPAddress)) | evaluate ipv6_lookup(Trusted6, IPAddress, TrustedNetwork, return_unmatched = true))
+      | where isempty(TrustReason)
+      | project-away TrustedNetwork, TrustReason);
+  let Singles = Feed | where isnotempty(ip);
+  let Ranges4 = Feed | where isempty(ip) and ip_version == 4;
+  let Ranges6 = Feed | where isempty(ip) and ip_version == 6;
+  union
+      (Activity | join kind=inner Singles on $left.IPAddress == $right.ip),
+      (Activity | where isnotnull(parse_ipv4(IPAddress)) | evaluate ipv4_lookup(Ranges4, IPAddress, network)),
+      (Activity | where isnull(parse_ipv4(IPAddress)) | evaluate ipv6_lookup(Ranges6, IPAddress, network))
+  | summarize FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), OperationCount = count(),
+      Operations = make_set(Operation, 20), Subscriptions = make_set(SubscriptionId, 5), ResourceGroups = make_set(ResourceGroup, 10)
+      by User, IPAddress, HostingProvider = provider_name
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: User
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPAddress
+customDetails:
+  HostingProvider: HostingProvider
+  OperationCount: OperationCount
+  Operations: Operations
+alertDetailsOverride:
+  alertDisplayNameFormat: Azure changes by {{User}} from hosting network {{HostingProvider}}
+  alertDescriptionFormat: '{{User}} made {{OperationCount}} administrative changes in Azure from a network of the hosting provider {{HostingProvider}}. The IP address is in the alert entities.'
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+version: 1.0.0
+kind: Scheduled

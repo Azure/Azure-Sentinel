@@ -1,0 +1,177 @@
+{
+    "name": "IPGeolocation",
+    "apiVersion": "2025-09-01",
+    "type": "Microsoft.SecurityInsights/dataConnectorDefinitions",
+    "location": "{{location}}",
+    "kind": "Customizable",
+    "properties": {
+        "connectorUiConfig": {
+            "id": "IPGeolocation",
+            "title": "IPGeolocation.io IP Security Feeds (via Codeless Connector Framework)",
+            "publisher": "IPGeolocation.io",
+            "descriptionMarkdown": "Ingest IP security feeds from the [IPGeolocation.io](https://ipgeolocation.io) Security Pro databases into Microsoft Sentinel: IP Security (known attackers and malicious bots with bot type such as credential stuffing or brute force, spam sources, VPN, proxy, Tor and relay exits with provider names, corporate gateways and known good bots), Residential Proxy (residential proxy IPs active in the last 7 days, with providers) and IP to Hosting (hosting and cloud ranges). The analytic rules in this solution match these feeds against your own sign-in and network logs. Feeds refresh on the cycle of your database subscription.",
+            "graphQueriesTableName": "IPGeolocationFeed_CL",
+            "graphQueries": [
+                {
+                    "metricName": "IP Security",
+                    "legend": "ip-security",
+                    "baseQuery": "IPGeolocationFeed_CL\n| where product == 'ip-security'"
+                },
+                {
+                    "metricName": "Residential Proxy",
+                    "legend": "residential-proxy",
+                    "baseQuery": "IPGeolocationFeed_CL\n| where product == 'residential-proxy'"
+                },
+                {
+                    "metricName": "IP to Hosting",
+                    "legend": "ip-hosting",
+                    "baseQuery": "IPGeolocationFeed_CL\n| where product == 'ip-hosting'"
+                }
+            ],
+            "sampleQueries": [
+                {
+                    "description": "Rows in the latest release of each product",
+                    "query": "IPGeolocationFeed_CL\n| summarize arg_max(release, *) by product\n| project product, LatestRelease = release\n| join kind=inner (IPGeolocationFeed_CL) on product, $left.LatestRelease == $right.release\n| summarize Rows = count() by product, LatestRelease"
+                },
+                {
+                    "description": "Known attacker IPs by bot type in the latest IP Security release",
+                    "query": "IPGeolocationFeed_CL\n| where product == 'ip-security' and is_known_attacker\n| where release == toscalar(IPGeolocationFeed_CL | where product == 'ip-security' | summarize max(release))\n| summarize IPs = count() by bot_type\n| sort by IPs desc"
+                }
+            ],
+            "dataTypes": [
+                {
+                    "name": "IPGeolocationFeed_CL",
+                    "lastDataReceivedQuery": "IPGeolocationFeed_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+                }
+            ],
+            "connectivityCriteria": [
+                {
+                    "type": "HasDataConnectors"
+                }
+            ],
+            "availability": {
+                "status": 1,
+                "isPreview": true
+            },
+            "permissions": {
+                "resourceProvider": [
+                    {
+                        "provider": "Microsoft.OperationalInsights/workspaces",
+                        "permissionsDisplayText": "Read and write permissions on the workspace are required.",
+                        "providerDisplayName": "Workspace",
+                        "scope": "Workspace",
+                        "requiredPermissions": {
+                            "read": true,
+                            "write": true,
+                            "delete": true
+                        }
+                    }
+                ],
+                "customs": [
+                    {
+                        "name": "IPGeolocation.io database key",
+                        "description": "A database key with an active IP Security, Residential Proxy or IP to Hosting database subscription. IP Security (or a bundle that includes it) unlocks all three feeds, Residential Proxy unlocks the Residential Proxy feed, and IP to Hosting unlocks the IP to Hosting feed."
+                    }
+                ]
+            },
+            "instructionSteps": [
+                {
+                    "title": "Connect IPGeolocation.io to Microsoft Sentinel",
+                    "description": "Enter your database key and select the feeds to ingest. Feeds that your subscription doesn't include are skipped without errors.",
+                    "instructions": [
+                        {
+                            "type": "Textbox",
+                            "parameters": {
+                                "label": "Database key",
+                                "placeholder": "Enter your IPGeolocation.io database key",
+                                "type": "password",
+                                "name": "apiKey",
+                                "validations": {
+                                    "required": true
+                                }
+                            }
+                        },
+                        {
+                            "type": "Dropdown",
+                            "parameters": {
+                                "label": "Feeds to ingest",
+                                "name": "feedTypes",
+                                "isMultiSelect": true,
+                                "defaultAllSelected": false,
+                                "required": true,
+                                "validations": {
+                                    "required": true
+                                },
+                                "options": [
+                                    {
+                                        "key": "ip_security",
+                                        "text": "IP Security: attackers, malicious bots, spam, VPN, proxy, Tor, relay, corporate gateways, known good bots"
+                                    },
+                                    {
+                                        "key": "residential_proxy",
+                                        "text": "Residential Proxy: active residential proxy IPs"
+                                    },
+                                    {
+                                        "key": "ip_hosting",
+                                        "text": "IP to Hosting: hosting and cloud ranges"
+                                    }
+                                ]
+                            }
+                        },
+                        {
+                            "type": "Dropdown",
+                            "parameters": {
+                                "label": "Residential Proxy feed: minimum days seen in the last 7 days",
+                                "name": "minDays7d",
+                                "defaultValue": "2",
+                                "isMultiSelect": false,
+                                "required": true,
+                                "validations": {
+                                    "required": true
+                                },
+                                "options": [
+                                    {
+                                        "key": "1",
+                                        "text": "1 day (most IPs)"
+                                    },
+                                    {
+                                        "key": "2",
+                                        "text": "2 days (recommended)"
+                                    },
+                                    {
+                                        "key": "3",
+                                        "text": "3 days"
+                                    },
+                                    {
+                                        "key": "5",
+                                        "text": "5 days"
+                                    },
+                                    {
+                                        "key": "7",
+                                        "text": "7 days (fewest IPs)"
+                                    }
+                                ]
+                            }
+                        },
+                        {
+                            "type": "InfoMessage",
+                            "parameters": {
+                                "text": "The selections above are not read back after the page reloads. The Data received chart shows one line per feed; a feed with no line is not enabled or not included in your subscription. To change the selection, select Disconnect, change it, and select Connect again.",
+                                "visible": true,
+                                "inline": false
+                            }
+                        },
+                        {
+                            "type": "ConnectionToggleButton",
+                            "parameters": {
+                                "connectLabel": "Connect",
+                                "disconnectLabel": "Disconnect",
+                                "name": "toggle"
+                            }
+                        }
+                    ]
+                }
+            ]
+        }
+    }
+}

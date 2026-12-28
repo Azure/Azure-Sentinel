@@ -1,0 +1,293 @@
+{
+  "version": "Notebook/1.0",
+  "items": [
+    {
+      "type": 1,
+      "content": {
+        "json": "## IPGeolocation.io\nIPGeolocation.io feeds (IP Security, Residential Proxy, IP to Hosting; daily or weekly, following your database subscription) matched against your Microsoft Entra ID sign-ins, plus the alerts from the IPGeolocation.io rules and the API credits the IP context playbook uses. Connect the IPGeolocation.io data connector first."
+      },
+      "name": "text - header"
+    },
+    {
+      "type": 9,
+      "content": {
+        "version": "KqlParameterItem/1.0",
+        "parameters": [
+          {
+            "id": "f59dccea-0291-5702-bbd3-b1d3e9388b55",
+            "version": "KqlParameterItem/1.0",
+            "name": "TimeRange",
+            "label": "Time range",
+            "type": 4,
+            "isRequired": true,
+            "value": {
+              "durationMs": 604800000
+            },
+            "typeSettings": {
+              "selectableValues": [
+                {
+                  "durationMs": 86400000
+                },
+                {
+                  "durationMs": 259200000
+                },
+                {
+                  "durationMs": 604800000
+                },
+                {
+                  "durationMs": 1209600000
+                },
+                {
+                  "durationMs": 2592000000
+                }
+              ],
+              "allowCustom": true
+            },
+            "timeContext": {
+              "durationMs": 86400000
+            }
+          }
+        ],
+        "style": "pills",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces"
+      },
+      "name": "parameters - time range"
+    },
+    {
+      "type": 12,
+      "content": {
+        "version": "NotebookGroup/1.0",
+        "groupType": "editable",
+        "title": "Feed health and volume",
+        "items": [
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "IPGeolocationFeed_CL\n| where TimeGenerated > ago(14d)\n| summarize LastReceived = max(TimeGenerated), NewestRelease = max(release) by product\n// the release the rules use: the newest one once it has fully arrived\n| join kind=leftouter (IPGeolocation_Latest(\"\", false) | summarize ReleaseInUse = max(release), IPBlocksInUse = dcount(network) by product) on product\n| project Feed = product, NewestRelease = format_datetime(NewestRelease, \"yyyy-MM-dd\"), ReleaseInUse = format_datetime(ReleaseInUse, \"yyyy-MM-dd\"),\n    IPBlocksInUse, LastReceived, HoursSinceLastReceived = datetime_diff(\"hour\", now(), LastReceived)\n| sort by Feed asc",
+              "size": 0,
+              "title": "Feeds: newest release, release in use and age",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "visualization": "table",
+              "gridSettings": {
+                "filter": true
+              }
+            },
+            "name": "query - feed status",
+            "customWidth": "50"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "IPGeolocationFeed_CL\n| summarize MB = round(sum(_BilledSize) / 1048576.0, 1) by bin(TimeGenerated, 1d), Feed = product",
+              "size": 0,
+              "title": "Data received per feed (MB per day)",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "visualization": "barchart",
+              "timeContextFromParameter": "TimeRange",
+              "timeContext": {
+                "durationMs": 604800000
+              }
+            },
+            "name": "query - feed volume",
+            "customWidth": "50"
+          },
+          {
+            "type": 1,
+            "content": {
+              "json": "To lower the volume received, untick feeds you don't need or raise the residential proxy minimum on the IPGeolocation.io connector page."
+            },
+            "name": "text - volume note"
+          }
+        ]
+      },
+      "name": "group - health"
+    },
+    {
+      "type": 12,
+      "content": {
+        "version": "NotebookGroup/1.0",
+        "groupType": "editable",
+        "title": "Detections",
+        "items": [
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "SecurityAlert\n| extend RuleName = tostring(parse_json(ExtendedProperties)[\"Analytic Rule Name\"])\n| where RuleName startswith \"IPGeolocation.io - \"\n| summarize Alerts = count() by bin(TimeGenerated, 1d), Rule = replace_string(RuleName, \"IPGeolocation.io - \", \"\")",
+              "size": 0,
+              "title": "Alerts from the IPGeolocation.io rules",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "visualization": "timechart",
+              "timeContextFromParameter": "TimeRange",
+              "timeContext": {
+                "durationMs": 604800000
+              }
+            },
+            "name": "query - alerts over time",
+            "customWidth": "60"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "SecurityAlert\n| extend RuleName = tostring(parse_json(ExtendedProperties)[\"Analytic Rule Name\"])\n| where RuleName startswith \"IPGeolocation.io - \"\n| summarize Alerts = count(), Latest = max(TimeGenerated) by Rule = replace_string(RuleName, \"IPGeolocation.io - \", \"\")\n| sort by Alerts desc",
+              "size": 0,
+              "title": "Alerts per rule",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "visualization": "table",
+              "timeContextFromParameter": "TimeRange",
+              "timeContext": {
+                "durationMs": 604800000
+              },
+              "gridSettings": {
+                "filter": true,
+                "sortBy": [
+                  {
+                    "itemKey": "Alerts",
+                    "sortOrder": 2
+                  }
+                ]
+              }
+            },
+            "name": "query - alerts by rule",
+            "customWidth": "40"
+          }
+        ]
+      },
+      "name": "group - detections"
+    },
+    {
+      "type": 12,
+      "content": {
+        "version": "NotebookGroup/1.0",
+        "groupType": "editable",
+        "title": "Anonymizers and bots in sign-ins",
+        "items": [
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "let SignIns = SigninLogs\n    | where TimeGenerated {TimeRange}\n    | where isnotempty(UserPrincipalName) and isnotempty(IPAddress)\n    | project TimeGenerated, Id, User = UserPrincipalName, IPAddress = tolower(IPAddress), ResultType;\nlet Feed = materialize(IPGeolocation_Latest(\"ip-security\", false)\n    | where is_vpn or (is_proxy and not(coalesce(is_residential_proxy, false))) or is_tor or is_relay\n    | summarize take_any(ip, ip_version, is_vpn, is_proxy, is_tor, is_relay, vpn_provider_names, proxy_provider_names, relay_provider_name) by network);\nlet Singles = Feed | where isnotempty(ip);\nlet Ranges4 = Feed | where isempty(ip) and ip_version == 4;\nlet Ranges6 = Feed | where isempty(ip) and ip_version == 6;\nunion\n    (SignIns | join kind=inner Singles on $left.IPAddress == $right.ip),\n    (SignIns | where isnotnull(parse_ipv4(IPAddress)) | evaluate ipv4_lookup(Ranges4, IPAddress, network)),\n    (SignIns | where isnull(parse_ipv4(IPAddress)) | evaluate ipv6_lookup(Ranges6, IPAddress, network))\n| extend Type = case(is_tor, \"Tor\", is_vpn, \"VPN\", is_relay, \"Relay\", \"Proxy\")\n| extend Provider = case(is_vpn, vpn_provider_names, is_relay, relay_provider_name, is_proxy, proxy_provider_names, \"Tor\")\n| summarize Accounts = dcount(User), SignIns = dcount(Id) by Provider = iff(isempty(Provider), Type, Provider), Type\n| top 15 by Accounts\n| project Provider = iff(Provider == Type, Provider, strcat(Provider, \" (\", Type, \")\")), Accounts, SignIns",
+              "size": 0,
+              "title": "VPN, proxy, Tor and relay providers in sign-ins",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "visualization": "unstackedbar",
+              "chartSettings": {
+                "xAxis": "Provider",
+                "yAxis": [
+                  "Accounts",
+                  "SignIns"
+                ]
+              }
+            },
+            "name": "query - providers",
+            "customWidth": "50"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "let SignIns = SigninLogs\n    | where TimeGenerated {TimeRange}\n    | where isnotempty(UserPrincipalName) and isnotempty(IPAddress)\n    | project TimeGenerated, Id, User = UserPrincipalName, IPAddress = tolower(IPAddress), ResultType;\nlet Feed = materialize(IPGeolocation_Latest(\"residential-proxy\", false)\n    | summarize take_any(ip, ip_version, proxy_provider_names) by network);\nlet Singles = Feed | where isnotempty(ip);\nlet Ranges4 = Feed | where isempty(ip) and ip_version == 4;\nlet Ranges6 = Feed | where isempty(ip) and ip_version == 6;\nunion\n    (SignIns | join kind=inner Singles on $left.IPAddress == $right.ip),\n    (SignIns | where isnotnull(parse_ipv4(IPAddress)) | evaluate ipv4_lookup(Ranges4, IPAddress, network)),\n    (SignIns | where isnull(parse_ipv4(IPAddress)) | evaluate ipv6_lookup(Ranges6, IPAddress, network))\n| summarize ProxyIPs = dcount(IPAddress), SuccessfulSignIns = dcountif(Id, ResultType == \"0\"), FailedSignIns = dcountif(Id, ResultType != \"0\"),\n    Providers = make_set(proxy_provider_names, 5) by User\n| sort by SuccessfulSignIns desc\n| take 50",
+              "size": 0,
+              "title": "Accounts signing in through residential proxies",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "visualization": "table",
+              "gridSettings": {
+                "filter": true,
+                "sortBy": [
+                  {
+                    "itemKey": "SuccessfulSignIns",
+                    "sortOrder": 2
+                  }
+                ]
+              }
+            },
+            "name": "query - residential accounts",
+            "customWidth": "50"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "let SignIns = SigninLogs\n    | where TimeGenerated {TimeRange}\n    | where isnotempty(UserPrincipalName) and isnotempty(IPAddress)\n    | project TimeGenerated, Id, User = UserPrincipalName, IPAddress = tolower(IPAddress), ResultType;\nlet Feed = materialize(IPGeolocation_Latest(\"ip-security\", false)\n    | where is_known_attacker or (is_bot and is_known_good_bot == false)\n    | summarize take_any(ip, ip_version, bot_type, is_known_attacker) by network);\nlet Singles = Feed | where isnotempty(ip);\nlet Ranges4 = Feed | where isempty(ip) and ip_version == 4;\nlet Ranges6 = Feed | where isempty(ip) and ip_version == 6;\nunion\n    (SignIns | join kind=inner Singles on $left.IPAddress == $right.ip),\n    (SignIns | where isnotnull(parse_ipv4(IPAddress)) | evaluate ipv4_lookup(Ranges4, IPAddress, network)),\n    (SignIns | where isnull(parse_ipv4(IPAddress)) | evaluate ipv6_lookup(Ranges6, IPAddress, network))\n| summarize FailedSignIns = dcountif(Id, ResultType != \"0\"), SuccessfulSignIns = dcountif(Id, ResultType == \"0\"), IPs = dcount(IPAddress)\n    by BotType = case(isnotempty(bot_type), bot_type, is_known_attacker == true, \"known attacker\", \"bot (type unknown)\")\n| sort by FailedSignIns desc",
+              "size": 0,
+              "title": "Malicious bot types hitting sign-ins",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "visualization": "table",
+              "gridSettings": {
+                "filter": true,
+                "sortBy": [
+                  {
+                    "itemKey": "FailedSignIns",
+                    "sortOrder": 2
+                  }
+                ]
+              }
+            },
+            "name": "query - bot types"
+          }
+        ]
+      },
+      "name": "group - anonymizers"
+    },
+    {
+      "type": 12,
+      "content": {
+        "version": "NotebookGroup/1.0",
+        "groupType": "editable",
+        "title": "Playbooks",
+        "items": [
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "union isfuzzy=true (datatable(TimeGenerated: datetime, IPAddress: string, IPVersion: int, CountryCode: string, CountryName: string, StateProvince: string, StateCode: string, City: string, ZipCode: string, Latitude: real, Longitude: real, AccuracyRadiusKm: real, GeoConfidence: string, TimeZone: string, ASN: int, ASOrganization: string, ASType: string, ASDomain: string, CompanyName: string, CompanyType: string, CompanyDomain: string, ConnectionType: string, NetworkRoute: string, IsAnycast: bool, IsCDN: bool, CDNProvider: string, ThreatScore: int, RiskLevel: string, IsTor: bool, IsProxy: bool, ProxyProviders: dynamic, ProxyConfidence: int, ProxyLastSeen: datetime, IsResidentialProxy: bool, IsVPN: bool, VPNProviders: dynamic, VPNConfidence: int, VPNLastSeen: datetime, IsRelay: bool, RelayProvider: string, IsAnonymous: bool, IsKnownAttacker: bool, IsBot: bool, BotType: string, BotOperator: string, BotConfidence: int, IsKnownGoodBot: bool, BotLastSeen: datetime, IsSpam: bool, IsCloudProvider: bool, CloudProvider: string, IsCorporateGateway: bool, CorporateGatewayType: string, CorporateGatewayProvider: string, Engine: string, LookupError: string)[]), (IPGeolocationContext_CL)\n| summarize Lookups = countif(isempty(LookupError)), Failed = countif(isnotempty(LookupError)) by bin(TimeGenerated, 1d)",
+              "size": 0,
+              "title": "IP context playbook: lookups per day",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "visualization": "barchart",
+              "timeContextFromParameter": "TimeRange",
+              "timeContext": {
+                "durationMs": 604800000
+              }
+            },
+            "name": "query - context lookups",
+            "customWidth": "50"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "union isfuzzy=true (datatable(TimeGenerated: datetime, IPAddress: string, IPVersion: int, CountryCode: string, CountryName: string, StateProvince: string, StateCode: string, City: string, ZipCode: string, Latitude: real, Longitude: real, AccuracyRadiusKm: real, GeoConfidence: string, TimeZone: string, ASN: int, ASOrganization: string, ASType: string, ASDomain: string, CompanyName: string, CompanyType: string, CompanyDomain: string, ConnectionType: string, NetworkRoute: string, IsAnycast: bool, IsCDN: bool, CDNProvider: string, ThreatScore: int, RiskLevel: string, IsTor: bool, IsProxy: bool, ProxyProviders: dynamic, ProxyConfidence: int, ProxyLastSeen: datetime, IsResidentialProxy: bool, IsVPN: bool, VPNProviders: dynamic, VPNConfidence: int, VPNLastSeen: datetime, IsRelay: bool, RelayProvider: string, IsAnonymous: bool, IsKnownAttacker: bool, IsBot: bool, BotType: string, BotOperator: string, BotConfidence: int, IsKnownGoodBot: bool, BotLastSeen: datetime, IsSpam: bool, IsCloudProvider: bool, CloudProvider: string, IsCorporateGateway: bool, CorporateGatewayType: string, CorporateGatewayProvider: string, Engine: string, LookupError: string)[]), (IPGeolocationContext_CL)\n| where isempty(LookupError)\n| summarize Lookups = count()\n| extend EstimatedCredits = Lookups * 3, Note = \"3 credits per lookup with security data (the default), 1 without\" ",
+              "size": 0,
+              "title": "IP context playbook: estimated API credits",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "visualization": "table",
+              "timeContextFromParameter": "TimeRange",
+              "timeContext": {
+                "durationMs": 604800000
+              }
+            },
+            "name": "query - context credits",
+            "customWidth": "50"
+          }
+        ]
+      },
+      "name": "group - playbooks"
+    }
+  ],
+  "fromTemplateId": "sentinel-IPGeolocationOverview",
+  "$schema": "https://github.com/Microsoft/Application-Insights-Workbooks/blob/master/schema/workbook.json"
+}

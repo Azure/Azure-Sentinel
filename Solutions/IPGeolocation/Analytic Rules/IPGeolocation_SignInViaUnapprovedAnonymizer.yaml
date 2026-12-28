@@ -1,0 +1,87 @@
+id: 272120dd-e931-46c2-bdc7-bdc69565e42e
+name: IPGeolocation.io - Sign-in through a VPN, Tor or relay that is not approved
+description: |
+  'Finds successful Microsoft Entra ID sign-ins through VPN, Tor or relay exits that IPGeolocation.io identifies, unless the provider is on your approved list. Tor sign-ins are always reported and raised to Medium.
+  Add approved VPN or relay provider names to a watchlist with the alias IPGeolocationApprovedVpnProvidersCustom (column Provider). Needs the IP Security feed. Trusted networks and corporate gateways are skipped.'
+severity: Low
+status: Available
+requiredDataConnectors:
+  - connectorId: IPGeolocation
+    dataTypes:
+      - IPGeolocationFeed_CL
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - SigninLogs
+      - AADNonInteractiveUserSignInLogs
+queryFrequency: 1h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - InitialAccess
+  - CommandAndControl
+relevantTechniques:
+  - T1078
+  - T1090
+query: |
+  // Settings you can change
+  let event_lookback = 1h;   // sign-ins checked per run; keep it equal to the rule frequency
+  let Approved = toscalar(IPGeolocation_ApprovedVpnProviders() | summarize make_set(Provider));
+  let Feed = materialize(
+      IPGeolocation_Latest("ip-security", false)
+      | where is_vpn or is_tor or is_relay
+      | where not(coalesce(is_corporate_gateway, false))
+      | extend Providers = array_concat(split(tolower(vpn_provider_names), "|"), pack_array(tolower(relay_provider_name)))
+      | where is_tor or array_length(set_intersect(Providers, Approved)) == 0
+      | summarize take_any(ip, ip_version, is_vpn, is_tor, is_relay, vpn_provider_names, relay_provider_name) by network);
+  let Trusted = materialize(IPGeolocation_TrustedNetworks());
+  let Trusted4 = Trusted | where TrustedNetwork !has ":";
+  let Trusted6 = Trusted | where TrustedNetwork has ":";
+  let Raw = materialize(union isfuzzy=true
+      (SigninLogs
+          | where TimeGenerated > ago(event_lookback) and ResultType == "0"
+          | project TimeGenerated, User = UserPrincipalName, IPAddress, App = AppDisplayName),
+      (AADNonInteractiveUserSignInLogs
+          | where TimeGenerated > ago(event_lookback) and ResultType == "0"
+          | project TimeGenerated, User = UserPrincipalName, IPAddress, App = AppDisplayName)
+      | where isnotempty(User) and isnotempty(IPAddress)
+      | extend IPAddress = tolower(IPAddress));
+  let SignIns = materialize(union
+      (Raw | where isnotnull(parse_ipv4(IPAddress)) | evaluate ipv4_lookup(Trusted4, IPAddress, TrustedNetwork, return_unmatched = true)),
+      (Raw | where isnull(parse_ipv4(IPAddress)) | evaluate ipv6_lookup(Trusted6, IPAddress, TrustedNetwork, return_unmatched = true))
+      | where isempty(TrustReason)
+      | project-away TrustedNetwork, TrustReason);
+  let Singles = Feed | where isnotempty(ip);
+  let Ranges4 = Feed | where isempty(ip) and ip_version == 4;
+  let Ranges6 = Feed | where isempty(ip) and ip_version == 6;
+  union
+      (SignIns | join kind=inner Singles on $left.IPAddress == $right.ip),
+      (SignIns | where isnotnull(parse_ipv4(IPAddress)) | evaluate ipv4_lookup(Ranges4, IPAddress, network)),
+      (SignIns | where isnull(parse_ipv4(IPAddress)) | evaluate ipv6_lookup(Ranges6, IPAddress, network))
+  | extend AnonymizerType = case(is_tor, "Tor", is_vpn, "VPN", "Relay"),
+      Provider = case(is_vpn, vpn_provider_names, is_relay, relay_provider_name, "")
+  | summarize FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), SignInCount = count(), Apps = make_set(App, 10)
+      by User, IPAddress, AnonymizerType, Provider
+  | extend AlertSeverity = iff(AnonymizerType == "Tor", "Medium", "Low")
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: User
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPAddress
+customDetails:
+  AnonymizerType: AnonymizerType
+  Provider: Provider
+  SignInCount: SignInCount
+  Apps: Apps
+alertDetailsOverride:
+  alertDisplayNameFormat: Sign-in by {{User}} through {{AnonymizerType}} {{Provider}}
+  alertDescriptionFormat: '{{User}} signed in through a {{AnonymizerType}} exit ({{Provider}}) that is not on the approved providers list. The IP address is in the alert entities.'
+  alertSeverityColumnName: AlertSeverity
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+version: 1.0.0
+kind: Scheduled

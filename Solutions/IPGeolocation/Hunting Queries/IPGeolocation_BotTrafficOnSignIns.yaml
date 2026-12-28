@@ -1,0 +1,44 @@
+id: bdcc3505-ca16-48b0-a02c-11e389cedce8
+name: IPGeolocation.io - Malicious bot types hitting your sign-ins
+description: |
+  'Shows which malicious bot types (for example credential stuffing, brute force, exploit) tried to sign in to your accounts in the last 14 days, with failed and successful sign-ins per bot IP. A success from a credential stuffing IP usually means a leaked password. Needs the IP Security feed.'
+requiredDataConnectors:
+  - connectorId: IPGeolocation
+    dataTypes:
+      - IPGeolocationFeed_CL
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - SigninLogs
+tactics:
+  - CredentialAccess
+relevantTechniques:
+  - T1110
+query: |
+  let lookback = 14d;
+  let SignIns = materialize(
+      union isfuzzy=true
+          (SigninLogs | where TimeGenerated > ago(lookback)
+              | project TimeGenerated, Id, User = UserPrincipalName, IPAddress = tolower(IPAddress), ResultType, App = AppDisplayName),
+          (AADNonInteractiveUserSignInLogs | where TimeGenerated > ago(lookback)
+              | project TimeGenerated, Id, User = UserPrincipalName, IPAddress = tolower(IPAddress), ResultType, App = AppDisplayName)
+      | where isnotempty(User) and isnotempty(IPAddress));
+  let Feed = materialize(IPGeolocation_Latest("ip-security", false)
+      | where is_known_attacker or (is_bot and is_known_good_bot == false)
+      | summarize take_any(ip, ip_version, bot_type, threat_score, is_known_attacker) by network);
+  let Singles = Feed | where isnotempty(ip);
+  let Ranges4 = Feed | where isempty(ip) and ip_version == 4;
+  let Ranges6 = Feed | where isempty(ip) and ip_version == 6;
+  union
+      (SignIns | join kind=inner Singles on $left.IPAddress == $right.ip),
+      (SignIns | where isnotnull(parse_ipv4(IPAddress)) | evaluate ipv4_lookup(Ranges4, IPAddress, network)),
+      (SignIns | where isnull(parse_ipv4(IPAddress)) | evaluate ipv6_lookup(Ranges6, IPAddress, network))
+  | summarize Accounts = dcount(User), FailedSignIns = dcountif(Id, ResultType != "0"), SuccessfulSignIns = dcountif(Id, ResultType == "0"),
+      SampleAccounts = make_set(User, 10), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated)
+      by IPAddress, BotType = case(isnotempty(bot_type), bot_type, is_known_attacker == true, "known attacker", "bot (type unknown)"), ThreatScore = threat_score
+  | sort by SuccessfulSignIns desc, Accounts desc
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPAddress
+version: 1.0.0

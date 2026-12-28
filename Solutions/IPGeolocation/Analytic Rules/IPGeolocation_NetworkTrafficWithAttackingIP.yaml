@@ -1,0 +1,86 @@
+id: d579a737-6ab4-4186-9237-f1baa093d078
+name: IPGeolocation.io - Allowed network traffic with a known attacking IP
+description: |
+  'Finds allowed network sessions to or from IP addresses that IPGeolocation.io lists as known attackers or malicious bots. Uses the ASIM network session parser, so it works with firewalls and other network sources that ASIM supports.
+  Blocked and failed connections are skipped by default (setting only_allowed), and so are scanners reaching your servers, even when they are also listed as known attackers (setting include_scanners). Needs the IP Security feed. Trusted networks (IPGeolocationTrustedNetworksCustom watchlist) and corporate gateways are skipped.'
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: IPGeolocation
+    dataTypes:
+      - IPGeolocationFeed_CL
+queryFrequency: 1h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - CommandAndControl
+relevantTechniques:
+  - T1071
+query: |
+  // Settings you can change
+  let event_lookback = 1h;     // sessions checked per run; keep it equal to the rule frequency
+  let only_allowed = true;     // false also reports traffic the device blocked and connections that failed
+  let include_scanners = false; // true also reports scanners that reached your servers (common on public servers)
+  let Feed = materialize(
+      IPGeolocation_Latest("ip-security", false)
+      | where is_known_attacker or (is_bot and is_known_good_bot == false)
+      | where not(coalesce(is_corporate_gateway, false))
+      | summarize take_any(ip, ip_version, threat_score, bot_type) by network);
+  let Sessions = materialize(
+      _Im_NetworkSession(starttime = ago(event_lookback))
+      | where isnotempty(SrcIpAddr) and isnotempty(DstIpAddr)
+      | where not(only_allowed) or (EventResult != "Failure" and not(DvcAction in~ ("Deny", "Drop", "Drop ICMP", "Reset", "Reset Source", "Reset Destination", "Reset Both")))
+      | summarize FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), SessionCount = count()
+          by SrcIpAddr = tolower(SrcIpAddr), DstIpAddr = tolower(DstIpAddr), Dvc, DvcAction, EventVendor, EventProduct);
+  let Trusted = materialize(IPGeolocation_TrustedNetworks());
+  let Trusted4 = Trusted | where TrustedNetwork !has ":";
+  let Trusted6 = Trusted | where TrustedNetwork has ":";
+  let AllIPs = materialize(union (Sessions | project IPAddress = SrcIpAddr), (Sessions | project IPAddress = DstIpAddr)
+      | distinct IPAddress);
+  // addresses in your trusted networks are never reported
+  let IPs = materialize(union
+      (AllIPs | where isnotnull(parse_ipv4(IPAddress)) | evaluate ipv4_lookup(Trusted4, IPAddress, TrustedNetwork, return_unmatched = true)),
+      (AllIPs | where isnull(parse_ipv4(IPAddress)) | evaluate ipv6_lookup(Trusted6, IPAddress, TrustedNetwork, return_unmatched = true))
+      | where isempty(TrustReason)
+      | project IPAddress);
+  let Singles = Feed | where isnotempty(ip);
+  let Ranges4 = Feed | where isempty(ip) and ip_version == 4;
+  let Ranges6 = Feed | where isempty(ip) and ip_version == 6;
+  let Matched = materialize(union
+      (IPs | join kind=inner Singles on $left.IPAddress == $right.ip),
+      (IPs | where isnotnull(parse_ipv4(IPAddress)) | evaluate ipv4_lookup(Ranges4, IPAddress, network)),
+      (IPs | where isnull(parse_ipv4(IPAddress)) | evaluate ipv6_lookup(Ranges6, IPAddress, network))
+      | summarize arg_max(threat_score, bot_type) by IPAddress);
+  // lookup keeps only the left key column, so a flag marks the matched side
+  Sessions
+  | lookup (Matched | project SrcIpAddr = IPAddress, SrcMatched = true, SrcThreatScore = threat_score, SrcBotType = bot_type) on SrcIpAddr
+  | lookup (Matched | project DstIpAddr = IPAddress, DstMatched = true, DstThreatScore = threat_score, DstBotType = bot_type) on DstIpAddr
+  | where SrcMatched == true or DstMatched == true
+  | extend AttackerIp = iff(SrcMatched == true, SrcIpAddr, DstIpAddr),
+      Direction = iff(SrcMatched == true, "From attacker", "To attacker"),
+      ThreatScore = coalesce(SrcThreatScore, DstThreatScore),
+      BotType = coalesce(SrcBotType, DstBotType),
+      Peer = iff(SrcMatched == true, DstIpAddr, SrcIpAddr)
+  | where include_scanners or not(Direction == "From attacker" and BotType =~ "scanner")
+  | summarize FirstSeen = min(FirstSeen), LastSeen = max(LastSeen), SessionCount = sum(SessionCount),
+      Peers = make_set(Peer, 20), Devices = make_set(Dvc, 10), Sources = make_set(strcat(EventVendor, " ", EventProduct), 5)
+      by AttackerIp, Direction, ThreatScore, BotType
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: AttackerIp
+customDetails:
+  Direction: Direction
+  ThreatScore: ThreatScore
+  BotType: BotType
+  SessionCount: SessionCount
+  Peers: Peers
+alertDetailsOverride:
+  alertDisplayNameFormat: 'Allowed traffic {{Direction}} {{AttackerIp}}'
+  alertDescriptionFormat: '{{SessionCount}} allowed sessions {{Direction}} {{AttackerIp}}, which IPGeolocation.io lists as attack infrastructure. The bot type and threat score are in the alert details.'
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+version: 1.0.0
+kind: Scheduled

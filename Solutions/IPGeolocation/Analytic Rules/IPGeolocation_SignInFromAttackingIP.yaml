@@ -1,0 +1,87 @@
+id: f12dc2a1-2fa0-4ae8-8373-fe9896ccf18f
+name: IPGeolocation.io - Successful sign-in from a known attacking IP
+description: |
+  'Finds successful sign-ins from IP addresses that IPGeolocation.io lists as known attackers or malicious bots, for example credential stuffing, brute force or exploit traffic. A successful sign-in from such an IP often means a stolen password worked.
+  Covers Microsoft Entra ID sign-ins and other identity sources through the ASIM authentication parser. Needs the IP Security feed of the IPGeolocation.io connector. Trusted networks (IPGeolocationTrustedNetworksCustom watchlist) and corporate gateways are skipped.'
+severity: High
+status: Available
+requiredDataConnectors:
+  - connectorId: IPGeolocation
+    dataTypes:
+      - IPGeolocationFeed_CL
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - SigninLogs
+      - AADNonInteractiveUserSignInLogs
+queryFrequency: 1h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - InitialAccess
+  - CredentialAccess
+relevantTechniques:
+  - T1078
+  - T1110
+query: |
+  // Settings you can change
+  let event_lookback = 1h;   // sign-ins checked per run; keep it equal to the rule frequency
+  // IP Security rows that are attack infrastructure
+  let Feed = materialize(
+      IPGeolocation_Latest("ip-security", false)
+      | where is_known_attacker or (is_bot and is_known_good_bot == false)
+      | where not(coalesce(is_corporate_gateway, false))
+      | summarize take_any(ip, ip_version, threat_score, is_known_attacker, bot_type) by network);
+  let Trusted = materialize(IPGeolocation_TrustedNetworks());
+  let Trusted4 = Trusted | where TrustedNetwork !has ":";
+  let Trusted6 = Trusted | where TrustedNetwork has ":";
+  // Successful sign-ins: Microsoft Entra ID, plus other identity sources through ASIM (Entra ID itself is not counted twice)
+  let Raw = materialize(union isfuzzy=true
+      (SigninLogs
+          | where TimeGenerated > ago(event_lookback) and ResultType == "0"
+          | project TimeGenerated, User = UserPrincipalName, IPAddress, App = AppDisplayName, Source = "Microsoft Entra ID"),
+      (AADNonInteractiveUserSignInLogs
+          | where TimeGenerated > ago(event_lookback) and ResultType == "0"
+          | project TimeGenerated, User = UserPrincipalName, IPAddress, App = AppDisplayName, Source = "Microsoft Entra ID (non-interactive)"),
+      (_Im_Authentication(starttime = ago(event_lookback))
+          | where EventResult == "Success" and EventProduct != "AAD"
+          | project TimeGenerated, User = TargetUsername, IPAddress = SrcIpAddr, App = TargetAppName, Source = strcat(EventVendor, " ", EventProduct))
+      | where isnotempty(User) and isnotempty(IPAddress)
+      | extend IPAddress = tolower(IPAddress));
+  let SignIns = materialize(union
+      (Raw | where isnotnull(parse_ipv4(IPAddress)) | evaluate ipv4_lookup(Trusted4, IPAddress, TrustedNetwork, return_unmatched = true)),
+      (Raw | where isnull(parse_ipv4(IPAddress)) | evaluate ipv6_lookup(Trusted6, IPAddress, TrustedNetwork, return_unmatched = true))
+      | where isempty(TrustReason)
+      | project-away TrustedNetwork, TrustReason);
+  let Singles = Feed | where isnotempty(ip);
+  let Ranges4 = Feed | where isempty(ip) and ip_version == 4;
+  let Ranges6 = Feed | where isempty(ip) and ip_version == 6;
+  union
+      (SignIns | join kind=inner Singles on $left.IPAddress == $right.ip),
+      (SignIns | where isnotnull(parse_ipv4(IPAddress)) | evaluate ipv4_lookup(Ranges4, IPAddress, network)),
+      (SignIns | where isnull(parse_ipv4(IPAddress)) | evaluate ipv6_lookup(Ranges6, IPAddress, network))
+  | summarize FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), SignInCount = count(),
+      Apps = make_set(App, 10), Sources = make_set(Source, 5)
+      by User, IPAddress, ThreatScore = threat_score, BotType = bot_type, KnownAttacker = is_known_attacker
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: User
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPAddress
+customDetails:
+  ThreatScore: ThreatScore
+  BotType: BotType
+  KnownAttacker: KnownAttacker
+  SignInCount: SignInCount
+  Apps: Apps
+alertDetailsOverride:
+  alertDisplayNameFormat: Sign-in by {{User}} from attacking IP {{IPAddress}}
+  alertDescriptionFormat: '{{User}} signed in from {{IPAddress}}, which IPGeolocation.io lists as attack infrastructure (threat score {{ThreatScore}}). The bot type is in the alert details.'
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+version: 1.0.0
+kind: Scheduled

@@ -1,0 +1,43 @@
+id: ef7ed022-6508-4b13-8339-328686cd6dd7
+name: IPGeolocation.io - Feed not updated
+description: |
+  'Reports an IPGeolocation.io feed that stopped receiving new releases: more than 2 days for daily feeds, more than 8 days for weekly feeds. The other IPGeolocation.io rules then work on old data.
+  Usual causes: an expired or changed database key, a disconnected connector, or a subscription that no longer includes the feed.'
+severity: Informational
+status: Available
+requiredDataConnectors:
+  - connectorId: IPGeolocation
+    dataTypes:
+      - IPGeolocationFeed_CL
+queryFrequency: 6h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Impact
+relevantTechniques:
+  - T1565
+query: |
+  // Settings you can change
+  let daily_gap = 2d;    // daily feeds: alert after this long without a new release
+  let weekly_gap = 8d;   // weekly feeds: alert after this long without a new release
+  IPGeolocationFeed_CL
+  | where TimeGenerated > ago(14d)
+  | summarize LastReceived = max(TimeGenerated), LatestRelease = max(release), Releases = dcount(release) by product
+  // A feed with 4 or more releases in 14 days is daily; fewer means weekly
+  | extend Cycle = iff(Releases >= 4, "daily", "weekly")
+  | where LastReceived < ago(iff(Cycle == "daily", daily_gap, weekly_gap))
+  | project Feed = product, Cycle, LastReceived, LatestRelease
+customDetails:
+  Feed: Feed
+  Cycle: Cycle
+  LastReceived: LastReceived
+alertDetailsOverride:
+  alertDisplayNameFormat: 'IPGeolocation.io {{Feed}} feed not updated'
+  alertDescriptionFormat: 'No new {{Feed}} release since {{LastReceived}} ({{Cycle}} feed). Check the IPGeolocation.io connector and the database key.'
+suppressionDuration: 1d
+suppressionEnabled: true
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+version: 1.0.0
+kind: Scheduled

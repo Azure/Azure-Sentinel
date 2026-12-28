@@ -1,0 +1,958 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "title": "IPGeolocation.io context builder",
+    "description": "Runs every 15 minutes, finds new public IP addresses in your Microsoft Entra ID sign-in and audit logs, Office 365 and Azure activity and alert entities, looks them up in IPGeolocation.io in bulk, and writes the location, network, company and security context to the IPGeolocationContext_CL table. Each IP address is looked up again after 7 days. The IPGeolocation_Context function, the new network and company hunting query and the workbook's playbook panels read this table.",
+    "prerequisites": [
+      "An IPGeolocation.io API key on a paid plan: the playbook uses bulk lookups.",
+      "Deploy the IPGeolocation.io custom connector (IPGeolocationConnector template) in the same resource group first.",
+      "Deploy into the resource group of the Log Analytics workspace that Microsoft Sentinel uses.",
+      "The deploying account must be able to create tables, data collection endpoints and rules, and role assignments (for example Owner, or Contributor plus User Access Administrator)."
+    ],
+    "prerequisitesDeployTemplateFile": "../IPGeolocationConnector/azuredeploy.json",
+    "postDeployment": [
+      "The template creates the IPGeolocationContext_CL table, a data collection endpoint and rule, and gives the playbook's managed identity Log Analytics Reader on the workspace and Monitoring Metrics Publisher on the data collection rule. Role assignments can take a few minutes to apply, so the first runs might fail.",
+      "Check the playbook's run history after 30 minutes, then query the table: IPGeolocation_Context() | take 10"
+    ],
+    "lastUpdateTime": "2026-12-29T00:00:00.000Z",
+    "tags": [
+      "Enrichment"
+    ],
+    "support": {
+      "tier": "Partner",
+      "link": "https://ipgeolocation.io/contact.html"
+    },
+    "author": {
+      "name": "IPGeolocation.io"
+    }
+  },
+  "parameters": {
+    "PlaybookName": {
+      "type": "string",
+      "defaultValue": "IPGeolocation-ContextBuilder",
+      "metadata": {
+        "description": "Name of the Logic App."
+      }
+    },
+    "WorkspaceName": {
+      "type": "string",
+      "metadata": {
+        "description": "Name of the Log Analytics workspace that Microsoft Sentinel uses. It must be in this resource group."
+      }
+    },
+    "CustomConnectorName": {
+      "type": "string",
+      "defaultValue": "IPGeolocationConnector",
+      "metadata": {
+        "description": "Name of the IPGeolocation.io custom connector, deployed in this resource group from the IPGeolocationConnector template."
+      }
+    },
+    "APIKey": {
+      "type": "securestring",
+      "metadata": {
+        "description": "Your IPGeolocation.io API key, on a paid plan: the playbook uses bulk lookups."
+      }
+    },
+    "IncludeSecurityData": {
+      "type": "string",
+      "defaultValue": "true",
+      "allowedValues": [
+        "true",
+        "false"
+      ],
+      "metadata": {
+        "description": "Add VPN, proxy, residential proxy, Tor, relay, bot and threat score data. Each lookup then uses 3 API credits instead of 1. The anonymizer columns of the IPGeolocation_Context function need it."
+      }
+    },
+    "RecurrenceMinutes": {
+      "type": "int",
+      "defaultValue": 15,
+      "minValue": 5,
+      "maxValue": 60,
+      "metadata": {
+        "description": "How often the playbook runs, in minutes."
+      }
+    },
+    "LookbackHours": {
+      "type": "int",
+      "defaultValue": 2,
+      "minValue": 1,
+      "maxValue": 24,
+      "metadata": {
+        "description": "How far back each run looks for IP addresses, in hours."
+      }
+    },
+    "ReenrichAfterDays": {
+      "type": "int",
+      "defaultValue": 7,
+      "minValue": 1,
+      "maxValue": 13,
+      "metadata": {
+        "description": "Days after which an IP address that is still in use is looked up again. Keep it under 14, because the IPGeolocation_Context function reads 14 days of data."
+      }
+    },
+    "DailyIPLimit": {
+      "type": "int",
+      "defaultValue": 5000,
+      "minValue": 0,
+      "maxValue": 1000000,
+      "metadata": {
+        "description": "Maximum number of IP addresses to look up per day (UTC). With security data, each lookup uses 3 API credits."
+      }
+    },
+    "IPsPerRequest": {
+      "type": "int",
+      "defaultValue": 200,
+      "minValue": 1,
+      "maxValue": 400,
+      "metadata": {
+        "description": "IP addresses per bulk API request and per Logs Ingestion API call. Keep the default unless ingestion fails because a request is over 1 MB."
+      }
+    },
+    "IncludeNetworkLogs": {
+      "type": "string",
+      "defaultValue": "false",
+      "allowedValues": [
+        "true",
+        "false"
+      ],
+      "metadata": {
+        "description": "Also enrich source IP addresses from CommonSecurityLog (firewalls and other CEF sources). This can use many API credits."
+      }
+    },
+    "DataCollectionEndpointName": {
+      "type": "string",
+      "defaultValue": "dce-ipgeolocation",
+      "metadata": {
+        "description": "Name of the data collection endpoint to create."
+      }
+    },
+    "DataCollectionRuleName": {
+      "type": "string",
+      "defaultValue": "dcr-ipgeolocation-ipcontext",
+      "metadata": {
+        "description": "Name of the data collection rule to create."
+      }
+    }
+  },
+  "variables": {
+    "IPGeolocationConnectionName": "[concat('IPGeolocation-', parameters('PlaybookName'))]",
+    "MonitorLogsConnectionName": "[concat('AzureMonitorLogs-', parameters('PlaybookName'))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/tables",
+      "apiVersion": "2025-07-01",
+      "name": "[concat(parameters('WorkspaceName'), '/IPGeolocationContext_CL')]",
+      "properties": {
+        "plan": "Analytics",
+        "schema": {
+          "name": "IPGeolocationContext_CL",
+          "description": "IPGeolocation.io API context (location, network, company and security data) for the IP addresses seen in your logs, written by the IPGeolocation-ContextBuilder playbook. One row per lookup.",
+          "columns": [
+            {
+              "name": "TimeGenerated",
+              "type": "datetime",
+              "description": "Time the IP address was enriched."
+            },
+            {
+              "name": "IPAddress",
+              "type": "string",
+              "description": "The enriched IPv4 or IPv6 address (IPv6 in lowercase)."
+            },
+            {
+              "name": "IPVersion",
+              "type": "int",
+              "description": "4 or 6."
+            },
+            {
+              "name": "CountryCode",
+              "type": "string",
+              "description": "ISO 3166-1 alpha-2 country code."
+            },
+            {
+              "name": "CountryName",
+              "type": "string",
+              "description": "Country name in English."
+            },
+            {
+              "name": "StateProvince",
+              "type": "string",
+              "description": "State or province name."
+            },
+            {
+              "name": "StateCode",
+              "type": "string",
+              "description": "ISO 3166-2 state or province code."
+            },
+            {
+              "name": "City",
+              "type": "string",
+              "description": "City name."
+            },
+            {
+              "name": "ZipCode",
+              "type": "string",
+              "description": "Postal or ZIP code."
+            },
+            {
+              "name": "Latitude",
+              "type": "real",
+              "description": "Latitude of the location."
+            },
+            {
+              "name": "Longitude",
+              "type": "real",
+              "description": "Longitude of the location."
+            },
+            {
+              "name": "AccuracyRadiusKm",
+              "type": "real",
+              "description": "Estimated accuracy radius of the location, in kilometers."
+            },
+            {
+              "name": "GeoConfidence",
+              "type": "string",
+              "description": "Confidence of the location estimate (high, medium or low)."
+            },
+            {
+              "name": "TimeZone",
+              "type": "string",
+              "description": "IANA time zone name."
+            },
+            {
+              "name": "ASN",
+              "type": "int",
+              "description": "Autonomous System Number, without the AS prefix."
+            },
+            {
+              "name": "ASOrganization",
+              "type": "string",
+              "description": "Organization that operates the autonomous system."
+            },
+            {
+              "name": "ASType",
+              "type": "string",
+              "description": "Type of autonomous system, for example ISP, HOSTING or BUSINESS."
+            },
+            {
+              "name": "ASDomain",
+              "type": "string",
+              "description": "Domain of the autonomous system's organization."
+            },
+            {
+              "name": "CompanyName",
+              "type": "string",
+              "description": "Company or organization that uses the IP address."
+            },
+            {
+              "name": "CompanyType",
+              "type": "string",
+              "description": "Type of company, for example ISP, HOSTING or BUSINESS."
+            },
+            {
+              "name": "CompanyDomain",
+              "type": "string",
+              "description": "Domain of the company."
+            },
+            {
+              "name": "ConnectionType",
+              "type": "string",
+              "description": "Connection type, for example DSL, CABLE or CELLULAR."
+            },
+            {
+              "name": "NetworkRoute",
+              "type": "string",
+              "description": "Announced route (CIDR) that contains the IP address."
+            },
+            {
+              "name": "IsAnycast",
+              "type": "boolean",
+              "description": "True if the IP address is anycast."
+            },
+            {
+              "name": "IsCDN",
+              "type": "boolean",
+              "description": "True if the IP address belongs to a content delivery network."
+            },
+            {
+              "name": "CDNProvider",
+              "type": "string",
+              "description": "Content delivery network provider name."
+            },
+            {
+              "name": "ThreatScore",
+              "type": "int",
+              "description": "IPGeolocation.io threat score from 0 to 100."
+            },
+            {
+              "name": "RiskLevel",
+              "type": "string",
+              "description": "Low (0-20), Medium (21-50), High (51-80) or Critical (81-100), derived from ThreatScore."
+            },
+            {
+              "name": "IsTor",
+              "type": "boolean",
+              "description": "True if the IP address is a Tor exit node."
+            },
+            {
+              "name": "IsProxy",
+              "type": "boolean",
+              "description": "True if the IP address is a proxy."
+            },
+            {
+              "name": "ProxyProviders",
+              "type": "dynamic",
+              "description": "Names of the proxy providers that use the IP address."
+            },
+            {
+              "name": "ProxyConfidence",
+              "type": "int",
+              "description": "Confidence from 0 to 100 that the IP address is a proxy."
+            },
+            {
+              "name": "ProxyLastSeen",
+              "type": "datetime",
+              "description": "Last time the IP address was seen as a proxy."
+            },
+            {
+              "name": "IsResidentialProxy",
+              "type": "boolean",
+              "description": "True if the IP address is a residential proxy exit."
+            },
+            {
+              "name": "IsVPN",
+              "type": "boolean",
+              "description": "True if the IP address is a VPN endpoint."
+            },
+            {
+              "name": "VPNProviders",
+              "type": "dynamic",
+              "description": "Names of the VPN providers that use the IP address."
+            },
+            {
+              "name": "VPNConfidence",
+              "type": "int",
+              "description": "Confidence from 0 to 100 that the IP address is a VPN endpoint."
+            },
+            {
+              "name": "VPNLastSeen",
+              "type": "datetime",
+              "description": "Last time the IP address was seen as a VPN endpoint."
+            },
+            {
+              "name": "IsRelay",
+              "type": "boolean",
+              "description": "True if the IP address is a privacy relay, for example iCloud Private Relay."
+            },
+            {
+              "name": "RelayProvider",
+              "type": "string",
+              "description": "Name of the relay provider."
+            },
+            {
+              "name": "IsAnonymous",
+              "type": "boolean",
+              "description": "True if the IP address hides the user's identity (VPN, proxy, Tor or relay)."
+            },
+            {
+              "name": "IsKnownAttacker",
+              "type": "boolean",
+              "description": "True if the IP address is linked to known attacks."
+            },
+            {
+              "name": "IsBot",
+              "type": "boolean",
+              "description": "True if the IP address sends automated or bot traffic."
+            },
+            {
+              "name": "BotType",
+              "type": "string",
+              "description": "Bot classification, for example search_engine, scraper or credential_stuffing."
+            },
+            {
+              "name": "BotOperator",
+              "type": "string",
+              "description": "Operator of the bot, if known."
+            },
+            {
+              "name": "BotConfidence",
+              "type": "int",
+              "description": "Confidence from 0 to 100 that the IP address is a bot."
+            },
+            {
+              "name": "IsKnownGoodBot",
+              "type": "boolean",
+              "description": "True if the IP address is a verified, well-behaved bot."
+            },
+            {
+              "name": "BotLastSeen",
+              "type": "datetime",
+              "description": "Last time the IP address was seen sending bot traffic."
+            },
+            {
+              "name": "IsSpam",
+              "type": "boolean",
+              "description": "True if the IP address is linked to spam."
+            },
+            {
+              "name": "IsCloudProvider",
+              "type": "boolean",
+              "description": "True if the IP address belongs to a cloud or hosting provider."
+            },
+            {
+              "name": "CloudProvider",
+              "type": "string",
+              "description": "Cloud or hosting provider name."
+            },
+            {
+              "name": "IsCorporateGateway",
+              "type": "boolean",
+              "description": "True if the IP address is a corporate egress gateway, such as a secure web gateway."
+            },
+            {
+              "name": "CorporateGatewayType",
+              "type": "string",
+              "description": "Corporate gateway type, for example secure_web_gateway or browser_isolation."
+            },
+            {
+              "name": "CorporateGatewayProvider",
+              "type": "string",
+              "description": "Corporate gateway provider name."
+            },
+            {
+              "name": "Engine",
+              "type": "string",
+              "description": "What produced the row: api (IPGeolocation.io API) or mmdb (IPGeolocation.io database)."
+            },
+            {
+              "name": "LookupError",
+              "type": "string",
+              "description": "Error returned for this IP address when the lookup failed, for example for a reserved address. Empty when the lookup succeeded."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Insights/dataCollectionEndpoints",
+      "apiVersion": "2024-03-11",
+      "name": "[parameters('DataCollectionEndpointName')]",
+      "location": "[resourceGroup().location]",
+      "properties": {
+        "description": "Logs Ingestion API endpoint for the IPGeolocation.io context builder.",
+        "networkAcls": {
+          "publicNetworkAccess": "Enabled"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Insights/dataCollectionRules",
+      "apiVersion": "2024-03-11",
+      "name": "[parameters('DataCollectionRuleName')]",
+      "location": "[resourceGroup().location]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Insights/dataCollectionEndpoints', parameters('DataCollectionEndpointName'))]",
+        "[resourceId('Microsoft.OperationalInsights/workspaces/tables', parameters('WorkspaceName'), 'IPGeolocationContext_CL')]"
+      ],
+      "properties": {
+        "description": "Maps IPGeolocation.io lookup results to the IPGeolocationContext_CL table.",
+        "dataCollectionEndpointId": "[resourceId('Microsoft.Insights/dataCollectionEndpoints', parameters('DataCollectionEndpointName'))]",
+        "streamDeclarations": {
+          "Custom-IPGeolocationRaw": {
+            "columns": [
+              {
+                "name": "TimeGenerated",
+                "type": "datetime"
+              },
+              {
+                "name": "Engine",
+                "type": "string"
+              },
+              {
+                "name": "RequestedIP",
+                "type": "string"
+              },
+              {
+                "name": "Response",
+                "type": "dynamic"
+              }
+            ]
+          }
+        },
+        "destinations": {
+          "logAnalytics": [
+            {
+              "workspaceResourceId": "[resourceId('Microsoft.OperationalInsights/workspaces', parameters('WorkspaceName'))]",
+              "name": "Workspace"
+            }
+          ]
+        },
+        "dataFlows": [
+          {
+            "streams": [
+              "Custom-IPGeolocationRaw"
+            ],
+            "destinations": [
+              "Workspace"
+            ],
+            "transformKql": "source | extend r = parse_json(Response) | extend ip = tolower(iif(isnotempty(RequestedIP), RequestedIP, tostring(r.ip))) | where isnotempty(ip) | extend loc = r.location, asn = r.asn, net = r.network, com = r.company, tz = r.time_zone, sec = r.security | extend score = toint(sec.threat_score) | extend err = iif(isnotempty(tostring(r.ip)), \"\", iif(isnotempty(tostring(r.message)), tostring(r.message), \"No result returned\")) | project TimeGenerated = iif(isnull(TimeGenerated), now(), TimeGenerated), IPAddress = ip, IPVersion = toint(iif(ip contains \":\", 6, 4)), CountryCode = tostring(loc.country_code2), CountryName = tostring(loc.country_name), StateProvince = tostring(loc.state_prov), StateCode = tostring(loc.state_code), City = tostring(loc.city), ZipCode = tostring(loc.zipcode), Latitude = toreal(loc.latitude), Longitude = toreal(loc.longitude), AccuracyRadiusKm = toreal(loc.accuracy_radius), GeoConfidence = tostring(loc.confidence), TimeZone = tostring(tz.name), ASN = toint(extract(@\"(\\d+)\", 1, tostring(asn.as_number))), ASOrganization = tostring(asn.organization), ASType = tostring(asn.type), ASDomain = tostring(asn.domain), CompanyName = tostring(com.name), CompanyType = tostring(com.type), CompanyDomain = tostring(com.domain), ConnectionType = tostring(net.connection_type), NetworkRoute = tostring(net.route), IsAnycast = tobool(net.is_anycast), IsCDN = tobool(net.is_cdn), CDNProvider = tostring(net.cdn_provider_name), ThreatScore = score, RiskLevel = case(isnull(score), \"\", score >= 81, \"Critical\", score >= 51, \"High\", score >= 21, \"Medium\", \"Low\"), IsTor = tobool(sec.is_tor), IsProxy = tobool(sec.is_proxy), ProxyProviders = sec.proxy_provider_names, ProxyConfidence = toint(sec.proxy_confidence_score), ProxyLastSeen = todatetime(sec.proxy_last_seen), IsResidentialProxy = tobool(sec.is_residential_proxy), IsVPN = tobool(sec.is_vpn), VPNProviders = sec.vpn_provider_names, VPNConfidence = toint(sec.vpn_confidence_score), VPNLastSeen = todatetime(sec.vpn_last_seen), IsRelay = tobool(sec.is_relay), RelayProvider = tostring(sec.relay_provider_name), IsAnonymous = tobool(sec.is_anonymous), IsKnownAttacker = tobool(sec.is_known_attacker), IsBot = tobool(sec.is_bot), BotType = tostring(sec.bot_type), BotOperator = tostring(sec.bot_operator_name), BotConfidence = toint(sec.bot_confidence_score), IsKnownGoodBot = tobool(sec.is_known_good_bot), BotLastSeen = todatetime(sec.bot_last_seen), IsSpam = tobool(sec.is_spam), IsCloudProvider = tobool(sec.is_cloud_provider), CloudProvider = tostring(sec.cloud_provider_name), IsCorporateGateway = tobool(sec.is_corporate_gateway), CorporateGatewayType = tostring(sec.corporate_gateway_type), CorporateGatewayProvider = tostring(sec.corporate_gateway_provider_name), Engine = iif(isempty(Engine), \"api\", Engine), LookupError = err",
+            "outputStream": "Custom-IPGeolocationContext_CL"
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Web/connections",
+      "apiVersion": "2016-06-01",
+      "name": "[variables('IPGeolocationConnectionName')]",
+      "location": "[resourceGroup().location]",
+      "properties": {
+        "displayName": "[variables('IPGeolocationConnectionName')]",
+        "customParameterValues": {},
+        "parameterValues": {
+          "api_key": "[parameters('APIKey')]"
+        },
+        "api": {
+          "id": "[resourceId('Microsoft.Web/customApis', parameters('CustomConnectorName'))]"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Web/connections",
+      "apiVersion": "2016-06-01",
+      "name": "[variables('MonitorLogsConnectionName')]",
+      "location": "[resourceGroup().location]",
+      "kind": "V1",
+      "properties": {
+        "displayName": "[variables('MonitorLogsConnectionName')]",
+        "customParameterValues": {},
+        "parameterValueSet": {
+          "name": "managedIdentityAuth",
+          "values": {}
+        },
+        "api": {
+          "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/azuremonitorlogs')]"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Logic/workflows",
+      "apiVersion": "2019-05-01",
+      "name": "[parameters('PlaybookName')]",
+      "location": "[resourceGroup().location]",
+      "tags": {
+        "LogicAppsCategory": "security",
+        "hidden-SentinelTemplateName": "IPGeolocation-ContextBuilder",
+        "hidden-SentinelTemplateVersion": "1.0"
+      },
+      "identity": {
+        "type": "SystemAssigned"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/connections', variables('IPGeolocationConnectionName'))]",
+        "[resourceId('Microsoft.Web/connections', variables('MonitorLogsConnectionName'))]",
+        "[resourceId('Microsoft.Insights/dataCollectionRules', parameters('DataCollectionRuleName'))]"
+      ],
+      "properties": {
+        "state": "Enabled",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "SubscriptionId": {
+              "defaultValue": "",
+              "type": "String"
+            },
+            "ResourceGroupName": {
+              "defaultValue": "",
+              "type": "String"
+            },
+            "WorkspaceName": {
+              "defaultValue": "",
+              "type": "String"
+            },
+            "DataCollectionEndpointUri": {
+              "defaultValue": "",
+              "type": "String"
+            },
+            "DcrImmutableId": {
+              "defaultValue": "",
+              "type": "String"
+            },
+            "LookbackHours": {
+              "defaultValue": 2,
+              "type": "Int"
+            },
+            "ReenrichAfterDays": {
+              "defaultValue": 7,
+              "type": "Int"
+            },
+            "DailyIPLimit": {
+              "defaultValue": 5000,
+              "type": "Int"
+            },
+            "IPsPerRequest": {
+              "defaultValue": 200,
+              "type": "Int"
+            },
+            "IncludeNetworkLogs": {
+              "defaultValue": false,
+              "type": "Bool"
+            },
+            "Include": {
+              "defaultValue": "security,geo_accuracy",
+              "type": "String"
+            },
+            "Fields": {
+              "defaultValue": "location,network,asn,company,security,time_zone.name",
+              "type": "String"
+            }
+          },
+          "triggers": {
+            "Recurrence": {
+              "type": "Recurrence",
+              "recurrence": {
+                "frequency": "Minute",
+                "interval": "[parameters('RecurrenceMinutes')]"
+              },
+              "runtimeConfiguration": {
+                "concurrency": {
+                  "runs": 1
+                }
+              }
+            }
+          },
+          "actions": {
+            "Get_IP_addresses_to_enrich": {
+              "type": "ApiConnection",
+              "inputs": {
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azuremonitorlogs']['connectionId']"
+                  }
+                },
+                "method": "post",
+                "path": "/queryDataV2",
+                "body": {
+                  "query": "let lookback = @{parameters('LookbackHours')}h;\nlet ttl = @{parameters('ReenrichAfterDays')}d;\nlet includeNetworkLogs = tolower(\"@{parameters('IncludeNetworkLogs')}\") == \"true\";\nlet dailyLimit = @{parameters('DailyIPLimit')};\nlet ipsPerRequest = @{parameters('IPsPerRequest')};\nlet ObservedIPs = (lookback:timespan, ttl:timespan, includeNetworkLogs:bool) {\n    let v4Excluded = dynamic([\"0.0.0.0/8\", \"100.64.0.0/10\", \"127.0.0.0/8\", \"169.254.0.0/16\", \"192.0.0.0/24\",\n        \"192.0.2.0/24\", \"198.18.0.0/15\", \"198.51.100.0/24\", \"203.0.113.0/24\", \"224.0.0.0/4\", \"240.0.0.0/4\"]);\n    let v6Excluded = dynamic([\"::/128\", \"::1/128\", \"::ffff:0:0/96\", \"64:ff9b::/96\", \"100::/64\", \"2001:db8::/32\",\n        \"fc00::/7\", \"fe80::/10\", \"ff00::/8\"]);\n    union isfuzzy=true\n        (SigninLogs | where TimeGenerated > ago(lookback) | project IP = IPAddress),\n        (AADNonInteractiveUserSignInLogs | where TimeGenerated > ago(lookback) | project IP = IPAddress),\n        (AADServicePrincipalSignInLogs | where TimeGenerated > ago(lookback) | project IP = IPAddress),\n        (AuditLogs | where TimeGenerated > ago(lookback) | project IP = tostring(InitiatedBy.user.ipAddress)),\n        (OfficeActivity | where TimeGenerated > ago(lookback) | project IP = ClientIP),\n        (AzureActivity | where TimeGenerated > ago(lookback) | project IP = CallerIpAddress),\n        (SecurityAlert | where TimeGenerated > ago(lookback)\n            | mv-expand Entity = todynamic(Entities)\n            | where tostring(Entity.Type) =~ \"ip\"\n            | project IP = tostring(Entity.Address)),\n        (CommonSecurityLog | where includeNetworkLogs and TimeGenerated > ago(lookback) | project IP = SourceIP)\n    | extend IP = trim(\"\\\\s+\", IP)\n    | extend IP = case(\n          IP startswith \"[\", extract(\"^\\\\[([0-9A-Fa-f:.]+)\\\\]\", 1, IP),\n          IP matches regex \"^\\\\d{1,3}(\\\\.\\\\d{1,3}){3}:\\\\d+$\", extract(\"^([\\\\d.]+):\", 1, IP),\n          IP)\n    | where isnotempty(IP)\n    | summarize by IP\n    | extend IsV4 = IP !contains \":\" and isnotnull(parse_ipv4(IP))\n    | extend IsV6 = IP contains \":\" and isnotempty(parse_ipv6(IP))\n    | where (IsV4 and not(ipv4_is_private(IP)) and not(ipv4_is_in_any_range(IP, v4Excluded)))\n        or (IsV6 and not(ipv6_is_in_any_range(IP, v6Excluded)))\n    | project IPAddress = tolower(IP)\n    | join kind=leftanti (\n          IPGeolocationContext_CL\n          | where TimeGenerated > ago(ttl)\n          | distinct IPAddress\n        ) on IPAddress\n};\nlet usedToday = toscalar(\n    IPGeolocationContext_CL\n    | where TimeGenerated >= startofday(now())\n    | where Engine == \"api\" and isempty(LookupError)\n    | count);\nObservedIPs(lookback, ttl, includeNetworkLogs)\n| serialize RowNumber = row_number()\n| where RowNumber <= dailyLimit - usedToday\n| summarize IPs = strcat_array(make_list(IPAddress, ipsPerRequest), \",\") by Batch = (RowNumber - 1) / ipsPerRequest",
+                  "timerangetype": "Set in query"
+                },
+                "queries": {
+                  "subscriptions": "@parameters('SubscriptionId')",
+                  "resourcegroups": "@parameters('ResourceGroupName')",
+                  "resourcetype": "Log Analytics Workspace",
+                  "resourcename": "@parameters('WorkspaceName')"
+                }
+              },
+              "runAfter": {}
+            },
+            "Check_that_writing_works": {
+              "type": "Http",
+              "inputs": {
+                "method": "POST",
+                "uri": "@{parameters('DataCollectionEndpointUri')}/dataCollectionRules/@{parameters('DcrImmutableId')}/streams/Custom-IPGeolocationRaw?api-version=2023-01-01",
+                "headers": {
+                  "Content-Type": "application/json"
+                },
+                "body": [
+                  {
+                    "TimeGenerated": "@{utcNow()}",
+                    "Engine": "api",
+                    "RequestedIP": "",
+                    "Response": {}
+                  }
+                ],
+                "authentication": {
+                  "type": "ManagedServiceIdentity",
+                  "audience": "https://monitor.azure.com"
+                }
+              },
+              "runAfter": {
+                "Get_IP_addresses_to_enrich": [
+                  "Succeeded"
+                ]
+              }
+            },
+            "Stop_if_writing_fails": {
+              "type": "Terminate",
+              "inputs": {
+                "runStatus": "Failed",
+                "runError": {
+                  "code": "WriteCheckFailed",
+                  "message": "The test write to the context table failed, so no IP addresses were looked up. Check the playbook's role on the data collection rule and the data collection endpoint."
+                }
+              },
+              "runAfter": {
+                "Check_that_writing_works": [
+                  "Failed",
+                  "TimedOut"
+                ]
+              }
+            },
+            "Initialize_stop_flag": {
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "StopLookups",
+                    "type": "boolean",
+                    "value": false
+                  }
+                ]
+              },
+              "runAfter": {
+                "Check_that_writing_works": [
+                  "Succeeded"
+                ]
+              }
+            },
+            "For_each_batch": {
+              "type": "Foreach",
+              "foreach": "@coalesce(body('Get_IP_addresses_to_enrich')?['value'], json('[]'))",
+              "runtimeConfiguration": {
+                "concurrency": {
+                  "repetitions": 1
+                }
+              },
+              "runAfter": {
+                "Initialize_stop_flag": [
+                  "Succeeded"
+                ]
+              },
+              "actions": {
+                "Unless_an_earlier_batch_failed": {
+                  "type": "If",
+                  "expression": {
+                    "and": [
+                      {
+                        "equals": [
+                          "@variables('StopLookups')",
+                          false
+                        ]
+                      }
+                    ]
+                  },
+                  "runAfter": {},
+                  "else": {
+                    "actions": {}
+                  },
+                  "actions": {
+                    "IP_addresses_in_batch": {
+                      "type": "Compose",
+                      "inputs": "@split(items('For_each_batch')?['IPs'], ',')",
+                      "runAfter": {}
+                    },
+                    "Look_up_IP_addresses": {
+                      "type": "ApiConnection",
+                      "inputs": {
+                        "host": {
+                          "connection": {
+                            "name": "@parameters('$connections')['ipgeolocation']['connectionId']"
+                          }
+                        },
+                        "method": "post",
+                        "path": "/v3/ipgeo-bulk",
+                        "queries": {
+                          "include": "@parameters('Include')",
+                          "fields": "@parameters('Fields')"
+                        },
+                        "body": {
+                          "ips": "@outputs('IP_addresses_in_batch')"
+                        },
+                        "retryPolicy": {
+                          "type": "none"
+                        }
+                      },
+                      "runAfter": {
+                        "IP_addresses_in_batch": [
+                          "Succeeded"
+                        ]
+                      }
+                    },
+                    "Build_records": {
+                      "type": "Select",
+                      "inputs": {
+                        "from": "@range(0, min(length(outputs('IP_addresses_in_batch')), length(body('Look_up_IP_addresses'))))",
+                        "select": {
+                          "TimeGenerated": "@utcNow()",
+                          "Engine": "api",
+                          "RequestedIP": "@outputs('IP_addresses_in_batch')[item()]",
+                          "Response": "@body('Look_up_IP_addresses')[item()]"
+                        }
+                      },
+                      "runAfter": {
+                        "Look_up_IP_addresses": [
+                          "Succeeded"
+                        ]
+                      }
+                    },
+                    "Send_to_Log_Analytics": {
+                      "type": "Http",
+                      "inputs": {
+                        "method": "POST",
+                        "uri": "@{parameters('DataCollectionEndpointUri')}/dataCollectionRules/@{parameters('DcrImmutableId')}/streams/Custom-IPGeolocationRaw?api-version=2023-01-01",
+                        "headers": {
+                          "Content-Type": "application/json"
+                        },
+                        "body": "@body('Build_records')",
+                        "authentication": {
+                          "type": "ManagedServiceIdentity",
+                          "audience": "https://monitor.azure.com"
+                        }
+                      },
+                      "runAfter": {
+                        "Build_records": [
+                          "Succeeded"
+                        ]
+                      }
+                    },
+                    "Stop_the_remaining_batches": {
+                      "type": "SetVariable",
+                      "inputs": {
+                        "name": "StopLookups",
+                        "value": true
+                      },
+                      "runAfter": {
+                        "Send_to_Log_Analytics": [
+                          "Failed",
+                          "TimedOut",
+                          "Skipped"
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "Fail_the_run_if_a_batch_failed": {
+              "type": "If",
+              "expression": {
+                "and": [
+                  {
+                    "equals": [
+                      "@variables('StopLookups')",
+                      true
+                    ]
+                  }
+                ]
+              },
+              "runAfter": {
+                "For_each_batch": [
+                  "Succeeded",
+                  "Failed",
+                  "TimedOut"
+                ]
+              },
+              "else": {
+                "actions": {}
+              },
+              "actions": {
+                "Terminate": {
+                  "type": "Terminate",
+                  "inputs": {
+                    "runStatus": "Failed",
+                    "runError": {
+                      "code": "LookupOrWriteFailed",
+                      "message": "An IP lookup or the write to the context table failed, so the remaining batches were skipped. Check the failed step in this run."
+                    }
+                  },
+                  "runAfter": {}
+                }
+              }
+            }
+          },
+          "outputs": {}
+        },
+        "parameters": {
+          "$connections": {
+            "value": {
+              "ipgeolocation": {
+                "connectionId": "[resourceId('Microsoft.Web/connections', variables('IPGeolocationConnectionName'))]",
+                "connectionName": "[variables('IPGeolocationConnectionName')]",
+                "id": "[resourceId('Microsoft.Web/customApis', parameters('CustomConnectorName'))]"
+              },
+              "azuremonitorlogs": {
+                "connectionId": "[resourceId('Microsoft.Web/connections', variables('MonitorLogsConnectionName'))]",
+                "connectionName": "[variables('MonitorLogsConnectionName')]",
+                "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/azuremonitorlogs')]",
+                "connectionProperties": {
+                  "authentication": {
+                    "type": "ManagedServiceIdentity"
+                  }
+                }
+              }
+            }
+          },
+          "SubscriptionId": {
+            "value": "[subscription().subscriptionId]"
+          },
+          "ResourceGroupName": {
+            "value": "[resourceGroup().name]"
+          },
+          "WorkspaceName": {
+            "value": "[parameters('WorkspaceName')]"
+          },
+          "DataCollectionEndpointUri": {
+            "value": "[reference(resourceId('Microsoft.Insights/dataCollectionEndpoints', parameters('DataCollectionEndpointName')), '2024-03-11').logsIngestion.endpoint]"
+          },
+          "DcrImmutableId": {
+            "value": "[reference(resourceId('Microsoft.Insights/dataCollectionRules', parameters('DataCollectionRuleName')), '2024-03-11').immutableId]"
+          },
+          "LookbackHours": {
+            "value": "[parameters('LookbackHours')]"
+          },
+          "ReenrichAfterDays": {
+            "value": "[parameters('ReenrichAfterDays')]"
+          },
+          "DailyIPLimit": {
+            "value": "[parameters('DailyIPLimit')]"
+          },
+          "IPsPerRequest": {
+            "value": "[parameters('IPsPerRequest')]"
+          },
+          "IncludeNetworkLogs": {
+            "value": "[bool(parameters('IncludeNetworkLogs'))]"
+          },
+          "Include": {
+            "value": "[if(bool(parameters('IncludeSecurityData')), 'security,geo_accuracy', 'geo_accuracy')]"
+          }
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "name": "[guid(resourceId('Microsoft.Insights/dataCollectionRules', parameters('DataCollectionRuleName')), parameters('PlaybookName'), '3913510d-42f4-4e42-8a64-420c390055eb')]",
+      "scope": "[resourceId('Microsoft.Insights/dataCollectionRules', parameters('DataCollectionRuleName'))]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Logic/workflows', parameters('PlaybookName'))]",
+        "[resourceId('Microsoft.Insights/dataCollectionRules', parameters('DataCollectionRuleName'))]"
+      ],
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '3913510d-42f4-4e42-8a64-420c390055eb')]",
+        "principalId": "[reference(resourceId('Microsoft.Logic/workflows', parameters('PlaybookName')), '2019-05-01', 'Full').identity.principalId]",
+        "principalType": "ServicePrincipal"
+      }
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "name": "[guid(resourceId('Microsoft.OperationalInsights/workspaces', parameters('WorkspaceName')), parameters('PlaybookName'), '73c42c96-874c-492b-b04d-ab87d138a893')]",
+      "scope": "[resourceId('Microsoft.OperationalInsights/workspaces', parameters('WorkspaceName'))]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Logic/workflows', parameters('PlaybookName'))]"
+      ],
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '73c42c96-874c-492b-b04d-ab87d138a893')]",
+        "principalId": "[reference(resourceId('Microsoft.Logic/workflows', parameters('PlaybookName')), '2019-05-01', 'Full').identity.principalId]",
+        "principalType": "ServicePrincipal"
+      }
+    }
+  ]
+}

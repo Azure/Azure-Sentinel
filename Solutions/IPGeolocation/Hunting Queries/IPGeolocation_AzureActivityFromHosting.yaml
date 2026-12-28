@@ -1,0 +1,37 @@
+id: c26212ff-69b8-4646-ae76-9c7369a272fc
+name: IPGeolocation.io - Azure activity from hosting networks
+description: |
+  'Lists Azure administrative activity of the last 14 days that came from hosting or cloud networks, per account and hosting provider, including service principals. Use it to learn which automation runs from hosting networks before tuning the related analytic rule. Needs the IP to Hosting feed.'
+requiredDataConnectors:
+  - connectorId: IPGeolocation
+    dataTypes:
+      - IPGeolocationFeed_CL
+  - connectorId: AzureActivity
+    dataTypes:
+      - AzureActivity
+tactics:
+  - InitialAccess
+  - Persistence
+relevantTechniques:
+  - T1078
+query: |
+  let lookback = 14d;
+  let Activity = materialize(
+      AzureActivity
+      | where TimeGenerated > ago(lookback)
+      | where CategoryValue == "Administrative" and isnotempty(CallerIpAddress)
+      | project TimeGenerated, Caller, IPAddress = tolower(CallerIpAddress), Operation = OperationNameValue, Status = ActivityStatusValue);
+  let Feed = materialize(IPGeolocation_Latest("ip-hosting", false)
+      | summarize take_any(ip, ip_version, provider_name) by network);
+  let Singles = Feed | where isnotempty(ip);
+  let Ranges4 = Feed | where isempty(ip) and ip_version == 4;
+  let Ranges6 = Feed | where isempty(ip) and ip_version == 6;
+  union
+      (Activity | join kind=inner Singles on $left.IPAddress == $right.ip),
+      (Activity | where isnotnull(parse_ipv4(IPAddress)) | evaluate ipv4_lookup(Ranges4, IPAddress, network)),
+      (Activity | where isnull(parse_ipv4(IPAddress)) | evaluate ipv6_lookup(Ranges6, IPAddress, network))
+  | summarize Operations = count(), DistinctOperations = make_set(Operation, 20), IPs = make_set(IPAddress, 10),
+      FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated)
+      by Caller, HostingProvider = provider_name, CallerType = iff(Caller has "@", "User", "Service principal or other")
+  | sort by Operations desc
+version: 1.0.0
