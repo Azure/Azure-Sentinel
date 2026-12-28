@@ -4,8 +4,9 @@ name: SAP BTP - Successful login from an untrusted domain
 description: |
   Identifies successful sign-ins by users whose email domain is not in the SAPBTPTrustedDomains watchlist.
   Populate the watchlist before enabling this rule; it produces no results when no valid domains are configured.
-severity: Informational
-status: InPreview
+  Events for the same user and tenant are grouped into one-minute windows, so separate sign-ins may appear together.
+severity: Low
+status: Available
 requiredDataConnectors:
   - connectorId: SAPBTPAuditEvents
     dataTypes:
@@ -29,12 +30,17 @@ query: |
   SAPBTPAuditLog_CL
   | where Category == "audit.security-events" and Message has "UserAuthenticationSuccess"
   | extend Actor = iff(UserName contains "@", UserName, extract(@"UserAuthenticationSuccess \('([^']+)'\)", 1, tostring(Message)))
-  | extend UserPrincipalName = extract(@"([^/@\s]+@[^/@\s]+)", 1, Actor)
+  | extend UserPrincipalName = tolower(extract(@"([^/@\s]+@[^/@\s]+)", 1, Actor))
   | where UserPrincipalName matches regex @"^[^@\s]+@[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)+$"
   | extend Domain = tolower(tostring(split(UserPrincipalName, "@")[1]))
   | where trustedDomainCount > 0 and Domain !in (trustedDomains)
+  | extend EventTime = coalesce(todatetime(UpdatedOn), TimeGenerated)
+  | summarize arg_max(TimeGenerated, SubaccountName), FirstSeen = min(EventTime), LastSeen = max(EventTime),
+      EventCount = count(), SourceComponents = make_set(UserName, 20), MessageUuids = make_set(MessageUuid, 20)
+      by UserPrincipalName, Domain, Tenant, bin(EventTime, 1m)
   | extend AccountName = tostring(split(UserPrincipalName, "@")[0]), UPNSuffix = Domain
-  | project TimeGenerated, UpdatedOn, UserPrincipalName, AccountName, UPNSuffix, Domain, Tenant, SubaccountName, CloudApp = "SAP BTP"
+  | project TimeGenerated, FirstSeen, LastSeen, EventCount, SourceComponents, MessageUuids,
+      UserPrincipalName, AccountName, UPNSuffix, Domain, Tenant, SubaccountName, CloudApp = "SAP BTP"
 eventGroupingSettings:
   aggregationKind: AlertPerResult
 entityMappings:
@@ -52,4 +58,9 @@ customDetails:
   Domain: Domain
   Tenant: Tenant
   SubaccountName: SubaccountName
-version: 1.0.0
+  FirstSeen: FirstSeen
+  LastSeen: LastSeen
+  EventCount: EventCount
+  SourceComponents: SourceComponents
+  MessageUuids: MessageUuids
+version: 1.0.1

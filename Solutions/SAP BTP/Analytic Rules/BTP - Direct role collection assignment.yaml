@@ -1,11 +1,11 @@
 id: dad2b53e-e7e3-4aa0-b665-64699a9169e8
 kind: Scheduled
-name: SAP BTP - Direct role collection assignment
+name: SAP BTP - Direct role collection assignment (provisioning bypass)
 description: |
-  Identifies role collection assignments performed directly by a user rather than through identity provisioning.
-  Assignments to sensitive role collections can also match the existing privileged role collection rule.
-severity: Medium
-status: InPreview
+  Identifies role collection assignments associated with a user actor that may fall outside the expected provisioning process.
+  Review the actor, target user, and role collection against your provisioning policy to rule out unauthorized assignments.
+severity: Low
+status: Available
 requiredDataConnectors:
   - connectorId: SAPBTPAuditEvents
     dataTypes:
@@ -30,7 +30,8 @@ query: |
       TargetUserId = tostring(ObjectId.user_id),
       Actor = substring(UserName, 5)
   | project TimeGenerated, UpdatedOn, Actor, TargetUserId, RoleCollection, Tenant, SubaccountName, SpaceId, CloudApp = "SAP BTP"
-  | extend AccountName = tostring(split(Actor, "@")[0]), UPNSuffix = tostring(split(Actor, "@")[1])
+  | extend ActorAccount = replace_regex(Actor, @"^[^/@]+/([^/@]+@[^/@]+)$", @"\1")
+  | extend AccountName = tostring(split(ActorAccount, "@")[0]), UPNSuffix = tostring(split(ActorAccount, "@")[1])
 eventGroupingSettings:
   aggregationKind: AlertPerResult
 entityMappings:
@@ -45,8 +46,9 @@ entityMappings:
       - identifier: Name
         columnName: CloudApp
 customDetails:
+  Actor: Actor
   TargetUserId: TargetUserId
   RoleCollection: RoleCollection
   Tenant: Tenant
   SubaccountName: SubaccountName
-version: 1.0.0
+version: 1.0.4

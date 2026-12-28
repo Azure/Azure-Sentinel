@@ -1,11 +1,11 @@
 id: 6155d910-f20c-4615-98c2-87653a69c451
 kind: Scheduled
-name: SAP BTP - Direct user creation
+name: SAP BTP - Direct user creation (provisioning bypass)
 description: |
-  Identifies user accounts created directly by a user rather than through identity provisioning.
-  The rule detects creation events and does not cover all user master record changes.
-severity: Medium
-status: InPreview
+  Identifies user creation associated with a user actor that may fall outside the expected provisioning process.
+  Review the actor and target user against your provisioning policy to rule out unauthorized account creation.
+severity: Low
+status: Available
 requiredDataConnectors:
   - connectorId: SAPBTPAuditEvents
     dataTypes:
@@ -20,13 +20,17 @@ relevantTechniques:
   - T1136.003
 query: |
   SAPBTPAuditLog_CL
-  | where Message.object has "scim user"
+  | where Message.object has "scim user" or Message.object.type == "users"
   | where UserName startswith "user/"
   | extend ObjectId = parse_json(tostring(Message.object.id))
   | where ObjectId.crudType == "CREATE"
-  | extend TargetUser = tostring(parse_json(tostring(Message.attributes[0].new)).userName), Actor = substring(UserName, 5)
+  | mv-apply Attribute = Message.attributes on (
+      summarize NamedTargetUser = take_anyif(tostring(Attribute.["new"]), tostring(Attribute.name) == "userName" and isnotempty(tostring(Attribute.["new"])))
+  )
+  | extend TargetUser = coalesce(NamedTargetUser, tostring(parse_json(tostring(Message.attributes[0].new)).userName)), Actor = substring(UserName, 5)
   | project TimeGenerated, UpdatedOn, Actor, TargetUser, Tenant, SubaccountName, SpaceId, CloudApp = "SAP BTP"
-  | extend AccountName = tostring(split(Actor, "@")[0]), UPNSuffix = tostring(split(Actor, "@")[1])
+  | extend ActorAccount = replace_regex(Actor, @"^[^/@]+/([^/@]+@[^/@]+)$", @"\1")
+  | extend AccountName = tostring(split(ActorAccount, "@")[0]), UPNSuffix = tostring(split(ActorAccount, "@")[1])
 eventGroupingSettings:
   aggregationKind: AlertPerResult
 entityMappings:
@@ -41,7 +45,8 @@ entityMappings:
       - identifier: Name
         columnName: CloudApp
 customDetails:
+  Actor: Actor
   TargetUser: TargetUser
   Tenant: Tenant
   SubaccountName: SubaccountName
-version: 1.0.0
+version: 1.0.2
