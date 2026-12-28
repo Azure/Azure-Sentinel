@@ -1,12 +1,25 @@
 {
     "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
-    "contentVersion": "1.0.0",
+    "contentVersion": "1.0.0.0",
     "metadata": {
         "title": "SOCRadar-Alarm-Sync",
         "description": "Syncs closed incidents from Microsoft Sentinel back to SOCRadar platform. Uses Synced tag to prevent duplicate syncs. Filters by: SOCRadar tag + Closed status + lastModified. Now with pagination for 1000+ incidents.",
-        "version": "1.0.0",
-        "author": "SOCRadar",
-        "lastUpdateTime": "2026-02-20T00:00:00.000Z"
+        "version": "1.0.1",
+        "author": {
+            "name": "SOCRadar"
+        },
+        "support": {
+            "tier": "Partner"
+        },
+        "releaseNotes": {
+            "version": "1.0.1",
+            "title": "Content Hub installation fix",
+            "notes": [
+                "Removed the utcNow()-based triggerStartTime parameters that made Content Hub installation fail (InvalidTemplate).",
+                "Incident API URL moved to a template variable; role-definition IDs inlined."
+            ]
+        },
+        "lastUpdateTime": "2026-12-18T00:00:00.000Z"
     },
     "parameters": {
         "PlaybookName": {
@@ -43,20 +56,6 @@
                 "description": "Polling interval in minutes (1-1440)"
             }
         },
-        "triggerStartTime": {
-            "type": "string",
-            "defaultValue": "[dateTimeAdd(utcNow(), 'PT3M')]",
-            "metadata": {
-                "description": "The start time for the playbook trigger."
-            }
-        },
-        "_triggerStartTime": {
-            "type": "string",
-            "defaultValue": "[parameters('triggerStartTime')]",
-            "metadata": {
-                "description": "Trigger start time (3 min delay for role propagation)"
-            }
-        },
         "WorkspaceResourceGroup": {
             "type": "string",
             "defaultValue": "[resourceGroup().name]",
@@ -78,13 +77,12 @@
     },
     "variables": {
         "SentinelConnectionName": "[concat('azuresentinel-', parameters('PlaybookName'))]",
-        "_SentinelContributorRoleGuid": "ab8e14d6-4a74-4a29-9ba8-549422addade",
-        "_SentinelResponderRoleGuid": "3e150937-b8fe-4cfb-8069-0eaf05ecd056",
-        "SentinelContributorRoleId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('_SentinelContributorRoleGuid'))]",
-        "SentinelResponderRoleId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('_SentinelResponderRoleGuid'))]",
+        "SentinelContributorRoleId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ab8e14d6-4a74-4a29-9ba8-549422addade')]",
+        "SentinelResponderRoleId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '3e150937-b8fe-4cfb-8069-0eaf05ecd056')]",
         "sentinelRoleDefinitionId": "[if(equals(parameters('SentinelRoleLevel'), 'Responder'), variables('SentinelResponderRoleId'), variables('SentinelContributorRoleId'))]",
         "workspaceResourceId": "[resourceId(parameters('WorkspaceResourceGroup'), 'Microsoft.OperationalInsights/workspaces', parameters('WorkspaceName'))]",
-        "_managementBaseUrl": "[environment().resourceManager]"
+        "_managementBaseUrl": "[environment().resourceManager]",
+        "incidentUpdateEndpoint": "[concat(variables('_managementBaseUrl'), 'subscriptions/', subscription().subscriptionId, '/resourceGroups/', parameters('WorkspaceResourceGroup'), '/providers/Microsoft.OperationalInsights/workspaces/', parameters('WorkspaceName'), '/providers/Microsoft.SecurityInsights/incidents/@{items(''For_Each_Incident'')?[''name'']}?api-version=2023-11-01')]"
     },
     "resources": [
         {
@@ -106,6 +104,9 @@
             "apiVersion": "2019-05-01",
             "name": "[parameters('PlaybookName')]",
             "location": "[resourceGroup().location]",
+            "tags": {
+                "hidden-SentinelTemplateVersion": "1.0.1"
+            },
             "identity": {
                 "type": "SystemAssigned"
             },
@@ -140,8 +141,7 @@
                             "type": "Recurrence",
                             "recurrence": {
                                 "frequency": "Minute",
-                                "interval": "[parameters('PollingIntervalMinutes')]",
-                                "startTime": "[parameters('_triggerStartTime')]"
+                                "interval": "[parameters('PollingIntervalMinutes')]"
                             }
                         }
                     },
@@ -368,7 +368,7 @@
                                             "type": "Http",
                                             "inputs": {
                                                 "method": "PUT",
-                                                "uri": "[concat(variables('_managementBaseUrl'), 'subscriptions/', subscription().subscriptionId, '/resourceGroups/', parameters('WorkspaceResourceGroup'), '/providers/Microsoft.OperationalInsights/workspaces/', parameters('WorkspaceName'), '/providers/Microsoft.SecurityInsights/incidents/@{items(''For_Each_Incident'')?[''name'']}?api-version=2023-11-01')]",
+                                                "uri": "[variables('incidentUpdateEndpoint')]",
                                                 "authentication": {
                                                     "type": "ManagedServiceIdentity"
                                                 },

@@ -599,48 +599,48 @@
                 ],
                 "entityMappings": [
                   {
+                    "entityType": "Account",
                     "fieldMappings": [
                       {
-                        "identifier": "Name",
-                        "columnName": "UserName"
+                        "columnName": "UserName",
+                        "identifier": "Name"
                       },
                       {
-                        "identifier": "NTDomain",
-                        "columnName": "NTDomain"
+                        "columnName": "NTDomain",
+                        "identifier": "NTDomain"
                       }
-                    ],
-                    "entityType": "Account"
+                    ]
                   },
                   {
+                    "entityType": "AzureResource",
                     "fieldMappings": [
                       {
-                        "identifier": "ResourceId",
-                        "columnName": "_ResourceId"
+                        "columnName": "_ResourceId",
+                        "identifier": "ResourceId"
                       }
-                    ],
-                    "entityType": "AzureResource"
+                    ]
                   },
                   {
+                    "entityType": "Host",
                     "fieldMappings": [
                       {
-                        "identifier": "HostName",
-                        "columnName": "HostName"
+                        "columnName": "HostName",
+                        "identifier": "HostName"
                       },
                       {
-                        "identifier": "DnsDomain",
-                        "columnName": "DnsDomain"
+                        "columnName": "DnsDomain",
+                        "identifier": "DnsDomain"
                       }
-                    ],
-                    "entityType": "Host"
+                    ]
                   },
                   {
+                    "entityType": "IP",
                     "fieldMappings": [
                       {
-                        "identifier": "Address",
-                        "columnName": "IpAddress"
+                        "columnName": "IpAddress",
+                        "identifier": "Address"
                       }
-                    ],
-                    "entityType": "IP"
+                    ]
                   }
                 ]
               }
@@ -799,7 +799,11 @@
               "import": "MicrosoftSecurity",
               "type": "Microsoft.Security/detectionRules@2026-06-01-preview",
               "properties": {
-                "id": "[if(true(), 'xdr-011c84d8-85f0-4370-b864-24c13455aa94', 'xdr-011c84d8-85f0-4370-b864-24c13455aa94')]",
+                "queryCondition": {
+                  "queryText": "SecurityAlert\n| extend Extprop = parse_json(ExtendedProperties)\n| mv-expand todynamic(Entities)\n| extend HostName = iff(isnotempty(tostring(Extprop[\"Compromised Host\"])), tolower(tostring(Extprop[\"Compromised Host\"])), tolower(tostring(parse_json(Entities).HostName)))\n| where isnotempty(HostName)\n| mv-expand todynamic(split(HostName, ','))\n| extend DnsDomain = iff(isnotempty(tostring(Extprop[\"Machine Domain\"])), tostring(Extprop[\"Machine Domain\"]), tostring(parse_json(Entities).DnsDomain))\n| extend UserName = iff(isnotempty(tostring(Extprop[\"User Name\"])), tostring(Extprop[\"User Name\"]), iff(tostring(parse_json(Entities).Type) == 'account', tostring(parse_json(Entities).Name), ''))\n| extend NTDomain = iff(isnotempty(tostring(Extprop[\"User Domain\"])), tostring(Extprop[\"User Domain\"]), tostring(parse_json(Entities).NTDomain))\n| extend IpAddress = iff(tostring(parse_json(Entities).Type) == 'ip', tostring(parse_json(Entities).Address), tostring(parse_json(Extprop).[\"IpAddress\"]))\n| summarize timestamp = arg_max(TimeGenerated, *) by AlertName, tostring(HostName)\n| project timestamp, AlertName, UserName, NTDomain, tostring(HostName), DnsDomain, IpAddress\n| join kind=inner\n(\nCoreAzureBackup\n| where State =~ \"Deleted\"\n| where OperationName =~ \"BackupItem\"\n| extend data = split(BackupItemUniqueId, \";\")\n| extend AzureLocation = data[0], VaultId=data[1], HostName=tolower(tostring(data[2])), DrivesBackedUp=data[3]\n| project timestamp = TimeGenerated, AzureLocation, VaultId, HostName, DrivesBackedUp, State, BackupItemUniqueId, _ResourceId, OperationName, BackupItemFriendlyName\n)\non HostName\n| project timestamp, AlertName, HostName, DnsDomain, UserName, NTDomain, _ResourceId, IpAddress, VaultId, AzureLocation, DrivesBackedUp, State, BackupItemUniqueId, OperationName, BackupItemFriendlyName"
+                },
+                "displayName": "Detect CoreBackUp Deletion Activity from related Security Alerts",
+                "status": "disabled",
                 "detectionAction": {
                   "alertTemplate": {
                     "severity": "medium",
@@ -813,46 +817,42 @@
                         ]
                       }
                     ],
-                    "description": "'The query identifies any efforts by an attacker to delete backup containers, while also searching for any security alerts that may be linked to the same activity, in order to uncover additional information about the attacker's actions.' \nThough such an activity could be legitimate as part of business operation, some ransomware actors may perform such operation to cause interruption to regular business services.'",
                     "entityMappings": {
-                      "accounts": [
-                        {
-                          "id": "[if(true(), 'account1', 'account1')]",
-                          "ntDomainColumn": "NTDomain",
-                          "nameColumn": "UserName"
-                        }
-                      ],
                       "ips": [
                         {
-                          "id": "[if(true(), 'ip1', 'ip1')]",
-                          "addressColumn": "IpAddress"
+                          "addressColumn": "IpAddress",
+                          "id": "[if(true(), 'ip1', 'ip1')]"
                         }
                       ],
                       "hosts": [
                         {
                           "id": "[if(true(), 'host1', 'host1')]",
-                          "dnsDomainColumn": "DnsDomain",
-                          "nameColumn": "HostName"
+                          "nameColumn": "HostName",
+                          "dnsDomainColumn": "DnsDomain"
+                        }
+                      ],
+                      "accounts": [
+                        {
+                          "id": "[if(true(), 'account1', 'account1')]",
+                          "nameColumn": "UserName",
+                          "ntDomainColumn": "NTDomain"
                         }
                       ],
                       "azureResources": [
                         {
-                          "id": "[if(true(), 'azureResource1', 'azureResource1')]",
-                          "resourceIdColumn": "_ResourceId"
+                          "resourceIdColumn": "_ResourceId",
+                          "id": "[if(true(), 'azureResource1', 'azureResource1')]"
                         }
                       ]
                     },
+                    "description": "'The query identifies any efforts by an attacker to delete backup containers, while also searching for any security alerts that may be linked to the same activity, in order to uncover additional information about the attacker's actions.' \nThough such an activity could be legitimate as part of business operation, some ransomware actors may perform such operation to cause interruption to regular business services.'",
                     "title": "Detect CoreBackUp Deletion Activity from related Security Alerts"
                   }
                 },
-                "displayName": "Detect CoreBackUp Deletion Activity from related Security Alerts",
                 "schedule": {
                   "frequency": "P1D"
                 },
-                "status": "disabled",
-                "queryCondition": {
-                  "queryText": "SecurityAlert\n| extend Extprop = parse_json(ExtendedProperties)\n| mv-expand todynamic(Entities)\n| extend HostName = iff(isnotempty(tostring(Extprop[\"Compromised Host\"])), tolower(tostring(Extprop[\"Compromised Host\"])), tolower(tostring(parse_json(Entities).HostName)))\n| where isnotempty(HostName)\n| mv-expand todynamic(split(HostName, ','))\n| extend DnsDomain = iff(isnotempty(tostring(Extprop[\"Machine Domain\"])), tostring(Extprop[\"Machine Domain\"]), tostring(parse_json(Entities).DnsDomain))\n| extend UserName = iff(isnotempty(tostring(Extprop[\"User Name\"])), tostring(Extprop[\"User Name\"]), iff(tostring(parse_json(Entities).Type) == 'account', tostring(parse_json(Entities).Name), ''))\n| extend NTDomain = iff(isnotempty(tostring(Extprop[\"User Domain\"])), tostring(Extprop[\"User Domain\"]), tostring(parse_json(Entities).NTDomain))\n| extend IpAddress = iff(tostring(parse_json(Entities).Type) == 'ip', tostring(parse_json(Entities).Address), tostring(parse_json(Extprop).[\"IpAddress\"]))\n| summarize timestamp = arg_max(TimeGenerated, *) by AlertName, tostring(HostName)\n| project timestamp, AlertName, UserName, NTDomain, tostring(HostName), DnsDomain, IpAddress\n| join kind=inner\n(\nCoreAzureBackup\n| where State =~ \"Deleted\"\n| where OperationName =~ \"BackupItem\"\n| extend data = split(BackupItemUniqueId, \";\")\n| extend AzureLocation = data[0], VaultId=data[1], HostName=tolower(tostring(data[2])), DrivesBackedUp=data[3]\n| project timestamp = TimeGenerated, AzureLocation, VaultId, HostName, DrivesBackedUp, State, BackupItemUniqueId, _ResourceId, OperationName, BackupItemFriendlyName\n)\non HostName\n| project timestamp, AlertName, HostName, DnsDomain, UserName, NTDomain, _ResourceId, IpAddress, VaultId, AzureLocation, DrivesBackedUp, State, BackupItemUniqueId, OperationName, BackupItemFriendlyName"
-                },
+                "id": "[if(true(), 'xdr-011c84d8-85f0-4370-b864-24c13455aa94', 'xdr-011c84d8-85f0-4370-b864-24c13455aa94')]",
                 "contentProvenance": {
                   "packageId": "[if(true(), 'azuresentinel.azure-sentinel-solution-microsoftdefenderforcloud', 'azuresentinel.azure-sentinel-solution-microsoftdefenderforcloud')]",
                   "packageVersion": "3.2.2",
@@ -892,7 +892,11 @@
               "import": "MicrosoftSecurity",
               "type": "Microsoft.Security/detectionRules@2026-06-01-preview",
               "properties": {
-                "id": "[if(true(), 'xdr-011c84d8-85f0-4370-b864-24c13455aa94', 'xdr-011c84d8-85f0-4370-b864-24c13455aa94')]",
+                "queryCondition": {
+                  "queryText": "SecurityAlert\n| extend Extprop = parse_json(ExtendedProperties)\n| mv-expand todynamic(Entities)\n| extend HostName = iff(isnotempty(tostring(Extprop[\"Compromised Host\"])), tolower(tostring(Extprop[\"Compromised Host\"])), tolower(tostring(parse_json(Entities).HostName)))\n| where isnotempty(HostName)\n| mv-expand todynamic(split(HostName, ','))\n| extend DnsDomain = iff(isnotempty(tostring(Extprop[\"Machine Domain\"])), tostring(Extprop[\"Machine Domain\"]), tostring(parse_json(Entities).DnsDomain))\n| extend UserName = iff(isnotempty(tostring(Extprop[\"User Name\"])), tostring(Extprop[\"User Name\"]), iff(tostring(parse_json(Entities).Type) == 'account', tostring(parse_json(Entities).Name), ''))\n| extend NTDomain = iff(isnotempty(tostring(Extprop[\"User Domain\"])), tostring(Extprop[\"User Domain\"]), tostring(parse_json(Entities).NTDomain))\n| extend IpAddress = iff(tostring(parse_json(Entities).Type) == 'ip', tostring(parse_json(Entities).Address), tostring(parse_json(Extprop).[\"IpAddress\"]))\n| summarize timestamp = arg_max(TimeGenerated, *) by AlertName, tostring(HostName)\n| project timestamp, AlertName, UserName, NTDomain, tostring(HostName), DnsDomain, IpAddress\n| join kind=inner\n(\nCoreAzureBackup\n| where State =~ \"Deleted\"\n| where OperationName =~ \"BackupItem\"\n| extend data = split(BackupItemUniqueId, \";\")\n| extend AzureLocation = data[0], VaultId=data[1], HostName=tolower(tostring(data[2])), DrivesBackedUp=data[3]\n| project timestamp = TimeGenerated, AzureLocation, VaultId, HostName, DrivesBackedUp, State, BackupItemUniqueId, _ResourceId, OperationName, BackupItemFriendlyName\n)\non HostName\n| project timestamp, AlertName, HostName, DnsDomain, UserName, NTDomain, _ResourceId, IpAddress, VaultId, AzureLocation, DrivesBackedUp, State, BackupItemUniqueId, OperationName, BackupItemFriendlyName"
+                },
+                "displayName": "Detect CoreBackUp Deletion Activity from related Security Alerts",
+                "status": "disabled",
                 "detectionAction": {
                   "alertTemplate": {
                     "severity": "medium",
@@ -906,46 +910,42 @@
                         ]
                       }
                     ],
-                    "description": "'The query identifies any efforts by an attacker to delete backup containers, while also searching for any security alerts that may be linked to the same activity, in order to uncover additional information about the attacker's actions.' \nThough such an activity could be legitimate as part of business operation, some ransomware actors may perform such operation to cause interruption to regular business services.'",
                     "entityMappings": {
-                      "accounts": [
-                        {
-                          "id": "[if(true(), 'account1', 'account1')]",
-                          "ntDomainColumn": "NTDomain",
-                          "nameColumn": "UserName"
-                        }
-                      ],
                       "ips": [
                         {
-                          "id": "[if(true(), 'ip1', 'ip1')]",
-                          "addressColumn": "IpAddress"
+                          "addressColumn": "IpAddress",
+                          "id": "[if(true(), 'ip1', 'ip1')]"
                         }
                       ],
                       "hosts": [
                         {
                           "id": "[if(true(), 'host1', 'host1')]",
-                          "dnsDomainColumn": "DnsDomain",
-                          "nameColumn": "HostName"
+                          "nameColumn": "HostName",
+                          "dnsDomainColumn": "DnsDomain"
+                        }
+                      ],
+                      "accounts": [
+                        {
+                          "id": "[if(true(), 'account1', 'account1')]",
+                          "nameColumn": "UserName",
+                          "ntDomainColumn": "NTDomain"
                         }
                       ],
                       "azureResources": [
                         {
-                          "id": "[if(true(), 'azureResource1', 'azureResource1')]",
-                          "resourceIdColumn": "_ResourceId"
+                          "resourceIdColumn": "_ResourceId",
+                          "id": "[if(true(), 'azureResource1', 'azureResource1')]"
                         }
                       ]
                     },
+                    "description": "'The query identifies any efforts by an attacker to delete backup containers, while also searching for any security alerts that may be linked to the same activity, in order to uncover additional information about the attacker's actions.' \nThough such an activity could be legitimate as part of business operation, some ransomware actors may perform such operation to cause interruption to regular business services.'",
                     "title": "Detect CoreBackUp Deletion Activity from related Security Alerts"
                   }
                 },
-                "displayName": "Detect CoreBackUp Deletion Activity from related Security Alerts",
                 "schedule": {
                   "frequency": "P1D"
                 },
-                "status": "disabled",
-                "queryCondition": {
-                  "queryText": "SecurityAlert\n| extend Extprop = parse_json(ExtendedProperties)\n| mv-expand todynamic(Entities)\n| extend HostName = iff(isnotempty(tostring(Extprop[\"Compromised Host\"])), tolower(tostring(Extprop[\"Compromised Host\"])), tolower(tostring(parse_json(Entities).HostName)))\n| where isnotempty(HostName)\n| mv-expand todynamic(split(HostName, ','))\n| extend DnsDomain = iff(isnotempty(tostring(Extprop[\"Machine Domain\"])), tostring(Extprop[\"Machine Domain\"]), tostring(parse_json(Entities).DnsDomain))\n| extend UserName = iff(isnotempty(tostring(Extprop[\"User Name\"])), tostring(Extprop[\"User Name\"]), iff(tostring(parse_json(Entities).Type) == 'account', tostring(parse_json(Entities).Name), ''))\n| extend NTDomain = iff(isnotempty(tostring(Extprop[\"User Domain\"])), tostring(Extprop[\"User Domain\"]), tostring(parse_json(Entities).NTDomain))\n| extend IpAddress = iff(tostring(parse_json(Entities).Type) == 'ip', tostring(parse_json(Entities).Address), tostring(parse_json(Extprop).[\"IpAddress\"]))\n| summarize timestamp = arg_max(TimeGenerated, *) by AlertName, tostring(HostName)\n| project timestamp, AlertName, UserName, NTDomain, tostring(HostName), DnsDomain, IpAddress\n| join kind=inner\n(\nCoreAzureBackup\n| where State =~ \"Deleted\"\n| where OperationName =~ \"BackupItem\"\n| extend data = split(BackupItemUniqueId, \";\")\n| extend AzureLocation = data[0], VaultId=data[1], HostName=tolower(tostring(data[2])), DrivesBackedUp=data[3]\n| project timestamp = TimeGenerated, AzureLocation, VaultId, HostName, DrivesBackedUp, State, BackupItemUniqueId, _ResourceId, OperationName, BackupItemFriendlyName\n)\non HostName\n| project timestamp, AlertName, HostName, DnsDomain, UserName, NTDomain, _ResourceId, IpAddress, VaultId, AzureLocation, DrivesBackedUp, State, BackupItemUniqueId, OperationName, BackupItemFriendlyName"
-                },
+                "id": "[if(true(), 'xdr-011c84d8-85f0-4370-b864-24c13455aa94', 'xdr-011c84d8-85f0-4370-b864-24c13455aa94')]",
                 "contentProvenance": {
                   "packageId": "[if(true(), 'azuresentinel.azure-sentinel-solution-microsoftdefenderforcloud', 'azuresentinel.azure-sentinel-solution-microsoftdefenderforcloud')]",
                   "packageVersion": "3.2.2",
@@ -974,10 +974,10 @@
           "contentVersion": "3.1.0",
           "requiredWorkloads": [
             {
-              "workload": "sentinel",
               "dataTypes": [
                 "SecurityAlert"
-              ]
+              ],
+              "workload": "sentinel"
             }
           ],
           "requiredDataConnectors": [
@@ -1025,7 +1025,7 @@
               "import": "MicrosoftSecurity",
               "type": "Microsoft.Security/workbooks@2026-06-01-preview",
               "properties": {
-                "id": "60497e9a-3379-57d8-952c-45e8b68e2887",
+                "id": "9d38c35c-baf0-5bcb-b19e-026a692504b1",
                 "name": "Azure Arc Connected Servers - Multicloud and Hybrid Inventory",
                 "content": {
                   "version": "Notebook/1.0",
@@ -1096,7 +1096,7 @@
                           {
                             "id": "1296c8b8-4305-4a39-a08a-b3cc9fceff03",
                             "version": "KqlParameterItem/1.0",
-                            "name": "GCPSecuityConnectors",
+                            "name": "GCPSecurityConnectors",
                             "label": "GCP project (discovery only)",
                             "type": 2,
                             "description": "Filter Defender for Cloud GCP compute discovery records by security connector. This does not filter the Azure Arc server inventory.",
@@ -1360,7 +1360,7 @@
                             "type": 3,
                             "content": {
                               "version": "KqlItem/1.0",
-                              "query": "SecurityResources\r\n| where type =~ 'microsoft.security/assessments'\r\n| extend resourceDetails = properties.resourceDetails, additionalData = properties.additionalData\r\n| where tostring(resourceDetails.Source) =~ 'gcp'\r\n| where tostring(resourceDetails.ResourceType) =~ 'microsoft.security/securityconnectors/computeinstances'\r\n| extend resourceId = tolower(coalesce(iff(tostring(resourceDetails.Id) startswith '/subscriptions/', tostring(resourceDetails.Id), ''), tostring(resourceDetails.AzureResourceId), extract('(?i)^(.+)/providers/microsoft.security/assessments/[^/]+$', 1, id))), nativeResourceId = coalesce(tostring(resourceDetails.NativeResourceId), iff(tostring(resourceDetails.Id) startswith '/subscriptions/', '', tostring(resourceDetails.Id)))\r\n| extend securityConnectorId = tolower(coalesce(tostring(resourceDetails.ConnectorId), extract('(?i)^(.+/providers/microsoft.security/securityconnectors/[^/]+)', 1, resourceId)))\r\n| where '*' in (\u007bGCPSecuityConnectors\u007d) or securityConnectorId in~ (\u007bGCPSecuityConnectors\u007d)\r\n| extend reportedResourceName = tostring(additionalData.ResourceName), detailsResourceName = tostring(resourceDetails.ResourceName)\r\n| summarize reportedResourceName = max(reportedResourceName), detailsResourceName = max(detailsResourceName), nativeResourceId = max(nativeResourceId), securityConnectorId = max(securityConnectorId) by resourceId, subscriptionId\r\n| extend resourceName = coalesce(reportedResourceName, detailsResourceName, extract('([^/]+)$', 1, nativeResourceId), extract('([^/]+)$', 1, resourceId))\r\n| extend matchName = tolower(resourceName), subscriptionKey = tolower(subscriptionId)\r\n| join kind=leftouter (\r\n    Resources\r\n    | where type =~ 'microsoft.hybridcompute/machines'\r\n    | extend provider = tolower(trim(' ', tostring(properties.cloudMetadata.provider)))\r\n    | where provider == 'gcp' or isempty(provider)\r\n    | extend matchNames = pack_array(tolower(name), tolower(tostring(properties.osProfile.computerName)), tolower(tostring(properties.machineFqdn)))\r\n    | mv-expand matchName = matchNames\r\n    | extend matchName = tostring(matchName), subscriptionKey = tolower(subscriptionId)\r\n    | where isnotempty(matchName)\r\n    | summarize possibleArcResources = make_set(id) by matchName, subscriptionKey\r\n) on matchName, subscriptionKey\r\n| extend ArcMatch = iff(isempty(tostring(possibleArcResources)), 'Not verified - no name match in scope', 'Possible name match only - verify resource identity')\r\n| project ResourceName = resourceName, NativeResourceId = nativeResourceId, ArcMatch, PossibleArcResources = possibleArcResources, SubscriptionId = subscriptionId, ResourceGroup = tostring(split(resourceId, '/')[4]), ConnectorId = securityConnectorId, ResourceId = resourceId\r\n| order by ResourceName asc",
+                              "query": "SecurityResources\r\n| where type =~ 'microsoft.security/assessments'\r\n| extend resourceDetails = properties.resourceDetails, additionalData = properties.additionalData\r\n| where tostring(resourceDetails.Source) =~ 'gcp'\r\n| where tostring(resourceDetails.ResourceType) =~ 'microsoft.security/securityconnectors/computeinstances'\r\n| extend resourceId = tolower(coalesce(iff(tostring(resourceDetails.Id) startswith '/subscriptions/', tostring(resourceDetails.Id), ''), tostring(resourceDetails.AzureResourceId), extract('(?i)^(.+)/providers/microsoft.security/assessments/[^/]+$', 1, id))), nativeResourceId = coalesce(tostring(resourceDetails.NativeResourceId), iff(tostring(resourceDetails.Id) startswith '/subscriptions/', '', tostring(resourceDetails.Id)))\r\n| extend securityConnectorId = tolower(coalesce(tostring(resourceDetails.ConnectorId), extract('(?i)^(.+/providers/microsoft.security/securityconnectors/[^/]+)', 1, resourceId)))\r\n| where '*' in (\u007bGCPSecurityConnectors\u007d) or securityConnectorId in~ (\u007bGCPSecurityConnectors\u007d)\r\n| extend reportedResourceName = tostring(additionalData.ResourceName), detailsResourceName = tostring(resourceDetails.ResourceName)\r\n| summarize reportedResourceName = max(reportedResourceName), detailsResourceName = max(detailsResourceName), nativeResourceId = max(nativeResourceId), securityConnectorId = max(securityConnectorId) by resourceId, subscriptionId\r\n| extend resourceName = coalesce(reportedResourceName, detailsResourceName, extract('([^/]+)$', 1, nativeResourceId), extract('([^/]+)$', 1, resourceId))\r\n| extend matchName = tolower(resourceName), subscriptionKey = tolower(subscriptionId)\r\n| join kind=leftouter (\r\n    Resources\r\n    | where type =~ 'microsoft.hybridcompute/machines'\r\n    | extend provider = tolower(trim(' ', tostring(properties.cloudMetadata.provider)))\r\n    | where provider == 'gcp' or isempty(provider)\r\n    | extend matchNames = pack_array(tolower(name), tolower(tostring(properties.osProfile.computerName)), tolower(tostring(properties.machineFqdn)))\r\n    | mv-expand matchName = matchNames\r\n    | extend matchName = tostring(matchName), subscriptionKey = tolower(subscriptionId)\r\n    | where isnotempty(matchName)\r\n    | summarize possibleArcResources = make_set(id) by matchName, subscriptionKey\r\n) on matchName, subscriptionKey\r\n| extend ArcMatch = iff(isempty(tostring(possibleArcResources)), 'Not verified - no name match in scope', 'Possible name match only - verify resource identity')\r\n| project ResourceName = resourceName, NativeResourceId = nativeResourceId, ArcMatch, PossibleArcResources = possibleArcResources, SubscriptionId = subscriptionId, ResourceGroup = tostring(split(resourceId, '/')[4]), ConnectorId = securityConnectorId, ResourceId = resourceId\r\n| order by ResourceName asc",
                               "size": 0,
                               "queryType": 1,
                               "resourceType": "microsoft.resourcegraph/resources",
@@ -1483,7 +1483,7 @@
               "import": "MicrosoftSecurity",
               "type": "Microsoft.Security/workbooks@2026-06-01-preview",
               "properties": {
-                "id": "60497e9a-3379-57d8-952c-45e8b68e2887",
+                "id": "9d38c35c-baf0-5bcb-b19e-026a692504b1",
                 "name": "Azure Arc Connected Servers - Multicloud and Hybrid Inventory",
                 "content": {
                   "version": "Notebook/1.0",
@@ -1554,7 +1554,7 @@
                           {
                             "id": "1296c8b8-4305-4a39-a08a-b3cc9fceff03",
                             "version": "KqlParameterItem/1.0",
-                            "name": "GCPSecuityConnectors",
+                            "name": "GCPSecurityConnectors",
                             "label": "GCP project (discovery only)",
                             "type": 2,
                             "description": "Filter Defender for Cloud GCP compute discovery records by security connector. This does not filter the Azure Arc server inventory.",
@@ -1818,7 +1818,7 @@
                             "type": 3,
                             "content": {
                               "version": "KqlItem/1.0",
-                              "query": "SecurityResources\r\n| where type =~ 'microsoft.security/assessments'\r\n| extend resourceDetails = properties.resourceDetails, additionalData = properties.additionalData\r\n| where tostring(resourceDetails.Source) =~ 'gcp'\r\n| where tostring(resourceDetails.ResourceType) =~ 'microsoft.security/securityconnectors/computeinstances'\r\n| extend resourceId = tolower(coalesce(iff(tostring(resourceDetails.Id) startswith '/subscriptions/', tostring(resourceDetails.Id), ''), tostring(resourceDetails.AzureResourceId), extract('(?i)^(.+)/providers/microsoft.security/assessments/[^/]+$', 1, id))), nativeResourceId = coalesce(tostring(resourceDetails.NativeResourceId), iff(tostring(resourceDetails.Id) startswith '/subscriptions/', '', tostring(resourceDetails.Id)))\r\n| extend securityConnectorId = tolower(coalesce(tostring(resourceDetails.ConnectorId), extract('(?i)^(.+/providers/microsoft.security/securityconnectors/[^/]+)', 1, resourceId)))\r\n| where '*' in (\u007bGCPSecuityConnectors\u007d) or securityConnectorId in~ (\u007bGCPSecuityConnectors\u007d)\r\n| extend reportedResourceName = tostring(additionalData.ResourceName), detailsResourceName = tostring(resourceDetails.ResourceName)\r\n| summarize reportedResourceName = max(reportedResourceName), detailsResourceName = max(detailsResourceName), nativeResourceId = max(nativeResourceId), securityConnectorId = max(securityConnectorId) by resourceId, subscriptionId\r\n| extend resourceName = coalesce(reportedResourceName, detailsResourceName, extract('([^/]+)$', 1, nativeResourceId), extract('([^/]+)$', 1, resourceId))\r\n| extend matchName = tolower(resourceName), subscriptionKey = tolower(subscriptionId)\r\n| join kind=leftouter (\r\n    Resources\r\n    | where type =~ 'microsoft.hybridcompute/machines'\r\n    | extend provider = tolower(trim(' ', tostring(properties.cloudMetadata.provider)))\r\n    | where provider == 'gcp' or isempty(provider)\r\n    | extend matchNames = pack_array(tolower(name), tolower(tostring(properties.osProfile.computerName)), tolower(tostring(properties.machineFqdn)))\r\n    | mv-expand matchName = matchNames\r\n    | extend matchName = tostring(matchName), subscriptionKey = tolower(subscriptionId)\r\n    | where isnotempty(matchName)\r\n    | summarize possibleArcResources = make_set(id) by matchName, subscriptionKey\r\n) on matchName, subscriptionKey\r\n| extend ArcMatch = iff(isempty(tostring(possibleArcResources)), 'Not verified - no name match in scope', 'Possible name match only - verify resource identity')\r\n| project ResourceName = resourceName, NativeResourceId = nativeResourceId, ArcMatch, PossibleArcResources = possibleArcResources, SubscriptionId = subscriptionId, ResourceGroup = tostring(split(resourceId, '/')[4]), ConnectorId = securityConnectorId, ResourceId = resourceId\r\n| order by ResourceName asc",
+                              "query": "SecurityResources\r\n| where type =~ 'microsoft.security/assessments'\r\n| extend resourceDetails = properties.resourceDetails, additionalData = properties.additionalData\r\n| where tostring(resourceDetails.Source) =~ 'gcp'\r\n| where tostring(resourceDetails.ResourceType) =~ 'microsoft.security/securityconnectors/computeinstances'\r\n| extend resourceId = tolower(coalesce(iff(tostring(resourceDetails.Id) startswith '/subscriptions/', tostring(resourceDetails.Id), ''), tostring(resourceDetails.AzureResourceId), extract('(?i)^(.+)/providers/microsoft.security/assessments/[^/]+$', 1, id))), nativeResourceId = coalesce(tostring(resourceDetails.NativeResourceId), iff(tostring(resourceDetails.Id) startswith '/subscriptions/', '', tostring(resourceDetails.Id)))\r\n| extend securityConnectorId = tolower(coalesce(tostring(resourceDetails.ConnectorId), extract('(?i)^(.+/providers/microsoft.security/securityconnectors/[^/]+)', 1, resourceId)))\r\n| where '*' in (\u007bGCPSecurityConnectors\u007d) or securityConnectorId in~ (\u007bGCPSecurityConnectors\u007d)\r\n| extend reportedResourceName = tostring(additionalData.ResourceName), detailsResourceName = tostring(resourceDetails.ResourceName)\r\n| summarize reportedResourceName = max(reportedResourceName), detailsResourceName = max(detailsResourceName), nativeResourceId = max(nativeResourceId), securityConnectorId = max(securityConnectorId) by resourceId, subscriptionId\r\n| extend resourceName = coalesce(reportedResourceName, detailsResourceName, extract('([^/]+)$', 1, nativeResourceId), extract('([^/]+)$', 1, resourceId))\r\n| extend matchName = tolower(resourceName), subscriptionKey = tolower(subscriptionId)\r\n| join kind=leftouter (\r\n    Resources\r\n    | where type =~ 'microsoft.hybridcompute/machines'\r\n    | extend provider = tolower(trim(' ', tostring(properties.cloudMetadata.provider)))\r\n    | where provider == 'gcp' or isempty(provider)\r\n    | extend matchNames = pack_array(tolower(name), tolower(tostring(properties.osProfile.computerName)), tolower(tostring(properties.machineFqdn)))\r\n    | mv-expand matchName = matchNames\r\n    | extend matchName = tostring(matchName), subscriptionKey = tolower(subscriptionId)\r\n    | where isnotempty(matchName)\r\n    | summarize possibleArcResources = make_set(id) by matchName, subscriptionKey\r\n) on matchName, subscriptionKey\r\n| extend ArcMatch = iff(isempty(tostring(possibleArcResources)), 'Not verified - no name match in scope', 'Possible name match only - verify resource identity')\r\n| project ResourceName = resourceName, NativeResourceId = nativeResourceId, ArcMatch, PossibleArcResources = possibleArcResources, SubscriptionId = subscriptionId, ResourceGroup = tostring(split(resourceId, '/')[4]), ConnectorId = securityConnectorId, ResourceId = resourceId\r\n| order by ResourceName asc",
                               "size": 0,
                               "queryType": 1,
                               "resourceType": "microsoft.resourcegraph/resources",
@@ -1962,7 +1962,7 @@
               "import": "MicrosoftSecurity",
               "type": "Microsoft.Security/workbooks@2026-06-01-preview",
               "properties": {
-                "id": "792143f2-7fb4-5a60-9446-50b5aa660835",
+                "id": "a1f655b3-a398-58d5-85c1-efb334e02adc",
                 "name": "Defender CSPM Posture and Attack Path Analysis",
                 "content": {
                   "version": "Notebook/1.0",
@@ -6154,7 +6154,7 @@
               "import": "MicrosoftSecurity",
               "type": "Microsoft.Security/workbooks@2026-06-01-preview",
               "properties": {
-                "id": "792143f2-7fb4-5a60-9446-50b5aa660835",
+                "id": "a1f655b3-a398-58d5-85c1-efb334e02adc",
                 "name": "Defender CSPM Posture and Attack Path Analysis",
                 "content": {
                   "version": "Notebook/1.0",
@@ -10367,7 +10367,7 @@
               "import": "MicrosoftSecurity",
               "type": "Microsoft.Security/workbooks@2026-06-01-preview",
               "properties": {
-                "id": "f9fe8d43-414c-5b5b-9318-26194446e65a",
+                "id": "75227e84-ede4-5ec9-8fef-019b27905590",
                 "name": "Log4j Vulnerability Investigation",
                 "content": {
                   "version": "Notebook/1.0",
@@ -11272,7 +11272,7 @@
               "import": "MicrosoftSecurity",
               "type": "Microsoft.Security/workbooks@2026-06-01-preview",
               "properties": {
-                "id": "f9fe8d43-414c-5b5b-9318-26194446e65a",
+                "id": "75227e84-ede4-5ec9-8fef-019b27905590",
                 "name": "Log4j Vulnerability Investigation",
                 "content": {
                   "version": "Notebook/1.0",

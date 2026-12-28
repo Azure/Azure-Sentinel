@@ -1,0 +1,144 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "description": "Deploy a PAT or Entra External OAuth connection from an installed Snowflake ResourcesDataConnector content template."
+  },
+  "parameters": {
+    "workspace": {
+      "type": "string",
+      "minLength": 1,
+      "metadata": {
+        "description": "Existing Sentinel workspace in this resource group."
+      }
+    },
+    "connectionTemplateName": {
+      "type": "string",
+      "minLength": 1,
+      "metadata": {
+        "description": "Installed Snowflake contentTemplates resource name whose contentKind is ResourcesDataConnector. Select a version containing the requested authentication mode."
+      }
+    },
+    "friendlyName": {
+      "type": "string",
+      "minLength": 1,
+      "metadata": {
+        "description": "Stable, unique connection alias. Reuse it for credential updates; changing it creates new pollers."
+      }
+    },
+    "accountId": {
+      "type": "string",
+      "minLength": 1,
+      "metadata": {
+        "description": "Snowflake hostname prefix only, for example exampleorg-prod. Do not include a scheme, suffix, or path."
+      }
+    },
+    "selectedDataTypes": {
+      "type": "array",
+      "minLength": 1,
+      "allowedValues": [
+        "SnowflakeLoadV3",
+        "SnowflakeLoginV3",
+        "SnowflakeMaterializedViewV3",
+        "SnowflakeQueryV3",
+        "SnowflakeRoleGrantV3",
+        "SnowflakeRolesV3",
+        "SnowflakeTablesV3",
+        "SnowflakeTableStorageMetricsV3",
+        "SnowflakeUserGrantV3",
+        "SnowflakeUsersV3"
+      ]
+    },
+    "authenticationMethod": {
+      "type": "string",
+      "defaultValue": "PAT",
+      "allowedValues": [
+        "PAT",
+        "ExternalOAuthEntra"
+      ]
+    },
+    "credential": {
+      "type": "securestring",
+      "minLength": 1,
+      "metadata": {
+        "description": "PAT or Entra client secret value, supplied using a Key Vault parameter reference. Never commit the secret."
+      }
+    },
+    "externalOAuthTenantId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Required for ExternalOAuthEntra: tenant GUID."
+      }
+    },
+    "externalOAuthClientId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Required for ExternalOAuthEntra: requesting application's client ID."
+      }
+    },
+    "externalOAuthResource": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Required for ExternalOAuthEntra: Snowflake resource Application ID URI without /.default. A trailing slash is accepted."
+      }
+    },
+    "dataCollectionEndpoint": {
+      "type": "string",
+      "minLength": 1,
+      "metadata": {
+        "description": "Existing DCE logs-ingestion endpoint URL, not its ARM resource ID."
+      }
+    },
+    "dataCollectionRuleImmutableId": {
+      "type": "string",
+      "minLength": 1,
+      "metadata": {
+        "description": "Immutable ID of the existing Snowflake DCR, not its ARM resource ID."
+      }
+    }
+  },
+  "variables": {
+    "connectionTemplateId": "[resourceId('Microsoft.OperationalInsights/workspaces/providers/contentTemplates', parameters('workspace'), 'Microsoft.SecurityInsights', parameters('connectionTemplateName'))]",
+    "commonParameters": {
+      "workspace": {
+        "value": "[parameters('workspace')]"
+      },
+      "friendlyName": {
+        "value": "[parameters('friendlyName')]"
+      },
+      "accountId": {
+        "value": "[parameters('accountId')]"
+      },
+      "selectedDataTypes": {
+        "value": "[parameters('selectedDataTypes')]"
+      },
+      "authenticationMethod": {
+        "value": "[parameters('authenticationMethod')]"
+      },
+      "dcrConfig": {
+        "value": {
+          "dataCollectionEndpoint": "[parameters('dataCollectionEndpoint')]",
+          "dataCollectionRuleImmutableId": "[parameters('dataCollectionRuleImmutableId')]"
+        }
+      }
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2022-09-01",
+      "name": "[concat('snowflake-connection-', uniqueString(parameters('workspace'), parameters('friendlyName'), parameters('authenticationMethod')))]",
+      "properties": {
+        "mode": "Incremental",
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "template": "[reference(variables('connectionTemplateId'), '2023-04-01-preview').mainTemplate]",
+        "parameters": "[union(variables('commonParameters'), if(equals(parameters('authenticationMethod'), 'PAT'), createObject('personalAccessToken', createObject('value', parameters('credential'))), createObject('externalOAuthTenantId', createObject('value', parameters('externalOAuthTenantId')), 'externalOAuthClientId', createObject('value', parameters('externalOAuthClientId')), 'externalOAuthClientSecret', createObject('value', parameters('credential')), 'externalOAuthResource', createObject('value', parameters('externalOAuthResource')))))]"
+      }
+    }
+  ]
+}

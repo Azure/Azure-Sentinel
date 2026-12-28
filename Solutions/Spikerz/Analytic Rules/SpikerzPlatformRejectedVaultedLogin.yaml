@@ -1,0 +1,151 @@
+id: b7a45827-8b23-4ddf-9408-9fa769f18bba
+name: Spikerz - Platform restricted or rejected the vaulted login
+description: |
+  Identifies protected social media accounts where the platform restricted the account, asked for identity verification, or rejected three or more logins within an hour when a Spikerz user signed in with credentials from the Spikerz vault.
+  Platforms restrict or challenge logins when they see a takeover attempt, and reject logins when the stored credentials no longer work, for example after an attacker changed the password.
+  The alert is high severity when the same account had a Spikerz takeover alert, such as a suspicious login, a recovery change or a lockout, in the last 24 hours, medium when the platform restricted the account, and low otherwise.
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: SpikerzPush
+    dataTypes:
+      - Spikerz_ActivityLogs_CL
+      - Spikerz_Alerts_CL
+queryFrequency: 1h
+queryPeriod: 1d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - InitialAccess
+  - CredentialAccess
+  - Impact
+relevantTechniques:
+  - T1078.004
+  - T1110
+  - T1531
+query: |
+  let RunInterval = 1h;
+  let IngestionDelay = 1h;
+  let TakeoverLookback = 1d;
+  let MinFailedLogins = 3;
+  let RejectionActions = dynamic(["account_restriction_detected", "platform_login_failed", "identity_verification_required"]);
+  let TakeoverAlertTypes = dynamic([
+      "suspiciousActivityNewLogin", "unauthorizedUserDetected", "compromisedUserDetected",
+      "autoAccountLockoutNewLoginTriggered", "autoAccountLockoutNumberChangedTriggered", "autoAccountLockout2FAChangedTriggered",
+      "autoAccountLockoutFailed", "manualAccountLockoutActivated", "manualAccountLockoutFailed",
+      "emailChange", "emailRemoved", "phoneNumberChange", "phoneNumberRemoved", "2faChange", "2faRemoved"]);
+  let Rejections = materialize(Spikerz_ActivityLogs_CL
+    | where TimeGenerated > ago(RunInterval + IngestionDelay)
+    | where ingestion_time() > ago(RunInterval)
+    | where EventAction in (RejectionActions)
+    | where coalesce(column_ifexists("IsTest", false), false) == false
+    | where not(AccountId startswith "test_account_") and not(WorkspaceName startswith "test_workspace")
+    | where isnotempty(AccountId)
+    | extend
+        EventTime = coalesce(EventTime, TimeGenerated),
+        FailureReason = tostring(Metadata.failureReason),
+        ActorEmail = tolower(InitiatedByEmail)
+    | summarize
+        Restrictions = countif(EventAction == "account_restriction_detected"),
+        FailedLogins = countif(EventAction == "platform_login_failed"),
+        VerificationRequests = countif(EventAction == "identity_verification_required"),
+        FailureReasons = make_set_if(FailureReason, isnotempty(FailureReason), 5),
+        SpikerzUsers = make_set_if(ActorEmail, isnotempty(ActorEmail), 5),
+        SourceIps = make_set_if(SourceIp, isnotempty(SourceIp), 5),
+        StartTime = min(EventTime),
+        EndTime = max(EventTime),
+        arg_max(EventTime, ActorEmail, SourceIp, Device, Location),
+        AssetUsername = take_anyif(AssetUsername, isnotempty(AssetUsername)),
+        AssetFullName = take_anyif(AssetFullName, isnotempty(AssetFullName)),
+        WorkspaceId = take_anyif(WorkspaceId, isnotempty(WorkspaceId)),
+        WorkspaceName = take_anyif(WorkspaceName, isnotempty(WorkspaceName))
+        by Platform, AccountId
+    | where Restrictions > 0 or VerificationRequests > 0 or FailedLogins >= MinFailedLogins);
+  let RejectedAccounts = Rejections | distinct AccountId;
+  let TakeoverHistory = Spikerz_Alerts_CL
+    | where TimeGenerated > ago(TakeoverLookback)
+    | where AlertType in (TakeoverAlertTypes)
+    | where AccountId in (RejectedAccounts)
+    | where coalesce(IsTest, false) == false
+    | where not(AccountId startswith "test_account_") and not(WorkspaceName startswith "test_workspace")
+    | summarize
+        TakeoverAlerts = count(),
+        TakeoverTypes = make_set(AlertType, 10),
+        TakeoverAlertIds = make_set_if(AlertId, isnotempty(AlertId), 10)
+        by Platform, AccountId;
+  Rejections
+  | join kind=leftouter TakeoverHistory on Platform, AccountId
+  | extend TakeoverAlerts = coalesce(TakeoverAlerts, 0)
+  | extend
+      Severity = case(TakeoverAlerts > 0, "High", Restrictions > 0, "Medium", "Low"),
+      AssetName = coalesce(AssetUsername, AccountId),
+      AssetKey = strcat(Platform, ":", AccountId),
+      ActorUpnName = tostring(split(ActorEmail, "@")[0]),
+      ActorUpnSuffix = tostring(split(ActorEmail, "@")[1]),
+      Outcome = strcat_array(set_difference(pack_array(
+        iff(Restrictions > 0, "restricted the account", ""),
+        iff(VerificationRequests > 0, "asked for identity verification", ""),
+        iff(FailedLogins >= MinFailedLogins, strcat("rejected ", FailedLogins, " logins"), "")),
+        dynamic([""])), ", ")
+  | extend RejectionSummary = strcat(
+      Platform, " ", Outcome, " when Spikerz users signed in to the account ", AssetName, " in Spikerz workspace ", WorkspaceName,
+      " with credentials from the Spikerz vault, between ", format_datetime(StartTime, "yyyy-MM-dd HH:mm"), " and ", format_datetime(EndTime, "yyyy-MM-dd HH:mm"), " UTC.",
+      iff(array_length(SpikerzUsers) > 0, strcat(" Spikerz users: ", strcat_array(SpikerzUsers, ", "), "."), ""),
+      iff(array_length(FailureReasons) > 0, strcat(" Failure reasons: ", strcat_array(FailureReasons, ", "), "."), ""),
+      iff(TakeoverAlerts > 0, strcat(" The account also had these Spikerz takeover alerts in the last 24 hours: ", strcat_array(TakeoverTypes, ", "), "."), ""))
+  | project StartTime, EndTime, Severity, Platform, AccountId, AssetName, AssetFullName, AssetKey, WorkspaceId, WorkspaceName, Restrictions, FailedLogins, VerificationRequests, FailureReasons, SpikerzUsers, ActorEmail, ActorUpnName, ActorUpnSuffix, SourceIp, SourceIps, Device, Location, TakeoverAlerts, TakeoverTypes, TakeoverAlertIds, RejectionSummary
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AssetName
+      - identifier: DisplayName
+        columnName: AssetFullName
+      - identifier: CloudAppAccountId
+        columnName: AccountId
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: ActorEmail
+      - identifier: Name
+        columnName: ActorUpnName
+      - identifier: UPNSuffix
+        columnName: ActorUpnSuffix
+  - entityType: CloudApplication
+    fieldMappings:
+      - identifier: Name
+        columnName: Platform
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: SourceIp
+customDetails:
+  AssetKey: AssetKey
+  SpikerzWorkspace: WorkspaceName
+  Restrictions: Restrictions
+  FailedLogins: FailedLogins
+  Verifications: VerificationRequests
+  FailureReasons: FailureReasons
+  SpikerzUsers: SpikerzUsers
+  SourceIps: SourceIps
+  TakeoverAlertTypes: TakeoverTypes
+  SpikerzAlertIds: TakeoverAlertIds
+  FirstSeen: StartTime
+  LastSeen: EndTime
+alertDetailsOverride:
+  alertDisplayNameFormat: Spikerz - {{Platform}} restricted or rejected the vaulted login to {{AssetName}}
+  alertDescriptionFormat: '{{RejectionSummary}}'
+  alertSeverityColumnName: Severity
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: P1D
+    matchingMethod: Selected
+    groupByCustomDetails:
+      - AssetKey
+version: 1.0.0
+kind: Scheduled

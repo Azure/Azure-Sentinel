@@ -52,6 +52,17 @@ By default, the logs color is white. In case you want another color you can use 
 
 ### How to test the new validation
 
+Custom-table validation checks table and column descriptions in each source ARM
+deployment and the generated package. Package-preservation comparisons use
+Solution Data selections (native or JSON-encoded arrays) and the CCF packager's
+table-resource inputs. A connector UI link does not make an independent ARM
+deployment part of the Content Hub package. Conflicting definitions within a
+deployment or among packaged inputs remain errors, and every packaged copy must
+preserve authored descriptions.
+
+Run the focused custom-table tests with:
+`node --import tsx node_modules/mocha/bin/mocha.js --timeout 15000 .script/tests/dataConnectorValidatorTest/dataConnectorValidator.test.ts --grep "customTableSchemaChecker|custom table deployment applicability"`.
+
 1. In case the language script is TypeScript, check the new validation function by local tests. Since most of the code are the same, these tests will help you validate your changes before it gets merged to master.  
 See example in [yamlFileValidatorTest](https://github.com/Azure/Azure-Sentinel/tree/master/.script/tests/yamlFileValidatorTest) folder.
 

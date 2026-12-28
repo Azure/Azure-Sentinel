@@ -1,0 +1,52 @@
+id: 23ee9248-cc86-4e50-b1e3-20dc1090b596
+name: Reco - Spike of blocked AI runtime violations by user
+description: |
+  'Detects a user whose AI prompts, responses or tool calls were blocked by Reco runtime policies several times within an hour. Repeated blocks can indicate an attempt to send sensitive data to an AI tool or to bypass an AI usage policy. Prompt content is masked by Reco and is not available in this table.'
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: RecoPlatformConnector
+    dataTypes:
+      - RecoRuntimeViolations_CL
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Exfiltration
+relevantTechniques:
+  - T1567
+query: |
+  let blockThreshold = 5;
+  RecoRuntimeViolations_CL
+  | where TimeGenerated > ago(1h)
+  | where Action == "RUNTIME_ACTION_BLOCK"
+  | where isnotempty(UserEmail)
+  | summarize
+      BlockCount = sum(coalesce(RepeatedCount, 1)),
+      FirstBlock = min(EvaluatedAt),
+      LastBlock = max(EvaluatedAt),
+      Policies = make_set(PolicyId, 20),
+      Agents = make_set(AgentName, 20),
+      Tools = make_set(ToolName, 20),
+      TargetApps = make_set(TargetApp, 20)
+      by UserEmail
+  | where BlockCount >= blockThreshold
+  | extend AccountName = tostring(split(UserEmail, "@")[0]), UPNSuffix = tostring(split(UserEmail, "@")[1])
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountName
+      - identifier: UPNSuffix
+        columnName: UPNSuffix
+customDetails:
+  BlockCount: BlockCount
+  TargetApps: TargetApps
+alertDetailsOverride:
+  alertDisplayNameFormat: 'Reco: {{BlockCount}} blocked AI runtime events for {{UserEmail}}'
+  alertDescriptionFormat: 'Reco runtime policies blocked {{BlockCount}} events for {{UserEmail}} since {{FirstBlock}}.'
+eventGroupingSettings:
+  aggregationKind: SingleAlert
+version: 1.0.0
+kind: Scheduled

@@ -1,5 +1,6 @@
 | **Version** | **Date Modified (DD-MM-YYYY)** | **Change History**                                                 |
 |-------------|--------------------------------|--------------------------------------------------------------------|
+| 3.2.5       | 04-12-2026                     | Added PAT (default), interactive Snowflake OAuth, and Microsoft Entra External OAuth authentication choices to the **CCF Data Connector**, with unattended provisioning and credential-rotation guidance. |
 | 3.2.4       | 29-11-2026                     | Corrected the **CCF Data Connector** OAuth redirect URI to the documented `portal.azure.com` host |
 | 3.2.3       | 20-11-2026                     | Migrated to Snowflake OAuth |
 | 3.2.2       | 21-10-2026                     | Migrated **Analytic Rules** to Microsoft Defender XDR **Custom Detections** (XDR Detections) and the **Workbook** to an XDR Workbook; fixed EventType field in 2 login-failure **Analytic Rules** (LoginEventType). |

@@ -267,6 +267,87 @@ After running the script:
 
 ---
 
+### Changing an existing connection's tenant or endpoint
+
+**In short:** don't overwrite a working connection. Add the new connection next to it, check
+that the new one delivers data, and only then remove the old one.
+
+```mermaid
+flowchart TB
+    subgraph R["Recommended: new connection alongside the old one"]
+        direction LR
+        R1["Add connection B<br/>(new tenant, new name)"] --> R2["A and B both collect<br/>(expect duplicates)"]
+        R2 --> R3["B verified for every<br/>system and client"]
+        R3 --> R4["Remove A, then disable<br/>the old tenant's access"]
+        R4 --> R5["No gap"]
+    end
+    subgraph O["Risky: overwrite the same connection"]
+        direction LR
+        O1["Save new tenant under<br/>the same name"] --> O2["Collector keeps cached old<br/>endpoint or token, up to ~60 min"]
+        O2 --> O3["Old tenant access<br/>withdrawn"]
+        O3 --> O4["HTTP 401, windows<br/>dropped without retry"]
+        O4 --> O5["Gap: backfill needed"]
+    end
+```
+
+#### Example: why overwriting a connection causes a gap
+
+Connection `SAP-PRD-100` collects from CPI tenant **T1**. At 10:00 UTC an administrator saves
+the same connection with the endpoint and credentials of tenant **T2**, and removes access to
+T1 straight away.
+
+- The connector continues from its last polling window, so no window is skipped.
+- However, it caches the endpoint and the access token. Each one refreshes on its own,
+  up to about 60 minutes after the save.
+- Until both have refreshed, requests go to T1 (no longer accessible) or to T2 with T1's
+  token. Both fail with HTTP 401.
+- On HTTP 401 the connector requests a new token only if the cached one is about to expire.
+  Otherwise the window is discarded and is **not** covered by the seven-day automatic retry.
+  The result is a gap of up to about an hour that must be backfilled.
+
+#### Recommended: add the new connection next to the old one
+
+**A** is the existing connection, **B** is the new one.
+
+1. **Prepare.** Record A's CPI tenant, destination and expected SAP `SystemId`/`ClientId`
+   pairs. Keep A's tenant and credentials working. Check that SAP and CPI can handle the
+   extra polling while both connections run.
+2. **Create B.** In the new tenant, create the destination under a **new destination name**
+   and register it as an additional connection, using a CSV that contains only B. Connections
+   are named `{ConnectionPrefix}-{DestinationName}`; check that B's name differs from A's.
+3. **Verify B.** Over several polling intervals, check B's heartbeat in `SentinelHealth`,
+   successful messages in B's CPI message monitor, and `ABAPAuditLog` events for **every**
+   expected `SystemId`/`ClientId`. A heartbeat or HTTP 200 alone does not prove that the
+   right client's data arrives.
+4. **Remove A.** Delete A's connection, then keep the old tenant and credentials working for
+   at least one more hour.
+5. **Reconcile.** Compare the data around the switch with SAP source records. Recover
+   confirmed gaps with the [time-slice backfill tool](../TimeSliceBackfill/README.md).
+
+> [!IMPORTANT]
+> **Expect duplicates while A and B both run.** Both connections ingest the same events, and
+> the iFlow does not deduplicate them. This temporary overlap is intended: completeness takes
+> precedence over deduplication. Deduplicate only where duplicates cause a real problem, and
+> only with a key validated against SAP. `ABAPAuditLog` has no unique event ID, so an
+> unvalidated key can drop legitimate events; see
+> [Duplicates](../TimeSliceBackfill/README.md#duplicates).
+
+#### If the destination name must stay the same
+
+- Keep the old tenant and credentials working for at least 60 minutes after saving.
+- Record the save time in UTC, and verify data from the new endpoint for every expected
+  client before retiring the old tenant.
+- If the old tenant cannot stay available, run
+  [`Invoke-SapAgentlessBackfill.ps1`](../TimeSliceBackfill/README.md) with the new tenant's
+  endpoint, credentials and destination, from five minutes before to at least 60 minutes
+  after the save. Start it only once that end time is more than five minutes in the past.
+
+> [!NOTE]
+> Each save runs a connection test that also ingests the previous minute. Repeated saves can
+> therefore create short duplicate intervals.
+
+---
+
 ### Destination Discovery (discover-destinations.ps1)
 
 Discover SAP BTP destinations configured for Microsoft Sentinel and export them to a CSV file.

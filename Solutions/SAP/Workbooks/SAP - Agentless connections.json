@@ -1,0 +1,187 @@
+{
+  "version": "Notebook/1.0",
+  "items": [
+    {
+      "type": 1,
+      "content": {
+        "json": "## SAP - Agentless connections\nLists the agentless SAP connections (SAP Integration Suite) that sent a heartbeat in the selected workspaces and time range, with the SAP system and client each one reports, its last heartbeat and the last audit event received.\n\nCompare the reported SAP system and client with the intended SAP Integration Suite destination. A heartbeat confirms that a connection is running; it does not prove that the configured client is correct or that all expected data arrived. Connections that have never sent a heartbeat are not listed."
+      },
+      "name": "Header"
+    },
+    {
+      "type": 9,
+      "content": {
+        "version": "KqlParameterItem/1.0",
+        "parameters": [
+          {
+            "id": "6f1c2b7e-3a51-4d0e-9b8a-2c4e7d9f1a01",
+            "version": "KqlParameterItem/1.0",
+            "name": "Workspace",
+            "label": "Workspace",
+            "type": 5,
+            "description": "Microsoft Sentinel workspaces to query (up to 100)",
+            "isRequired": true,
+            "multiSelect": true,
+            "quote": "'",
+            "delimiter": ",",
+            "query": "resources\r\n| where type =~ 'microsoft.operationsmanagement/solutions'\r\n| where name startswith 'SecurityInsights('\r\n| extend WorkspaceId = tostring(properties.workspaceResourceId)\r\n| where isnotempty(WorkspaceId)\r\n| order by WorkspaceId asc\r\n| summarize Selected = makelist(WorkspaceId, 1), All = makelist(WorkspaceId, 1000)\r\n| mvexpand All limit 100\r\n| project value = tostring(All), label = tostring(split(tostring(All), '/')[8]), selected = iff(Selected contains All, true, false)",
+            "crossComponentResources": [
+              "value::all"
+            ],
+            "typeSettings": {
+              "showDefault": false
+            },
+            "queryType": 1,
+            "resourceType": "microsoft.resourcegraph/resources"
+          },
+          {
+            "id": "a2f453a3-836c-4e70-8840-45a27f6ac30f",
+            "version": "KqlParameterItem/1.0",
+            "name": "TimeRange",
+            "label": "Time Range",
+            "type": 4,
+            "description": "Time range for all queries",
+            "isRequired": true,
+            "typeSettings": {
+              "selectableValues": [
+                {
+                  "durationMs": 14400000
+                },
+                {
+                  "durationMs": 43200000
+                },
+                {
+                  "durationMs": 86400000
+                },
+                {
+                  "durationMs": 172800000
+                },
+                {
+                  "durationMs": 259200000
+                },
+                {
+                  "durationMs": 604800000
+                },
+                {
+                  "durationMs": 1209600000
+                },
+                {
+                  "durationMs": 2592000000
+                },
+                {
+                  "durationMs": 5184000000
+                },
+                {
+                  "durationMs": 7776000000
+                }
+              ],
+              "allowCustom": false
+            },
+            "value": {
+              "durationMs": 86400000
+            }
+          }
+        ],
+        "style": "pills",
+        "queryType": 1,
+        "resourceType": "microsoft.resourcegraph/resources"
+      },
+      "name": "Parameters"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "SentinelHealth\r\n| where TimeGenerated between ({TimeRange:start} .. {TimeRange:end})\r\n| where OperationName == \"SAP Heartbeat\"\r\n| extend EP = parse_json(tostring(ExtendedProperties))\r\n| extend RfcDestinationName = coalesce(tostring(EP.RfcDestinationName), SentinelResourceName),\r\n         IntegrationSuiteEndpoint = tostring(EP.AgentlessId),\r\n         SystemId = tostring(EP.SystemId), ConfiguredClientId = tostring(EP.ClientId)\r\n| where isnotempty(RfcDestinationName)\r\n| summarize arg_max(TimeGenerated, SystemId, ConfiguredClientId) by RfcDestinationName, IntegrationSuiteEndpoint\r\n| project RfcDestinationName, IntegrationSuiteEndpoint, SystemId, ConfiguredClientId, LastHeartbeat = TimeGenerated\r\n| join kind=leftouter (\r\n    ABAPAuditLog\r\n    | where TimeGenerated between ({TimeRange:start} .. {TimeRange:end})\r\n    | summarize LastEventReceived = max(ingestion_time()), LastAuditEventTime = max(TimeGenerated) by SystemId, ClientId\r\n) on SystemId, $left.ConfiguredClientId == $right.ClientId\r\n| extend HeartbeatStatus = iff(LastHeartbeat < {TimeRange:end} - 30m, \"No recent heartbeat\", \"Heartbeat seen\"),\r\n         AuditStatus = iff(isnull(LastAuditEventTime), \"No audit events in selected range\", \"Audit events seen\")\r\n| project RfcDestinationName, SystemId, ConfiguredClientId, IntegrationSuiteEndpoint,\r\n          LastHeartbeat, LastEventReceived, LastAuditEventTime, HeartbeatStatus, AuditStatus\r\n| order by SystemId asc, ConfiguredClientId asc, RfcDestinationName asc",
+        "size": 0,
+        "title": "Agentless connections",
+        "timeContextFromParameter": "TimeRange",
+        "crossComponentResources": [
+          "{Workspace}"
+        ],
+        "showRefreshButton": true,
+        "showExportToExcel": true,
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "table",
+        "noDataMessage": "No SAP Heartbeat records were found. Check the selected workspaces and time range, and that the agentless connection is deployed and sending heartbeats.",
+        "gridSettings": {
+          "filter": true,
+          "rowLimit": 1000,
+          "labelSettings": [
+            {
+              "columnId": "RfcDestinationName",
+              "label": "Connection"
+            },
+            {
+              "columnId": "SystemId",
+              "label": "SAP system"
+            },
+            {
+              "columnId": "ConfiguredClientId",
+              "label": "Configured client"
+            },
+            {
+              "columnId": "IntegrationSuiteEndpoint",
+              "label": "Integration Suite endpoint"
+            },
+            {
+              "columnId": "LastHeartbeat",
+              "label": "Last heartbeat"
+            },
+            {
+              "columnId": "LastEventReceived",
+              "label": "Last event received"
+            },
+            {
+              "columnId": "LastAuditEventTime",
+              "label": "Last audit event time"
+            }
+          ]
+        }
+      },
+      "name": "Agentless connections inventory"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "SentinelHealth\r\n| where OperationName == \"SAP Heartbeat\"\r\n| extend EP = parse_json(tostring(ExtendedProperties))\r\n| extend Connection = coalesce(tostring(EP.RfcDestinationName), SentinelResourceName)\r\n| summarize Heartbeats = count() by Connection, bin(TimeGenerated, {TimeRange:grain})",
+        "size": 0,
+        "title": "Heartbeats per connection",
+        "noDataMessage": "No SAP Heartbeat records in the selected time range.",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "crossComponentResources": [
+          "{Workspace}"
+        ],
+        "visualization": "timechart"
+      },
+      "customWidth": "50",
+      "name": "Heartbeats per connection"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "ABAPAuditLog\r\n| summarize Events = count() by SystemClient = strcat(SystemId, \"/\", ClientId), bin(TimeGenerated, {TimeRange:grain})",
+        "size": 0,
+        "title": "Audit events per SAP system and client",
+        "noDataMessage": "No ABAPAuditLog events in the selected time range.",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "crossComponentResources": [
+          "{Workspace}"
+        ],
+        "visualization": "timechart"
+      },
+      "customWidth": "50",
+      "name": "Audit events per SAP system and client"
+    }
+  ],
+  "fallbackResourceIds": [],
+  "fromTemplateId": "sentinel-SAPAgentlessConnections",
+  "$schema": "https://github.com/Microsoft/Application-Insights-Workbooks/blob/master/schema/workbook.json"
+}

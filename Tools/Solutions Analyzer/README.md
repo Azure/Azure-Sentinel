@@ -6,7 +6,7 @@ This directory contains seven complementary tools for analyzing Microsoft Sentin
 |--------|---------|------------|
 | [`collect_table_info.py`](script-docs/collect_table_info.md) | Fetch table metadata from Azure Monitor docs | `tables_reference.csv`, `la_table_schemas.csv` |
 | [`collect_asim_fields.py`](script-docs/collect_asim_fields.md) | Collect ASIM field definitions from docs, tester, and physical tables | `asim_fields.csv`, `asim_entity_fields.csv`, `asim_logical_types.csv` |
-| [`map_solutions_connectors_tables.py`](script-docs/map_solutions_connectors_tables.md) | Map connectors and content items to tables | `connectors.csv`, `tables.csv`, `solutions.csv`, `content_items.csv`, `content_tables_mapping.csv`, `parsers.csv`, `asim_parsers.csv`, `solution_dependencies.csv`, `table_schemas.csv` |
+| [`map_solutions_connectors_tables.py`](script-docs/map_solutions_connectors_tables.md) | Map connectors and content items to tables | `connectors.csv`, `tables.csv`, `solutions.csv`, `content_items.csv`, `content_tables_mapping.csv`, `content_dependencies.csv`, `parsers.csv`, `asim_parsers.csv`, `solution_dependencies.csv`, `table_schemas.csv` |
 | [`generate_connector_docs.py`](script-docs/generate_connector_docs.md) | Generate markdown and HTML documentation | Markdown docs directory + `index.html`, HTML entity pages, `artifact_doc_links.csv` |
 | [`generate_interactive_docs.py`](script-docs/generate_interactive_docs.md) | Generate interactive HTML index and HTML entity pages | `index.html`, `css/`, `js/`, HTML entity pages |
 | [`generate_asim_browser.py`](script-docs/generate_asim_browser.md) | Generate interactive ASIM Schema Browser | `asim-browser.html` |
@@ -52,6 +52,7 @@ pip install azure-kusto-data azure-kusto-ingest azure-identity
   - [`solutions.csv`](solutions.csv) - All solutions with metadata
   - [`tables.csv`](tables.csv) - All tables with solution/connector references
   - [`content_items.csv`](content_items.csv) - All content items (analytics rules, hunting queries, playbooks, etc.) with metadata
+  - [`content_dependencies.csv`](content_dependencies.csv) - Normalized content requirements and provenance relationships
   - [`parsers.csv`](parsers.csv) - All non-ASIM parsers with source tables, solution references, and discovered status
   - [`asim_parsers.csv`](asim_parsers.csv) - ASIM parsers with metadata, source tables, selection criteria, and sub-parser references
   - [`tables_reference.csv`](tables_reference.csv) - Comprehensive table metadata from Azure Monitor and Sentinel documentation
@@ -95,6 +96,12 @@ pip install azure-kusto-data azure-kusto-ingest azure-identity
 
 ## Running the Scripts
 
+### Fields Used on artifact pages
+
+Content, parser and ASIM parser pages list the input columns read from each table, including columns used outside filters. For example, [AADUserInfo](https://oshezaf.github.io/sentinelninja/Solutions%20Docs/parsers/aaduserinfo.html) lists `DisplayName_s`, not its output alias `DisplayName`. Multiple queries in one workbook contribute a single deduplicated list per table. **Selection Criteria** still describes filters. A blank field list means no explicit input was resolved, not that the query reads no data.
+
+Run the mapper before generating these pages. It writes [local field maps](script-docs/map_solutions_connectors_tables.md#input-fields-by-table) under `.cache/` alongside the corresponding CSVs. The published CSVs alone do not contain the lists. Generate Markdown and HTML from the same local snapshot; do not publish the cache.
+
 ### Recommended Order
 
 For a complete refresh of all data:
@@ -106,28 +113,28 @@ python collect_table_info.py
 # 2. Generate connector/solution/table mappings (uses tables_reference.csv)
 python map_solutions_connectors_tables.py
 
-# 3. Generate documentation (markdown + interactive HTML + HTML entity pages)
+# 3. Generate documentation outside this checkout (Markdown, index and HTML pages)
 python generate_connector_docs.py --skip-input-generation \
-    --output-dir "path/to/docs" \
-    --html-output-dir "path/to/site-root" \
+    --output-dir "$SITE_ROOT/Solutions Docs" \
+    --html-output-dir "$SITE_ROOT" \
     --html-docs-path "Solutions Docs/" \
     --html-index-url "https://your-site.github.io/repo/index.html"
 ```
 
-Or let the documentation generator handle everything (runs steps 1-2 automatically):
+Set `SITE_ROOT` to the external site directory and replace the example index URL with the deployed URL. To reuse collected reference data, start at step 2. Alternatively, let the documentation generator run steps 1-2 automatically:
 
 ```bash
 python generate_connector_docs.py \
-    --output-dir "path/to/docs" \
-    --html-output-dir "path/to/site-root" \
+    --output-dir "$SITE_ROOT/Solutions Docs" \
+    --html-output-dir "$SITE_ROOT" \
     --html-docs-path "Solutions Docs/" \
     --html-index-url "https://your-site.github.io/repo/index.html"
 ```
 
-For markdown-only output (no HTML):
+For a local preview with Markdown and HTML in the same external directory:
 
 ```bash
-python generate_connector_docs.py --skip-input-generation --output-dir "path/to/output"
+python generate_connector_docs.py --skip-input-generation --output-dir "$SITE_ROOT" --html-output-dir "$SITE_ROOT"
 ```
 
 To refresh and publish ASIM field data and the ASIM Schema Browser:
@@ -137,7 +144,8 @@ To refresh and publish ASIM field data and the ASIM Schema Browser:
 python collect_asim_fields.py --refresh-cache
 
 # Generate the interactive ASIM Schema Browser (asim-browser.html)
-python generate_asim_browser.py --output-dir "path/to/site-root"
+python generate_asim_browser.py --output-dir "$SITE_ROOT" --docs-base-path "Solutions Docs/" \
+    --index-url "https://your-site.github.io/repo/index.html" --link-extension ".html"
 ```
 
 Alternatively, `python map_solutions_connectors_tables.py --force-refresh asim` will automatically re-run `collect_asim_fields.py` with `--refresh-cache`.
@@ -162,7 +170,7 @@ The diagram shows how data flows through the Solutions Analyzer:
 3. **Scripts** (orange) - Python processing:
    - `collect_table_info.py` fetches and caches online table metadata
    - `collect_asim_fields.py` collects ASIM field definitions from documentation, tester, and physical table schemas
-   - `map_solutions_connectors_tables.py` analyzes local sources and generates CSVs
+   - `map_solutions_connectors_tables.py` analyzes local sources and generates CSVs and local per-table field maps
    - `generate_connector_docs.py` produces markdown documentation
    - `generate_interactive_docs.py` produces interactive HTML index (`index.html`) and converts markdown pages to styled HTML entity pages
    - `generate_asim_browser.py` produces the interactive ASIM Schema Browser (`asim-browser.html`)
@@ -199,6 +207,64 @@ See the script documentation for details:
 ---
 
 ## Version History
+
+### v9.17 - KQL input fields on artifact pages
+
+**Table usage and content sources:**
+- Show **Fields Used** per table on content, parser and ASIM parser pages without changing published CSV or Kusto schemas.
+- Replace the Defender content provenance section with a **Source** link to the original item for conversions only. **GitHub** links to the current item. Remove Evidence State from content pages without removing the underlying evidence.
+
+### v9.16 - Staged Kusto snapshot refresh
+
+**Analyzer imports:**
+- Validate all 15 CSVs before ingestion, preview the additive content schema rollout offline, and verify staged and live rows without dropping analyzer tables or replacing their mappings. See the [migration and recovery guide](script-docs/upload_to_kusto.md).
+
+### v9.15 - Embedded ASIM schema browsing
+
+**Primary ASIM navigation:**
+- Move the restored ASIM schema fields, canonical entity/logical-type references, and Fields/Parsers subtabs into the existing interactive `index.html#asim` view. Schema selection defaults to **All**, composes with table search/filtering, keeps parser detail links in the primary analyzer, and retains `asim-browser.html` only as a legacy compatibility output.
+- Make ASIM schema-tab and Fields/Parsers badges follow the active view and selected schema using the exact rendered table populations, while keeping supporting `Common` field definitions separate from standalone schema rows.
+
+**Content type labels:**
+- Use plural labels for all Content subtabs and display the two Defender-sourced categories as **ISOC Customer Detections** and **ISOC Workbooks**, while retaining the stable raw `custom_detection` / `defender_workbook` identifiers used by filtering and data contracts.
+
+**Display list separators:**
+- Normalize whitespace for known list-valued Markdown/HTML fields such as solution categories and MITRE tactics at render time, producing readable comma-space separators without changing the raw CSV/source values.
+
+**ASIM forced refresh reliability:**
+- Make explicit `asim` and `all` refreshes fail on collector errors, validate and stage the complete ASIM field-data output before replacing existing generated files, and preserve network-free `all-offline` behavior while still refreshing local ASIM parser inventory.
+
+### v9.14 - Workbook counterparts and listing descriptions
+
+**Workbook relationships and descriptions:**
+- Link same-basename solution/top-level workbook companions when their extracted query sequences match exactly but their full parsed JSON differs, with reciprocal, explicitly nonidentical relationship evidence while preserving both records.
+- Carry a supported description from the related legacy workbook catalog only when the relationship evidence is established and the solution workbook has no explicit description, and record the description source in `content_items.csv`.
+- Render workbook descriptions in the content-type and solution workbook listing tables and label query-equivalent companion links without presenting them as exact JSON copies.
+
+### v9.13 - Hybrid Sentinel and Defender content modeling
+
+**Additive XDR inventory and evidence:**
+- Inventory `custom_detection` and `defender_workbook` source artifacts with logical/instance identities, versions, tenant query/resource scope, recursive KQL extraction, conversion provenance, and explicit repository/manifest/package/catalog evidence states while preserving the original `content_items.csv` column-order prefix and `is_published` semantics.
+- Emit `content_dependencies.csv` for normalized connector, data type, workload, workspace-function, and source-content edges; reconcile package installation payloads and content-template registrations without double-counting.
+- Render Defender content types and evidence in static/interactive documentation and register the new CSV with the uploader contract. Adding columns and the new table still requires a deliberate additive server schema/mapping rollout; the existing strict weekly publication path must not be used to bypass that migration.
+
+**Ordinary workbook identity and documentation:**
+- Enrich legacy `Workbooks/` inventory from `WorkbooksMetadata.json` without replacing explicit workbook or solution metadata, and retain the complete catalog object in additive content-item output.
+- Match only full parsed-JSON-identical ordinary workbooks across top-level and solution locations, retain every matching solution record, attach every alternative top-level GitHub source to those records, and keep renamed nonidentical, query-equivalent-only, and Defender-platform artifacts separate.
+- Render legacy catalog metadata, alternative source links, and the correct table mappings on static workbook pages; source-file identity now remains stable when GitHub-only items receive synthetic display labels.
+
+**Content and ASIM subnavigation:**
+- Add data-driven second-level Content type and ASIM schema tabs, defaulting to **All** and composing with global, column, and click-to-filter state. Hybrid `custom_detection` and `defender_workbook` records remain visible when present.
+- Generate and link the ASIM schema browser from the normal interactive-docs pipeline; restore canonical field, schema, entity, logical-type, and Microsoft Learn reference access from the CSV-backed browser and expose it from both HTML and Markdown navigation.
+
+### v9.12 - Published documentation endpoints and schema compatibility
+
+**Documentation collector recovery:**
+- Fetch the Azure Monitor category, feature, and individual table references through Microsoft Learn's published Markdown endpoints, replacing the retired GitHub raw table URLs. Recover extensionless category links, multi-category memberships, and resolved column schemas; reject incomplete full-details catalogs instead of publishing partial table data.
+- Fetch Defender XDR and Microsoft Sentinel references through Microsoft Learn's published Markdown endpoints instead of unavailable public GitHub raw sources. Validate Markdown response types before caching.
+- Restore the Sentinel tables/connectors capability matrix and normalize escaped underscores in custom table names without shifting empty capability cells.
+- Discover ASIM schemas from both legacy and current catalogs, preserving the canonical schema name, version, event/entity classification, and extensionless documentation links. Restore case-insensitive entity discovery and common-field references.
+- Preserve alias targets when published Markdown renders same-page links as plain field names, excluding examples and conditional prose from extracted targets.
 
 ### v9.11 - Parser/table discovery, mapping accuracy, and consolidated table feature reference
 

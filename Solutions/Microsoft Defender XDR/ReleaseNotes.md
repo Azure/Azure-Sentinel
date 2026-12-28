@@ -1,5 +1,6 @@
 | **Version**  | **Date Modified (DD-MM-YYYY)**   | **Change History**                                                                    |
 |--------------|--------------------------------|---------------------------------------------------------------------------------------|
+| 3.2.5        | 15-12-2026                      | Corrected invalid tactic values in three **Hunting Queries**: `Initial access` to `InitialAccess` (Email bombing), `Persistence` written as a list item (Scheduled Task Creation), and removed the non-tactic `Vulnerability` (SAM Name Change CVE-2021-42278). |
 | 3.2.4        | 11-12-2026                      | Added new **Hunting Query** `DetectRemoteCodeExecutionViaWmiTasksAndServices.yaml` and optimized KQL query performance in **Analytic Rule** `RareProcessAsService.yaml`. |
 | 3.2.3        | 09-12-2026                      | Replaced retired URLhaus IOC feed URLs in **Hunting Queries**, fixed registry key path in **Analytic Rule** and **Hunting Query** `MosaicLoader.yaml`, aligned `instanceId` with `contentId` in **XDR Workbooks**, and fixed typos in **Analytic Rule** and **Hunting Queries** names and descriptions. |
 | 3.2.2        | 15-10-2026                      | Fixed queries, time filters and charts in **XDR Workbooks**. |

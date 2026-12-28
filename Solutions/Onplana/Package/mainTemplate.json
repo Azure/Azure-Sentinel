@@ -1,0 +1,747 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "author": "Devsoft Solutions LLC - support@onplana.com",
+    "comments": "Solution template for Onplana"
+  },
+  "parameters": {
+    "location": {
+      "type": "string",
+      "minLength": 1,
+      "defaultValue": "[resourceGroup().location]",
+      "metadata": {
+        "description": "Not used, but needed to pass arm-ttk test `Location-Should-Not-Be-Hardcoded`.  We instead use the `workspace-location` which is derived from the LA workspace"
+      }
+    },
+    "workspace-location": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "[concat('Region to deploy solution resources -- separate from location selection',parameters('location'))]"
+      }
+    },
+    "workspace": {
+      "defaultValue": "",
+      "type": "string",
+      "metadata": {
+        "description": "Workspace name for Log Analytics where Microsoft Sentinel is setup"
+      }
+    },
+    "resourceGroupName": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().name]",
+      "metadata": {
+        "description": "resource group name where Microsoft Sentinel is setup"
+      }
+    },
+    "subscription": {
+      "type": "string",
+      "defaultValue": "[last(split(subscription().id, '/'))]",
+      "metadata": {
+        "description": "subscription id where Microsoft Sentinel is setup"
+      }
+    }
+  },
+  "variables": {
+    "email": "support@onplana.com",
+    "_email": "[variables('email')]",
+    "_solutionName": "Onplana",
+    "_solutionVersion": "3.0.0",
+    "solutionId": "devsoftsolutions.azure-sentinel-solution-onplana",
+    "_solutionId": "[variables('solutionId')]",
+    "workspaceResourceId": "[resourceId('microsoft.OperationalInsights/Workspaces', parameters('workspace'))]",
+    "dataConnectorCCPVersion": "3.0.0",
+    "_dataConnectorContentIdConnectorDefinition1": "OnplanaAuditLogDefinition",
+    "dataConnectorTemplateNameConnectorDefinition1": "[concat(parameters('workspace'),'-dc-',uniquestring(variables('_dataConnectorContentIdConnectorDefinition1')))]",
+    "_dataConnectorContentIdConnections1": "OnplanaAuditLogDefinitionConnections",
+    "dataConnectorTemplateNameConnections1": "[concat(parameters('workspace'),'-dc-',uniquestring(variables('_dataConnectorContentIdConnections1')))]",
+    "dataCollectionEndpointId1": "[concat('/subscriptions/',parameters('subscription'),'/resourceGroups/',parameters('resourceGroupName'),'/providers/Microsoft.Insights/dataCollectionEndpoints/',parameters('workspace'))]",
+    "blanks": "[replace('b', 'b', '')]",
+    "_solutioncontentProductId": "[concat(take(variables('_solutionId'),50),'-','sl','-', uniqueString(concat(variables('_solutionId'),'-','Solution','-',variables('_solutionId'),'-', variables('_solutionVersion'))))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('dataConnectorTemplateNameConnectorDefinition1'), variables('dataConnectorCCPVersion'))]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+        "displayName": "Onplana Audit Log",
+        "contentKind": "DataConnector",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('dataConnectorCCPVersion')]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',variables('_dataConnectorContentIdConnectorDefinition1'))]",
+              "apiVersion": "2022-09-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectorDefinitions",
+              "location": "[parameters('workspace-location')]",
+              "kind": "Customizable",
+              "properties": {
+                "connectorUiConfig": {
+                  "id": "OnplanaAuditLogDefinition",
+                  "title": "Onplana Audit Log",
+                  "publisher": "Onplana",
+                  "descriptionMarkdown": "Brings the Onplana workspace audit log (sign-ins, permission and role changes, token creation, project, task and settings changes) into Microsoft Sentinel. Microsoft Sentinel polls the Onplana API every few minutes with a personal access token that can read the audit log and nothing else.",
+                  "graphQueriesTableName": "OnplanaAudit_CL",
+                  "graphQueries": [
+                    {
+                      "metricName": "Total events received",
+                      "legend": "Onplana audit events",
+                      "baseQuery": "OnplanaAudit_CL"
+                    }
+                  ],
+                  "sampleQueries": [
+                    {
+                      "description": "Latest Onplana audit events",
+                      "query": "OnplanaAudit_CL | sort by TimeGenerated desc | take 50"
+                    },
+                    {
+                      "description": "Tokens created that can read the audit log",
+                      "query": "OnplanaAudit_CL | where Action == \"AUDIT_READ_TOKEN_CREATED\""
+                    },
+                    {
+                      "description": "Events by actor in the last day",
+                      "query": "OnplanaAudit_CL | where TimeGenerated > ago(1d) | summarize count() by UserEmail, Action"
+                    }
+                  ],
+                  "dataTypes": [
+                    {
+                      "name": "OnplanaAudit_CL",
+                      "lastDataReceivedQuery": "OnplanaAudit_CL | summarize Time = max(TimeGenerated) | where isnotempty(Time)"
+                    }
+                  ],
+                  "connectivityCriteria": [
+                    {
+                      "type": "HasDataConnectors"
+                    }
+                  ],
+                  "permissions": {
+                    "resourceProvider": [
+                      {
+                        "provider": "Microsoft.OperationalInsights/workspaces",
+                        "permissionsDisplayText": "Read and write permissions on the workspace are required.",
+                        "providerDisplayName": "Workspace",
+                        "scope": "Workspace",
+                        "requiredPermissions": {
+                          "write": true,
+                          "read": true,
+                          "delete": true
+                        }
+                      }
+                    ],
+                    "customs": [
+                      {
+                        "name": "Onplana Enterprise",
+                        "description": "An Onplana workspace on Enterprise, with audit log tokens for a SIEM turned on, and an Owner or Admin to create the token."
+                      }
+                    ]
+                  },
+                  "instructionSteps": [
+                    {
+                      "title": "Create an Onplana token that reads the audit log",
+                      "description": "In Onplana, as an Owner or Admin, open Settings > Developer > Personal access tokens, create a token with only the 'Audit log for a SIEM' (AUDIT_READ) scope, and copy it. It is shown once."
+                    },
+                    {
+                      "title": "Connect",
+                      "description": "Paste the token below and select Connect.",
+                      "instructions": [
+                        {
+                          "type": "Textbox",
+                          "parameters": {
+                            "label": "Onplana token (pat_...)",
+                            "placeholder": "pat_...",
+                            "type": "password",
+                            "name": "apikey"
+                          }
+                        },
+                        {
+                          "type": "ConnectionToggleButton",
+                          "parameters": {
+                            "connectLabel": "Connect",
+                            "name": "connect"
+                          }
+                        }
+                      ]
+                    }
+                  ],
+                  "availability": {
+                    "status": 1,
+                    "isPreview": false
+                  }
+                }
+              }
+            },
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnectorDefinition1')))]",
+              "apiVersion": "2022-01-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "properties": {
+                "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectorDefinitions', variables('_dataConnectorContentIdConnectorDefinition1'))]",
+                "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+                "kind": "DataConnector",
+                "version": "[variables('dataConnectorCCPVersion')]",
+                "source": {
+                  "sourceId": "[variables('_solutionId')]",
+                  "name": "[variables('_solutionName')]",
+                  "kind": "Solution"
+                },
+                "author": {
+                  "name": "Devsoft Solutions LLC",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Onplana",
+                  "email": "support@onplana.com",
+                  "tier": "Partner",
+                  "link": "https://onplana.com/contact"
+                },
+                "dependencies": {
+                  "criteria": [
+                    {
+                      "version": "[variables('dataConnectorCCPVersion')]",
+                      "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+                      "kind": "ResourcesDataConnector"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "OnplanaAuditDCR",
+              "apiVersion": "2022-06-01",
+              "type": "Microsoft.Insights/dataCollectionRules",
+              "location": "[parameters('workspace-location')]",
+              "kind": "[variables('blanks')]",
+              "properties": {
+                "dataCollectionEndpointId": "[variables('dataCollectionEndpointId1')]",
+                "streamDeclarations": {
+                  "Custom-OnplanaAudit": {
+                    "columns": [
+                      {
+                        "name": "id",
+                        "type": "string"
+                      },
+                      {
+                        "name": "createdAt",
+                        "type": "datetime"
+                      },
+                      {
+                        "name": "action",
+                        "type": "string"
+                      },
+                      {
+                        "name": "resource",
+                        "type": "string"
+                      },
+                      {
+                        "name": "resourceId",
+                        "type": "string"
+                      },
+                      {
+                        "name": "userId",
+                        "type": "string"
+                      },
+                      {
+                        "name": "userEmail",
+                        "type": "string"
+                      },
+                      {
+                        "name": "organizationId",
+                        "type": "string"
+                      },
+                      {
+                        "name": "ipAddress",
+                        "type": "string"
+                      },
+                      {
+                        "name": "userAgent",
+                        "type": "string"
+                      },
+                      {
+                        "name": "actorType",
+                        "type": "string"
+                      },
+                      {
+                        "name": "clientSurface",
+                        "type": "string"
+                      },
+                      {
+                        "name": "clientLabel",
+                        "type": "string"
+                      },
+                      {
+                        "name": "isSystem",
+                        "type": "boolean"
+                      },
+                      {
+                        "name": "details",
+                        "type": "dynamic"
+                      }
+                    ]
+                  }
+                },
+                "destinations": {
+                  "logAnalytics": [
+                    {
+                      "workspaceResourceId": "[variables('workspaceResourceId')]",
+                      "name": "clv2ws1"
+                    }
+                  ]
+                },
+                "dataFlows": [
+                  {
+                    "streams": [
+                      "Custom-OnplanaAudit"
+                    ],
+                    "destinations": [
+                      "clv2ws1"
+                    ],
+                    "transformKql": "source | project TimeGenerated = createdAt, EventId = id, Action = action, Resource = resource, ResourceId = resourceId, UserId = userId, UserEmail = userEmail, OrganizationId = organizationId, IpAddress = ipAddress, UserAgent = userAgent, ActorType = actorType, ClientSurface = clientSurface, ClientLabel = clientLabel, IsSystem = isSystem, Details = details",
+                    "outputStream": "Custom-OnplanaAudit_CL"
+                  }
+                ]
+              }
+            },
+            {
+              "name": "OnplanaAudit_CL",
+              "apiVersion": "2022-10-01",
+              "type": "Microsoft.OperationalInsights/workspaces/tables",
+              "location": "[parameters('workspace-location')]",
+              "kind": null,
+              "properties": {
+                "schema": {
+                  "name": "OnplanaAudit_CL",
+                  "description": "Onplana workspace audit log events (sign-ins, role and permission changes, token creation, and project, task and settings changes), collected by the Onplana Audit Log connector for Microsoft Sentinel.",
+                  "columns": [
+                    {
+                      "name": "TimeGenerated",
+                      "type": "datetime",
+                      "description": "When Onplana recorded the event (createdAt)."
+                    },
+                    {
+                      "name": "EventId",
+                      "type": "string",
+                      "description": "Onplana audit row id."
+                    },
+                    {
+                      "name": "Action",
+                      "type": "string",
+                      "description": "What happened, for example LOGIN, CREATE_PROJECT, API_TOKEN_CREATED."
+                    },
+                    {
+                      "name": "Resource",
+                      "type": "string",
+                      "description": "The kind of thing acted on, for example AUTH, PROJECT, TASK, USER."
+                    },
+                    {
+                      "name": "ResourceId",
+                      "type": "string",
+                      "description": "Id of the thing acted on."
+                    },
+                    {
+                      "name": "UserId",
+                      "type": "string",
+                      "description": "Id of the actor (SCIM when the identity provider acted)."
+                    },
+                    {
+                      "name": "UserEmail",
+                      "type": "string",
+                      "description": "Email of the actor."
+                    },
+                    {
+                      "name": "OrganizationId",
+                      "type": "string",
+                      "description": "Onplana workspace id."
+                    },
+                    {
+                      "name": "IpAddress",
+                      "type": "string",
+                      "description": "Client IP address of the request."
+                    },
+                    {
+                      "name": "UserAgent",
+                      "type": "string",
+                      "description": "Client user agent of the request."
+                    },
+                    {
+                      "name": "ActorType",
+                      "type": "string",
+                      "description": "OWNER, ADMIN, USER, GUEST, SYSTEM, SUPER_ADMIN or PLATFORM_ADMIN."
+                    },
+                    {
+                      "name": "ClientSurface",
+                      "type": "string",
+                      "description": "Channel: WEB, MAKER, EXTENSION, DESKTOP, MOBILE, MCP, PAT, SYSTEM or UNKNOWN. Empty on rows written before 2026-07-25."
+                    },
+                    {
+                      "name": "ClientLabel",
+                      "type": "string",
+                      "description": "The client behind the channel. Free text supplied by the client; treat it like a user agent."
+                    },
+                    {
+                      "name": "IsSystem",
+                      "type": "boolean",
+                      "description": "True when Onplana itself acted."
+                    },
+                    {
+                      "name": "Details",
+                      "type": "dynamic",
+                      "description": "Event details as Onplana recorded them."
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "contentProductId": "[concat(take(variables('_solutionId'), 50),'-','dc','-', uniqueString(concat(variables('_solutionId'),'-','DataConnector','-',variables('_dataConnectorContentIdConnectorDefinition1'),'-', variables('dataConnectorCCPVersion'))))]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "version": "[variables('dataConnectorCCPVersion')]"
+      }
+    },
+    {
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',variables('_dataConnectorContentIdConnectorDefinition1'))]",
+      "apiVersion": "2022-09-01-preview",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectorDefinitions",
+      "location": "[parameters('workspace-location')]",
+      "kind": "Customizable",
+      "properties": {
+        "connectorUiConfig": {
+          "id": "OnplanaAuditLogDefinition",
+          "title": "Onplana Audit Log",
+          "publisher": "Onplana",
+          "descriptionMarkdown": "Brings the Onplana workspace audit log (sign-ins, permission and role changes, token creation, project, task and settings changes) into Microsoft Sentinel. Microsoft Sentinel polls the Onplana API every few minutes with a personal access token that can read the audit log and nothing else.",
+          "graphQueriesTableName": "OnplanaAudit_CL",
+          "graphQueries": [
+            {
+              "metricName": "Total events received",
+              "legend": "Onplana audit events",
+              "baseQuery": "OnplanaAudit_CL"
+            }
+          ],
+          "sampleQueries": [
+            {
+              "description": "Latest Onplana audit events",
+              "query": "OnplanaAudit_CL | sort by TimeGenerated desc | take 50"
+            },
+            {
+              "description": "Tokens created that can read the audit log",
+              "query": "OnplanaAudit_CL | where Action == \"AUDIT_READ_TOKEN_CREATED\""
+            },
+            {
+              "description": "Events by actor in the last day",
+              "query": "OnplanaAudit_CL | where TimeGenerated > ago(1d) | summarize count() by UserEmail, Action"
+            }
+          ],
+          "dataTypes": [
+            {
+              "name": "OnplanaAudit_CL",
+              "lastDataReceivedQuery": "OnplanaAudit_CL | summarize Time = max(TimeGenerated) | where isnotempty(Time)"
+            }
+          ],
+          "connectivityCriteria": [
+            {
+              "type": "HasDataConnectors"
+            }
+          ],
+          "permissions": {
+            "resourceProvider": [
+              {
+                "provider": "Microsoft.OperationalInsights/workspaces",
+                "permissionsDisplayText": "Read and write permissions on the workspace are required.",
+                "providerDisplayName": "Workspace",
+                "scope": "Workspace",
+                "requiredPermissions": {
+                  "write": true,
+                  "read": true,
+                  "delete": true
+                }
+              }
+            ],
+            "customs": [
+              {
+                "name": "Onplana Enterprise",
+                "description": "An Onplana workspace on Enterprise, with audit log tokens for a SIEM turned on, and an Owner or Admin to create the token."
+              }
+            ]
+          },
+          "instructionSteps": [
+            {
+              "title": "Create an Onplana token that reads the audit log",
+              "description": "In Onplana, as an Owner or Admin, open Settings > Developer > Personal access tokens, create a token with only the 'Audit log for a SIEM' (AUDIT_READ) scope, and copy it. It is shown once."
+            },
+            {
+              "title": "Connect",
+              "description": "Paste the token below and select Connect.",
+              "instructions": [
+                {
+                  "type": "Textbox",
+                  "parameters": {
+                    "label": "Onplana token (pat_...)",
+                    "placeholder": "pat_...",
+                    "type": "password",
+                    "name": "apikey"
+                  }
+                },
+                {
+                  "type": "ConnectionToggleButton",
+                  "parameters": {
+                    "connectLabel": "Connect",
+                    "name": "connect"
+                  }
+                }
+              ]
+            }
+          ],
+          "availability": {
+            "status": 1,
+            "isPreview": false
+          }
+        }
+      }
+    },
+    {
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnectorDefinition1')))]",
+      "apiVersion": "2022-01-01-preview",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+      "properties": {
+        "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectorDefinitions', variables('_dataConnectorContentIdConnectorDefinition1'))]",
+        "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+        "kind": "DataConnector",
+        "version": "[variables('dataConnectorCCPVersion')]",
+        "source": {
+          "sourceId": "[variables('_solutionId')]",
+          "name": "[variables('_solutionName')]",
+          "kind": "Solution"
+        },
+        "author": {
+          "name": "Devsoft Solutions LLC",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Onplana",
+          "email": "support@onplana.com",
+          "tier": "Partner",
+          "link": "https://onplana.com/contact"
+        },
+        "dependencies": {
+          "criteria": [
+            {
+              "version": "[variables('dataConnectorCCPVersion')]",
+              "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+              "kind": "ResourcesDataConnector"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('dataConnectorTemplateNameConnections1'), variables('dataConnectorCCPVersion'))]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+        "displayName": "Onplana Audit Log",
+        "contentKind": "ResourcesDataConnector",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('dataConnectorCCPVersion')]",
+          "parameters": {
+            "guidValue": {
+              "defaultValue": "[[newGuid()]",
+              "type": "securestring"
+            },
+            "innerWorkspace": {
+              "defaultValue": "[parameters('workspace')]",
+              "type": "securestring"
+            },
+            "connectorDefinitionName": {
+              "defaultValue": "Onplana Audit Log",
+              "type": "securestring",
+              "minLength": 1
+            },
+            "workspace": {
+              "defaultValue": "[parameters('workspace')]",
+              "type": "securestring"
+            },
+            "dcrConfig": {
+              "defaultValue": {
+                "dataCollectionEndpoint": "data collection Endpoint",
+                "dataCollectionRuleImmutableId": "data collection rule immutableId"
+              },
+              "type": "object"
+            },
+            "apikey": {
+              "defaultValue": "apikey",
+              "type": "securestring",
+              "minLength": 1
+            }
+          },
+          "variables": {
+            "_dataConnectorContentIdConnections1": "[variables('_dataConnectorContentIdConnections1')]"
+          },
+          "resources": [
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnections1')))]",
+              "apiVersion": "2022-01-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "properties": {
+                "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectors', variables('_dataConnectorContentIdConnections1'))]",
+                "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+                "kind": "ResourcesDataConnector",
+                "version": "[variables('dataConnectorCCPVersion')]",
+                "source": {
+                  "sourceId": "[variables('_solutionId')]",
+                  "name": "[variables('_solutionName')]",
+                  "kind": "Solution"
+                },
+                "author": {
+                  "name": "Devsoft Solutions LLC",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Onplana",
+                  "email": "support@onplana.com",
+                  "tier": "Partner",
+                  "link": "https://onplana.com/contact"
+                }
+              }
+            },
+            {
+              "name": "[[concat(parameters('innerWorkspace'),'/Microsoft.SecurityInsights/', 'OnplanaAuditLogPoller', parameters('guidValue'))]",
+              "apiVersion": "2023-02-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectors",
+              "location": "[parameters('workspace-location')]",
+              "kind": "RestApiPoller",
+              "properties": {
+                "connectorDefinitionName": "OnplanaAuditLogDefinition",
+                "dataType": "OnplanaAudit_CL",
+                "dcrConfig": {
+                  "streamName": "Custom-OnplanaAudit",
+                  "dataCollectionEndpoint": "[[parameters('dcrConfig').dataCollectionEndpoint]",
+                  "dataCollectionRuleImmutableId": "[[parameters('dcrConfig').dataCollectionRuleImmutableId]"
+                },
+                "auth": {
+                  "type": "APIKey",
+                  "ApiKeyName": "Authorization",
+                  "ApiKeyIdentifier": "Bearer",
+                  "ApiKey": "[[parameters('apikey')]"
+                },
+                "request": {
+                  "apiEndpoint": "https://api.onplana.com/api/audit-logs",
+                  "httpMethod": "GET",
+                  "queryWindowInMin": 5,
+                  "queryTimeFormat": "yyyy-MM-ddTHH:mm:ssZ",
+                  "startTimeAttributeName": "since",
+                  "endTimeAttributeName": "until",
+                  "queryParameters": {
+                    "limit": 1000
+                  },
+                  "rateLimitQPS": 1,
+                  "retryCount": 3,
+                  "timeoutInSeconds": 60,
+                  "headers": {
+                    "Accept": "application/json",
+                    "User-Agent": "Microsoft-Sentinel-Onplana-CCF"
+                  }
+                },
+                "paging": {
+                  "pagingType": "NextPageToken",
+                  "nextPageTokenJsonPath": "$.nextCursor",
+                  "nextPageParaName": "cursor",
+                  "hasNextFlagJsonPath": "$.hasMore"
+                },
+                "response": {
+                  "eventsJsonPaths": [
+                    "$.events"
+                  ],
+                  "format": "json"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "contentProductId": "[concat(take(variables('_solutionId'), 50),'-','rdc','-', uniqueString(concat(variables('_solutionId'),'-','ResourcesDataConnector','-',variables('_dataConnectorContentIdConnections1'),'-', variables('dataConnectorCCPVersion'))))]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "version": "[variables('dataConnectorCCPVersion')]"
+      }
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentPackages",
+      "apiVersion": "2023-04-01-preview",
+      "location": "[parameters('workspace-location')]",
+      "properties": {
+        "version": "3.0.0",
+        "kind": "Solution",
+        "contentSchemaVersion": "3.0.0",
+        "displayName": "Onplana",
+        "publisherDisplayName": "Onplana",
+        "descriptionHtml": "<p><strong>Note:</strong> Please refer to the following before installing the solution:</p>\n<p>• Review the solution <a href=\"https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/Onplana/ReleaseNotes.md\">Release Notes</a></p>\n<p>• There may be <a href=\"https://aka.ms/sentinelsolutionsknownissues\">known issues</a> pertaining to this Solution, please refer to them before installing.</p>\n<p>The <a href=\"https://onplana.com\">Onplana</a> solution for Microsoft Sentinel brings the audit log of an Onplana workspace (sign-ins, permission and role changes, token creation, and project, task and settings changes) into Microsoft Sentinel. Microsoft Sentinel polls the Onplana API every five minutes with a personal access token that can read the audit log and nothing else.</p>\n<p><strong>Underlying Microsoft Technologies used:</strong></p>\n<p>This solution takes a dependency on the following technologies, and some of these dependencies either may be in Preview state or might result in additional ingestion or operational costs:</p>\n<ol type=\"a\">\n<li><a href=\"https://learn.microsoft.com/en-us/azure/sentinel/create-codeless-connector\">Codeless Connector Framework (CCF)</a></li>\n</ol>\n<p><strong>Data Connectors:</strong> 1</p>\n<p><a href=\"https://aka.ms/azuresentinel\">Learn more about Microsoft Sentinel</a> | <a href=\"https://aka.ms/azuresentinelsolutionsdoc\">Learn more about Solutions</a></p>\n",
+        "contentKind": "Solution",
+        "contentProductId": "[variables('_solutioncontentProductId')]",
+        "id": "[variables('_solutioncontentProductId')]",
+        "icon": "<img src=\"https://raw.githubusercontent.com/Azure/Azure-Sentinel/master/Logos/Onplana.svg\" width=\"75px\" height=\"75px\">",
+        "contentId": "[variables('_solutionId')]",
+        "parentId": "[variables('_solutionId')]",
+        "source": {
+          "kind": "Solution",
+          "name": "Onplana",
+          "sourceId": "[variables('_solutionId')]"
+        },
+        "author": {
+          "name": "Devsoft Solutions LLC",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Onplana",
+          "email": "support@onplana.com",
+          "tier": "Partner",
+          "link": "https://onplana.com/contact"
+        },
+        "dependencies": {
+          "operator": "AND",
+          "criteria": [
+            {
+              "kind": "DataConnector",
+              "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+              "version": "[variables('dataConnectorCCPVersion')]"
+            }
+          ]
+        },
+        "firstPublishDate": "2026-10-31",
+        "providers": [
+          "Onplana"
+        ],
+        "categories": {
+          "domains": [
+            "Application",
+            "Security - Others"
+          ]
+        }
+      },
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('_solutionId'))]"
+    }
+  ],
+  "outputs": {}
+}

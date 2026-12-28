@@ -1,0 +1,58 @@
+id: 2b5a7da0-d5c5-4c63-9486-9d776ee71c9d
+name: LocateRisk - New high risk finding on an external system
+description: |
+  Identifies new high risk findings (risk 4 or 5 on a scale from 0 to 5) that LocateRisk found on internet facing systems of the organization, for example exposed services, vulnerable software or broken TLS. Findings marked as false positive in LocateRisk are ignored. One alert is created per system.
+severity: High
+status: Available
+requiredDataConnectors:
+  - connectorId: LocateRiskPush
+    dataTypes:
+      - LocateRiskFindings_CL
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - InitialAccess
+relevantTechniques:
+  - T1190
+query: |
+  LocateRiskFindings_CL
+  | where ingestion_time() > ago(1h)
+  | where Risk >= 4 and not(FalsePositive)
+  | summarize
+      MaxRisk = max(Risk),
+      FindingCount = count(),
+      Findings = make_set(FindingId, 20),
+      FindingTypes = make_set(FindingType, 10),
+      Details = make_set(Details, 5),
+      Domain = take_any(Domain),
+      Link = take_any(Link),
+      ScanId = take_any(ScanId)
+      by Ip, Location
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: Ip
+  - entityType: DNS
+    fieldMappings:
+      - identifier: DomainName
+        columnName: Domain
+  - entityType: URL
+    fieldMappings:
+      - identifier: Url
+        columnName: Link
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+alertDetailsOverride:
+  alertDisplayNameFormat: 'LocateRisk: {{FindingCount}} new high risk finding(s) on {{Ip}}'
+  alertDescriptionFormat: 'LocateRisk found new high risk findings on {{Ip}} ({{Location}}). Open the LocateRisk report for details and remediation.'
+customDetails:
+  MaxRisk: MaxRisk
+  Findings: Findings
+  FindingTypes: FindingTypes
+  Location: Location
+  ScanId: ScanId
+version: 1.0.0
+kind: Scheduled

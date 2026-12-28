@@ -1,0 +1,20 @@
+id: 1e69ef12-3b1a-4da6-ba02-0abd57a32aa6
+Function:
+  Title: Parser for LocateRisk findings
+  Version: '1.0.0'
+  LastUpdated: '2026-12-12'
+Category: Microsoft Sentinel Parser
+FunctionName: LocateRiskFindings
+FunctionAlias: LocateRiskFindings
+FunctionQuery: |
+    // One row per finding and system. LocateRisk sends a finding when it first appears in a
+    // scan; a full resend (for example after the connector was set up again) can repeat it.
+    // The parser keeps the first time each finding was received and adds parsed helper columns.
+    LocateRiskFindings_CL
+    | summarize arg_min(TimeGenerated, *) by TaskId, Uid
+    | extend FirstSeen = TimeGenerated
+    | extend Hostnames = split(Location, ', ')
+    | extend Port = toint(extract(@'^(\d+)/(tcp|udp)', 1, FindingId))
+    | extend Severity = case(Risk >= 4, 'High', Risk >= 3, 'Medium', Risk >= 1, 'Low', 'Informational')
+    | project TimeGenerated, FirstSeen, ScanDate, ScanId, TaskId, Domain, Ip, Hostnames, Location, Port,
+        FindingType, FindingId, Risk, Severity, Details, FalsePositive, Contact, Comment, Tags, Uid, Link

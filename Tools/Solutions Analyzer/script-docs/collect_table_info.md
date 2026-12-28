@@ -15,6 +15,19 @@ The collected data is saved to `tables_reference.csv` which is used by:
 - **`map_solutions_connectors_tables.py`** - To enrich table metadata in `tables.csv` and determine collection methods
 - **`generate_connector_docs.py`** - To include table metadata in the generated documentation
 
+## Published Documentation Sources
+
+Azure Monitor, Defender XDR, and Sentinel references are fetched as published Markdown using `?accept=text/markdown`:
+
+- [Azure Monitor tables by category](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables-category?accept=text/markdown)
+- [Azure Monitor Logs table feature support](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables-features?accept=text/markdown)
+- [Defender XDR advanced hunting tables](https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-schema-tables?accept=text/markdown)
+- [Sentinel tables and associated connectors](https://learn.microsoft.com/en-us/azure/sentinel/sentinel-tables-connectors-reference?accept=text/markdown)
+
+These replace unavailable public GitHub raw URLs. Responses must have the `text/markdown` content type before caching. Azure Monitor category links may be extensionless or use legacy `.md` targets; both are normalized to canonical table URLs, and tables listed in multiple categories retain all category values. Individual Azure Monitor and Defender XDR table pages are also fetched as published Markdown so the same response supplies attributes and resolved column schemas. The collector rejects a full-details run if any documented table schema cannot be recovered, rather than writing incomplete `tables_reference.csv` or `la_table_schemas.csv` outputs.
+
+The Sentinel capability parser preserves empty columns and unescapes Markdown underscores so names such as `ABNORMAL_CASES_CL` match the mapper's table names.
+
 ## Prerequisites
 
 - Python 3.7 or higher
@@ -59,7 +72,7 @@ See [`csv/`](csv/README.md) for full per-file documentation.
 | File | Description | Doc |
 |------|-------------|-----|
 | `tables_reference.csv` | Comprehensive table metadata fetched from Microsoft documentation | [`csv/tables_reference.md`](csv/tables_reference.md) |
-| `la_table_schemas.csv` | Column-level schemas from Azure Monitor and Defender XDR rendered HTML pages (only when `--skip-details` is **not** used) | [`csv/la_table_schemas.md`](csv/la_table_schemas.md) |
+| `la_table_schemas.csv` | Column-level schemas from Azure Monitor and Defender XDR published Markdown (only when `--skip-details` is **not** used) | [`csv/la_table_schemas.md`](csv/la_table_schemas.md) |
 
 ## Transformation Support Enrichment
 
@@ -128,9 +141,9 @@ The script collects table information from the following Microsoft documentation
 |--------|-----|----------------------|
 | Azure Monitor Tables (by category) | [tables-category](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables-category) | Table names, categories, documentation links |
 | Individual Table Reference Pages | [tables/{tablename}](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/) | Description, categories, solutions, resource types, basic log eligibility |
-| Rendered Table Reference Pages | [tables/{tablename}](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/) (HTML) | Column names, types, descriptions (for `la_table_schemas.csv`) |
+| Published Table Reference Pages | [tables/{tablename}?accept=text/markdown](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/) | Description, categories, resource types, column names, types, and descriptions |
 | Defender XDR Schema | [advanced-hunting-schema-tables](https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-schema-tables) | Table names, descriptions, Defender documentation links |
-| Rendered Defender XDR Pages | [advanced-hunting-{tablename}-table](https://learn.microsoft.com/en-us/defender-xdr/) (HTML) | Column names, types, descriptions (for `la_table_schemas.csv`) |
+| Published Defender XDR Pages | [advanced-hunting-{tablename}-table?accept=text/markdown](https://learn.microsoft.com/en-us/defender-xdr/) | Column names, types, descriptions (for `la_table_schemas.csv`) |
 | Azure Monitor Logs table feature support | [tables-features](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables-features) | Consolidated per-table support for the Basic plan, Auxiliary / Lake plan, DCR workspace (ingestion-time) transformations, and the Logs Ingestion API |
 | Sentinel Tables/Connectors | [sentinel-tables-connectors](https://learn.microsoft.com/en-us/azure/sentinel/data-connectors-reference) (include file) | DCR support and lake-only ingestion support |
 

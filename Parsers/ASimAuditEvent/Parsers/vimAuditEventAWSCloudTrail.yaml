@@ -1,7 +1,7 @@
 Parser:
   Title: Audit Event ASIM filtering unifying parser for AWS CloudTrail activity
-  Version: '0.2.0'
-  LastUpdated: Nov 04, 2026
+  Version: '0.2.1'
+  LastUpdated: Dec 03, 2026
 Product:
   Name: AWS CloudTrail
 Normalization:
@@ -71,7 +71,15 @@ ParserParams:
     Type: bool
     Default: false
 ParserQuery: |
-  let DisabledParsers=materialize(_GetWatchlist('ASimDisabledParsers') | where SearchKey in ('Any', 'ExcludevimAuditEvent') | extend SourceSpecificParser=column_ifexists('SourceSpecificParser','') | distinct SourceSpecificParser);
+  let ParserExclusions=materialize(_GetWatchlist('ASimDisabledParsers')
+    | where SearchKey in ('Any', 'ExcludevimAuditEvent', 'ExcludevimAuditEventAWSCloudTrail')
+    | extend SourceSpecificParser=tostring(column_ifexists('SourceSpecificParser','')),
+        CutoffTimeUtc=todatetime(tostring(column_ifexists('CutoffTimeUtc','')))
+    | extend IsCutoff=isnotnull(CutoffTimeUtc) and SourceSpecificParser in ('ExcludevimAuditEventAWSCloudTrailEC2AccountAndInfrastructure', 'ExcludevimAuditEventAWSCloudTrailEC2CapacityAndReservations', 'ExcludevimAuditEventAWSCloudTrailEC2EBS', 'ExcludevimAuditEventAWSCloudTrailEC2FleetAndSpot', 'ExcludevimAuditEventAWSCloudTrailEC2IPAM', 'ExcludevimAuditEventAWSCloudTrailEC2IPAMRouting', 'ExcludevimAuditEventAWSCloudTrailEC2ImagesAndImportExport', 'ExcludevimAuditEventAWSCloudTrailEC2Instances', 'ExcludevimAuditEventAWSCloudTrailEC2InterfacesAndAddresses', 'ExcludevimAuditEventAWSCloudTrailEC2LaunchAndAccess', 'ExcludevimAuditEventAWSCloudTrailEC2PrivateConnectivity', 'ExcludevimAuditEventAWSCloudTrailEC2SecurityAndObservability', 'ExcludevimAuditEventAWSCloudTrailEC2TransitGateway', 'ExcludevimAuditEventAWSCloudTrailEC2TransitGatewayRouting', 'ExcludevimAuditEventAWSCloudTrailEC2VPCCoreAndRouting', 'ExcludevimAuditEventAWSCloudTrailEC2VerifiedAccess'));
+  let DisabledParsers=materialize(ParserExclusions | where not(IsCutoff) | distinct SourceSpecificParser);
+  let GetParserCutoff = (source: string) {
+    toscalar(ParserExclusions | where IsCutoff and SourceSpecificParser == source | summarize min(CutoffTimeUtc))
+  };
   let BuiltInDisabled=disabled or toscalar('ExcludevimAuditEventBuiltIn' in (DisabledParsers) or 'ExcludevimAuditEventAWSCloudTrail' in (DisabledParsers) or 'Any' in (DisabledParsers));
   union isfuzzy=true
   vimAuditEventAWSCloudTrailEC2AccountAndInfrastructure(
@@ -85,7 +93,8 @@ ParserQuery: |
     object_has_any=object_has_any,
     newvalue_has_any=newvalue_has_any,
     disabled=(BuiltInDisabled or ('ExcludevimAuditEventAWSCloudTrailEC2AccountAndInfrastructure' in (DisabledParsers))),
-    pack=pack
+    pack=pack,
+    cutofftime=GetParserCutoff('ExcludevimAuditEventAWSCloudTrailEC2AccountAndInfrastructure')
   ),
   vimAuditEventAWSCloudTrailEC2CapacityAndReservations(
     starttime=starttime,
@@ -98,7 +107,8 @@ ParserQuery: |
     object_has_any=object_has_any,
     newvalue_has_any=newvalue_has_any,
     disabled=(BuiltInDisabled or ('ExcludevimAuditEventAWSCloudTrailEC2CapacityAndReservations' in (DisabledParsers))),
-    pack=pack
+    pack=pack,
+    cutofftime=GetParserCutoff('ExcludevimAuditEventAWSCloudTrailEC2CapacityAndReservations')
   ),
   vimAuditEventAWSCloudTrailEC2EBS(
     starttime=starttime,
@@ -111,7 +121,8 @@ ParserQuery: |
     object_has_any=object_has_any,
     newvalue_has_any=newvalue_has_any,
     disabled=(BuiltInDisabled or ('ExcludevimAuditEventAWSCloudTrailEC2EBS' in (DisabledParsers))),
-    pack=pack
+    pack=pack,
+    cutofftime=GetParserCutoff('ExcludevimAuditEventAWSCloudTrailEC2EBS')
   ),
   vimAuditEventAWSCloudTrailEC2FleetAndSpot(
     starttime=starttime,
@@ -124,7 +135,8 @@ ParserQuery: |
     object_has_any=object_has_any,
     newvalue_has_any=newvalue_has_any,
     disabled=(BuiltInDisabled or ('ExcludevimAuditEventAWSCloudTrailEC2FleetAndSpot' in (DisabledParsers))),
-    pack=pack
+    pack=pack,
+    cutofftime=GetParserCutoff('ExcludevimAuditEventAWSCloudTrailEC2FleetAndSpot')
   ),
   vimAuditEventAWSCloudTrailEC2ImagesAndImportExport(
     starttime=starttime,
@@ -137,7 +149,8 @@ ParserQuery: |
     object_has_any=object_has_any,
     newvalue_has_any=newvalue_has_any,
     disabled=(BuiltInDisabled or ('ExcludevimAuditEventAWSCloudTrailEC2ImagesAndImportExport' in (DisabledParsers))),
-    pack=pack
+    pack=pack,
+    cutofftime=GetParserCutoff('ExcludevimAuditEventAWSCloudTrailEC2ImagesAndImportExport')
   ),
   vimAuditEventAWSCloudTrailEC2Instances(
     starttime=starttime,
@@ -150,7 +163,8 @@ ParserQuery: |
     object_has_any=object_has_any,
     newvalue_has_any=newvalue_has_any,
     disabled=(BuiltInDisabled or ('ExcludevimAuditEventAWSCloudTrailEC2Instances' in (DisabledParsers))),
-    pack=pack
+    pack=pack,
+    cutofftime=GetParserCutoff('ExcludevimAuditEventAWSCloudTrailEC2Instances')
   ),
   vimAuditEventAWSCloudTrailEC2InterfacesAndAddresses(
     starttime=starttime,
@@ -163,7 +177,8 @@ ParserQuery: |
     object_has_any=object_has_any,
     newvalue_has_any=newvalue_has_any,
     disabled=(BuiltInDisabled or ('ExcludevimAuditEventAWSCloudTrailEC2InterfacesAndAddresses' in (DisabledParsers))),
-    pack=pack
+    pack=pack,
+    cutofftime=GetParserCutoff('ExcludevimAuditEventAWSCloudTrailEC2InterfacesAndAddresses')
   ),
   vimAuditEventAWSCloudTrailEC2IPAM(
     starttime=starttime,
@@ -176,7 +191,8 @@ ParserQuery: |
     object_has_any=object_has_any,
     newvalue_has_any=newvalue_has_any,
     disabled=(BuiltInDisabled or ('ExcludevimAuditEventAWSCloudTrailEC2IPAM' in (DisabledParsers))),
-    pack=pack
+    pack=pack,
+    cutofftime=GetParserCutoff('ExcludevimAuditEventAWSCloudTrailEC2IPAM')
   ),
   vimAuditEventAWSCloudTrailEC2IPAMRouting(
     starttime=starttime,
@@ -189,7 +205,8 @@ ParserQuery: |
     object_has_any=object_has_any,
     newvalue_has_any=newvalue_has_any,
     disabled=(BuiltInDisabled or ('ExcludevimAuditEventAWSCloudTrailEC2IPAMRouting' in (DisabledParsers))),
-    pack=pack
+    pack=pack,
+    cutofftime=GetParserCutoff('ExcludevimAuditEventAWSCloudTrailEC2IPAMRouting')
   ),
   vimAuditEventAWSCloudTrailEC2LaunchAndAccess(
     starttime=starttime,
@@ -202,7 +219,8 @@ ParserQuery: |
     object_has_any=object_has_any,
     newvalue_has_any=newvalue_has_any,
     disabled=(BuiltInDisabled or ('ExcludevimAuditEventAWSCloudTrailEC2LaunchAndAccess' in (DisabledParsers))),
-    pack=pack
+    pack=pack,
+    cutofftime=GetParserCutoff('ExcludevimAuditEventAWSCloudTrailEC2LaunchAndAccess')
   ),
   vimAuditEventAWSCloudTrailEC2PrivateConnectivity(
     starttime=starttime,
@@ -215,7 +233,8 @@ ParserQuery: |
     object_has_any=object_has_any,
     newvalue_has_any=newvalue_has_any,
     disabled=(BuiltInDisabled or ('ExcludevimAuditEventAWSCloudTrailEC2PrivateConnectivity' in (DisabledParsers))),
-    pack=pack
+    pack=pack,
+    cutofftime=GetParserCutoff('ExcludevimAuditEventAWSCloudTrailEC2PrivateConnectivity')
   ),
   vimAuditEventAWSCloudTrailEC2SecurityAndObservability(
     starttime=starttime,
@@ -228,7 +247,8 @@ ParserQuery: |
     object_has_any=object_has_any,
     newvalue_has_any=newvalue_has_any,
     disabled=(BuiltInDisabled or ('ExcludevimAuditEventAWSCloudTrailEC2SecurityAndObservability' in (DisabledParsers))),
-    pack=pack
+    pack=pack,
+    cutofftime=GetParserCutoff('ExcludevimAuditEventAWSCloudTrailEC2SecurityAndObservability')
   ),
   vimAuditEventAWSCloudTrailEC2TransitGateway(
     starttime=starttime,
@@ -241,7 +261,8 @@ ParserQuery: |
     object_has_any=object_has_any,
     newvalue_has_any=newvalue_has_any,
     disabled=(BuiltInDisabled or ('ExcludevimAuditEventAWSCloudTrailEC2TransitGateway' in (DisabledParsers))),
-    pack=pack
+    pack=pack,
+    cutofftime=GetParserCutoff('ExcludevimAuditEventAWSCloudTrailEC2TransitGateway')
   ),
   vimAuditEventAWSCloudTrailEC2TransitGatewayRouting(
     starttime=starttime,
@@ -254,7 +275,8 @@ ParserQuery: |
     object_has_any=object_has_any,
     newvalue_has_any=newvalue_has_any,
     disabled=(BuiltInDisabled or ('ExcludevimAuditEventAWSCloudTrailEC2TransitGatewayRouting' in (DisabledParsers))),
-    pack=pack
+    pack=pack,
+    cutofftime=GetParserCutoff('ExcludevimAuditEventAWSCloudTrailEC2TransitGatewayRouting')
   ),
   vimAuditEventAWSCloudTrailEC2VerifiedAccess(
     starttime=starttime,
@@ -267,7 +289,8 @@ ParserQuery: |
     object_has_any=object_has_any,
     newvalue_has_any=newvalue_has_any,
     disabled=(BuiltInDisabled or ('ExcludevimAuditEventAWSCloudTrailEC2VerifiedAccess' in (DisabledParsers))),
-    pack=pack
+    pack=pack,
+    cutofftime=GetParserCutoff('ExcludevimAuditEventAWSCloudTrailEC2VerifiedAccess')
   ),
   vimAuditEventAWSCloudTrailEC2VPCCoreAndRouting(
     starttime=starttime,
@@ -280,7 +303,8 @@ ParserQuery: |
     object_has_any=object_has_any,
     newvalue_has_any=newvalue_has_any,
     disabled=(BuiltInDisabled or ('ExcludevimAuditEventAWSCloudTrailEC2VPCCoreAndRouting' in (DisabledParsers))),
-    pack=pack
+    pack=pack,
+    cutofftime=GetParserCutoff('ExcludevimAuditEventAWSCloudTrailEC2VPCCoreAndRouting')
   )
   | extend
     EventVendor = "AWS",
