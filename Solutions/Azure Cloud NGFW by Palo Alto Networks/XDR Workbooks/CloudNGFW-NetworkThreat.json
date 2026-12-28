@@ -1,0 +1,848 @@
+{
+  "version": "Notebook/1.0",
+  "items": [
+    {
+      "type": 1,
+      "content": {
+        "json": "## Azure CloudNGFW By Palo Alto Networks - Network Threat\n"
+      },
+      "name": "text - 2"
+    },
+    {
+      "type": 9,
+      "content": {
+        "version": "KqlParameterItem/1.0",
+        "parameters": [
+          {
+            "id": "d0ccb5c6-8a07-4b7e-9abf-38fa4dcc0baf",
+            "version": "KqlParameterItem/1.0",
+            "name": "TimeRange",
+            "type": 4,
+            "isRequired": true,
+            "value": {
+              "durationMs": 7776000000
+            },
+            "typeSettings": {
+              "selectableValues": [
+                {
+                  "durationMs": 300000
+                },
+                {
+                  "durationMs": 900000
+                },
+                {
+                  "durationMs": 1800000
+                },
+                {
+                  "durationMs": 3600000
+                },
+                {
+                  "durationMs": 14400000
+                },
+                {
+                  "durationMs": 43200000
+                },
+                {
+                  "durationMs": 86400000
+                },
+                {
+                  "durationMs": 172800000
+                },
+                {
+                  "durationMs": 259200000
+                },
+                {
+                  "durationMs": 604800000
+                },
+                {
+                  "durationMs": 1209600000
+                },
+                {
+                  "durationMs": 2419200000
+                },
+                {
+                  "durationMs": 2592000000
+                },
+                {
+                  "durationMs": 5184000000
+                },
+                {
+                  "durationMs": 7776000000
+                }
+              ],
+              "allowCustom": true
+            }
+          },
+          {
+            "id": "a2094f99-1479-450e-8a18-e9677a18fdaf",
+            "version": "KqlParameterItem/1.0",
+            "name": "SubType",
+            "label": "Sub Type",
+            "type": 2,
+            "isRequired": true,
+            "multiSelect": true,
+            "quote": "'",
+            "delimiter": ",",
+            "query": "fluentbit_CL\n| where isnotempty(FirewallName_s)\n| where ident_s =~ \"THREAT\"\n| extend message = parse_json(Message)\n| where isnotempty(message.sub_type)\n| distinct tostring(message.sub_type)",
+            "typeSettings": {
+              "additionalResourceOptions": [
+                "value::all"
+              ],
+              "selectAllValue": "All",
+              "showDefault": false
+            },
+            "queryType": "advancedHunting",
+            "value": [
+              "value::all"
+            ]
+          },
+          {
+            "id": "51f92c36-ed03-408d-b392-11a1ae74aff3",
+            "version": "KqlParameterItem/1.0",
+            "name": "Severity",
+            "type": 2,
+            "isRequired": true,
+            "multiSelect": true,
+            "quote": "'",
+            "delimiter": ",",
+            "query": "fluentbit_CL\n| where isnotempty(FirewallName_s)\n| where ident_s =~ \"THREAT\"\n| extend message = parse_json(Message)\n| where isnotempty(message.sub_type)\n| distinct tostring(message.severity)",
+            "typeSettings": {
+              "additionalResourceOptions": [
+                "value::all"
+              ],
+              "selectAllValue": "All"
+            },
+            "queryType": "advancedHunting",
+            "value": [
+              "value::all"
+            ]
+          }
+        ],
+        "style": "pills"
+      },
+      "name": "parameters - 1"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "let UrlThreats = fluentbit_CL\r\n    | extend message = parse_json(Message)\r\n    | where isnotempty(message.url_category_list)\r\n    | where ident_s =~ 'THREAT'\r\n    | project FirewallName_s, ident_s, message.url_category_list\r\n    | summarize Count = count(), FirewallName = any(FirewallName_s) by tostring(message_url_category_list);\r\n\r\nlet Threats = fluentbit_CL\r\n| extend message = parse_json(Message)\r\n| where isnotempty(message.sub_type)\r\n| where ident_s =~ 'THREAT'\r\n| project FirewallName_s, ident_s, message.sub_type, message.threat_category\r\n| summarize Count = count(), FirewallName = any(FirewallName_s) by tostring(message_threat_category);\r\n\r\nUrlThreats \r\n| union Threats\r\n| extend Threat = strcat(message_url_category_list, \" \", message_threat_category)\r\n| project FirewallName, Threat, Count",
+        "size": 3,
+        "title": "Threats, by subtypes",
+        "timeContextFromParameter": "TimeRange",
+        "exportFieldName": "threat_content_type",
+        "exportParameterName": "SelectedSubtype",
+        "exportDefaultValue": "All",
+        "queryType": "advancedHunting",
+        "visualization": "tiles",
+        "tileSettings": {
+          "titleContent": {
+            "columnMatch": "Threat",
+            "formatter": 1
+          },
+          "leftContent": {
+            "columnMatch": "Count",
+            "formatter": 12,
+            "formatOptions": {
+              "palette": "auto"
+            },
+            "numberFormat": {
+              "unit": 17,
+              "options": {
+                "maximumSignificantDigits": 3,
+                "maximumFractionDigits": 2
+              }
+            }
+          },
+          "showBorder": false
+        }
+      },
+      "customWidth": "50",
+      "name": "Threats by subtypes"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "let data = fluentbit_CL\r\n| where isnotempty(FirewallName_s)\r\n| extend message = parse_json(Message)\r\n| where ident_s == 'THREAT' and isnotempty(message.sub_type);\r\ndata\r\n| summarize Count = count() by tostring(message.severity)\r\n| join kind = inner (data\r\n | make-series Trend = count() default = 0 on TimeGenerated from {TimeRange:start} to {TimeRange:end} step {TimeRange:grain} by tostring(message.severity))\r\n on message_severity\r\n| project-away message_severity1, TimeGenerated\r\n| extend message_severities = message_severity\r\n| union (\r\n data \r\n | summarize Count = count() \r\n | extend jkey = 1\r\n | join kind=inner (data\r\n | make-series Trend = count() default = 0 on TimeGenerated from {TimeRange:start} to {TimeRange:end} step {TimeRange:grain}\r\n | extend jkey = 1) on jkey\r\n | extend message_severity = 'All', messsage_severities = '*' \r\n)\r\n| project message_severity, Count, Trend\r\n| order by Count desc\r\n| take 10",
+        "size": 3,
+        "title": "Threats severity",
+        "timeContextFromParameter": "TimeRange",
+        "exportFieldName": "severity",
+        "exportParameterName": "SelectedSeverity",
+        "exportDefaultValue": "All",
+        "queryType": "advancedHunting",
+        "visualization": "tiles",
+        "gridSettings": {
+          "formatters": [
+            {
+              "columnMatch": "Trend",
+              "formatter": 9,
+              "formatOptions": {
+                "palette": "lightBlue",
+                "showIcon": true
+              }
+            }
+          ]
+        },
+        "tileSettings": {
+          "titleContent": {
+            "columnMatch": "message_severity",
+            "formatter": 1
+          },
+          "leftContent": {
+            "columnMatch": "Count",
+            "formatter": 12,
+            "formatOptions": {
+              "palette": "auto"
+            },
+            "numberFormat": {
+              "unit": 17,
+              "options": {
+                "maximumSignificantDigits": 3,
+                "maximumFractionDigits": 2
+              }
+            }
+          },
+          "showBorder": false
+        }
+      },
+      "customWidth": "50",
+      "name": "Threats severity"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "fluentbit_CL\n| where isnotempty(FirewallName_s)\n| extend message = parse_json(Message)\n| where ident_s == 'THREAT' and isnotempty(message.sub_type)\n| where \"{SubType:label}\" == \"All\" or message.sub_type in ({SubType})\n| where \"{Severity:label}\" == \"All\" or message.severity in ({Severity})\n| summarize count() by bin(TimeGenerated, 1h), tostring(message.sub_type)\n| render timechart\n",
+        "size": 0,
+        "title": "Threat subtypes over time",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": "advancedHunting"
+      },
+      "customWidth": "37.5",
+      "name": "Threat subtypes over time"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "fluentbit_CL\n| where isnotempty(FirewallName_s)\n| where ident_s == 'THREAT'\n| extend message = parse_json(Message)\n| where '{SubType:label}' == \"All\" or message.sub_type in ({SubType})\n| where '{Severity:label}' == \"All\" or message.severity in ({Severity})\n| summarize count() by bin(TimeGenerated, 1h), tostring(message.severity)\n| render timechart\n",
+        "size": 0,
+        "title": "Threat severity over time",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": "advancedHunting"
+      },
+      "customWidth": "37.5",
+      "name": "Threat severity over time"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "fluentbit_CL\r\n| extend message = parse_json(Message)\r\n| where isnotempty(message.sub_type)\r\n| where ident_s =~ 'THREAT'\r\n| project TimeGenerated,FirewallName_s, ident_s, message.sub_type, message.threat_category, message.app\r\n| summarize Count = count() by bin(TimeGenerated, 1h), tostring(message_app)\r\n| render timechart ",
+        "size": 0,
+        "title": "Threats, by application",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": "advancedHunting",
+        "visualization": "linechart",
+        "gridSettings": {
+          "formatters": [
+            {
+              "columnMatch": "Count",
+              "formatter": 4,
+              "formatOptions": {
+                "palette": "coldHot",
+                "showIcon": true
+              }
+            },
+            {
+              "columnMatch": "Trend",
+              "formatter": 9,
+              "formatOptions": {
+                "showIcon": true
+              }
+            }
+          ]
+        },
+        "tileSettings": {
+          "titleContent": {
+            "columnMatch": "ApplicationProtocol",
+            "formatter": 1,
+            "formatOptions": {
+              "showIcon": true
+            }
+          },
+          "leftContent": {
+            "columnMatch": "Count",
+            "formatter": 12,
+            "formatOptions": {
+              "palette": "auto",
+              "showIcon": true
+            },
+            "numberFormat": {
+              "unit": 17,
+              "options": {
+                "maximumSignificantDigits": 3,
+                "maximumFractionDigits": 2
+              }
+            }
+          },
+          "secondaryContent": {
+            "columnMatch": "Trend",
+            "formatter": 9,
+            "formatOptions": {
+              "palette": "blueDark",
+              "showIcon": true
+            }
+          },
+          "showBorder": false
+        }
+      },
+      "customWidth": "25",
+      "name": "Threats by application"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "fluentbit_CL\n| extend message = parse_json(Message)\n| where isnotempty(FirewallName_s)\n| where ident_s == 'THREAT'\n| project TimeGenerated, FirewallName=FirewallName_s, LogSeverity=message.severity, DeviceAction=message.action, ['Threat Category'] = message.threat_category, App=message.app, SourceIP=message.src_ip, SourcePort=message.sport, DestinationIP=message.dst, DestinationPort=message.dport",
+        "size": 0,
+        "title": "Threat events",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": "advancedHunting",
+        "gridSettings": {
+          "filter": true
+        }
+      },
+      "name": "All Threat Events"
+    },
+    {
+      "type": 1,
+      "content": {
+        "json": "---"
+      },
+      "name": "text - 11"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "fluentbit_CL\n| where isnotempty(FirewallName_s)\n| where ident_s == 'THREAT'\n| extend message = parse_json(Message)\n| where message.sub_type =~ 'vulnerability' or message.sub_content_type =~ 'wildfire'\n| extend ThreatId = coalesce(\n                            column_ifexists(\"threat_content_name\", \"\"),\n                            extract(\"\\\\((.*?)\\\\)\",1,tostring(message.threat_content_name)),\n                            \"\"\n                        )\n| summarize Amount=count() by ThreatId, tostring(message.severity)\n| top 20 by Amount",
+        "size": 0,
+        "title": "Top vulnerability events",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": "advancedHunting",
+        "gridSettings": {
+          "formatters": [
+            {
+              "columnMatch": "Amount",
+              "formatter": 4,
+              "formatOptions": {
+                "palette": "coldHot",
+                "showIcon": true
+              }
+            },
+            {
+              "columnMatch": "count_",
+              "formatter": 4,
+              "formatOptions": {
+                "palette": "coldHot",
+                "showIcon": true
+              }
+            }
+          ],
+          "filter": true
+        }
+      },
+      "customWidth": "100",
+      "name": "Top vulnerability events"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "fluentbit_CL\n| where isnotempty(FirewallName_s)\n| where ident_s == 'THREAT'\n| extend message = parse_json(Message)\n| extend ThreatId = coalesce(\n                            column_ifexists(\"threat_content_name\", \"\"),\n                            extract(\"\\\\((.*?)\\\\)\",1,tostring(message.threat_content_name)),\n                            \"\"\n                        )\n| extend ThreatCategory = tostring(message.threat_category)\n| summarize Amount=count() by ThreatId, ThreatCategory, tostring(message.severity)\n| top 20 by Amount",
+        "size": 0,
+        "title": "Top correlation events",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": "advancedHunting",
+        "visualization": "table",
+        "gridSettings": {
+          "formatters": [
+            {
+              "columnMatch": "Amount",
+              "formatter": 4,
+              "formatOptions": {
+                "palette": "coldHot",
+                "showIcon": true
+              }
+            }
+          ]
+        }
+      },
+      "name": "Top correlation events"
+    }
+  ],
+  "fromTemplateId": "sentinel-PaloAltoNetworkThreat",
+  "$schema": "https://github.com/Microsoft/Application-Insights-Workbooks/blob/master/schema/workbook.json",
+  "xdrMetadata": {
+    "contentId": "b28bda65-d8ca-5f2c-829d-c91528c0ea6d",
+    "instanceId": "aaaa630b-e0ce-5084-ace1-f4dc971cf983",
+    "version": "3.2.2",
+    "schemaVersion": "1.0.0",
+    "displayName": "Azure CloudNGFW By Palo Alto Networks - Network Threats"
+  },
+  "contentProvenance": {
+    "source": {
+      "path": "Workbooks/CloudNGFW-NetworkThreat.json",
+      "sha256": "5bae3f6204a4a1dee3f2179bddb912815cf9ed49d59db18a226eb760a55026b8",
+      "contentId": "sentinel-PaloAltoNetworkThreat",
+      "originalMetadataVersion": null
+    },
+    "conversion": {
+      "tool": "sentinel-xdr-migration",
+      "version": "0.1.0",
+      "reviewRequired": false,
+      "queries": [
+        {
+          "sourcePath": "/items/1/content/parameters/1/query",
+          "parameter": true,
+          "resolutionEvidence": {
+            "actor": "idoshabi",
+            "reference": "user-approved-2026-12-07",
+            "planSha256": "a071be1004bd82ad3c346fbba0277487bbaf8a2163996f8baf962ff1b38e296f",
+            "decision": "accept",
+            "querySha256": "fdba698887c38a198afbef9a3dc3f12f851ff6b5d032e1d8403d533617fc6107"
+          },
+          "conversion": {
+            "sourceId": "/items/1/content/parameters/1/query",
+            "artifactType": "workbook",
+            "status": "converted",
+            "convertedKql": "fluentbit_CL\n| where isnotempty(FirewallName_s)\n| where ident_s =~ \"THREAT\"\n| extend message = parse_json(Message)\n| where isnotempty(message.sub_type)\n| distinct tostring(message.sub_type)",
+            "resolvedTables": [
+              "fluentbit_CL"
+            ],
+            "mappingTier": "1to1",
+            "renamedTables": {},
+            "renamedAsimTables": {},
+            "diff": [],
+            "schemaMap": [
+              {
+                "sentinelTable": "fluentbit_CL",
+                "ahTable": "fluentbit_CL",
+                "identical": null,
+                "columnRenames": {},
+                "note": "no cached schema for either side; catalog renames only"
+              }
+            ],
+            "recommendations": [],
+            "confidence": 0.7,
+            "unsupported": [],
+            "validation": null,
+            "blockedReason": null
+          },
+          "status": "converted",
+          "outputPath": "/items/1/content/parameters/1/query",
+          "sourceSha256": "fdba698887c38a198afbef9a3dc3f12f851ff6b5d032e1d8403d533617fc6107",
+          "targetSha256": "fdba698887c38a198afbef9a3dc3f12f851ff6b5d032e1d8403d533617fc6107"
+        },
+        {
+          "sourcePath": "/items/1/content/parameters/2/query",
+          "parameter": true,
+          "resolutionEvidence": {
+            "actor": "idoshabi",
+            "reference": "user-approved-2026-12-07",
+            "planSha256": "a071be1004bd82ad3c346fbba0277487bbaf8a2163996f8baf962ff1b38e296f",
+            "decision": "accept",
+            "querySha256": "d194b50a56a5bb0d8633731a1e893eed4bcff16e65ca090a70e0096fb1b43dc3"
+          },
+          "conversion": {
+            "sourceId": "/items/1/content/parameters/2/query",
+            "artifactType": "workbook",
+            "status": "converted",
+            "convertedKql": "fluentbit_CL\n| where isnotempty(FirewallName_s)\n| where ident_s =~ \"THREAT\"\n| extend message = parse_json(Message)\n| where isnotempty(message.sub_type)\n| distinct tostring(message.severity)",
+            "resolvedTables": [
+              "fluentbit_CL"
+            ],
+            "mappingTier": "1to1",
+            "renamedTables": {},
+            "renamedAsimTables": {},
+            "diff": [],
+            "schemaMap": [
+              {
+                "sentinelTable": "fluentbit_CL",
+                "ahTable": "fluentbit_CL",
+                "identical": null,
+                "columnRenames": {},
+                "note": "no cached schema for either side; catalog renames only"
+              }
+            ],
+            "recommendations": [],
+            "confidence": 0.7,
+            "unsupported": [],
+            "validation": null,
+            "blockedReason": null
+          },
+          "status": "converted",
+          "outputPath": "/items/1/content/parameters/2/query",
+          "sourceSha256": "d194b50a56a5bb0d8633731a1e893eed4bcff16e65ca090a70e0096fb1b43dc3",
+          "targetSha256": "d194b50a56a5bb0d8633731a1e893eed4bcff16e65ca090a70e0096fb1b43dc3"
+        },
+        {
+          "sourcePath": "/items/2/content/query",
+          "parameter": false,
+          "resolutionEvidence": {
+            "actor": "idoshabi",
+            "reference": "user-approved-2026-12-07",
+            "planSha256": "a071be1004bd82ad3c346fbba0277487bbaf8a2163996f8baf962ff1b38e296f",
+            "decision": "accept",
+            "querySha256": "02faa71549c7540201d5fcf4d2986c5b8be9d52cd872ecc866f4332f8081e446"
+          },
+          "conversion": {
+            "sourceId": "/items/2/content/query",
+            "artifactType": "workbook",
+            "status": "converted",
+            "convertedKql": "let UrlThreats = fluentbit_CL\r\n    | extend message = parse_json(Message)\r\n    | where isnotempty(message.url_category_list)\r\n    | where ident_s =~ 'THREAT'\r\n    | project FirewallName_s, ident_s, message.url_category_list\r\n    | summarize Count = count(), FirewallName = any(FirewallName_s) by tostring(message_url_category_list);\r\n\r\nlet Threats = fluentbit_CL\r\n| extend message = parse_json(Message)\r\n| where isnotempty(message.sub_type)\r\n| where ident_s =~ 'THREAT'\r\n| project FirewallName_s, ident_s, message.sub_type, message.threat_category\r\n| summarize Count = count(), FirewallName = any(FirewallName_s) by tostring(message_threat_category);\r\n\r\nUrlThreats \r\n| union Threats\r\n| extend Threat = strcat(message_url_category_list, \" \", message_threat_category)\r\n| project FirewallName, Threat, Count",
+            "resolvedTables": [
+              "fluentbit_CL"
+            ],
+            "mappingTier": "1to1",
+            "renamedTables": {},
+            "renamedAsimTables": {},
+            "diff": [],
+            "schemaMap": [
+              {
+                "sentinelTable": "fluentbit_CL",
+                "ahTable": "fluentbit_CL",
+                "identical": null,
+                "columnRenames": {},
+                "note": "no cached schema for either side; catalog renames only"
+              }
+            ],
+            "recommendations": [],
+            "confidence": 0.7,
+            "unsupported": [],
+            "validation": null,
+            "blockedReason": null
+          },
+          "status": "converted",
+          "outputPath": "/items/2/content/query",
+          "sourceSha256": "02faa71549c7540201d5fcf4d2986c5b8be9d52cd872ecc866f4332f8081e446",
+          "targetSha256": "02faa71549c7540201d5fcf4d2986c5b8be9d52cd872ecc866f4332f8081e446"
+        },
+        {
+          "sourcePath": "/items/3/content/query",
+          "parameter": false,
+          "resolutionEvidence": {
+            "actor": "idoshabi",
+            "reference": "user-approved-2026-12-07",
+            "planSha256": "a071be1004bd82ad3c346fbba0277487bbaf8a2163996f8baf962ff1b38e296f",
+            "decision": "accept",
+            "querySha256": "6d961b2543ddfee9bcc0928cd8ae331081ed481b85deecb2dcf3304e7532c3de"
+          },
+          "conversion": {
+            "sourceId": "/items/3/content/query",
+            "artifactType": "workbook",
+            "status": "converted",
+            "convertedKql": "let data = fluentbit_CL\r\n| where isnotempty(FirewallName_s)\r\n| extend message = parse_json(Message)\r\n| where ident_s == 'THREAT' and isnotempty(message.sub_type);\r\ndata\r\n| summarize Count = count() by tostring(message.severity)\r\n| join kind = inner (data\r\n | make-series Trend = count() default = 0 on TimeGenerated from {TimeRange:start} to {TimeRange:end} step {TimeRange:grain} by tostring(message.severity))\r\n on message_severity\r\n| project-away message_severity1, TimeGenerated\r\n| extend message_severities = message_severity\r\n| union (\r\n data \r\n | summarize Count = count() \r\n | extend jkey = 1\r\n | join kind=inner (data\r\n | make-series Trend = count() default = 0 on TimeGenerated from {TimeRange:start} to {TimeRange:end} step {TimeRange:grain}\r\n | extend jkey = 1) on jkey\r\n | extend message_severity = 'All', messsage_severities = '*' \r\n)\r\n| project message_severity, Count, Trend\r\n| order by Count desc\r\n| take 10",
+            "resolvedTables": [
+              "fluentbit_CL"
+            ],
+            "mappingTier": "1to1",
+            "renamedTables": {},
+            "renamedAsimTables": {},
+            "diff": [],
+            "schemaMap": [
+              {
+                "sentinelTable": "fluentbit_CL",
+                "ahTable": "fluentbit_CL",
+                "identical": null,
+                "columnRenames": {},
+                "note": "no cached schema for either side; catalog renames only"
+              }
+            ],
+            "recommendations": [],
+            "confidence": 0.7,
+            "unsupported": [],
+            "validation": null,
+            "blockedReason": null
+          },
+          "status": "converted",
+          "outputPath": "/items/3/content/query",
+          "sourceSha256": "6d961b2543ddfee9bcc0928cd8ae331081ed481b85deecb2dcf3304e7532c3de",
+          "targetSha256": "6d961b2543ddfee9bcc0928cd8ae331081ed481b85deecb2dcf3304e7532c3de"
+        },
+        {
+          "sourcePath": "/items/4/content/query",
+          "parameter": false,
+          "resolutionEvidence": {
+            "actor": "idoshabi",
+            "reference": "user-approved-2026-12-07",
+            "planSha256": "a071be1004bd82ad3c346fbba0277487bbaf8a2163996f8baf962ff1b38e296f",
+            "decision": "accept",
+            "querySha256": "6c2071757e0292759548429a169a9a2ef4b8d4f301d227126dd60ee7470ce349"
+          },
+          "conversion": {
+            "sourceId": "/items/4/content/query",
+            "artifactType": "workbook",
+            "status": "converted",
+            "convertedKql": "fluentbit_CL\n| where isnotempty(FirewallName_s)\n| extend message = parse_json(Message)\n| where ident_s == 'THREAT' and isnotempty(message.sub_type)\n| where \"{SubType:label}\" == \"All\" or message.sub_type in ({SubType})\n| where \"{Severity:label}\" == \"All\" or message.severity in ({Severity})\n| summarize count() by bin(TimeGenerated, 1h), tostring(message.sub_type)\n| render timechart\n",
+            "resolvedTables": [
+              "fluentbit_CL"
+            ],
+            "mappingTier": "1to1",
+            "renamedTables": {},
+            "renamedAsimTables": {},
+            "diff": [],
+            "schemaMap": [
+              {
+                "sentinelTable": "fluentbit_CL",
+                "ahTable": "fluentbit_CL",
+                "identical": null,
+                "columnRenames": {},
+                "note": "no cached schema for either side; catalog renames only"
+              }
+            ],
+            "recommendations": [],
+            "confidence": 0.7,
+            "unsupported": [],
+            "validation": null,
+            "blockedReason": null
+          },
+          "status": "converted",
+          "outputPath": "/items/4/content/query",
+          "sourceSha256": "6c2071757e0292759548429a169a9a2ef4b8d4f301d227126dd60ee7470ce349",
+          "targetSha256": "6c2071757e0292759548429a169a9a2ef4b8d4f301d227126dd60ee7470ce349"
+        },
+        {
+          "sourcePath": "/items/5/content/query",
+          "parameter": false,
+          "resolutionEvidence": {
+            "actor": "idoshabi",
+            "reference": "user-approved-2026-12-07",
+            "planSha256": "a071be1004bd82ad3c346fbba0277487bbaf8a2163996f8baf962ff1b38e296f",
+            "decision": "accept",
+            "querySha256": "61da87117ddfc8a14d87e442e1ba295cbec1172e14c081090d92a062ece97a22"
+          },
+          "conversion": {
+            "sourceId": "/items/5/content/query",
+            "artifactType": "workbook",
+            "status": "converted",
+            "convertedKql": "fluentbit_CL\n| where isnotempty(FirewallName_s)\n| where ident_s == 'THREAT'\n| extend message = parse_json(Message)\n| where '{SubType:label}' == \"All\" or message.sub_type in ({SubType})\n| where '{Severity:label}' == \"All\" or message.severity in ({Severity})\n| summarize count() by bin(TimeGenerated, 1h), tostring(message.severity)\n| render timechart\n",
+            "resolvedTables": [
+              "fluentbit_CL"
+            ],
+            "mappingTier": "1to1",
+            "renamedTables": {},
+            "renamedAsimTables": {},
+            "diff": [],
+            "schemaMap": [
+              {
+                "sentinelTable": "fluentbit_CL",
+                "ahTable": "fluentbit_CL",
+                "identical": null,
+                "columnRenames": {},
+                "note": "no cached schema for either side; catalog renames only"
+              }
+            ],
+            "recommendations": [],
+            "confidence": 0.7,
+            "unsupported": [],
+            "validation": null,
+            "blockedReason": null
+          },
+          "status": "converted",
+          "outputPath": "/items/5/content/query",
+          "sourceSha256": "61da87117ddfc8a14d87e442e1ba295cbec1172e14c081090d92a062ece97a22",
+          "targetSha256": "61da87117ddfc8a14d87e442e1ba295cbec1172e14c081090d92a062ece97a22"
+        },
+        {
+          "sourcePath": "/items/6/content/query",
+          "parameter": false,
+          "resolutionEvidence": {
+            "actor": "idoshabi",
+            "reference": "user-approved-2026-12-07",
+            "planSha256": "a071be1004bd82ad3c346fbba0277487bbaf8a2163996f8baf962ff1b38e296f",
+            "decision": "accept",
+            "querySha256": "5fbe87a24db7ba86895aaa752cefff1086d5bb98711483430dd5a4edce7c3cba"
+          },
+          "conversion": {
+            "sourceId": "/items/6/content/query",
+            "artifactType": "workbook",
+            "status": "converted",
+            "convertedKql": "fluentbit_CL\r\n| extend message = parse_json(Message)\r\n| where isnotempty(message.sub_type)\r\n| where ident_s =~ 'THREAT'\r\n| project TimeGenerated,FirewallName_s, ident_s, message.sub_type, message.threat_category, message.app\r\n| summarize Count = count() by bin(TimeGenerated, 1h), tostring(message_app)\r\n| render timechart ",
+            "resolvedTables": [
+              "fluentbit_CL"
+            ],
+            "mappingTier": "1to1",
+            "renamedTables": {},
+            "renamedAsimTables": {},
+            "diff": [],
+            "schemaMap": [
+              {
+                "sentinelTable": "fluentbit_CL",
+                "ahTable": "fluentbit_CL",
+                "identical": null,
+                "columnRenames": {},
+                "note": "no cached schema for either side; catalog renames only"
+              }
+            ],
+            "recommendations": [],
+            "confidence": 0.7,
+            "unsupported": [],
+            "validation": null,
+            "blockedReason": null
+          },
+          "status": "converted",
+          "outputPath": "/items/6/content/query",
+          "sourceSha256": "5fbe87a24db7ba86895aaa752cefff1086d5bb98711483430dd5a4edce7c3cba",
+          "targetSha256": "5fbe87a24db7ba86895aaa752cefff1086d5bb98711483430dd5a4edce7c3cba"
+        },
+        {
+          "sourcePath": "/items/7/content/query",
+          "parameter": false,
+          "resolutionEvidence": {
+            "actor": "idoshabi",
+            "reference": "user-approved-2026-12-07",
+            "planSha256": "a071be1004bd82ad3c346fbba0277487bbaf8a2163996f8baf962ff1b38e296f",
+            "decision": "accept",
+            "querySha256": "2e3a72389444750357c9f4fd7cba4d2b98a4d5c700f7d90534c550b487ad471f"
+          },
+          "conversion": {
+            "sourceId": "/items/7/content/query",
+            "artifactType": "workbook",
+            "status": "converted",
+            "convertedKql": "fluentbit_CL\n| extend message = parse_json(Message)\n| where isnotempty(FirewallName_s)\n| where ident_s == 'THREAT'\n| project TimeGenerated, FirewallName=FirewallName_s, LogSeverity=message.severity, DeviceAction=message.action, ['Threat Category'] = message.threat_category, App=message.app, SourceIP=message.src_ip, SourcePort=message.sport, DestinationIP=message.dst, DestinationPort=message.dport",
+            "resolvedTables": [
+              "fluentbit_CL"
+            ],
+            "mappingTier": "1to1",
+            "renamedTables": {},
+            "renamedAsimTables": {},
+            "diff": [],
+            "schemaMap": [
+              {
+                "sentinelTable": "fluentbit_CL",
+                "ahTable": "fluentbit_CL",
+                "identical": null,
+                "columnRenames": {},
+                "note": "no cached schema for either side; catalog renames only"
+              }
+            ],
+            "recommendations": [],
+            "confidence": 0.7,
+            "unsupported": [],
+            "validation": null,
+            "blockedReason": null
+          },
+          "status": "converted",
+          "outputPath": "/items/7/content/query",
+          "sourceSha256": "2e3a72389444750357c9f4fd7cba4d2b98a4d5c700f7d90534c550b487ad471f",
+          "targetSha256": "2e3a72389444750357c9f4fd7cba4d2b98a4d5c700f7d90534c550b487ad471f"
+        },
+        {
+          "sourcePath": "/items/9/content/query",
+          "parameter": false,
+          "resolutionEvidence": {
+            "actor": "idoshabi",
+            "reference": "user-approved-2026-12-07",
+            "planSha256": "a071be1004bd82ad3c346fbba0277487bbaf8a2163996f8baf962ff1b38e296f",
+            "decision": "accept",
+            "querySha256": "facabca6396394ad536d3c340d26b3354970ce15cefd89a050b923059485bb34"
+          },
+          "conversion": {
+            "sourceId": "/items/9/content/query",
+            "artifactType": "workbook",
+            "status": "converted",
+            "convertedKql": "fluentbit_CL\n| where isnotempty(FirewallName_s)\n| where ident_s == 'THREAT'\n| extend message = parse_json(Message)\n| where message.sub_type =~ 'vulnerability' or message.sub_content_type =~ 'wildfire'\n| extend ThreatId = coalesce(\n                            column_ifexists(\"threat_content_name\", \"\"),\n                            extract(\"\\\\((.*?)\\\\)\",1,tostring(message.threat_content_name)),\n                            \"\"\n                        )\n| summarize Amount=count() by ThreatId, tostring(message.severity)\n| top 20 by Amount",
+            "resolvedTables": [
+              "fluentbit_CL"
+            ],
+            "mappingTier": "1to1",
+            "renamedTables": {},
+            "renamedAsimTables": {},
+            "diff": [],
+            "schemaMap": [
+              {
+                "sentinelTable": "fluentbit_CL",
+                "ahTable": "fluentbit_CL",
+                "identical": null,
+                "columnRenames": {},
+                "note": "no cached schema for either side; catalog renames only"
+              }
+            ],
+            "recommendations": [],
+            "confidence": 0.7,
+            "unsupported": [],
+            "validation": null,
+            "blockedReason": null
+          },
+          "status": "converted",
+          "outputPath": "/items/9/content/query",
+          "sourceSha256": "facabca6396394ad536d3c340d26b3354970ce15cefd89a050b923059485bb34",
+          "targetSha256": "facabca6396394ad536d3c340d26b3354970ce15cefd89a050b923059485bb34"
+        },
+        {
+          "sourcePath": "/items/10/content/query",
+          "parameter": false,
+          "resolutionEvidence": {
+            "actor": "idoshabi",
+            "reference": "user-approved-2026-12-07",
+            "planSha256": "a071be1004bd82ad3c346fbba0277487bbaf8a2163996f8baf962ff1b38e296f",
+            "decision": "accept",
+            "querySha256": "0630fe0de022c221f4f0194676fefa032ab2c40d4116a6c586fa6d41ab4bc71c"
+          },
+          "conversion": {
+            "sourceId": "/items/10/content/query",
+            "artifactType": "workbook",
+            "status": "converted",
+            "convertedKql": "fluentbit_CL\n| where isnotempty(FirewallName_s)\n| where ident_s == 'THREAT'\n| extend message = parse_json(Message)\n| extend ThreatId = coalesce(\n                            column_ifexists(\"threat_content_name\", \"\"),\n                            extract(\"\\\\((.*?)\\\\)\",1,tostring(message.threat_content_name)),\n                            \"\"\n                        )\n| extend ThreatCategory = tostring(message.threat_category)\n| summarize Amount=count() by ThreatId, ThreatCategory, tostring(message.severity)\n| top 20 by Amount",
+            "resolvedTables": [
+              "fluentbit_CL"
+            ],
+            "mappingTier": "1to1",
+            "renamedTables": {},
+            "renamedAsimTables": {},
+            "diff": [],
+            "schemaMap": [
+              {
+                "sentinelTable": "fluentbit_CL",
+                "ahTable": "fluentbit_CL",
+                "identical": null,
+                "columnRenames": {},
+                "note": "no cached schema for either side; catalog renames only"
+              }
+            ],
+            "recommendations": [],
+            "confidence": 0.7,
+            "unsupported": [],
+            "validation": null,
+            "blockedReason": null
+          },
+          "status": "converted",
+          "outputPath": "/items/10/content/query",
+          "sourceSha256": "0630fe0de022c221f4f0194676fefa032ab2c40d4116a6c586fa6d41ab4bc71c",
+          "targetSha256": "0630fe0de022c221f4f0194676fefa032ab2c40d4116a6c586fa6d41ab4bc71c"
+        }
+      ]
+    },
+    "requiredWorkloads": [
+      {
+        "workload": "sentinel",
+        "dataTypes": [
+          "fluentbit_CL"
+        ]
+      }
+    ],
+    "requiredDataConnectors": [
+      {
+        "connectorId": "AzureCloudNGFWByPaloAltoNetworks",
+        "dataTypes": [
+          "fluentbit_CL"
+        ]
+      }
+    ],
+    "dependencyReviewRequired": false
+  }
+}
