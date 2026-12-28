@@ -1,0 +1,16 @@
+id: f5110c41-f587-5505-ab16-52e4b7456e6a
+Function:
+  Title: Parser for CheckmarxOneAuditEvent
+  Version: '1.0.0'
+  LastUpdated: '2026-12-28'
+Category: Microsoft Sentinel Parser
+FunctionName: CheckmarxOneAuditEvent
+FunctionAlias: CheckmarxOneAuditEvent
+FunctionQuery: |
+    CheckmarxOne_Audit_CL
+    | extend Operation = coalesce(EventName, ActionType), L = tolower(coalesce(ActionType, EventName)), Object = coalesce(tostring(EventData.name), tostring(EventData.id), AuditResource)
+    | extend EventType = case(tolower(Operation) has_any ("login", "logout"), "Execute", case(L has_any ("delete","remove","revoke","destroy"), "Delete", L has_any ("create","add","invite","import","push","generate"), "Create", L has_any ("read","get","view","list","download","export","search"), "Read", "Set"))
+    | extend EventResult = iff(tolower(tostring(EventData.status)) has_any ("fail", "failed", "failure", "denied", "error", "invalid", "blocked"), "Failure", "Success")
+    | extend ActorUsername = coalesce(tostring(EventData.username), ActionUserId), SrcIpAddr = IpAddress, ObjectCategory = AuditResource
+    | extend EventVendor = "Checkmarx", EventProduct = "Checkmarx One", EventSchema = "AuditEvent", EventOriginalUid = EventId
+    | project-away L
