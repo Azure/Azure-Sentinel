@@ -31,6 +31,12 @@ class AuthoringKqlValidatorTests(unittest.TestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self.root, ignore_errors=True)
 
+    def test_backup_join_recognizes_only_the_registered_table(self) -> None:
+        query = "SecurityAlert | join kind=inner (CoreAzureBackup | where State =~ 'Deleted') on $left.CompromisedEntity == $right.BackupItemFriendlyName"
+        self.assertEqual([], validate_kql_query_static(query)["errors"])
+        typo = query.replace("CoreAzureBackup", "CoreAzureBackupTypo")
+        self.assertTrue(any("CoreAzureBackupTypo" in e for e in validate_kql_query_static(typo)["errors"]))
+
     def test_validate_kql_query_static_accepts_valid_advanced_hunting_query(self) -> None:
         query = """
         let lookback = 1h;
