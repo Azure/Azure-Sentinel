@@ -1,5 +1,6 @@
 | **Version** | **Date Modified (DD-MM-YYYY)** | **Change History** |
 |---|---|---|
+| 3.2.3 | 07-12-2026 | Aligned Defender **Workbook** (`AzDDoSStandardWorkbook.json`) `instanceId` with `contentId`. |
 | 3.2.2 | 19-10-2026 | Added Defender XDR **Custom Detections** (`AttackSourcesPPSThreshold.yaml`, `AttackSourcesPercentThreshold.yaml`) and Defender XDR **Workbook** (`AzDDoSStandardWorkbook.json`) migrated to Advanced Hunting with preserved Azure Resource Graph queries and cross-surface `AzureDiagnostics` field resolution. |
 | 2.0.4 | 15-05-2024 | Updated **Workbook** (`AzDDoSStandardWorkbook.json`) and **Solution** package metadata. |
 | 2.0.3 | 01-02-2024 | Updated **Analytic Rules** and **Workbook** queries for Azure DDoS Protection. |
