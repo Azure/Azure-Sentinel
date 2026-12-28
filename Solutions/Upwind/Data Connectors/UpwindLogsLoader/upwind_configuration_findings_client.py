@@ -34,7 +34,7 @@ class UpwindConfigurationFindingsClient(UpwindClient):
         self, window_start: datetime, window_end: datetime, on_page
     ) -> int:
         """
-        Fetch failing configuration findings evaluated within the run's time
+        Fetch configuration findings that started failing within the run's time
         window. Passing findings are left behind; see _FAILED_FINDING_STATUS.
 
         :param window_start: Start of the run's time window, shared by every
@@ -48,10 +48,12 @@ class UpwindConfigurationFindingsClient(UpwindClient):
         url = f"{self.api_base_url}/v2/organizations/{self.org_id}/configurations/findings/search"
         time_fmt = "%Y-%m-%dT%H:%M:%SZ"
 
+        # first_seen_time is when the finding's status last changed, so a
+        # failing finding is sent when it starts failing, not after every rescan.
         search_body = {
             "conditions": [
-                {"field": "evaluation_time", "operator": "gt", "value": [window_start.strftime(time_fmt)]},
-                {"field": "evaluation_time", "operator": "lt", "value": [window_end.strftime(time_fmt)]},
+                {"field": "first_seen_time", "operator": "gt", "value": [window_start.strftime(time_fmt)]},
+                {"field": "first_seen_time", "operator": "lt", "value": [window_end.strftime(time_fmt)]},
                 {"field": "status", "operator": "eq", "value": [_FAILED_FINDING_STATUS]},
             ]
         }
