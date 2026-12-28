@@ -46,7 +46,7 @@ function Assert-DefenderWorkbookReleaseVersion {
 
 function Assert-NativeDefenderWorkbookDocument {
     param([psobject]$Document, [string]$SolutionRoot,
-        [ValidateSet('native_workbooks', 'workbook_updates', 'workbook_publication')][string]$ValidationModule = 'native_workbooks')
+        [ValidateSet('native_workbooks', 'workbook_updates', 'workbook_publication', 'workspace_scope')][string]$ValidationModule = 'native_workbooks')
 
     $python = if ($env:SENTINEL_XDR_PYTHON) { $env:SENTINEL_XDR_PYTHON } else { 'python' }
     $start = [System.Diagnostics.ProcessStartInfo]::new()
@@ -57,7 +57,11 @@ function Assert-NativeDefenderWorkbookDocument {
     $start.RedirectStandardError = $true
     $start.StandardInputEncoding = [System.Text.UTF8Encoding]::new($false)
     $start.StandardOutputEncoding = [System.Text.UTF8Encoding]::new($false)
-    foreach ($argument in @('-m', "sentinel_xdr_migration.$ValidationModule", $SolutionRoot)) {
+    $module = if ($ValidationModule -eq 'workspace_scope') {
+        'solution_manager.migration._workbook_core.workspace_scope'
+    } else { "sentinel_xdr_migration.$ValidationModule" }
+    $moduleInput = if ($ValidationModule -eq 'workspace_scope') { '--validate-stdin' } else { $SolutionRoot }
+    foreach ($argument in @('-m', $module, $moduleInput)) {
         $start.ArgumentList.Add($argument)
     }
     $start.Environment['PYTHONPATH'] = [System.IO.Path]::GetFullPath(
@@ -94,6 +98,9 @@ function Assert-DefenderWorkbookDocument {
         throw "Defender Workbook '$ContentPath' must be a complete Notebook/1.0 object with an items array."
     }
     Assert-DefenderWorkbookSerializationDepth -Value $Document
+    if (($Document.items | ConvertTo-Json -Depth 100 -Compress) -match 'connectedWorkspaces|selectedWorkspaceIds|__advancedHuntingSettings') {
+        Assert-NativeDefenderWorkbookDocument -Document $Document -SolutionRoot $SolutionRoot -ValidationModule workspace_scope
+    }
     $metadata = $Document.xdrMetadata
     $guidPattern = '\A[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\z'
     if ($metadata -isnot [pscustomobject]) {
@@ -475,7 +482,8 @@ function Get-DefenderWorkbookImplicitFunctions {
                 if ($Value.queryType -eq 1 -and $Value.resourceType -ieq 'microsoft.resourcegraph/resources' -and
                     $property.Value -inotmatch 'microsoft\.operationalinsights/workspaces') { continue }
                 $queryText = $property.Value
-                if ($Value.queryType -eq 18 -and $queryText.TrimStart().StartsWith('{')) {
+                if ($Value.queryType -ceq 'connectedWorkspaces' -and $queryText -ceq '{}') { continue }
+                if ($Value.queryType -cin @('advancedHunting', '18') -and $queryText.TrimStart().StartsWith('{')) {
                     try { $settings = $queryText | ConvertFrom-Json -ErrorAction Stop }
                     catch { throw 'Malformed Defender Workbook query wrapper.' }
                     if ($settings -isnot [pscustomobject] -or
@@ -677,7 +685,9 @@ function Get-DefenderWorkbookImplicitFunctions {
                     param($m) [regex]::Replace($m.Value, '\s+[A-Za-z_][\w.]*\s*=\s*[\w.*-]+', ' ')
                 })
                 $codeNoPartitionHeader = [regex]::Replace($codeNoFlags, '(?i)\bpartition\b(?:\s+hint\.[\w.]+\s*=\s*[\w.*-]+)*\s+by\s+[A-Za-z_]\w*\s*(?=[({])', 'partition ')
-                foreach ($match in [regex]::Matches($codeNoPartitionHeader, '(?<![.\w])([A-Za-z_]\w*)\s*\(|\binvoke\s+([A-Za-z_]\w*)')) {
+                # A graph pattern starts with a node, not a call to match() or paths().
+                $callCode = [regex]::Replace($codeNoPartitionHeader, '(?i)\|\s*graph-(?:match|shortest-paths)\b(?:\s+[\w.]+\s*=\s*[\w.*-]+)*\s*(?=\()', '| ')
+                foreach ($match in [regex]::Matches($callCode, '(?<![.\w])([A-Za-z_]\w*)\s*\(|\binvoke\s+([A-Za-z_]\w*)')) {
                     foreach ($group in $match.Groups | Select-Object -Skip 1) {
                         if ($group.Success) { $calls.Add($group.Value) }
                     }
