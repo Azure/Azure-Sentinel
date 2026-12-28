@@ -1,0 +1,37 @@
+id: 60556ef9-4e41-5416-87b8-f8193f39082f
+name: 'Keycloak - Sign-in after repeated failures'
+description: |
+  An account signed in after at least 10 failures in the same hour. The password may have been guessed.
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: KeycloakCCF
+    dataTypes:
+      - Keycloak_UserEvents_CL
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - CredentialAccess
+  - InitialAccess
+relevantTechniques:
+  - T1110
+  - T1078
+query: |
+  KeycloakAuthentication
+  | where EventName in ("LOGIN", "LOGIN_ERROR")
+  | summarize Failures = countif(EventResult == "Failure"), LastFailure = maxif(TimeGenerated, EventResult == "Failure"), LastSuccess = maxif(TimeGenerated, EventResult == "Success"), Addresses = make_set(SrcIpAddr, 50) by ActorUsername
+  | where Failures >= 10 and LastSuccess > LastFailure
+  | extend SrcIpAddr = tostring(Addresses[0])
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: ActorUsername
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: SrcIpAddr
+version: 1.0.0
+kind: Scheduled

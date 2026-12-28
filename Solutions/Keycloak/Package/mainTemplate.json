@@ -1,0 +1,1862 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "author": "Ali Zemour - ali.zemour@gmail.com",
+    "comments": "Solution template for Keycloak"
+  },
+  "parameters": {
+    "location": {
+      "type": "string",
+      "minLength": 1,
+      "defaultValue": "[resourceGroup().location]",
+      "metadata": {
+        "description": "Not used, but needed to pass arm-ttk test `Location-Should-Not-Be-Hardcoded`.  We instead use the `workspace-location` which is derived from the LA workspace"
+      }
+    },
+    "workspace-location": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "[concat('Region to deploy solution resources -- separate from location selection',parameters('location'))]"
+      }
+    },
+    "workspace": {
+      "defaultValue": "",
+      "type": "string",
+      "metadata": {
+        "description": "Workspace name for Log Analytics where Microsoft Sentinel is setup"
+      }
+    },
+    "resourceGroupName": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().name]",
+      "metadata": {
+        "description": "resource group name where Microsoft Sentinel is setup"
+      }
+    },
+    "subscription": {
+      "type": "string",
+      "defaultValue": "[last(split(subscription().id, '/'))]",
+      "metadata": {
+        "description": "subscription id where Microsoft Sentinel is setup"
+      }
+    },
+    "DeployAnalyticsRule": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the Microsoft Sentinel analytic rules carried by this solution (ContentKind AnalyticsRule and its AnalyticsRuleTemplate registration face)."
+      }
+    },
+    "DeployDataConnector": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the data connectors carried by this solution, together with their metadata and catalog entries (ContentKind DataConnector, ResourceDataConnector and DataType)."
+      }
+    },
+    "DeployHuntingQuery": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the Microsoft Sentinel hunting queries carried by this solution."
+      }
+    },
+    "DeployParser": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the parsers and their registrations carried by this solution."
+      }
+    }
+  },
+  "variables": {
+    "email": "ali.zemour@gmail.com",
+    "_email": "[variables('email')]",
+    "_solutionName": "Keycloak",
+    "_solutionVersion": "3.2.2",
+    "solutionId": "alizemour.azure-sentinel-solution-keycloak",
+    "_solutionId": "[variables('solutionId')]",
+    "workspaceResourceId": "[resourceId('microsoft.OperationalInsights/Workspaces', parameters('workspace'))]",
+    "dataConnectorCCPVersion": "3.2.2",
+    "_dataConnectorContentIdConnectorDefinition1": "KeycloakCCF",
+    "dataConnectorTemplateNameConnectorDefinition1": "[concat(parameters('workspace'),'-dc-',uniquestring(variables('_dataConnectorContentIdConnectorDefinition1')))]",
+    "_dataConnectorContentIdConnections1": "KeycloakCCFConnections",
+    "dataConnectorTemplateNameConnections1": "[concat(parameters('workspace'),'-dc-',uniquestring(variables('_dataConnectorContentIdConnections1')))]",
+    "dataCollectionEndpointId1": "[concat('/subscriptions/',parameters('subscription'),'/resourceGroups/',parameters('resourceGroupName'),'/providers/Microsoft.Insights/dataCollectionEndpoints/',parameters('workspace'))]",
+    "blanks": "[replace('b', 'b', '')]",
+    "parserObject1": {
+      "_parserName1": "[concat(parameters('workspace'),'/','KeycloakAuditEvent')]",
+      "_parserId1": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'KeycloakAuditEvent')]",
+      "parserTemplateSpecName1": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-pr-',uniquestring('KeycloakAuditEvent-Parser')))]",
+      "parserVersion1": "1.0.0",
+      "parserContentId1": "KeycloakAuditEvent-Parser"
+    },
+    "parserObject2": {
+      "_parserName2": "[concat(parameters('workspace'),'/','KeycloakAuthentication')]",
+      "_parserId2": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'KeycloakAuthentication')]",
+      "parserTemplateSpecName2": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-pr-',uniquestring('KeycloakAuthentication-Parser')))]",
+      "parserVersion2": "1.0.0",
+      "parserContentId2": "KeycloakAuthentication-Parser"
+    },
+    "analyticRuleObject1": {
+      "analyticRuleVersion1": "1.0.0",
+      "_analyticRulecontentId1": "97e523c3-ebd6-52f8-9362-6970ce562269",
+      "analyticRuleId1": "[resourceId('Microsoft.SecurityInsights/AlertRuleTemplates', '97e523c3-ebd6-52f8-9362-6970ce562269')]",
+      "analyticRuleTemplateSpecName1": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-ar-',uniquestring('97e523c3-ebd6-52f8-9362-6970ce562269')))]",
+      "_analyticRulecontentProductId1": "[concat(take(variables('_solutionId'),50),'-','ar','-', uniqueString(concat(variables('_solutionId'),'-','AnalyticsRule','-','97e523c3-ebd6-52f8-9362-6970ce562269','-', '1.0.0')))]"
+    },
+    "analyticRuleObject2": {
+      "analyticRuleVersion2": "1.0.0",
+      "_analyticRulecontentId2": "60556ef9-4e41-5416-87b8-f8193f39082f",
+      "analyticRuleId2": "[resourceId('Microsoft.SecurityInsights/AlertRuleTemplates', '60556ef9-4e41-5416-87b8-f8193f39082f')]",
+      "analyticRuleTemplateSpecName2": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-ar-',uniquestring('60556ef9-4e41-5416-87b8-f8193f39082f')))]",
+      "_analyticRulecontentProductId2": "[concat(take(variables('_solutionId'),50),'-','ar','-', uniqueString(concat(variables('_solutionId'),'-','AnalyticsRule','-','60556ef9-4e41-5416-87b8-f8193f39082f','-', '1.0.0')))]"
+    },
+    "analyticRuleObject3": {
+      "analyticRuleVersion3": "1.0.0",
+      "_analyticRulecontentId3": "0fc3f939-f228-5382-b6a3-c64013d0610a",
+      "analyticRuleId3": "[resourceId('Microsoft.SecurityInsights/AlertRuleTemplates', '0fc3f939-f228-5382-b6a3-c64013d0610a')]",
+      "analyticRuleTemplateSpecName3": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-ar-',uniquestring('0fc3f939-f228-5382-b6a3-c64013d0610a')))]",
+      "_analyticRulecontentProductId3": "[concat(take(variables('_solutionId'),50),'-','ar','-', uniqueString(concat(variables('_solutionId'),'-','AnalyticsRule','-','0fc3f939-f228-5382-b6a3-c64013d0610a','-', '1.0.0')))]"
+    },
+    "analyticRuleObject4": {
+      "analyticRuleVersion4": "1.0.0",
+      "_analyticRulecontentId4": "38667f61-b770-5cf2-841b-557899d488ec",
+      "analyticRuleId4": "[resourceId('Microsoft.SecurityInsights/AlertRuleTemplates', '38667f61-b770-5cf2-841b-557899d488ec')]",
+      "analyticRuleTemplateSpecName4": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-ar-',uniquestring('38667f61-b770-5cf2-841b-557899d488ec')))]",
+      "_analyticRulecontentProductId4": "[concat(take(variables('_solutionId'),50),'-','ar','-', uniqueString(concat(variables('_solutionId'),'-','AnalyticsRule','-','38667f61-b770-5cf2-841b-557899d488ec','-', '1.0.0')))]"
+    },
+    "huntingQueryObject1": {
+      "huntingQueryVersion1": "1.0.0",
+      "_huntingQuerycontentId1": "29d469e6-03d4-5e6f-b429-15ed81f81ad2",
+      "huntingQueryTemplateSpecName1": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-hq-',uniquestring('29d469e6-03d4-5e6f-b429-15ed81f81ad2')))]"
+    },
+    "_solutioncontentProductId": "[concat(take(variables('_solutionId'),50),'-','sl','-', uniqueString(concat(variables('_solutionId'),'-','Solution','-',variables('_solutionId'),'-', variables('_solutionVersion'))))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('dataConnectorTemplateNameConnectorDefinition1'), variables('dataConnectorCCPVersion'))]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+        "displayName": "Keycloak (via Codeless Connector Framework)",
+        "contentKind": "DataConnector",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('dataConnectorCCPVersion')]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',variables('_dataConnectorContentIdConnectorDefinition1'))]",
+              "apiVersion": "2022-09-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectorDefinitions",
+              "location": "[parameters('workspace-location')]",
+              "kind": "Customizable",
+              "properties": {
+                "connectorUiConfig": {
+                  "id": "KeycloakCCF",
+                  "title": "Keycloak (via Codeless Connector Framework)",
+                  "publisher": "Community",
+                  "logo": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgd2lkdGg9Ijc1IiBoZWlnaHQ9Ijc1Ij48cGF0aCBmaWxsPSIjNEQ0RDREIiBkPSJtMTguNzQyIDEuMTgyLTEyLjQ5My4wMDJDNC4xNTUgNC43ODQgMi4wNzkgOC4zOTMgMCAxMi4wMDJjMi4wNzEgMy42MTIgNC4xNjIgNy4yMTQgNi4yNTIgMTAuODE2bDEyLjQ5LS4wMDQgMy4wODktNS40MDRoMi4xNTh2LS4wMDJIMjRMMjMuOTk2IDYuNTloLTIuMTY4ek04LjMyNyA0Ljc5MmgyLjA4MWwxLjA0IDEuOC0zLjEyIDUuNDEzIDMuMTE3IDUuNDAzLTEuMDM1IDEuODFIOC4zMjdhMjA0Ny41NjYgMjA0Ny41NjYgMCAwIDAtNC4xNjgtNy4yMDRDNS41NDcgOS42MDYgNi45MzcgNy4yIDguMzI3IDQuNzkyWm02LjI0MSAwIDIuMDg2LjAwM2MxLjM5MyAyLjQwNSAyLjc4IDQuODEzIDQuMTY2IDcuMjIybC00LjE2NyA3LjJoLTIuMDhjLS4zODItLjU2Mi0xLjAzOC0xLjgwOC0xLjAzOC0xLjgwOGwzLjEyMy01LjQwNS0zLjEyNC01LjQxM3oiLz48L3N2Zz4K",
+                  "descriptionMarkdown": "Collects sign-ins, sign-in failures and administrator changes of a realm from the Keycloak API into Microsoft Sentinel. No Azure Function and no agent are needed.",
+                  "graphQueries": [
+                    {
+                      "metricName": "Admin events",
+                      "legend": "Keycloak_AdminEvents_CL",
+                      "baseQuery": "Keycloak_AdminEvents_CL"
+                    },
+                    {
+                      "metricName": "User events",
+                      "legend": "Keycloak_UserEvents_CL",
+                      "baseQuery": "Keycloak_UserEvents_CL"
+                    }
+                  ],
+                  "dataTypes": [
+                    {
+                      "name": "Keycloak_AdminEvents_CL",
+                      "lastDataReceivedQuery": "Keycloak_AdminEvents_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+                    },
+                    {
+                      "name": "Keycloak_UserEvents_CL",
+                      "lastDataReceivedQuery": "Keycloak_UserEvents_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+                    }
+                  ],
+                  "sampleQueries": [
+                    {
+                      "description": "Latest events: Admin events",
+                      "query": "Keycloak_AdminEvents_CL\n| sort by TimeGenerated desc\n| take 100"
+                    },
+                    {
+                      "description": "Latest events: User events",
+                      "query": "Keycloak_UserEvents_CL\n| sort by TimeGenerated desc\n| take 100"
+                    }
+                  ],
+                  "connectivityCriteria": [
+                    {
+                      "type": "HasDataConnectors"
+                    }
+                  ],
+                  "availability": {
+                    "status": 1,
+                    "isPreview": true
+                  },
+                  "permissions": {
+                    "resourceProvider": [
+                      {
+                        "provider": "Microsoft.OperationalInsights/workspaces",
+                        "permissionsDisplayText": "Read and Write permissions are required.",
+                        "providerDisplayName": "Workspace",
+                        "scope": "Workspace",
+                        "requiredPermissions": {
+                          "write": true,
+                          "read": true,
+                          "delete": true
+                        }
+                      }
+                    ],
+                    "customs": [
+                      {
+                        "name": "Keycloak credentials",
+                        "description": "1. Keycloak 26.2 or later is required, reachable from Azure over HTTPS. Release 26.2.0 has a bug on date filters (keycloak/keycloak#38911): use a later one.\n2. In **Realm settings > Events**, turn on **Save events** for the user events and the admin events. Turn on **Include representation** to see the content of each change.\n3. Create a confidential client with **Service accounts roles** only, and give its service account the **view-events** role of the **realm-management** client.\n4. From Keycloak 26.8, also add the **kc-admin-api** client scope to this client, as a **Default** scope. Without it the API answers 401."
+                      }
+                    ]
+                  },
+                  "instructionSteps": [
+                    {
+                      "title": "Connect Keycloak",
+                      "description": "1. Keycloak 26.2 or later is required, reachable from Azure over HTTPS. Release 26.2.0 has a bug on date filters (keycloak/keycloak#38911): use a later one.\n2. In **Realm settings > Events**, turn on **Save events** for the user events and the admin events. Turn on **Include representation** to see the content of each change.\n3. Create a confidential client with **Service accounts roles** only, and give its service account the **view-events** role of the **realm-management** client.\n4. From Keycloak 26.8, also add the **kc-admin-api** client scope to this client, as a **Default** scope. Without it the API answers 401.",
+                      "instructions": [
+                        {
+                          "type": "Textbox",
+                          "parameters": {
+                            "label": "Keycloak URL",
+                            "placeholder": "https://sso.example.com",
+                            "type": "text",
+                            "name": "apiUrl"
+                          }
+                        },
+                        {
+                          "type": "Textbox",
+                          "parameters": {
+                            "label": "Realm",
+                            "placeholder": "my-realm",
+                            "type": "text",
+                            "name": "realm"
+                          }
+                        },
+                        {
+                          "type": "Textbox",
+                          "parameters": {
+                            "label": "Client ID",
+                            "placeholder": "sentinel",
+                            "type": "text",
+                            "name": "clientId"
+                          }
+                        },
+                        {
+                          "type": "Textbox",
+                          "parameters": {
+                            "label": "Client secret",
+                            "placeholder": "Client secret",
+                            "type": "password",
+                            "name": "clientSecret"
+                          }
+                        },
+                        {
+                          "type": "ConnectionToggleButton",
+                          "parameters": {
+                            "connectLabel": "Connect",
+                            "disconnectLabel": "Disconnect",
+                            "name": "toggle"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              },
+              "condition": "[parameters('DeployDataConnector')]"
+            },
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnectorDefinition1')))]",
+              "apiVersion": "2022-01-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "properties": {
+                "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectorDefinitions', variables('_dataConnectorContentIdConnectorDefinition1'))]",
+                "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+                "kind": "DataConnector",
+                "version": "[variables('dataConnectorCCPVersion')]",
+                "source": {
+                  "sourceId": "[variables('_solutionId')]",
+                  "name": "[variables('_solutionName')]",
+                  "kind": "Solution"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/keycloak_iam_audit_for_splunk/issues"
+                },
+                "dependencies": {
+                  "criteria": [
+                    {
+                      "version": "[variables('dataConnectorCCPVersion')]",
+                      "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+                      "kind": "ResourcesDataConnector"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "KeycloakDCR",
+              "apiVersion": "2022-06-01",
+              "type": "Microsoft.Insights/dataCollectionRules",
+              "location": "[parameters('workspace-location')]",
+              "kind": "[variables('blanks')]",
+              "properties": {
+                "dataCollectionEndpointId": "[variables('dataCollectionEndpointId1')]",
+                "streamDeclarations": {
+                  "Custom-Keycloak_AdminEvents_CL": {
+                    "columns": [
+                      {
+                        "name": "id",
+                        "type": "string"
+                      },
+                      {
+                        "name": "time",
+                        "type": "long"
+                      },
+                      {
+                        "name": "realmId",
+                        "type": "string"
+                      },
+                      {
+                        "name": "authDetails",
+                        "type": "dynamic"
+                      },
+                      {
+                        "name": "operationType",
+                        "type": "string"
+                      },
+                      {
+                        "name": "resourceType",
+                        "type": "string"
+                      },
+                      {
+                        "name": "resourcePath",
+                        "type": "string"
+                      },
+                      {
+                        "name": "representation",
+                        "type": "string"
+                      },
+                      {
+                        "name": "error",
+                        "type": "string"
+                      },
+                      {
+                        "name": "details",
+                        "type": "dynamic"
+                      }
+                    ]
+                  },
+                  "Custom-Keycloak_UserEvents_CL": {
+                    "columns": [
+                      {
+                        "name": "id",
+                        "type": "string"
+                      },
+                      {
+                        "name": "time",
+                        "type": "long"
+                      },
+                      {
+                        "name": "type",
+                        "type": "string"
+                      },
+                      {
+                        "name": "realmId",
+                        "type": "string"
+                      },
+                      {
+                        "name": "clientId",
+                        "type": "string"
+                      },
+                      {
+                        "name": "userId",
+                        "type": "string"
+                      },
+                      {
+                        "name": "sessionId",
+                        "type": "string"
+                      },
+                      {
+                        "name": "ipAddress",
+                        "type": "string"
+                      },
+                      {
+                        "name": "error",
+                        "type": "string"
+                      },
+                      {
+                        "name": "details",
+                        "type": "dynamic"
+                      }
+                    ]
+                  }
+                },
+                "destinations": {
+                  "logAnalytics": [
+                    {
+                      "workspaceResourceId": "[variables('workspaceResourceId')]",
+                      "name": "clv2ws1"
+                    }
+                  ]
+                },
+                "dataFlows": [
+                  {
+                    "streams": [
+                      "Custom-Keycloak_AdminEvents_CL"
+                    ],
+                    "destinations": [
+                      "clv2ws1"
+                    ],
+                    "transformKql": "source | project TimeGenerated = datetime(1970-01-01) + ['time'] * 1ms, EventId = ['id'], RealmId = ['realmId'], AuthDetails = ['authDetails'], OperationType = ['operationType'], ResourceType = ['resourceType'], ResourcePath = ['resourcePath'], Representation = ['representation'], Error = ['error'], Details = ['details']",
+                    "outputStream": "Custom-Keycloak_AdminEvents_CL"
+                  },
+                  {
+                    "streams": [
+                      "Custom-Keycloak_UserEvents_CL"
+                    ],
+                    "destinations": [
+                      "clv2ws1"
+                    ],
+                    "transformKql": "source | project TimeGenerated = datetime(1970-01-01) + ['time'] * 1ms, EventId = ['id'], EventName = ['type'], RealmId = ['realmId'], ClientId = ['clientId'], UserId = ['userId'], SessionId = ['sessionId'], IpAddress = ['ipAddress'], Error = ['error'], Details = ['details']",
+                    "outputStream": "Custom-Keycloak_UserEvents_CL"
+                  }
+                ]
+              }
+            },
+            {
+              "name": "Keycloak_AdminEvents_CL",
+              "apiVersion": "2022-10-01",
+              "type": "Microsoft.OperationalInsights/workspaces/tables",
+              "location": "[parameters('workspace-location')]",
+              "kind": null,
+              "properties": {
+                "schema": {
+                  "name": "Keycloak_AdminEvents_CL",
+                  "columns": [
+                    {
+                      "name": "TimeGenerated",
+                      "type": "datetime"
+                    },
+                    {
+                      "name": "EventId",
+                      "type": "string"
+                    },
+                    {
+                      "name": "RealmId",
+                      "type": "string"
+                    },
+                    {
+                      "name": "AuthDetails",
+                      "type": "dynamic"
+                    },
+                    {
+                      "name": "OperationType",
+                      "type": "string"
+                    },
+                    {
+                      "name": "ResourceType",
+                      "type": "string"
+                    },
+                    {
+                      "name": "ResourcePath",
+                      "type": "string"
+                    },
+                    {
+                      "name": "Representation",
+                      "type": "string"
+                    },
+                    {
+                      "name": "Error",
+                      "type": "string"
+                    },
+                    {
+                      "name": "Details",
+                      "type": "dynamic"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "Keycloak_UserEvents_CL",
+              "apiVersion": "2022-10-01",
+              "type": "Microsoft.OperationalInsights/workspaces/tables",
+              "location": "[parameters('workspace-location')]",
+              "kind": null,
+              "properties": {
+                "schema": {
+                  "name": "Keycloak_UserEvents_CL",
+                  "columns": [
+                    {
+                      "name": "TimeGenerated",
+                      "type": "datetime"
+                    },
+                    {
+                      "name": "EventId",
+                      "type": "string"
+                    },
+                    {
+                      "name": "EventName",
+                      "type": "string"
+                    },
+                    {
+                      "name": "RealmId",
+                      "type": "string"
+                    },
+                    {
+                      "name": "ClientId",
+                      "type": "string"
+                    },
+                    {
+                      "name": "UserId",
+                      "type": "string"
+                    },
+                    {
+                      "name": "SessionId",
+                      "type": "string"
+                    },
+                    {
+                      "name": "IpAddress",
+                      "type": "string"
+                    },
+                    {
+                      "name": "Error",
+                      "type": "string"
+                    },
+                    {
+                      "name": "Details",
+                      "type": "dynamic"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "contentProductId": "[concat(take(variables('_solutionId'), 50),'-','dc','-', uniqueString(concat(variables('_solutionId'),'-','DataConnector','-',variables('_dataConnectorContentIdConnectorDefinition1'),'-', variables('dataConnectorCCPVersion'))))]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "version": "[variables('dataConnectorCCPVersion')]"
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',variables('_dataConnectorContentIdConnectorDefinition1'))]",
+      "apiVersion": "2022-09-01-preview",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectorDefinitions",
+      "location": "[parameters('workspace-location')]",
+      "kind": "Customizable",
+      "properties": {
+        "connectorUiConfig": {
+          "id": "KeycloakCCF",
+          "title": "Keycloak (via Codeless Connector Framework)",
+          "publisher": "Community",
+          "logo": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgd2lkdGg9Ijc1IiBoZWlnaHQ9Ijc1Ij48cGF0aCBmaWxsPSIjNEQ0RDREIiBkPSJtMTguNzQyIDEuMTgyLTEyLjQ5My4wMDJDNC4xNTUgNC43ODQgMi4wNzkgOC4zOTMgMCAxMi4wMDJjMi4wNzEgMy42MTIgNC4xNjIgNy4yMTQgNi4yNTIgMTAuODE2bDEyLjQ5LS4wMDQgMy4wODktNS40MDRoMi4xNTh2LS4wMDJIMjRMMjMuOTk2IDYuNTloLTIuMTY4ek04LjMyNyA0Ljc5MmgyLjA4MWwxLjA0IDEuOC0zLjEyIDUuNDEzIDMuMTE3IDUuNDAzLTEuMDM1IDEuODFIOC4zMjdhMjA0Ny41NjYgMjA0Ny41NjYgMCAwIDAtNC4xNjgtNy4yMDRDNS41NDcgOS42MDYgNi45MzcgNy4yIDguMzI3IDQuNzkyWm02LjI0MSAwIDIuMDg2LjAwM2MxLjM5MyAyLjQwNSAyLjc4IDQuODEzIDQuMTY2IDcuMjIybC00LjE2NyA3LjJoLTIuMDhjLS4zODItLjU2Mi0xLjAzOC0xLjgwOC0xLjAzOC0xLjgwOGwzLjEyMy01LjQwNS0zLjEyNC01LjQxM3oiLz48L3N2Zz4K",
+          "descriptionMarkdown": "Collects sign-ins, sign-in failures and administrator changes of a realm from the Keycloak API into Microsoft Sentinel. No Azure Function and no agent are needed.",
+          "graphQueries": [
+            {
+              "metricName": "Admin events",
+              "legend": "Keycloak_AdminEvents_CL",
+              "baseQuery": "Keycloak_AdminEvents_CL"
+            },
+            {
+              "metricName": "User events",
+              "legend": "Keycloak_UserEvents_CL",
+              "baseQuery": "Keycloak_UserEvents_CL"
+            }
+          ],
+          "dataTypes": [
+            {
+              "name": "Keycloak_AdminEvents_CL",
+              "lastDataReceivedQuery": "Keycloak_AdminEvents_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+            },
+            {
+              "name": "Keycloak_UserEvents_CL",
+              "lastDataReceivedQuery": "Keycloak_UserEvents_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+            }
+          ],
+          "sampleQueries": [
+            {
+              "description": "Latest events: Admin events",
+              "query": "Keycloak_AdminEvents_CL\n| sort by TimeGenerated desc\n| take 100"
+            },
+            {
+              "description": "Latest events: User events",
+              "query": "Keycloak_UserEvents_CL\n| sort by TimeGenerated desc\n| take 100"
+            }
+          ],
+          "connectivityCriteria": [
+            {
+              "type": "HasDataConnectors"
+            }
+          ],
+          "availability": {
+            "status": 1,
+            "isPreview": true
+          },
+          "permissions": {
+            "resourceProvider": [
+              {
+                "provider": "Microsoft.OperationalInsights/workspaces",
+                "permissionsDisplayText": "Read and Write permissions are required.",
+                "providerDisplayName": "Workspace",
+                "scope": "Workspace",
+                "requiredPermissions": {
+                  "write": true,
+                  "read": true,
+                  "delete": true
+                }
+              }
+            ],
+            "customs": [
+              {
+                "name": "Keycloak credentials",
+                "description": "1. Keycloak 26.2 or later is required, reachable from Azure over HTTPS. Release 26.2.0 has a bug on date filters (keycloak/keycloak#38911): use a later one.\n2. In **Realm settings > Events**, turn on **Save events** for the user events and the admin events. Turn on **Include representation** to see the content of each change.\n3. Create a confidential client with **Service accounts roles** only, and give its service account the **view-events** role of the **realm-management** client.\n4. From Keycloak 26.8, also add the **kc-admin-api** client scope to this client, as a **Default** scope. Without it the API answers 401."
+              }
+            ]
+          },
+          "instructionSteps": [
+            {
+              "title": "Connect Keycloak",
+              "description": "1. Keycloak 26.2 or later is required, reachable from Azure over HTTPS. Release 26.2.0 has a bug on date filters (keycloak/keycloak#38911): use a later one.\n2. In **Realm settings > Events**, turn on **Save events** for the user events and the admin events. Turn on **Include representation** to see the content of each change.\n3. Create a confidential client with **Service accounts roles** only, and give its service account the **view-events** role of the **realm-management** client.\n4. From Keycloak 26.8, also add the **kc-admin-api** client scope to this client, as a **Default** scope. Without it the API answers 401.",
+              "instructions": [
+                {
+                  "type": "Textbox",
+                  "parameters": {
+                    "label": "Keycloak URL",
+                    "placeholder": "https://sso.example.com",
+                    "type": "text",
+                    "name": "apiUrl"
+                  }
+                },
+                {
+                  "type": "Textbox",
+                  "parameters": {
+                    "label": "Realm",
+                    "placeholder": "my-realm",
+                    "type": "text",
+                    "name": "realm"
+                  }
+                },
+                {
+                  "type": "Textbox",
+                  "parameters": {
+                    "label": "Client ID",
+                    "placeholder": "sentinel",
+                    "type": "text",
+                    "name": "clientId"
+                  }
+                },
+                {
+                  "type": "Textbox",
+                  "parameters": {
+                    "label": "Client secret",
+                    "placeholder": "Client secret",
+                    "type": "password",
+                    "name": "clientSecret"
+                  }
+                },
+                {
+                  "type": "ConnectionToggleButton",
+                  "parameters": {
+                    "connectLabel": "Connect",
+                    "disconnectLabel": "Disconnect",
+                    "name": "toggle"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnectorDefinition1')))]",
+      "apiVersion": "2022-01-01-preview",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+      "properties": {
+        "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectorDefinitions', variables('_dataConnectorContentIdConnectorDefinition1'))]",
+        "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+        "kind": "DataConnector",
+        "version": "[variables('dataConnectorCCPVersion')]",
+        "source": {
+          "sourceId": "[variables('_solutionId')]",
+          "name": "[variables('_solutionName')]",
+          "kind": "Solution"
+        },
+        "author": {
+          "name": "Ali Zemour",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Ali Zemour",
+          "email": "ali.zemour@gmail.com",
+          "tier": "Community",
+          "link": "https://github.com/zmour/keycloak_iam_audit_for_splunk/issues"
+        },
+        "dependencies": {
+          "criteria": [
+            {
+              "version": "[variables('dataConnectorCCPVersion')]",
+              "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+              "kind": "ResourcesDataConnector"
+            }
+          ]
+        }
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('dataConnectorTemplateNameConnections1'), variables('dataConnectorCCPVersion'))]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+        "displayName": "Keycloak (via Codeless Connector Framework)",
+        "contentKind": "ResourcesDataConnector",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('dataConnectorCCPVersion')]",
+          "parameters": {
+            "guidValue": {
+              "defaultValue": "[[newGuid()]",
+              "type": "securestring"
+            },
+            "innerWorkspace": {
+              "defaultValue": "[parameters('workspace')]",
+              "type": "securestring"
+            },
+            "connectorDefinitionName": {
+              "defaultValue": "Keycloak (via Codeless Connector Framework)",
+              "type": "securestring",
+              "minLength": 1
+            },
+            "workspace": {
+              "defaultValue": "[parameters('workspace')]",
+              "type": "securestring"
+            },
+            "dcrConfig": {
+              "defaultValue": {
+                "dataCollectionEndpoint": "data collection Endpoint",
+                "dataCollectionRuleImmutableId": "data collection rule immutableId"
+              },
+              "type": "object"
+            },
+            "apiUrl": {
+              "defaultValue": "apiUrl",
+              "type": "securestring",
+              "minLength": 1
+            },
+            "realm": {
+              "defaultValue": "realm",
+              "type": "securestring",
+              "minLength": 1
+            },
+            "clientId": {
+              "defaultValue": "clientId",
+              "type": "securestring",
+              "minLength": 1
+            },
+            "clientSecret": {
+              "defaultValue": "clientSecret",
+              "type": "securestring",
+              "minLength": 1
+            }
+          },
+          "variables": {
+            "_dataConnectorContentIdConnections1": "[variables('_dataConnectorContentIdConnections1')]"
+          },
+          "resources": [
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnections1')))]",
+              "apiVersion": "2022-01-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "properties": {
+                "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectors', variables('_dataConnectorContentIdConnections1'))]",
+                "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+                "kind": "ResourcesDataConnector",
+                "version": "[variables('dataConnectorCCPVersion')]",
+                "source": {
+                  "sourceId": "[variables('_solutionId')]",
+                  "name": "[variables('_solutionName')]",
+                  "kind": "Solution"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/keycloak_iam_audit_for_splunk/issues"
+                }
+              }
+            },
+            {
+              "name": "[[concat(parameters('innerWorkspace'),'/Microsoft.SecurityInsights/', 'KeycloakAdminEventsPoller', parameters('guidValue'))]",
+              "apiVersion": "2023-02-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectors",
+              "location": "[parameters('workspace-location')]",
+              "kind": "RestApiPoller",
+              "properties": {
+                "connectorDefinitionName": "KeycloakCCF",
+                "dataType": "Keycloak_AdminEvents_CL",
+                "dcrConfig": {
+                  "dataCollectionEndpoint": "[[parameters('dcrConfig').dataCollectionEndpoint]",
+                  "dataCollectionRuleImmutableId": "[[parameters('dcrConfig').dataCollectionRuleImmutableId]",
+                  "streamName": "Custom-Keycloak_AdminEvents_CL"
+                },
+                "auth": {
+                  "type": "OAuth2",
+                  "ClientId": "[[parameters('clientId')]",
+                  "ClientSecret": "[[parameters('clientSecret')]",
+                  "GrantType": "client_credentials",
+                  "TokenEndpoint": "[[concat(parameters('apiUrl'), '/realms/', parameters('realm'), '/protocol/openid-connect/token')]",
+                  "TokenEndpointHeaders": {
+                    "Content-Type": "application/x-www-form-urlencoded"
+                  }
+                },
+                "request": {
+                  "apiEndpoint": "[[concat(parameters('apiUrl'), '/admin/realms/', parameters('realm'), '/admin-events')]",
+                  "httpMethod": "GET",
+                  "queryWindowInMin": 5,
+                  "queryTimeFormat": "UnixTimestampInMills",
+                  "startTimeAttributeName": "dateFrom",
+                  "endTimeAttributeName": "dateTo",
+                  "rateLimitQps": 2,
+                  "retryCount": 3,
+                  "timeoutInSeconds": 60,
+                  "headers": {
+                    "Accept": "application/json"
+                  },
+                  "queryParameters": {
+                    "direction": "asc"
+                  }
+                },
+                "response": {
+                  "eventsJsonPaths": [
+                    "$"
+                  ],
+                  "format": "json"
+                },
+                "isActive": true,
+                "paging": {
+                  "pagingType": "Offset",
+                  "offsetParaName": "first",
+                  "pageSize": 100,
+                  "pageSizeParameterName": "max"
+                }
+              }
+            },
+            {
+              "name": "[[concat(parameters('innerWorkspace'),'/Microsoft.SecurityInsights/', 'KeycloakUserEventsPoller', parameters('guidValue'))]",
+              "apiVersion": "2023-02-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectors",
+              "location": "[parameters('workspace-location')]",
+              "kind": "RestApiPoller",
+              "properties": {
+                "connectorDefinitionName": "KeycloakCCF",
+                "dataType": "Keycloak_UserEvents_CL",
+                "dcrConfig": {
+                  "dataCollectionEndpoint": "[[parameters('dcrConfig').dataCollectionEndpoint]",
+                  "dataCollectionRuleImmutableId": "[[parameters('dcrConfig').dataCollectionRuleImmutableId]",
+                  "streamName": "Custom-Keycloak_UserEvents_CL"
+                },
+                "auth": {
+                  "type": "OAuth2",
+                  "ClientId": "[[parameters('clientId')]",
+                  "ClientSecret": "[[parameters('clientSecret')]",
+                  "GrantType": "client_credentials",
+                  "TokenEndpoint": "[[concat(parameters('apiUrl'), '/realms/', parameters('realm'), '/protocol/openid-connect/token')]",
+                  "TokenEndpointHeaders": {
+                    "Content-Type": "application/x-www-form-urlencoded"
+                  }
+                },
+                "request": {
+                  "apiEndpoint": "[[concat(parameters('apiUrl'), '/admin/realms/', parameters('realm'), '/events')]",
+                  "httpMethod": "GET",
+                  "queryWindowInMin": 5,
+                  "queryTimeFormat": "UnixTimestampInMills",
+                  "startTimeAttributeName": "dateFrom",
+                  "endTimeAttributeName": "dateTo",
+                  "rateLimitQps": 2,
+                  "retryCount": 3,
+                  "timeoutInSeconds": 60,
+                  "headers": {
+                    "Accept": "application/json"
+                  },
+                  "queryParameters": {
+                    "direction": "asc"
+                  }
+                },
+                "response": {
+                  "eventsJsonPaths": [
+                    "$"
+                  ],
+                  "format": "json"
+                },
+                "isActive": true,
+                "paging": {
+                  "pagingType": "Offset",
+                  "offsetParaName": "first",
+                  "pageSize": 100,
+                  "pageSizeParameterName": "max"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "contentProductId": "[concat(take(variables('_solutionId'), 50),'-','rdc','-', uniqueString(concat(variables('_solutionId'),'-','ResourcesDataConnector','-',variables('_dataConnectorContentIdConnections1'),'-', variables('dataConnectorCCPVersion'))))]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "version": "[variables('dataConnectorCCPVersion')]"
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('parserObject1').parserTemplateSpecName1]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "KeycloakAuditEvent Data Parser with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('parserObject1').parserVersion1]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "name": "[variables('parserObject1')._parserName1]",
+              "apiVersion": "2025-07-01",
+              "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "eTag": "*",
+                "displayName": "Parser for KeycloakAuditEvent",
+                "category": "Microsoft Sentinel Parser",
+                "functionAlias": "KeycloakAuditEvent",
+                "query": "Keycloak_AdminEvents_CL\n| extend Operation = strcat(OperationType, \" \", ResourceType), Object = ResourcePath\n| extend EventType = case(OperationType == \"CREATE\", \"Create\", OperationType == \"DELETE\", \"Delete\", OperationType == \"UPDATE\", \"Set\", \"Other\")\n| extend EventResult = iff(isempty(Error), \"Success\", \"Failure\"), EventResultDetails = Error\n| extend ActorUserId = tostring(AuthDetails.userId), SrcIpAddr = tostring(AuthDetails.ipAddress), ActingAppId = tostring(AuthDetails.clientId)\n| extend ActorUsername = ActorUserId, ObjectCategory = ResourceType\n| extend EventVendor = \"Keycloak\", EventProduct = \"Keycloak\", EventSchema = \"AuditEvent\", EventOriginalUid = EventId\n",
+                "functionParameters": "",
+                "version": 2,
+                "tags": [
+                  {
+                    "name": "description",
+                    "value": ""
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('Parser-', last(split(variables('parserObject1')._parserId1,'/'))))]",
+              "dependsOn": [
+                "[variables('parserObject1')._parserId1]"
+              ],
+              "properties": {
+                "parentId": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'KeycloakAuditEvent')]",
+                "contentId": "[variables('parserObject1').parserContentId1]",
+                "kind": "Parser",
+                "version": "[variables('parserObject1').parserVersion1]",
+                "source": {
+                  "name": "Keycloak",
+                  "kind": "Solution",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/keycloak_iam_audit_for_splunk/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('parserObject1').parserContentId1]",
+        "contentKind": "Parser",
+        "displayName": "Parser for KeycloakAuditEvent",
+        "contentProductId": "[concat(take(variables('_solutionId'),50),'-','pr','-', uniqueString(concat(variables('_solutionId'),'-','Parser','-',variables('parserObject1').parserContentId1,'-', '1.0.0')))]",
+        "id": "[concat(take(variables('_solutionId'),50),'-','pr','-', uniqueString(concat(variables('_solutionId'),'-','Parser','-',variables('parserObject1').parserContentId1,'-', '1.0.0')))]",
+        "version": "[variables('parserObject1').parserVersion1]"
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+      "apiVersion": "2025-07-01",
+      "name": "[variables('parserObject1')._parserName1]",
+      "location": "[parameters('workspace-location')]",
+      "properties": {
+        "eTag": "*",
+        "displayName": "Parser for KeycloakAuditEvent",
+        "category": "Microsoft Sentinel Parser",
+        "functionAlias": "KeycloakAuditEvent",
+        "query": "Keycloak_AdminEvents_CL\n| extend Operation = strcat(OperationType, \" \", ResourceType), Object = ResourcePath\n| extend EventType = case(OperationType == \"CREATE\", \"Create\", OperationType == \"DELETE\", \"Delete\", OperationType == \"UPDATE\", \"Set\", \"Other\")\n| extend EventResult = iff(isempty(Error), \"Success\", \"Failure\"), EventResultDetails = Error\n| extend ActorUserId = tostring(AuthDetails.userId), SrcIpAddr = tostring(AuthDetails.ipAddress), ActingAppId = tostring(AuthDetails.clientId)\n| extend ActorUsername = ActorUserId, ObjectCategory = ResourceType\n| extend EventVendor = \"Keycloak\", EventProduct = \"Keycloak\", EventSchema = \"AuditEvent\", EventOriginalUid = EventId\n",
+        "functionParameters": "",
+        "version": 2,
+        "tags": [
+          {
+            "name": "description",
+            "value": ""
+          }
+        ]
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+      "apiVersion": "2022-01-01-preview",
+      "location": "[parameters('workspace-location')]",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('Parser-', last(split(variables('parserObject1')._parserId1,'/'))))]",
+      "dependsOn": [
+        "[variables('parserObject1')._parserId1]"
+      ],
+      "properties": {
+        "parentId": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'KeycloakAuditEvent')]",
+        "contentId": "[variables('parserObject1').parserContentId1]",
+        "kind": "Parser",
+        "version": "[variables('parserObject1').parserVersion1]",
+        "source": {
+          "kind": "Solution",
+          "name": "Keycloak",
+          "sourceId": "[variables('_solutionId')]"
+        },
+        "author": {
+          "name": "Ali Zemour",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Ali Zemour",
+          "email": "ali.zemour@gmail.com",
+          "tier": "Community",
+          "link": "https://github.com/zmour/keycloak_iam_audit_for_splunk/issues"
+        }
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('parserObject2').parserTemplateSpecName2]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "KeycloakAuthentication Data Parser with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('parserObject2').parserVersion2]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "name": "[variables('parserObject2')._parserName2]",
+              "apiVersion": "2025-07-01",
+              "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "eTag": "*",
+                "displayName": "Parser for KeycloakAuthentication",
+                "category": "Microsoft Sentinel Parser",
+                "functionAlias": "KeycloakAuthentication",
+                "query": "Keycloak_UserEvents_CL\n| where EventName in (\"LOGIN\", \"LOGIN_ERROR\", \"LOGOUT\", \"LOGOUT_ERROR\", \"CLIENT_LOGIN\", \"CLIENT_LOGIN_ERROR\", \"IDENTITY_PROVIDER_LOGIN\", \"IDENTITY_PROVIDER_LOGIN_ERROR\")\n| extend EventType = iff(EventName startswith \"LOGOUT\", \"Logoff\", \"Logon\"), EventResult = iff(EventName endswith \"_ERROR\", \"Failure\", \"Success\")\n| extend TargetUserId = UserId, TargetUsername = coalesce(tostring(Details.username), UserId), TargetAppId = ClientId, SrcIpAddr = IpAddress, TargetSessionId = SessionId, EventResultDetails = Error\n| extend ActorUsername = TargetUsername\n| extend EventVendor = \"Keycloak\", EventProduct = \"Keycloak\", EventSchema = \"Authentication\", EventOriginalUid = EventId\n",
+                "functionParameters": "",
+                "version": 2,
+                "tags": [
+                  {
+                    "name": "description",
+                    "value": ""
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('Parser-', last(split(variables('parserObject2')._parserId2,'/'))))]",
+              "dependsOn": [
+                "[variables('parserObject2')._parserId2]"
+              ],
+              "properties": {
+                "parentId": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'KeycloakAuthentication')]",
+                "contentId": "[variables('parserObject2').parserContentId2]",
+                "kind": "Parser",
+                "version": "[variables('parserObject2').parserVersion2]",
+                "source": {
+                  "name": "Keycloak",
+                  "kind": "Solution",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/keycloak_iam_audit_for_splunk/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('parserObject2').parserContentId2]",
+        "contentKind": "Parser",
+        "displayName": "Parser for KeycloakAuthentication",
+        "contentProductId": "[concat(take(variables('_solutionId'),50),'-','pr','-', uniqueString(concat(variables('_solutionId'),'-','Parser','-',variables('parserObject2').parserContentId2,'-', '1.0.0')))]",
+        "id": "[concat(take(variables('_solutionId'),50),'-','pr','-', uniqueString(concat(variables('_solutionId'),'-','Parser','-',variables('parserObject2').parserContentId2,'-', '1.0.0')))]",
+        "version": "[variables('parserObject2').parserVersion2]"
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+      "apiVersion": "2025-07-01",
+      "name": "[variables('parserObject2')._parserName2]",
+      "location": "[parameters('workspace-location')]",
+      "properties": {
+        "eTag": "*",
+        "displayName": "Parser for KeycloakAuthentication",
+        "category": "Microsoft Sentinel Parser",
+        "functionAlias": "KeycloakAuthentication",
+        "query": "Keycloak_UserEvents_CL\n| where EventName in (\"LOGIN\", \"LOGIN_ERROR\", \"LOGOUT\", \"LOGOUT_ERROR\", \"CLIENT_LOGIN\", \"CLIENT_LOGIN_ERROR\", \"IDENTITY_PROVIDER_LOGIN\", \"IDENTITY_PROVIDER_LOGIN_ERROR\")\n| extend EventType = iff(EventName startswith \"LOGOUT\", \"Logoff\", \"Logon\"), EventResult = iff(EventName endswith \"_ERROR\", \"Failure\", \"Success\")\n| extend TargetUserId = UserId, TargetUsername = coalesce(tostring(Details.username), UserId), TargetAppId = ClientId, SrcIpAddr = IpAddress, TargetSessionId = SessionId, EventResultDetails = Error\n| extend ActorUsername = TargetUsername\n| extend EventVendor = \"Keycloak\", EventProduct = \"Keycloak\", EventSchema = \"Authentication\", EventOriginalUid = EventId\n",
+        "functionParameters": "",
+        "version": 2,
+        "tags": [
+          {
+            "name": "description",
+            "value": ""
+          }
+        ]
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+      "apiVersion": "2022-01-01-preview",
+      "location": "[parameters('workspace-location')]",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('Parser-', last(split(variables('parserObject2')._parserId2,'/'))))]",
+      "dependsOn": [
+        "[variables('parserObject2')._parserId2]"
+      ],
+      "properties": {
+        "parentId": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'KeycloakAuthentication')]",
+        "contentId": "[variables('parserObject2').parserContentId2]",
+        "kind": "Parser",
+        "version": "[variables('parserObject2').parserVersion2]",
+        "source": {
+          "kind": "Solution",
+          "name": "Keycloak",
+          "sourceId": "[variables('_solutionId')]"
+        },
+        "author": {
+          "name": "Ali Zemour",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Ali Zemour",
+          "email": "ali.zemour@gmail.com",
+          "tier": "Community",
+          "link": "https://github.com/zmour/keycloak_iam_audit_for_splunk/issues"
+        }
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('analyticRuleObject1').analyticRuleTemplateSpecName1]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "KeycloakPasswordSprayingFromOneIpAddress_AnalyticalRules Analytics Rule with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('analyticRuleObject1').analyticRuleVersion1]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+              "name": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+              "apiVersion": "2023-02-01-preview",
+              "kind": "Scheduled",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "description": "At least 10 different accounts failed to sign in from the same address in one hour. Add the addresses of your proxies to the exclusion list.",
+                "displayName": "Keycloak - Password spraying from one IP address",
+                "enabled": false,
+                "query": "let excludedAddresses = dynamic([]);\nKeycloakAuthentication\n| where EventName == \"LOGIN_ERROR\" and isnotempty(SrcIpAddr) and SrcIpAddr !in (excludedAddresses)\n| summarize Accounts = dcount(TargetUsername), Users = make_set(TargetUsername, 50), Errors = make_set(EventResultDetails, 10), StartTime = min(TimeGenerated), EndTime = max(TimeGenerated) by SrcIpAddr\n| where Accounts >= 10\n| extend ActorUsername = tostring(Users[0])\n",
+                "queryFrequency": "PT1H",
+                "queryPeriod": "PT1H",
+                "severity": "Medium",
+                "suppressionDuration": "PT1H",
+                "suppressionEnabled": false,
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "status": "Available",
+                "requiredDataConnectors": [
+                  {
+                    "dataTypes": [
+                      "Keycloak_UserEvents_CL"
+                    ],
+                    "connectorId": "KeycloakCCF"
+                  }
+                ],
+                "tactics": [
+                  "CredentialAccess"
+                ],
+                "techniques": [
+                  "T1110"
+                ],
+                "entityMappings": [
+                  {
+                    "fieldMappings": [
+                      {
+                        "columnName": "ActorUsername",
+                        "identifier": "Name"
+                      }
+                    ],
+                    "entityType": "Account"
+                  },
+                  {
+                    "fieldMappings": [
+                      {
+                        "columnName": "SrcIpAddr",
+                        "identifier": "Address"
+                      }
+                    ],
+                    "entityType": "IP"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('AnalyticsRule-', last(split(variables('analyticRuleObject1').analyticRuleId1,'/'))))]",
+              "properties": {
+                "description": "Keycloak Analytics Rule 1",
+                "parentId": "[variables('analyticRuleObject1').analyticRuleId1]",
+                "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+                "kind": "AnalyticsRule",
+                "version": "[variables('analyticRuleObject1').analyticRuleVersion1]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "Keycloak",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/keycloak_iam_audit_for_splunk/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+        "contentKind": "AnalyticsRule",
+        "displayName": "Keycloak - Password spraying from one IP address",
+        "contentProductId": "[variables('analyticRuleObject1')._analyticRulecontentProductId1]",
+        "id": "[variables('analyticRuleObject1')._analyticRulecontentProductId1]",
+        "version": "[variables('analyticRuleObject1').analyticRuleVersion1]"
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('analyticRuleObject2').analyticRuleTemplateSpecName2]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "KeycloakSignInAfterRepeatedFailures_AnalyticalRules Analytics Rule with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('analyticRuleObject2').analyticRuleVersion2]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+              "name": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+              "apiVersion": "2023-02-01-preview",
+              "kind": "Scheduled",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "description": "An account signed in after at least 10 failures in the same hour. The password may have been guessed.",
+                "displayName": "Keycloak - Sign-in after repeated failures",
+                "enabled": false,
+                "query": "KeycloakAuthentication\n| where EventName in (\"LOGIN\", \"LOGIN_ERROR\")\n| summarize Failures = countif(EventResult == \"Failure\"), LastFailure = maxif(TimeGenerated, EventResult == \"Failure\"), LastSuccess = maxif(TimeGenerated, EventResult == \"Success\"), Addresses = make_set(SrcIpAddr, 50) by ActorUsername\n| where Failures >= 10 and LastSuccess > LastFailure\n| extend SrcIpAddr = tostring(Addresses[0])\n",
+                "queryFrequency": "PT1H",
+                "queryPeriod": "PT1H",
+                "severity": "Medium",
+                "suppressionDuration": "PT1H",
+                "suppressionEnabled": false,
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "status": "Available",
+                "requiredDataConnectors": [
+                  {
+                    "dataTypes": [
+                      "Keycloak_UserEvents_CL"
+                    ],
+                    "connectorId": "KeycloakCCF"
+                  }
+                ],
+                "tactics": [
+                  "CredentialAccess",
+                  "InitialAccess"
+                ],
+                "techniques": [
+                  "T1110",
+                  "T1078"
+                ],
+                "entityMappings": [
+                  {
+                    "fieldMappings": [
+                      {
+                        "columnName": "ActorUsername",
+                        "identifier": "Name"
+                      }
+                    ],
+                    "entityType": "Account"
+                  },
+                  {
+                    "fieldMappings": [
+                      {
+                        "columnName": "SrcIpAddr",
+                        "identifier": "Address"
+                      }
+                    ],
+                    "entityType": "IP"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('AnalyticsRule-', last(split(variables('analyticRuleObject2').analyticRuleId2,'/'))))]",
+              "properties": {
+                "description": "Keycloak Analytics Rule 2",
+                "parentId": "[variables('analyticRuleObject2').analyticRuleId2]",
+                "contentId": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+                "kind": "AnalyticsRule",
+                "version": "[variables('analyticRuleObject2').analyticRuleVersion2]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "Keycloak",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/keycloak_iam_audit_for_splunk/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+        "contentKind": "AnalyticsRule",
+        "displayName": "Keycloak - Sign-in after repeated failures",
+        "contentProductId": "[variables('analyticRuleObject2')._analyticRulecontentProductId2]",
+        "id": "[variables('analyticRuleObject2')._analyticRulecontentProductId2]",
+        "version": "[variables('analyticRuleObject2').analyticRuleVersion2]"
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('analyticRuleObject3').analyticRuleTemplateSpecName3]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "KeycloakRoleGivenToAUserOrAGroup_AnalyticalRules Analytics Rule with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('analyticRuleObject3').analyticRuleVersion3]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+              "name": "[variables('analyticRuleObject3')._analyticRulecontentId3]",
+              "apiVersion": "2023-02-01-preview",
+              "kind": "Scheduled",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "description": "An administrator added a realm or client role to a user or a group. Check that the change was requested.",
+                "displayName": "Keycloak - Role given to a user or a group",
+                "enabled": false,
+                "query": "KeycloakAuditEvent\n| where OperationType == \"CREATE\" and ResourceType in (\"REALM_ROLE_MAPPING\", \"CLIENT_ROLE_MAPPING\") and EventResult == \"Success\"\n| project TimeGenerated, ActorUsername, ActingAppId, Operation, Object, Representation, SrcIpAddr = tostring(AuthDetails.ipAddress)\n",
+                "queryFrequency": "PT1H",
+                "queryPeriod": "PT1H",
+                "severity": "Medium",
+                "suppressionDuration": "PT1H",
+                "suppressionEnabled": false,
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "status": "Available",
+                "requiredDataConnectors": [
+                  {
+                    "dataTypes": [
+                      "Keycloak_AdminEvents_CL"
+                    ],
+                    "connectorId": "KeycloakCCF"
+                  }
+                ],
+                "tactics": [
+                  "PrivilegeEscalation",
+                  "Persistence"
+                ],
+                "techniques": [
+                  "T1098"
+                ],
+                "entityMappings": [
+                  {
+                    "fieldMappings": [
+                      {
+                        "columnName": "ActorUsername",
+                        "identifier": "Name"
+                      }
+                    ],
+                    "entityType": "Account"
+                  },
+                  {
+                    "fieldMappings": [
+                      {
+                        "columnName": "SrcIpAddr",
+                        "identifier": "Address"
+                      }
+                    ],
+                    "entityType": "IP"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('AnalyticsRule-', last(split(variables('analyticRuleObject3').analyticRuleId3,'/'))))]",
+              "properties": {
+                "description": "Keycloak Analytics Rule 3",
+                "parentId": "[variables('analyticRuleObject3').analyticRuleId3]",
+                "contentId": "[variables('analyticRuleObject3')._analyticRulecontentId3]",
+                "kind": "AnalyticsRule",
+                "version": "[variables('analyticRuleObject3').analyticRuleVersion3]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "Keycloak",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/keycloak_iam_audit_for_splunk/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('analyticRuleObject3')._analyticRulecontentId3]",
+        "contentKind": "AnalyticsRule",
+        "displayName": "Keycloak - Role given to a user or a group",
+        "contentProductId": "[variables('analyticRuleObject3')._analyticRulecontentProductId3]",
+        "id": "[variables('analyticRuleObject3')._analyticRulecontentProductId3]",
+        "version": "[variables('analyticRuleObject3').analyticRuleVersion3]"
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('analyticRuleObject4').analyticRuleTemplateSpecName4]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "KeycloakEventSettingsChanged_AnalyticalRules Analytics Rule with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('analyticRuleObject4').analyticRuleVersion4]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+              "name": "[variables('analyticRuleObject4')._analyticRulecontentId4]",
+              "apiVersion": "2023-02-01-preview",
+              "kind": "Scheduled",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "description": "The event settings of the realm were changed. Turning off events hides later actions.",
+                "displayName": "Keycloak - Event settings changed",
+                "enabled": false,
+                "query": "KeycloakAuditEvent\n| where ResourceType == \"REALM\" and OperationType == \"UPDATE\" and ResourcePath has \"events/config\"\n| project TimeGenerated, ActorUsername, ActingAppId, Operation, Object, Representation, SrcIpAddr = tostring(AuthDetails.ipAddress)\n",
+                "queryFrequency": "PT1H",
+                "queryPeriod": "PT1H",
+                "severity": "High",
+                "suppressionDuration": "PT1H",
+                "suppressionEnabled": false,
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "status": "Available",
+                "requiredDataConnectors": [
+                  {
+                    "dataTypes": [
+                      "Keycloak_AdminEvents_CL"
+                    ],
+                    "connectorId": "KeycloakCCF"
+                  }
+                ],
+                "tactics": [
+                  "DefenseEvasion"
+                ],
+                "techniques": [
+                  "T1562"
+                ],
+                "entityMappings": [
+                  {
+                    "fieldMappings": [
+                      {
+                        "columnName": "ActorUsername",
+                        "identifier": "Name"
+                      }
+                    ],
+                    "entityType": "Account"
+                  },
+                  {
+                    "fieldMappings": [
+                      {
+                        "columnName": "SrcIpAddr",
+                        "identifier": "Address"
+                      }
+                    ],
+                    "entityType": "IP"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('AnalyticsRule-', last(split(variables('analyticRuleObject4').analyticRuleId4,'/'))))]",
+              "properties": {
+                "description": "Keycloak Analytics Rule 4",
+                "parentId": "[variables('analyticRuleObject4').analyticRuleId4]",
+                "contentId": "[variables('analyticRuleObject4')._analyticRulecontentId4]",
+                "kind": "AnalyticsRule",
+                "version": "[variables('analyticRuleObject4').analyticRuleVersion4]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "Keycloak",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/keycloak_iam_audit_for_splunk/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('analyticRuleObject4')._analyticRulecontentId4]",
+        "contentKind": "AnalyticsRule",
+        "displayName": "Keycloak - Event settings changed",
+        "contentProductId": "[variables('analyticRuleObject4')._analyticRulecontentProductId4]",
+        "id": "[variables('analyticRuleObject4')._analyticRulecontentProductId4]",
+        "version": "[variables('analyticRuleObject4').analyticRuleVersion4]"
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('huntingQueryObject1').huntingQueryTemplateSpecName1]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "KeycloakClientAndIdentityProviderChanges_HuntingQueries Hunting Query with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('huntingQueryObject1').huntingQueryVersion1]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.OperationalInsights/savedSearches",
+              "apiVersion": "2025-07-01",
+              "name": "Keycloak_Hunting_Query_1",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "eTag": "*",
+                "displayName": "Keycloak - client and identity provider changes",
+                "category": "Hunting Queries",
+                "query": "KeycloakAuditEvent\n| where ResourceType in (\"CLIENT\", \"IDENTITY_PROVIDER\", \"IDENTITY_PROVIDER_MAPPER\", \"PROTOCOL_MAPPER\") and OperationType in (\"CREATE\", \"UPDATE\", \"DELETE\", \"ACTION\")\n| summarize Changes = count(), Objects = make_set(Object, 50), LastChange = max(TimeGenerated) by ActorUsername, Operation, SrcIpAddr = tostring(AuthDetails.ipAddress)\n",
+                "version": 2,
+                "tags": [
+                  {
+                    "name": "description",
+                    "value": "Lists changes to clients, client secrets and identity providers. A new redirect address or provider can give access to accounts."
+                  },
+                  {
+                    "name": "tactics",
+                    "value": "Persistence"
+                  },
+                  {
+                    "name": "techniques",
+                    "value": "T1098,T1556"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('HuntingQuery-', last(split(resourceId('Microsoft.OperationalInsights/savedSearches', variables('huntingQueryObject1')._huntingQuerycontentId1),'/'))))]",
+              "properties": {
+                "description": "Keycloak Hunting Query 1",
+                "parentId": "[resourceId('Microsoft.OperationalInsights/savedSearches', variables('huntingQueryObject1')._huntingQuerycontentId1)]",
+                "contentId": "[variables('huntingQueryObject1')._huntingQuerycontentId1]",
+                "kind": "HuntingQuery",
+                "version": "[variables('huntingQueryObject1').huntingQueryVersion1]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "Keycloak",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/keycloak_iam_audit_for_splunk/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('huntingQueryObject1')._huntingQuerycontentId1]",
+        "contentKind": "HuntingQuery",
+        "displayName": "Keycloak - client and identity provider changes",
+        "contentProductId": "[concat(take(variables('_solutionId'),50),'-','hq','-', uniqueString(concat(variables('_solutionId'),'-','HuntingQuery','-',variables('huntingQueryObject1')._huntingQuerycontentId1,'-', '1.0.0')))]",
+        "id": "[concat(take(variables('_solutionId'),50),'-','hq','-', uniqueString(concat(variables('_solutionId'),'-','HuntingQuery','-',variables('huntingQueryObject1')._huntingQuerycontentId1,'-', '1.0.0')))]",
+        "version": "1.0.0"
+      },
+      "condition": "[parameters('DeployHuntingQuery')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentPackages",
+      "apiVersion": "2023-04-01-preview",
+      "location": "[parameters('workspace-location')]",
+      "properties": {
+        "version": "3.2.2",
+        "kind": "Solution",
+        "contentSchemaVersion": "3.0.0",
+        "displayName": "Keycloak",
+        "publisherDisplayName": "Ali Zemour",
+        "descriptionHtml": "<p><strong>Note:</strong> Please refer to the following before installing the solution:</p>\n<p>• Review the solution <a href=\"https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/Keycloak/ReleaseNotes.md\">Release Notes</a></p>\n<p>• There may be <a href=\"https://aka.ms/sentinelsolutionsknownissues\">known issues</a> pertaining to this Solution, please refer to them before installing.</p>\n<p>The Keycloak solution for Microsoft Sentinel collects sign-ins, sign-in failures and administrator changes of a realm through the Codeless Connector Framework (CCF).</p>\n<p><strong>Data Connectors:</strong> 1, <strong>Parsers:</strong> 2, <strong>Analytic Rules:</strong> 4, <strong>Hunting Queries:</strong> 1</p>\n<p><a href=\"https://aka.ms/azuresentinel\">Learn more about Microsoft Sentinel</a> | <a href=\"https://aka.ms/azuresentinelsolutionsdoc\">Learn more about Solutions</a></p>\n",
+        "contentKind": "Solution",
+        "contentProductId": "[variables('_solutioncontentProductId')]",
+        "id": "[variables('_solutioncontentProductId')]",
+        "icon": "<img src=\"https://raw.githubusercontent.com/Azure/Azure-Sentinel/master/Logos/Keycloak.svg\" width=\"75px\" height=\"75px\">",
+        "contentId": "[variables('_solutionId')]",
+        "parentId": "[variables('_solutionId')]",
+        "source": {
+          "kind": "Solution",
+          "name": "Keycloak",
+          "sourceId": "[variables('_solutionId')]"
+        },
+        "author": {
+          "name": "Ali Zemour",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Ali Zemour",
+          "email": "ali.zemour@gmail.com",
+          "tier": "Community",
+          "link": "https://github.com/zmour/keycloak_iam_audit_for_splunk/issues"
+        },
+        "dependencies": {
+          "operator": "AND",
+          "criteria": [
+            {
+              "kind": "DataConnector",
+              "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+              "version": "[variables('dataConnectorCCPVersion')]"
+            },
+            {
+              "kind": "Parser",
+              "contentId": "[variables('parserObject1').parserContentId1]",
+              "version": "[variables('parserObject1').parserVersion1]"
+            },
+            {
+              "kind": "Parser",
+              "contentId": "[variables('parserObject2').parserContentId2]",
+              "version": "[variables('parserObject2').parserVersion2]"
+            },
+            {
+              "kind": "AnalyticsRule",
+              "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+              "version": "[variables('analyticRuleObject1').analyticRuleVersion1]"
+            },
+            {
+              "kind": "AnalyticsRule",
+              "contentId": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+              "version": "[variables('analyticRuleObject2').analyticRuleVersion2]"
+            },
+            {
+              "kind": "AnalyticsRule",
+              "contentId": "[variables('analyticRuleObject3')._analyticRulecontentId3]",
+              "version": "[variables('analyticRuleObject3').analyticRuleVersion3]"
+            },
+            {
+              "kind": "AnalyticsRule",
+              "contentId": "[variables('analyticRuleObject4')._analyticRulecontentId4]",
+              "version": "[variables('analyticRuleObject4').analyticRuleVersion4]"
+            },
+            {
+              "kind": "HuntingQuery",
+              "contentId": "[variables('huntingQueryObject1')._huntingQuerycontentId1]",
+              "version": "[variables('huntingQueryObject1').huntingQueryVersion1]"
+            }
+          ]
+        },
+        "firstPublishDate": "2026-12-28",
+        "providers": [
+          "Community"
+        ],
+        "categories": {
+          "domains": [
+            "Identity",
+            "Security - Others"
+          ]
+        }
+      },
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('_solutionId'))]"
+    }
+  ],
+  "outputs": {}
+}
