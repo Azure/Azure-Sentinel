@@ -1,0 +1,1510 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "author": "Ali Zemour - ali.zemour@gmail.com",
+    "comments": "Solution template for FusionAuth"
+  },
+  "parameters": {
+    "location": {
+      "type": "string",
+      "minLength": 1,
+      "defaultValue": "[resourceGroup().location]",
+      "metadata": {
+        "description": "Not used, but needed to pass arm-ttk test `Location-Should-Not-Be-Hardcoded`.  We instead use the `workspace-location` which is derived from the LA workspace"
+      }
+    },
+    "workspace-location": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "[concat('Region to deploy solution resources -- separate from location selection',parameters('location'))]"
+      }
+    },
+    "workspace": {
+      "defaultValue": "",
+      "type": "string",
+      "metadata": {
+        "description": "Workspace name for Log Analytics where Microsoft Sentinel is setup"
+      }
+    },
+    "resourceGroupName": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().name]",
+      "metadata": {
+        "description": "resource group name where Microsoft Sentinel is setup"
+      }
+    },
+    "subscription": {
+      "type": "string",
+      "defaultValue": "[last(split(subscription().id, '/'))]",
+      "metadata": {
+        "description": "subscription id where Microsoft Sentinel is setup"
+      }
+    },
+    "DeployAnalyticsRule": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the Microsoft Sentinel analytic rules carried by this solution (ContentKind AnalyticsRule and its AnalyticsRuleTemplate registration face)."
+      }
+    },
+    "DeployDataConnector": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the data connectors carried by this solution, together with their metadata and catalog entries (ContentKind DataConnector, ResourceDataConnector and DataType)."
+      }
+    },
+    "DeployHuntingQuery": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the Microsoft Sentinel hunting queries carried by this solution."
+      }
+    },
+    "DeployParser": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the parsers and their registrations carried by this solution."
+      }
+    }
+  },
+  "variables": {
+    "email": "ali.zemour@gmail.com",
+    "_email": "[variables('email')]",
+    "_solutionName": "FusionAuth",
+    "_solutionVersion": "3.2.2",
+    "solutionId": "alizemour.azure-sentinel-solution-fusionauth",
+    "_solutionId": "[variables('solutionId')]",
+    "workspaceResourceId": "[resourceId('microsoft.OperationalInsights/Workspaces', parameters('workspace'))]",
+    "dataConnectorCCPVersion": "3.2.2",
+    "_dataConnectorContentIdConnectorDefinition1": "FusionAuthCCF",
+    "dataConnectorTemplateNameConnectorDefinition1": "[concat(parameters('workspace'),'-dc-',uniquestring(variables('_dataConnectorContentIdConnectorDefinition1')))]",
+    "_dataConnectorContentIdConnections1": "FusionAuthCCFConnections",
+    "dataConnectorTemplateNameConnections1": "[concat(parameters('workspace'),'-dc-',uniquestring(variables('_dataConnectorContentIdConnections1')))]",
+    "dataCollectionEndpointId1": "[concat('/subscriptions/',parameters('subscription'),'/resourceGroups/',parameters('resourceGroupName'),'/providers/Microsoft.Insights/dataCollectionEndpoints/',parameters('workspace'))]",
+    "blanks": "[replace('b', 'b', '')]",
+    "parserObject1": {
+      "_parserName1": "[concat(parameters('workspace'),'/','FusionAuthAuditEvent')]",
+      "_parserId1": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'FusionAuthAuditEvent')]",
+      "parserTemplateSpecName1": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-pr-',uniquestring('FusionAuthAuditEvent-Parser')))]",
+      "parserVersion1": "1.0.0",
+      "parserContentId1": "FusionAuthAuditEvent-Parser"
+    },
+    "parserObject2": {
+      "_parserName2": "[concat(parameters('workspace'),'/','FusionAuthAuthentication')]",
+      "_parserId2": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'FusionAuthAuthentication')]",
+      "parserTemplateSpecName2": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-pr-',uniquestring('FusionAuthAuthentication-Parser')))]",
+      "parserVersion2": "1.0.0",
+      "parserContentId2": "FusionAuthAuthentication-Parser"
+    },
+    "analyticRuleObject1": {
+      "analyticRuleVersion1": "1.0.0",
+      "_analyticRulecontentId1": "268ffaed-466b-58b9-98ac-ed631b15fd98",
+      "analyticRuleId1": "[resourceId('Microsoft.SecurityInsights/AlertRuleTemplates', '268ffaed-466b-58b9-98ac-ed631b15fd98')]",
+      "analyticRuleTemplateSpecName1": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-ar-',uniquestring('268ffaed-466b-58b9-98ac-ed631b15fd98')))]",
+      "_analyticRulecontentProductId1": "[concat(take(variables('_solutionId'),50),'-','ar','-', uniqueString(concat(variables('_solutionId'),'-','AnalyticsRule','-','268ffaed-466b-58b9-98ac-ed631b15fd98','-', '1.0.0')))]"
+    },
+    "analyticRuleObject2": {
+      "analyticRuleVersion2": "1.0.0",
+      "_analyticRulecontentId2": "4cf88507-1b73-5e9f-ba8c-5e6ab33f6a8a",
+      "analyticRuleId2": "[resourceId('Microsoft.SecurityInsights/AlertRuleTemplates', '4cf88507-1b73-5e9f-ba8c-5e6ab33f6a8a')]",
+      "analyticRuleTemplateSpecName2": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-ar-',uniquestring('4cf88507-1b73-5e9f-ba8c-5e6ab33f6a8a')))]",
+      "_analyticRulecontentProductId2": "[concat(take(variables('_solutionId'),50),'-','ar','-', uniqueString(concat(variables('_solutionId'),'-','AnalyticsRule','-','4cf88507-1b73-5e9f-ba8c-5e6ab33f6a8a','-', '1.0.0')))]"
+    },
+    "huntingQueryObject1": {
+      "huntingQueryVersion1": "1.0.0",
+      "_huntingQuerycontentId1": "8c383202-4eea-550e-b6f3-0383dcc06e56",
+      "huntingQueryTemplateSpecName1": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-hq-',uniquestring('8c383202-4eea-550e-b6f3-0383dcc06e56')))]"
+    },
+    "_solutioncontentProductId": "[concat(take(variables('_solutionId'),50),'-','sl','-', uniqueString(concat(variables('_solutionId'),'-','Solution','-',variables('_solutionId'),'-', variables('_solutionVersion'))))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('dataConnectorTemplateNameConnectorDefinition1'), variables('dataConnectorCCPVersion'))]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+        "displayName": "FusionAuth (via Codeless Connector Framework)",
+        "contentKind": "DataConnector",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('dataConnectorCCPVersion')]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',variables('_dataConnectorContentIdConnectorDefinition1'))]",
+              "apiVersion": "2022-09-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectorDefinitions",
+              "location": "[parameters('workspace-location')]",
+              "kind": "Customizable",
+              "properties": {
+                "connectorUiConfig": {
+                  "id": "FusionAuthCCF",
+                  "title": "FusionAuth (via Codeless Connector Framework)",
+                  "publisher": "Community",
+                  "logo": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgd2lkdGg9Ijc1IiBoZWlnaHQ9Ijc1Ij48cGF0aCBmaWxsPSIjRjU4MzIwIiBkPSJNMTIgMGExLjY2NyAxLjY2NyAwIDAgMC0xLjY2NiAxLjY2NkExLjY2NyAxLjY2NyAwIDAgMCAxMiAzLjMzNGExLjY2NyAxLjY2NyAwIDAgMCAxLjY2Ni0xLjY2OEExLjY2NyAxLjY2NyAwIDAgMCAxMiAwWk05LjUwNiAxLjE0NUExMS41NzIgMTEuNTcyIDAgMCAwIC40NDIgMTIuMzE3YS43MTYuNzE2IDAgMCAwIDEuMDc1LjYxOC43MDIuNzAyIDAgMCAwIC4zNTgtLjYgMTAuMTM2IDEwLjEzNiAwIDAgMSA1LjA2LTguNjY2Yy44NDMtLjQ4NiAxLjc1LS44NDggMi42OTYtMS4wNzRhMi41NSAyLjU1IDAgMCAxLS4xMjUtMS40NTJabTguMDE1IDEuMjZhLjcxMi43MTIgMCAwIDAtLjY5NS43MTMuNzA0LjcwNCAwIDAgMCAuMzQuNjEgMTAuMTMzIDEwLjEzMyAwIDAgMSA0LjU0NSAxMS41ODdjLjMxNC4wNDYuNjE4LjE1Ljg5NC4zMDkuMTQ4LjA4NC4yOS4xODMuNDIuMjkzYTExLjU3MyAxMS41NzMgMCAwIDAtNS4xNS0xMy40My43MTUuNzE1IDAgMCAwLS4zNTQtLjA4MlptLTUuNTE5IDMuNzkxYTYuMjQ3IDYuMjQ3IDAgMSAwIC4wMDIgMTIuNDk0IDYuMjQ3IDYuMjQ3IDAgMCAwLS4wMDItMTIuNDk0Wm0wIDEuNDNhNC44MTkgNC44MTkgMCAwIDEgMy40MSA4LjIyMiA0LjgxNyA0LjgxNyAwIDEgMS0zLjQxLTguMjIyWm0tLjAxIDIuMjk1Yy0xLjQxMi4wMTQtMS44OTYgMS44ODctLjY2OCAyLjU4NGwtLjQzNSAyLjIwN2EuMjM3LjIzNyAwIDAgMCAuMjM0LjI4MWgxLjc3MmEuMjM2LjIzNiAwIDAgMCAuMjM0LS4yODFsLS40MzgtMi4yMDdjLjQzLS4yNDcuNjk0LS43MDYuNjkyLTEuMjAyYTEuMzggMS4zOCAwIDAgMC0xLjM5LTEuMzgyem0tOS4zMjQgNi4yNDJhMS42NjcgMS42NjcgMCAwIDAtMS42NjYgMS42NjYgMS42NjcgMS42NjcgMCAwIDAgMS42NjYgMS42NjggMS42NjcgMS42NjcgMCAwIDAgMS42NjYtMS42NjggMS42NjcgMS42NjcgMCAwIDAtMS42NjYtMS42NjZ6bTE4LjY2NCAwYTEuNjY3IDEuNjY3IDAgMCAwLTEuNjY2IDEuNjY2IDEuNjY3IDEuNjY3IDAgMCAwIDEuNjY2IDEuNjY4IDEuNjY3IDEuNjY3IDAgMCAwIDEuNjY2LTEuNjY4IDEuNjY3IDEuNjY3IDAgMCAwLTEuNjY2LTEuNjY2ek00LjY1NSAxOS40MjdjLS4xOTUuMjQ0LS40MzIuNDUtLjcwMi42MDhhMi41ODQgMi41ODQgMCAwIDEtLjQ2OC4yMDcgMTEuNTc2IDExLjU3NiAwIDAgMCAxNC4yMDggMi4yNzMuNzEzLjcxMyAwIDAgMCAwLTEuMjM4LjcwNC43MDQgMCAwIDAtLjcwMy0uMDEyIDEwLjEzNCAxMC4xMzQgMCAwIDEtMTAuMDUyLS4wNSAxMC4xNyAxMC4xNyAwIDAgMS0yLjI4My0xLjc4OHoiLz48L3N2Zz4K",
+                  "descriptionMarkdown": "Collects login records and administrator actions from the FusionAuth API into Microsoft Sentinel. No Azure Function and no agent are needed.",
+                  "graphQueries": [
+                    {
+                      "metricName": "Audit log",
+                      "legend": "FusionAuth_Audit_CL",
+                      "baseQuery": "FusionAuth_Audit_CL"
+                    },
+                    {
+                      "metricName": "Login records",
+                      "legend": "FusionAuth_Login_CL",
+                      "baseQuery": "FusionAuth_Login_CL"
+                    }
+                  ],
+                  "dataTypes": [
+                    {
+                      "name": "FusionAuth_Audit_CL",
+                      "lastDataReceivedQuery": "FusionAuth_Audit_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+                    },
+                    {
+                      "name": "FusionAuth_Login_CL",
+                      "lastDataReceivedQuery": "FusionAuth_Login_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+                    }
+                  ],
+                  "sampleQueries": [
+                    {
+                      "description": "Latest events: Audit log",
+                      "query": "FusionAuth_Audit_CL\n| sort by TimeGenerated desc\n| take 100"
+                    },
+                    {
+                      "description": "Latest events: Login records",
+                      "query": "FusionAuth_Login_CL\n| sort by TimeGenerated desc\n| take 100"
+                    }
+                  ],
+                  "connectivityCriteria": [
+                    {
+                      "type": "HasDataConnectors"
+                    }
+                  ],
+                  "availability": {
+                    "status": 1,
+                    "isPreview": true
+                  },
+                  "permissions": {
+                    "resourceProvider": [
+                      {
+                        "provider": "Microsoft.OperationalInsights/workspaces",
+                        "permissionsDisplayText": "Read and Write permissions are required.",
+                        "providerDisplayName": "Workspace",
+                        "scope": "Workspace",
+                        "requiredPermissions": {
+                          "write": true,
+                          "read": true,
+                          "delete": true
+                        }
+                      }
+                    ],
+                    "customs": [
+                      {
+                        "name": "FusionAuth credentials",
+                        "description": "In FusionAuth open **Settings > API Keys** and create a global key (no tenant) limited to **GET** on `/api/system/audit-log/search` and `/api/system/login-record/search`. The instance must be reachable from Azure over HTTPS."
+                      }
+                    ]
+                  },
+                  "instructionSteps": [
+                    {
+                      "title": "Connect FusionAuth",
+                      "description": "In FusionAuth open **Settings > API Keys** and create a global key (no tenant) limited to **GET** on `/api/system/audit-log/search` and `/api/system/login-record/search`. The instance must be reachable from Azure over HTTPS.",
+                      "instructions": [
+                        {
+                          "type": "Textbox",
+                          "parameters": {
+                            "label": "FusionAuth URL",
+                            "placeholder": "https://auth.example.com",
+                            "type": "text",
+                            "name": "apiUrl"
+                          }
+                        },
+                        {
+                          "type": "Textbox",
+                          "parameters": {
+                            "label": "API key",
+                            "placeholder": "API key",
+                            "type": "password",
+                            "name": "apiToken"
+                          }
+                        },
+                        {
+                          "type": "ConnectionToggleButton",
+                          "parameters": {
+                            "connectLabel": "Connect",
+                            "disconnectLabel": "Disconnect",
+                            "name": "toggle"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              },
+              "condition": "[parameters('DeployDataConnector')]"
+            },
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnectorDefinition1')))]",
+              "apiVersion": "2022-01-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "properties": {
+                "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectorDefinitions', variables('_dataConnectorContentIdConnectorDefinition1'))]",
+                "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+                "kind": "DataConnector",
+                "version": "[variables('dataConnectorCCPVersion')]",
+                "source": {
+                  "sourceId": "[variables('_solutionId')]",
+                  "name": "[variables('_solutionName')]",
+                  "kind": "Solution"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/TA-fusionauth_for_splunk/issues"
+                },
+                "dependencies": {
+                  "criteria": [
+                    {
+                      "version": "[variables('dataConnectorCCPVersion')]",
+                      "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+                      "kind": "ResourcesDataConnector"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "FusionAuthDCR",
+              "apiVersion": "2022-06-01",
+              "type": "Microsoft.Insights/dataCollectionRules",
+              "location": "[parameters('workspace-location')]",
+              "kind": "[variables('blanks')]",
+              "properties": {
+                "dataCollectionEndpointId": "[variables('dataCollectionEndpointId1')]",
+                "streamDeclarations": {
+                  "Custom-FusionAuth_Audit_CL": {
+                    "columns": [
+                      {
+                        "name": "id",
+                        "type": "string"
+                      },
+                      {
+                        "name": "insertInstant",
+                        "type": "long"
+                      },
+                      {
+                        "name": "insertUser",
+                        "type": "string"
+                      },
+                      {
+                        "name": "message",
+                        "type": "string"
+                      },
+                      {
+                        "name": "reason",
+                        "type": "string"
+                      },
+                      {
+                        "name": "data",
+                        "type": "dynamic"
+                      },
+                      {
+                        "name": "oldValue",
+                        "type": "dynamic"
+                      },
+                      {
+                        "name": "newValue",
+                        "type": "dynamic"
+                      }
+                    ]
+                  },
+                  "Custom-FusionAuth_Login_CL": {
+                    "columns": [
+                      {
+                        "name": "instant",
+                        "type": "long"
+                      },
+                      {
+                        "name": "userId",
+                        "type": "string"
+                      },
+                      {
+                        "name": "loginId",
+                        "type": "string"
+                      },
+                      {
+                        "name": "ipAddress",
+                        "type": "string"
+                      },
+                      {
+                        "name": "applicationId",
+                        "type": "string"
+                      },
+                      {
+                        "name": "applicationName",
+                        "type": "string"
+                      },
+                      {
+                        "name": "location",
+                        "type": "dynamic"
+                      }
+                    ]
+                  }
+                },
+                "destinations": {
+                  "logAnalytics": [
+                    {
+                      "workspaceResourceId": "[variables('workspaceResourceId')]",
+                      "name": "clv2ws1"
+                    }
+                  ]
+                },
+                "dataFlows": [
+                  {
+                    "streams": [
+                      "Custom-FusionAuth_Audit_CL"
+                    ],
+                    "destinations": [
+                      "clv2ws1"
+                    ],
+                    "transformKql": "source | project TimeGenerated = datetime(1970-01-01) + insertInstant * 1ms, EventId = ['id'], InsertUser = ['insertUser'], Message = ['message'], Reason = ['reason'], EventData = ['data'], OldValue = ['oldValue'], NewValue = ['newValue']",
+                    "outputStream": "Custom-FusionAuth_Audit_CL"
+                  },
+                  {
+                    "streams": [
+                      "Custom-FusionAuth_Login_CL"
+                    ],
+                    "destinations": [
+                      "clv2ws1"
+                    ],
+                    "transformKql": "source | project TimeGenerated = datetime(1970-01-01) + instant * 1ms, UserId = ['userId'], LoginId = ['loginId'], IpAddress = ['ipAddress'], ApplicationId = ['applicationId'], ApplicationName = ['applicationName'], Location = ['location']",
+                    "outputStream": "Custom-FusionAuth_Login_CL"
+                  }
+                ]
+              }
+            },
+            {
+              "name": "FusionAuth_Audit_CL",
+              "apiVersion": "2022-10-01",
+              "type": "Microsoft.OperationalInsights/workspaces/tables",
+              "location": "[parameters('workspace-location')]",
+              "kind": null,
+              "properties": {
+                "schema": {
+                  "name": "FusionAuth_Audit_CL",
+                  "columns": [
+                    {
+                      "name": "TimeGenerated",
+                      "type": "datetime"
+                    },
+                    {
+                      "name": "EventId",
+                      "type": "string"
+                    },
+                    {
+                      "name": "InsertUser",
+                      "type": "string"
+                    },
+                    {
+                      "name": "Message",
+                      "type": "string"
+                    },
+                    {
+                      "name": "Reason",
+                      "type": "string"
+                    },
+                    {
+                      "name": "EventData",
+                      "type": "dynamic"
+                    },
+                    {
+                      "name": "OldValue",
+                      "type": "dynamic"
+                    },
+                    {
+                      "name": "NewValue",
+                      "type": "dynamic"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "FusionAuth_Login_CL",
+              "apiVersion": "2022-10-01",
+              "type": "Microsoft.OperationalInsights/workspaces/tables",
+              "location": "[parameters('workspace-location')]",
+              "kind": null,
+              "properties": {
+                "schema": {
+                  "name": "FusionAuth_Login_CL",
+                  "columns": [
+                    {
+                      "name": "TimeGenerated",
+                      "type": "datetime"
+                    },
+                    {
+                      "name": "UserId",
+                      "type": "string"
+                    },
+                    {
+                      "name": "LoginId",
+                      "type": "string"
+                    },
+                    {
+                      "name": "IpAddress",
+                      "type": "string"
+                    },
+                    {
+                      "name": "ApplicationId",
+                      "type": "string"
+                    },
+                    {
+                      "name": "ApplicationName",
+                      "type": "string"
+                    },
+                    {
+                      "name": "Location",
+                      "type": "dynamic"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "contentProductId": "[concat(take(variables('_solutionId'), 50),'-','dc','-', uniqueString(concat(variables('_solutionId'),'-','DataConnector','-',variables('_dataConnectorContentIdConnectorDefinition1'),'-', variables('dataConnectorCCPVersion'))))]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "version": "[variables('dataConnectorCCPVersion')]"
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',variables('_dataConnectorContentIdConnectorDefinition1'))]",
+      "apiVersion": "2022-09-01-preview",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectorDefinitions",
+      "location": "[parameters('workspace-location')]",
+      "kind": "Customizable",
+      "properties": {
+        "connectorUiConfig": {
+          "id": "FusionAuthCCF",
+          "title": "FusionAuth (via Codeless Connector Framework)",
+          "publisher": "Community",
+          "logo": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgd2lkdGg9Ijc1IiBoZWlnaHQ9Ijc1Ij48cGF0aCBmaWxsPSIjRjU4MzIwIiBkPSJNMTIgMGExLjY2NyAxLjY2NyAwIDAgMC0xLjY2NiAxLjY2NkExLjY2NyAxLjY2NyAwIDAgMCAxMiAzLjMzNGExLjY2NyAxLjY2NyAwIDAgMCAxLjY2Ni0xLjY2OEExLjY2NyAxLjY2NyAwIDAgMCAxMiAwWk05LjUwNiAxLjE0NUExMS41NzIgMTEuNTcyIDAgMCAwIC40NDIgMTIuMzE3YS43MTYuNzE2IDAgMCAwIDEuMDc1LjYxOC43MDIuNzAyIDAgMCAwIC4zNTgtLjYgMTAuMTM2IDEwLjEzNiAwIDAgMSA1LjA2LTguNjY2Yy44NDMtLjQ4NiAxLjc1LS44NDggMi42OTYtMS4wNzRhMi41NSAyLjU1IDAgMCAxLS4xMjUtMS40NTJabTguMDE1IDEuMjZhLjcxMi43MTIgMCAwIDAtLjY5NS43MTMuNzA0LjcwNCAwIDAgMCAuMzQuNjEgMTAuMTMzIDEwLjEzMyAwIDAgMSA0LjU0NSAxMS41ODdjLjMxNC4wNDYuNjE4LjE1Ljg5NC4zMDkuMTQ4LjA4NC4yOS4xODMuNDIuMjkzYTExLjU3MyAxMS41NzMgMCAwIDAtNS4xNS0xMy40My43MTUuNzE1IDAgMCAwLS4zNTQtLjA4MlptLTUuNTE5IDMuNzkxYTYuMjQ3IDYuMjQ3IDAgMSAwIC4wMDIgMTIuNDk0IDYuMjQ3IDYuMjQ3IDAgMCAwLS4wMDItMTIuNDk0Wm0wIDEuNDNhNC44MTkgNC44MTkgMCAwIDEgMy40MSA4LjIyMiA0LjgxNyA0LjgxNyAwIDEgMS0zLjQxLTguMjIyWm0tLjAxIDIuMjk1Yy0xLjQxMi4wMTQtMS44OTYgMS44ODctLjY2OCAyLjU4NGwtLjQzNSAyLjIwN2EuMjM3LjIzNyAwIDAgMCAuMjM0LjI4MWgxLjc3MmEuMjM2LjIzNiAwIDAgMCAuMjM0LS4yODFsLS40MzgtMi4yMDdjLjQzLS4yNDcuNjk0LS43MDYuNjkyLTEuMjAyYTEuMzggMS4zOCAwIDAgMC0xLjM5LTEuMzgyem0tOS4zMjQgNi4yNDJhMS42NjcgMS42NjcgMCAwIDAtMS42NjYgMS42NjYgMS42NjcgMS42NjcgMCAwIDAgMS42NjYgMS42NjggMS42NjcgMS42NjcgMCAwIDAgMS42NjYtMS42NjggMS42NjcgMS42NjcgMCAwIDAtMS42NjYtMS42NjZ6bTE4LjY2NCAwYTEuNjY3IDEuNjY3IDAgMCAwLTEuNjY2IDEuNjY2IDEuNjY3IDEuNjY3IDAgMCAwIDEuNjY2IDEuNjY4IDEuNjY3IDEuNjY3IDAgMCAwIDEuNjY2LTEuNjY4IDEuNjY3IDEuNjY3IDAgMCAwLTEuNjY2LTEuNjY2ek00LjY1NSAxOS40MjdjLS4xOTUuMjQ0LS40MzIuNDUtLjcwMi42MDhhMi41ODQgMi41ODQgMCAwIDEtLjQ2OC4yMDcgMTEuNTc2IDExLjU3NiAwIDAgMCAxNC4yMDggMi4yNzMuNzEzLjcxMyAwIDAgMCAwLTEuMjM4LjcwNC43MDQgMCAwIDAtLjcwMy0uMDEyIDEwLjEzNCAxMC4xMzQgMCAwIDEtMTAuMDUyLS4wNSAxMC4xNyAxMC4xNyAwIDAgMS0yLjI4My0xLjc4OHoiLz48L3N2Zz4K",
+          "descriptionMarkdown": "Collects login records and administrator actions from the FusionAuth API into Microsoft Sentinel. No Azure Function and no agent are needed.",
+          "graphQueries": [
+            {
+              "metricName": "Audit log",
+              "legend": "FusionAuth_Audit_CL",
+              "baseQuery": "FusionAuth_Audit_CL"
+            },
+            {
+              "metricName": "Login records",
+              "legend": "FusionAuth_Login_CL",
+              "baseQuery": "FusionAuth_Login_CL"
+            }
+          ],
+          "dataTypes": [
+            {
+              "name": "FusionAuth_Audit_CL",
+              "lastDataReceivedQuery": "FusionAuth_Audit_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+            },
+            {
+              "name": "FusionAuth_Login_CL",
+              "lastDataReceivedQuery": "FusionAuth_Login_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+            }
+          ],
+          "sampleQueries": [
+            {
+              "description": "Latest events: Audit log",
+              "query": "FusionAuth_Audit_CL\n| sort by TimeGenerated desc\n| take 100"
+            },
+            {
+              "description": "Latest events: Login records",
+              "query": "FusionAuth_Login_CL\n| sort by TimeGenerated desc\n| take 100"
+            }
+          ],
+          "connectivityCriteria": [
+            {
+              "type": "HasDataConnectors"
+            }
+          ],
+          "availability": {
+            "status": 1,
+            "isPreview": true
+          },
+          "permissions": {
+            "resourceProvider": [
+              {
+                "provider": "Microsoft.OperationalInsights/workspaces",
+                "permissionsDisplayText": "Read and Write permissions are required.",
+                "providerDisplayName": "Workspace",
+                "scope": "Workspace",
+                "requiredPermissions": {
+                  "write": true,
+                  "read": true,
+                  "delete": true
+                }
+              }
+            ],
+            "customs": [
+              {
+                "name": "FusionAuth credentials",
+                "description": "In FusionAuth open **Settings > API Keys** and create a global key (no tenant) limited to **GET** on `/api/system/audit-log/search` and `/api/system/login-record/search`. The instance must be reachable from Azure over HTTPS."
+              }
+            ]
+          },
+          "instructionSteps": [
+            {
+              "title": "Connect FusionAuth",
+              "description": "In FusionAuth open **Settings > API Keys** and create a global key (no tenant) limited to **GET** on `/api/system/audit-log/search` and `/api/system/login-record/search`. The instance must be reachable from Azure over HTTPS.",
+              "instructions": [
+                {
+                  "type": "Textbox",
+                  "parameters": {
+                    "label": "FusionAuth URL",
+                    "placeholder": "https://auth.example.com",
+                    "type": "text",
+                    "name": "apiUrl"
+                  }
+                },
+                {
+                  "type": "Textbox",
+                  "parameters": {
+                    "label": "API key",
+                    "placeholder": "API key",
+                    "type": "password",
+                    "name": "apiToken"
+                  }
+                },
+                {
+                  "type": "ConnectionToggleButton",
+                  "parameters": {
+                    "connectLabel": "Connect",
+                    "disconnectLabel": "Disconnect",
+                    "name": "toggle"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnectorDefinition1')))]",
+      "apiVersion": "2022-01-01-preview",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+      "properties": {
+        "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectorDefinitions', variables('_dataConnectorContentIdConnectorDefinition1'))]",
+        "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+        "kind": "DataConnector",
+        "version": "[variables('dataConnectorCCPVersion')]",
+        "source": {
+          "sourceId": "[variables('_solutionId')]",
+          "name": "[variables('_solutionName')]",
+          "kind": "Solution"
+        },
+        "author": {
+          "name": "Ali Zemour",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Ali Zemour",
+          "email": "ali.zemour@gmail.com",
+          "tier": "Community",
+          "link": "https://github.com/zmour/TA-fusionauth_for_splunk/issues"
+        },
+        "dependencies": {
+          "criteria": [
+            {
+              "version": "[variables('dataConnectorCCPVersion')]",
+              "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+              "kind": "ResourcesDataConnector"
+            }
+          ]
+        }
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('dataConnectorTemplateNameConnections1'), variables('dataConnectorCCPVersion'))]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+        "displayName": "FusionAuth (via Codeless Connector Framework)",
+        "contentKind": "ResourcesDataConnector",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('dataConnectorCCPVersion')]",
+          "parameters": {
+            "guidValue": {
+              "defaultValue": "[[newGuid()]",
+              "type": "securestring"
+            },
+            "innerWorkspace": {
+              "defaultValue": "[parameters('workspace')]",
+              "type": "securestring"
+            },
+            "connectorDefinitionName": {
+              "defaultValue": "FusionAuth (via Codeless Connector Framework)",
+              "type": "securestring",
+              "minLength": 1
+            },
+            "workspace": {
+              "defaultValue": "[parameters('workspace')]",
+              "type": "securestring"
+            },
+            "dcrConfig": {
+              "defaultValue": {
+                "dataCollectionEndpoint": "data collection Endpoint",
+                "dataCollectionRuleImmutableId": "data collection rule immutableId"
+              },
+              "type": "object"
+            },
+            "apiUrl": {
+              "defaultValue": "apiUrl",
+              "type": "securestring",
+              "minLength": 1
+            },
+            "apiToken": {
+              "defaultValue": "apiToken",
+              "type": "securestring",
+              "minLength": 1
+            }
+          },
+          "variables": {
+            "_dataConnectorContentIdConnections1": "[variables('_dataConnectorContentIdConnections1')]"
+          },
+          "resources": [
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnections1')))]",
+              "apiVersion": "2022-01-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "properties": {
+                "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectors', variables('_dataConnectorContentIdConnections1'))]",
+                "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+                "kind": "ResourcesDataConnector",
+                "version": "[variables('dataConnectorCCPVersion')]",
+                "source": {
+                  "sourceId": "[variables('_solutionId')]",
+                  "name": "[variables('_solutionName')]",
+                  "kind": "Solution"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/TA-fusionauth_for_splunk/issues"
+                }
+              }
+            },
+            {
+              "name": "[[concat(parameters('innerWorkspace'),'/Microsoft.SecurityInsights/', 'FusionAuthAuditPoller', parameters('guidValue'))]",
+              "apiVersion": "2023-02-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectors",
+              "location": "[parameters('workspace-location')]",
+              "kind": "RestApiPoller",
+              "properties": {
+                "connectorDefinitionName": "FusionAuthCCF",
+                "dataType": "FusionAuth_Audit_CL",
+                "dcrConfig": {
+                  "dataCollectionEndpoint": "[[parameters('dcrConfig').dataCollectionEndpoint]",
+                  "dataCollectionRuleImmutableId": "[[parameters('dcrConfig').dataCollectionRuleImmutableId]",
+                  "streamName": "Custom-FusionAuth_Audit_CL"
+                },
+                "auth": {
+                  "type": "APIKey",
+                  "ApiKey": "[[parameters('apiToken')]",
+                  "ApiKeyName": "Authorization"
+                },
+                "request": {
+                  "apiEndpoint": "[[concat(parameters('apiUrl'), '/api/system/audit-log/search')]",
+                  "httpMethod": "GET",
+                  "queryWindowInMin": 5,
+                  "queryTimeFormat": "UnixTimestampInMills",
+                  "startTimeAttributeName": "start",
+                  "endTimeAttributeName": "end",
+                  "rateLimitQps": 2,
+                  "retryCount": 3,
+                  "timeoutInSeconds": 60,
+                  "headers": {
+                    "Accept": "application/json"
+                  },
+                  "queryParameters": {
+                    "orderBy": "insertInstant ASC"
+                  }
+                },
+                "response": {
+                  "eventsJsonPaths": [
+                    "$.auditLogs"
+                  ],
+                  "format": "json"
+                },
+                "isActive": true,
+                "paging": {
+                  "pagingType": "Offset",
+                  "offsetParaName": "startRow",
+                  "pageSize": 500,
+                  "pageSizeParameterName": "numberOfResults"
+                }
+              }
+            },
+            {
+              "name": "[[concat(parameters('innerWorkspace'),'/Microsoft.SecurityInsights/', 'FusionAuthLoginPoller', parameters('guidValue'))]",
+              "apiVersion": "2023-02-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectors",
+              "location": "[parameters('workspace-location')]",
+              "kind": "RestApiPoller",
+              "properties": {
+                "connectorDefinitionName": "FusionAuthCCF",
+                "dataType": "FusionAuth_Login_CL",
+                "dcrConfig": {
+                  "dataCollectionEndpoint": "[[parameters('dcrConfig').dataCollectionEndpoint]",
+                  "dataCollectionRuleImmutableId": "[[parameters('dcrConfig').dataCollectionRuleImmutableId]",
+                  "streamName": "Custom-FusionAuth_Login_CL"
+                },
+                "auth": {
+                  "type": "APIKey",
+                  "ApiKey": "[[parameters('apiToken')]",
+                  "ApiKeyName": "Authorization"
+                },
+                "request": {
+                  "apiEndpoint": "[[concat(parameters('apiUrl'), '/api/system/login-record/search')]",
+                  "httpMethod": "GET",
+                  "queryWindowInMin": 5,
+                  "queryTimeFormat": "UnixTimestampInMills",
+                  "startTimeAttributeName": "start",
+                  "endTimeAttributeName": "end",
+                  "rateLimitQps": 2,
+                  "retryCount": 3,
+                  "timeoutInSeconds": 60,
+                  "headers": {
+                    "Accept": "application/json"
+                  }
+                },
+                "response": {
+                  "eventsJsonPaths": [
+                    "$.logins"
+                  ],
+                  "format": "json"
+                },
+                "isActive": true,
+                "paging": {
+                  "pagingType": "Offset",
+                  "offsetParaName": "startRow",
+                  "pageSize": 500,
+                  "pageSizeParameterName": "numberOfResults"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "contentProductId": "[concat(take(variables('_solutionId'), 50),'-','rdc','-', uniqueString(concat(variables('_solutionId'),'-','ResourcesDataConnector','-',variables('_dataConnectorContentIdConnections1'),'-', variables('dataConnectorCCPVersion'))))]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "version": "[variables('dataConnectorCCPVersion')]"
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('parserObject1').parserTemplateSpecName1]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "FusionAuthAuditEvent Data Parser with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('parserObject1').parserVersion1]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "name": "[variables('parserObject1')._parserName1]",
+              "apiVersion": "2025-07-01",
+              "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "eTag": "*",
+                "displayName": "Parser for FusionAuthAuditEvent",
+                "category": "Microsoft Sentinel Parser",
+                "functionAlias": "FusionAuthAuditEvent",
+                "query": "FusionAuth_Audit_CL\n| extend Operation = Message, L = tolower(Message), Object = Message\n| extend EventType = case(L has_any (\"delete\",\"remove\",\"revoke\",\"destroy\"), \"Delete\", L has_any (\"create\",\"add\",\"invite\",\"import\",\"push\",\"generate\"), \"Create\", L has_any (\"read\",\"get\",\"view\",\"list\",\"download\",\"export\",\"search\"), \"Read\", \"Set\")\n| extend ActorUsername = InsertUser, EventVendor = \"FusionAuth\", EventProduct = \"FusionAuth\", EventSchema = \"AuditEvent\", EventResult = \"Success\", EventOriginalUid = EventId, EventMessage = Reason\n| project-away L\n",
+                "functionParameters": "",
+                "version": 2,
+                "tags": [
+                  {
+                    "name": "description",
+                    "value": ""
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('Parser-', last(split(variables('parserObject1')._parserId1,'/'))))]",
+              "dependsOn": [
+                "[variables('parserObject1')._parserId1]"
+              ],
+              "properties": {
+                "parentId": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'FusionAuthAuditEvent')]",
+                "contentId": "[variables('parserObject1').parserContentId1]",
+                "kind": "Parser",
+                "version": "[variables('parserObject1').parserVersion1]",
+                "source": {
+                  "name": "FusionAuth",
+                  "kind": "Solution",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/TA-fusionauth_for_splunk/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('parserObject1').parserContentId1]",
+        "contentKind": "Parser",
+        "displayName": "Parser for FusionAuthAuditEvent",
+        "contentProductId": "[concat(take(variables('_solutionId'),50),'-','pr','-', uniqueString(concat(variables('_solutionId'),'-','Parser','-',variables('parserObject1').parserContentId1,'-', '1.0.0')))]",
+        "id": "[concat(take(variables('_solutionId'),50),'-','pr','-', uniqueString(concat(variables('_solutionId'),'-','Parser','-',variables('parserObject1').parserContentId1,'-', '1.0.0')))]",
+        "version": "[variables('parserObject1').parserVersion1]"
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+      "apiVersion": "2025-07-01",
+      "name": "[variables('parserObject1')._parserName1]",
+      "location": "[parameters('workspace-location')]",
+      "properties": {
+        "eTag": "*",
+        "displayName": "Parser for FusionAuthAuditEvent",
+        "category": "Microsoft Sentinel Parser",
+        "functionAlias": "FusionAuthAuditEvent",
+        "query": "FusionAuth_Audit_CL\n| extend Operation = Message, L = tolower(Message), Object = Message\n| extend EventType = case(L has_any (\"delete\",\"remove\",\"revoke\",\"destroy\"), \"Delete\", L has_any (\"create\",\"add\",\"invite\",\"import\",\"push\",\"generate\"), \"Create\", L has_any (\"read\",\"get\",\"view\",\"list\",\"download\",\"export\",\"search\"), \"Read\", \"Set\")\n| extend ActorUsername = InsertUser, EventVendor = \"FusionAuth\", EventProduct = \"FusionAuth\", EventSchema = \"AuditEvent\", EventResult = \"Success\", EventOriginalUid = EventId, EventMessage = Reason\n| project-away L\n",
+        "functionParameters": "",
+        "version": 2,
+        "tags": [
+          {
+            "name": "description",
+            "value": ""
+          }
+        ]
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+      "apiVersion": "2022-01-01-preview",
+      "location": "[parameters('workspace-location')]",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('Parser-', last(split(variables('parserObject1')._parserId1,'/'))))]",
+      "dependsOn": [
+        "[variables('parserObject1')._parserId1]"
+      ],
+      "properties": {
+        "parentId": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'FusionAuthAuditEvent')]",
+        "contentId": "[variables('parserObject1').parserContentId1]",
+        "kind": "Parser",
+        "version": "[variables('parserObject1').parserVersion1]",
+        "source": {
+          "kind": "Solution",
+          "name": "FusionAuth",
+          "sourceId": "[variables('_solutionId')]"
+        },
+        "author": {
+          "name": "Ali Zemour",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Ali Zemour",
+          "email": "ali.zemour@gmail.com",
+          "tier": "Community",
+          "link": "https://github.com/zmour/TA-fusionauth_for_splunk/issues"
+        }
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('parserObject2').parserTemplateSpecName2]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "FusionAuthAuthentication Data Parser with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('parserObject2').parserVersion2]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "name": "[variables('parserObject2')._parserName2]",
+              "apiVersion": "2025-07-01",
+              "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "eTag": "*",
+                "displayName": "Parser for FusionAuthAuthentication",
+                "category": "Microsoft Sentinel Parser",
+                "functionAlias": "FusionAuthAuthentication",
+                "query": "FusionAuth_Login_CL\n| extend EventVendor = \"FusionAuth\", EventProduct = \"FusionAuth\", EventSchema = \"Authentication\", EventType = \"Logon\", EventResult = \"Success\", TargetUserId = UserId, TargetUsername = LoginId, SrcIpAddr = IpAddress, SrcGeoCountry = tostring(Location.country), SrcGeoCity = tostring(Location.city), TargetAppId = ApplicationId, TargetAppName = ApplicationName\n",
+                "functionParameters": "",
+                "version": 2,
+                "tags": [
+                  {
+                    "name": "description",
+                    "value": ""
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('Parser-', last(split(variables('parserObject2')._parserId2,'/'))))]",
+              "dependsOn": [
+                "[variables('parserObject2')._parserId2]"
+              ],
+              "properties": {
+                "parentId": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'FusionAuthAuthentication')]",
+                "contentId": "[variables('parserObject2').parserContentId2]",
+                "kind": "Parser",
+                "version": "[variables('parserObject2').parserVersion2]",
+                "source": {
+                  "name": "FusionAuth",
+                  "kind": "Solution",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/TA-fusionauth_for_splunk/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('parserObject2').parserContentId2]",
+        "contentKind": "Parser",
+        "displayName": "Parser for FusionAuthAuthentication",
+        "contentProductId": "[concat(take(variables('_solutionId'),50),'-','pr','-', uniqueString(concat(variables('_solutionId'),'-','Parser','-',variables('parserObject2').parserContentId2,'-', '1.0.0')))]",
+        "id": "[concat(take(variables('_solutionId'),50),'-','pr','-', uniqueString(concat(variables('_solutionId'),'-','Parser','-',variables('parserObject2').parserContentId2,'-', '1.0.0')))]",
+        "version": "[variables('parserObject2').parserVersion2]"
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+      "apiVersion": "2025-07-01",
+      "name": "[variables('parserObject2')._parserName2]",
+      "location": "[parameters('workspace-location')]",
+      "properties": {
+        "eTag": "*",
+        "displayName": "Parser for FusionAuthAuthentication",
+        "category": "Microsoft Sentinel Parser",
+        "functionAlias": "FusionAuthAuthentication",
+        "query": "FusionAuth_Login_CL\n| extend EventVendor = \"FusionAuth\", EventProduct = \"FusionAuth\", EventSchema = \"Authentication\", EventType = \"Logon\", EventResult = \"Success\", TargetUserId = UserId, TargetUsername = LoginId, SrcIpAddr = IpAddress, SrcGeoCountry = tostring(Location.country), SrcGeoCity = tostring(Location.city), TargetAppId = ApplicationId, TargetAppName = ApplicationName\n",
+        "functionParameters": "",
+        "version": 2,
+        "tags": [
+          {
+            "name": "description",
+            "value": ""
+          }
+        ]
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+      "apiVersion": "2022-01-01-preview",
+      "location": "[parameters('workspace-location')]",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('Parser-', last(split(variables('parserObject2')._parserId2,'/'))))]",
+      "dependsOn": [
+        "[variables('parserObject2')._parserId2]"
+      ],
+      "properties": {
+        "parentId": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'FusionAuthAuthentication')]",
+        "contentId": "[variables('parserObject2').parserContentId2]",
+        "kind": "Parser",
+        "version": "[variables('parserObject2').parserVersion2]",
+        "source": {
+          "kind": "Solution",
+          "name": "FusionAuth",
+          "sourceId": "[variables('_solutionId')]"
+        },
+        "author": {
+          "name": "Ali Zemour",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Ali Zemour",
+          "email": "ali.zemour@gmail.com",
+          "tier": "Community",
+          "link": "https://github.com/zmour/TA-fusionauth_for_splunk/issues"
+        }
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('analyticRuleObject1').analyticRuleTemplateSpecName1]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "FusionAuthManyAccountsSignedInFromOneIpAddress_AnalyticalRules Analytics Rule with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('analyticRuleObject1').analyticRuleVersion1]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+              "name": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+              "apiVersion": "2023-02-01-preview",
+              "kind": "Scheduled",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "description": "At least 10 different accounts signed in from the same address in one hour. This is typical of credential stuffing that worked. Add the addresses of your offices and proxies to the exclusion list.",
+                "displayName": "FusionAuth - Many accounts signed in from one IP address",
+                "enabled": false,
+                "query": "let excludedAddresses = dynamic([]);\nFusionAuthAuthentication\n| where isnotempty(SrcIpAddr) and SrcIpAddr !in (excludedAddresses)\n| summarize Accounts = dcount(TargetUserId), Users = make_set(TargetUsername, 50), Applications = make_set(TargetAppName, 20), StartTime = min(TimeGenerated), EndTime = max(TimeGenerated) by SrcIpAddr\n| where Accounts >= 10\n| extend ActorUsername = tostring(Users[0])\n",
+                "queryFrequency": "PT1H",
+                "queryPeriod": "PT1H",
+                "severity": "Medium",
+                "suppressionDuration": "PT1H",
+                "suppressionEnabled": false,
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "status": "Available",
+                "requiredDataConnectors": [
+                  {
+                    "dataTypes": [
+                      "FusionAuth_Login_CL"
+                    ],
+                    "connectorId": "FusionAuthCCF"
+                  }
+                ],
+                "tactics": [
+                  "CredentialAccess",
+                  "InitialAccess"
+                ],
+                "techniques": [
+                  "T1110",
+                  "T1078"
+                ],
+                "entityMappings": [
+                  {
+                    "fieldMappings": [
+                      {
+                        "columnName": "ActorUsername",
+                        "identifier": "Name"
+                      }
+                    ],
+                    "entityType": "Account"
+                  },
+                  {
+                    "fieldMappings": [
+                      {
+                        "columnName": "SrcIpAddr",
+                        "identifier": "Address"
+                      }
+                    ],
+                    "entityType": "IP"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('AnalyticsRule-', last(split(variables('analyticRuleObject1').analyticRuleId1,'/'))))]",
+              "properties": {
+                "description": "FusionAuth Analytics Rule 1",
+                "parentId": "[variables('analyticRuleObject1').analyticRuleId1]",
+                "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+                "kind": "AnalyticsRule",
+                "version": "[variables('analyticRuleObject1').analyticRuleVersion1]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "FusionAuth",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/TA-fusionauth_for_splunk/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+        "contentKind": "AnalyticsRule",
+        "displayName": "FusionAuth - Many accounts signed in from one IP address",
+        "contentProductId": "[variables('analyticRuleObject1')._analyticRulecontentProductId1]",
+        "id": "[variables('analyticRuleObject1')._analyticRulecontentProductId1]",
+        "version": "[variables('analyticRuleObject1').analyticRuleVersion1]"
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('analyticRuleObject2').analyticRuleTemplateSpecName2]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "FusionAuthAccountSignedInFromThreeCountries_AnalyticalRules Analytics Rule with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('analyticRuleObject2').analyticRuleVersion2]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+              "name": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+              "apiVersion": "2023-02-01-preview",
+              "kind": "Scheduled",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "description": "The same account signed in from at least three countries in one day.",
+                "displayName": "FusionAuth - Account signed in from three countries",
+                "enabled": false,
+                "query": "FusionAuthAuthentication\n| where isnotempty(SrcGeoCountry)\n| summarize Countries = dcount(SrcGeoCountry), CountryList = make_set(SrcGeoCountry, 20), Addresses = make_set(SrcIpAddr, 50), StartTime = min(TimeGenerated), EndTime = max(TimeGenerated) by TargetUserId, ActorUsername = TargetUsername\n| where Countries >= 3\n| extend SrcIpAddr = tostring(Addresses[0])\n",
+                "queryFrequency": "P1D",
+                "queryPeriod": "P1D",
+                "severity": "Medium",
+                "suppressionDuration": "PT1H",
+                "suppressionEnabled": false,
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "status": "Available",
+                "requiredDataConnectors": [
+                  {
+                    "dataTypes": [
+                      "FusionAuth_Login_CL"
+                    ],
+                    "connectorId": "FusionAuthCCF"
+                  }
+                ],
+                "tactics": [
+                  "InitialAccess"
+                ],
+                "techniques": [
+                  "T1078"
+                ],
+                "entityMappings": [
+                  {
+                    "fieldMappings": [
+                      {
+                        "columnName": "ActorUsername",
+                        "identifier": "Name"
+                      }
+                    ],
+                    "entityType": "Account"
+                  },
+                  {
+                    "fieldMappings": [
+                      {
+                        "columnName": "SrcIpAddr",
+                        "identifier": "Address"
+                      }
+                    ],
+                    "entityType": "IP"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('AnalyticsRule-', last(split(variables('analyticRuleObject2').analyticRuleId2,'/'))))]",
+              "properties": {
+                "description": "FusionAuth Analytics Rule 2",
+                "parentId": "[variables('analyticRuleObject2').analyticRuleId2]",
+                "contentId": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+                "kind": "AnalyticsRule",
+                "version": "[variables('analyticRuleObject2').analyticRuleVersion2]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "FusionAuth",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/TA-fusionauth_for_splunk/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+        "contentKind": "AnalyticsRule",
+        "displayName": "FusionAuth - Account signed in from three countries",
+        "contentProductId": "[variables('analyticRuleObject2')._analyticRulecontentProductId2]",
+        "id": "[variables('analyticRuleObject2')._analyticRulecontentProductId2]",
+        "version": "[variables('analyticRuleObject2').analyticRuleVersion2]"
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('huntingQueryObject1').huntingQueryTemplateSpecName1]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "FusionAuthRareAdministrators_HuntingQueries Hunting Query with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('huntingQueryObject1').huntingQueryVersion1]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.OperationalInsights/savedSearches",
+              "apiVersion": "2025-07-01",
+              "name": "FusionAuth_Hunting_Query_1",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "eTag": "*",
+                "displayName": "FusionAuth - rare administrators",
+                "category": "Hunting Queries",
+                "query": "FusionAuthAuditEvent\n| summarize Actions = count(), Messages = make_set(Operation, 25), LastSeen = max(TimeGenerated) by ActorUsername\n| where Actions <= 5\n",
+                "version": 2,
+                "tags": [
+                  {
+                    "name": "description",
+                    "value": "Lists the administrators with the fewest actions in the period."
+                  },
+                  {
+                    "name": "tactics",
+                    "value": "Persistence,PrivilegeEscalation"
+                  },
+                  {
+                    "name": "techniques",
+                    "value": "T1098"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('HuntingQuery-', last(split(resourceId('Microsoft.OperationalInsights/savedSearches', variables('huntingQueryObject1')._huntingQuerycontentId1),'/'))))]",
+              "properties": {
+                "description": "FusionAuth Hunting Query 1",
+                "parentId": "[resourceId('Microsoft.OperationalInsights/savedSearches', variables('huntingQueryObject1')._huntingQuerycontentId1)]",
+                "contentId": "[variables('huntingQueryObject1')._huntingQuerycontentId1]",
+                "kind": "HuntingQuery",
+                "version": "[variables('huntingQueryObject1').huntingQueryVersion1]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "FusionAuth",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/TA-fusionauth_for_splunk/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('huntingQueryObject1')._huntingQuerycontentId1]",
+        "contentKind": "HuntingQuery",
+        "displayName": "FusionAuth - rare administrators",
+        "contentProductId": "[concat(take(variables('_solutionId'),50),'-','hq','-', uniqueString(concat(variables('_solutionId'),'-','HuntingQuery','-',variables('huntingQueryObject1')._huntingQuerycontentId1,'-', '1.0.0')))]",
+        "id": "[concat(take(variables('_solutionId'),50),'-','hq','-', uniqueString(concat(variables('_solutionId'),'-','HuntingQuery','-',variables('huntingQueryObject1')._huntingQuerycontentId1,'-', '1.0.0')))]",
+        "version": "1.0.0"
+      },
+      "condition": "[parameters('DeployHuntingQuery')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentPackages",
+      "apiVersion": "2023-04-01-preview",
+      "location": "[parameters('workspace-location')]",
+      "properties": {
+        "version": "3.2.2",
+        "kind": "Solution",
+        "contentSchemaVersion": "3.0.0",
+        "displayName": "FusionAuth",
+        "publisherDisplayName": "Ali Zemour",
+        "descriptionHtml": "<p><strong>Note:</strong> Please refer to the following before installing the solution:</p>\n<p>• Review the solution <a href=\"https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/FusionAuth/ReleaseNotes.md\">Release Notes</a></p>\n<p>• There may be <a href=\"https://aka.ms/sentinelsolutionsknownissues\">known issues</a> pertaining to this Solution, please refer to them before installing.</p>\n<p>The FusionAuth solution for Microsoft Sentinel collects login records and administrator actions through the Codeless Connector Framework (CCF).</p>\n<p><strong>Data Connectors:</strong> 1, <strong>Parsers:</strong> 2, <strong>Analytic Rules:</strong> 2, <strong>Hunting Queries:</strong> 1</p>\n<p><a href=\"https://aka.ms/azuresentinel\">Learn more about Microsoft Sentinel</a> | <a href=\"https://aka.ms/azuresentinelsolutionsdoc\">Learn more about Solutions</a></p>\n",
+        "contentKind": "Solution",
+        "contentProductId": "[variables('_solutioncontentProductId')]",
+        "id": "[variables('_solutioncontentProductId')]",
+        "icon": "<img src=\"https://raw.githubusercontent.com/Azure/Azure-Sentinel/master/Logos/FusionAuth.svg\" width=\"75px\" height=\"75px\">",
+        "contentId": "[variables('_solutionId')]",
+        "parentId": "[variables('_solutionId')]",
+        "source": {
+          "kind": "Solution",
+          "name": "FusionAuth",
+          "sourceId": "[variables('_solutionId')]"
+        },
+        "author": {
+          "name": "Ali Zemour",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Ali Zemour",
+          "email": "ali.zemour@gmail.com",
+          "tier": "Community",
+          "link": "https://github.com/zmour/TA-fusionauth_for_splunk/issues"
+        },
+        "dependencies": {
+          "operator": "AND",
+          "criteria": [
+            {
+              "kind": "DataConnector",
+              "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+              "version": "[variables('dataConnectorCCPVersion')]"
+            },
+            {
+              "kind": "Parser",
+              "contentId": "[variables('parserObject1').parserContentId1]",
+              "version": "[variables('parserObject1').parserVersion1]"
+            },
+            {
+              "kind": "Parser",
+              "contentId": "[variables('parserObject2').parserContentId2]",
+              "version": "[variables('parserObject2').parserVersion2]"
+            },
+            {
+              "kind": "AnalyticsRule",
+              "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+              "version": "[variables('analyticRuleObject1').analyticRuleVersion1]"
+            },
+            {
+              "kind": "AnalyticsRule",
+              "contentId": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+              "version": "[variables('analyticRuleObject2').analyticRuleVersion2]"
+            },
+            {
+              "kind": "HuntingQuery",
+              "contentId": "[variables('huntingQueryObject1')._huntingQuerycontentId1]",
+              "version": "[variables('huntingQueryObject1').huntingQueryVersion1]"
+            }
+          ]
+        },
+        "firstPublishDate": "2026-12-28",
+        "providers": [
+          "Community"
+        ],
+        "categories": {
+          "domains": [
+            "Identity",
+            "Application"
+          ]
+        }
+      },
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('_solutionId'))]"
+    }
+  ],
+  "outputs": {}
+}

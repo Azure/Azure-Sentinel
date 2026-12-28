@@ -1,0 +1,38 @@
+id: 268ffaed-466b-58b9-98ac-ed631b15fd98
+name: 'FusionAuth - Many accounts signed in from one IP address'
+description: |
+  At least 10 different accounts signed in from the same address in one hour. This is typical of credential stuffing that worked. Add the addresses of your offices and proxies to the exclusion list.
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: FusionAuthCCF
+    dataTypes:
+      - FusionAuth_Login_CL
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - CredentialAccess
+  - InitialAccess
+relevantTechniques:
+  - T1110
+  - T1078
+query: |
+  let excludedAddresses = dynamic([]);
+  FusionAuthAuthentication
+  | where isnotempty(SrcIpAddr) and SrcIpAddr !in (excludedAddresses)
+  | summarize Accounts = dcount(TargetUserId), Users = make_set(TargetUsername, 50), Applications = make_set(TargetAppName, 20), StartTime = min(TimeGenerated), EndTime = max(TimeGenerated) by SrcIpAddr
+  | where Accounts >= 10
+  | extend ActorUsername = tostring(Users[0])
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: ActorUsername
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: SrcIpAddr
+version: 1.0.0
+kind: Scheduled
