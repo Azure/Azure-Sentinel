@@ -53,13 +53,14 @@ FunctionQuery: |-
       | extend Sig = case(Interactive, "shell_interativo_ou_reverso", ProcessCommandLine has_any ("curl", "wget"), "downloader", ProcessCommandLine has_any ("base64", "eval"), "execucao_codificada", "outro")
       | extend SigEn = case(Sig == "shell_interativo_ou_reverso", "interactive_or_reverse_shell", Sig == "execucao_codificada", "encoded_execution", Sig == "outro", "other", Sig)
       | project Timestamp, DeviceId, DeviceName, ParentName = InitiatingProcessFileName, FileName, Interactive, Sig, SigEn,
-                ParentKey = strcat(DeviceId, "|", tostring(InitiatingProcessId), "|", tostring(InitiatingProcessCreationTime))
+                ParentKey = strcat(DeviceId, "|", tostring(InitiatingProcessId), "|", tostring(InitiatingProcessCreationTime)),
+                ChildKey = iff(isnull(ProcessId) or isnull(ProcessCreationTime), "", strcat(tostring(ProcessId), "|", tostring(ProcessCreationTime)))
       | sort by ParentKey asc, Timestamp asc
       | extend DeltaSec = iff(ParentKey == prev(ParentKey), datetime_diff("second", Timestamp, prev(Timestamp)), long(null))
       | extend SessionKey = row_window_session(Timestamp, BurstWindow, 5m, ParentKey != prev(ParentKey));
   let Bursts = WebChildren
       | summarize Procs = count(), DistinctChildren = dcount(FileName), Kinds = make_set(FileName, 8), MedianDeltaSec = percentile(DeltaSec, 50),
-                  SignalFlags = make_set(Sig, 4), SignalLabels = make_set(SigEn, 4), StartT = min(Timestamp), EndT = max(Timestamp)
+                  SignalFlags = make_set(Sig, 4), SignalLabels = make_set(SigEn, 4), ChildKeys = make_set(ChildKey), StartT = min(Timestamp), EndT = max(Timestamp)
                   by DeviceId, DeviceName = DeviceName, ParentKey, ParentName, SessionKey
       | where Procs >= 4 and DistinctChildren >= 3;
   let FilePersist = DeviceFileEvents
@@ -70,6 +71,8 @@ FunctionQuery: |-
            or InitiatingProcessFileName startswith "python"
            or FileName endswith ".php" or FileName endswith ".jsp" or FileName endswith ".aspx" or FileName endswith ".sh" or FileName endswith ".cgi" or FileName endswith ".service" or FileName endswith ".timer"
       | project FTime = Timestamp, FDeviceId = DeviceId, FPath = strcat(FolderPath, "/", FileName),
+                WriterKey = iff(isnull(InitiatingProcessId) or isnull(InitiatingProcessCreationTime), "-", strcat(tostring(InitiatingProcessId), "|", tostring(InitiatingProcessCreationTime))),
+                WriterParentKey = iff(isnull(InitiatingProcessParentId) or isnull(InitiatingProcessParentCreationTime), "-", strcat(tostring(InitiatingProcessParentId), "|", tostring(InitiatingProcessParentCreationTime))),
                 FIsShell = (InitiatingProcessFileName in~ ("sh", "bash", "dash", "curl", "wget", "perl", "busybox", "cmd.exe", "powershell.exe") or InitiatingProcessFileName startswith "python");
   let NetReverse = DeviceNetworkEvents
       | where Timestamp > ago(Lookback)
@@ -79,14 +82,17 @@ FunctionQuery: |-
       | where InitiatingProcessParentFileName in~ ("nginx", "apache2", "httpd", "php-fpm", "php", "java", "node", "dotnet", "gunicorn", "uvicorn", "uwsgi", "caddy", "nginx.exe", "httpd.exe", "java.exe", "node.exe", "dotnet.exe", "php-cgi.exe",
                                                    "sh", "bash", "dash", "perl", "ruby", "busybox", "cmd.exe", "powershell.exe")
            or InitiatingProcessParentFileName startswith "php-fpm" or InitiatingProcessParentFileName startswith "python"
-      | project NTime = Timestamp, NDeviceId = DeviceId, NTarget = strcat(RemoteIP, ":", tostring(RemotePort)), NProc = InitiatingProcessFileName;
+      | project NTime = Timestamp, NDeviceId = DeviceId, NTarget = strcat(RemoteIP, ":", tostring(RemotePort)), NProc = InitiatingProcessFileName,
+                WriterKey = iff(isnull(InitiatingProcessId) or isnull(InitiatingProcessCreationTime), "-", strcat(tostring(InitiatingProcessId), "|", tostring(InitiatingProcessCreationTime))),
+                WriterParentKey = iff(isnull(InitiatingProcessParentId) or isnull(InitiatingProcessParentCreationTime), "-", strcat(tostring(InitiatingProcessParentId), "|", tostring(InitiatingProcessParentCreationTime)));
+  // A write or connection counts only when a burst child, or a child of one, made it.
   let FileCorr = Bursts
       | join kind=inner FilePersist on $left.DeviceId == $right.FDeviceId
-      | where FTime between (StartT .. EndT + CorrWindow)
+      | where FTime between (StartT .. EndT + CorrWindow) and (set_has_element(ChildKeys, WriterKey) or set_has_element(ChildKeys, WriterParentKey))
       | summarize FileHits = count(), FilePaths = make_set(FPath, 5) by DeviceId, SessionKey, ParentKey;
   let NetCorr = Bursts
       | join kind=inner NetReverse on $left.DeviceId == $right.NDeviceId
-      | where NTime between (StartT .. EndT + CorrWindow)
+      | where NTime between (StartT .. EndT + CorrWindow) and (set_has_element(ChildKeys, WriterKey) or set_has_element(ChildKeys, WriterParentKey))
       | summarize NetHits = count(), NetTargets = make_set(NTarget, 5), NetProcs = make_set(NProc, 5) by DeviceId, SessionKey, ParentKey;
   let F_Burst = Bursts
       | join kind=leftouter FileCorr on DeviceId, SessionKey, ParentKey
@@ -97,24 +103,24 @@ FunctionQuery: |-
                 Stage = case(FileHits > 0 and NetHits > 0, "Impact/Persistence", FileHits > 0 or NetHits > 0, "Effect confirmed", "Attempt"),
                 Primary = DeviceId, Oid = DeviceId,
                 Secondary = bag_pack("DeviceName", DeviceName, "WebProcess", ParentName, "ChildKinds", Kinds, "SignalFlags", SignalLabels, "SignalFlagCodes", SignalFlags, "FilePaths", FilePaths, "NetTargets", NetTargets),
-                Summary = "A web server process spawned a burst of shells/interpreters; a write to webroot/cron/systemd or an outbound connection to a public IP corroborates an effect.",
-                SummaryEN = "A web server process spawned a burst of shells/interpreters; a write to webroot/cron/systemd or an outbound connection to a public IP corroborates an effect.",
+                Summary = "A web server process spawned a burst of shells/interpreters; a write to webroot/cron/systemd or an outbound connection to a public IP by those processes corroborates an effect.",
+                SummaryEN = "A web server process spawned a burst of shells/interpreters; a write to webroot/cron/systemd or an outbound connection to a public IP by those processes corroborates an effect.",
                 Ev = bag_pack("ChildProcesses", Procs, "DistinctChildren", DistinctChildren, "MedianDeltaSec", MedianDeltaSec, "SpanMinutes", datetime_diff("minute", EndT, StartT), "PersistenceFileHits", FileHits, "PublicEgressHits", NetHits);
   // ---------- R2: direct effect with a single web child (interactive/reverse shell, drop into cron/webroot/systemd) ----------
   let Direct = WebChildren
       | join kind=leftanti (Bursts | project DeviceId, ParentKey, SessionKey) on DeviceId, ParentKey, SessionKey
-      | project DTime = Timestamp, DDevice = DeviceId, DName = DeviceName, DParent = ParentName, DChild = FileName, DSig = Sig, DSigEn = SigEn, DInteractive = Interactive;
+      | project DTime = Timestamp, DDevice = DeviceId, DName = DeviceName, DParent = ParentName, DChild = FileName, DKey = ChildKey, DSig = Sig, DSigEn = SigEn, DInteractive = Interactive;
   let DirectFile = Direct
       | join kind=inner (FilePersist | where FIsShell) on $left.DDevice == $right.FDeviceId
-      | where FTime between (DTime .. DTime + CorrWindow)
-      | summarize FileHits = count(), FilePaths = make_set(FPath, 5) by DDevice, DTime, DChild;
+      | where FTime between (DTime .. DTime + CorrWindow) and (WriterKey == DKey or WriterParentKey == DKey)
+      | summarize FileHits = count(), FilePaths = make_set(FPath, 5) by DDevice, DKey;
   let DirectNet = Direct
       | join kind=inner NetReverse on $left.DDevice == $right.NDeviceId
-      | where NTime between (DTime .. DTime + CorrWindow)
-      | summarize NetHits = count(), NetTargets = make_set(NTarget, 5) by DDevice, DTime, DChild;
+      | where NTime between (DTime .. DTime + CorrWindow) and (WriterKey == DKey or WriterParentKey == DKey)
+      | summarize NetHits = count(), NetTargets = make_set(NTarget, 5) by DDevice, DKey;
   let F_DirectEffect = Direct
-      | join kind=leftouter DirectFile on DDevice, DTime, DChild
-      | join kind=leftouter DirectNet on DDevice, DTime, DChild
+      | join kind=leftouter DirectFile on DDevice, DKey
+      | join kind=leftouter DirectNet on DDevice, DKey
       | extend FileHits = coalesce(FileHits, 0), NetHits = coalesce(NetHits, 0)
       | where FileHits > 0 or NetHits > 0
       | project Time = DTime, Prio = "P1", Branch = "R2-DIRETO",

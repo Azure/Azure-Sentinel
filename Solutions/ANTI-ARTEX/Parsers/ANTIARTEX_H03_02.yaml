@@ -47,10 +47,10 @@ FunctionQuery: |-
   let KvReads = union isfuzzy=true
       (datatable(TimeGenerated:datetime, SrcIp:string, Actor:string)[]),
       (AZKVAuditLogs
-       | where TimeGenerated > ago(LookbackH) and OperationName in~ ("SecretGet", "SecretList")
+       | where TimeGenerated > ago(LookbackH) and OperationName in~ ("SecretGet", "SecretList") and coalesce(HttpStatusCode, 200) < 300
        | project TimeGenerated, SrcIp = tostring(column_ifexists("CallerIpAddress", "")), Actor = tolower(tostring(parse_json(tostring(column_ifexists("Identity", ""))).claim.oid))),
       (AzureDiagnostics
-       | where TimeGenerated > ago(LookbackH) and ResourceProvider == "MICROSOFT.KEYVAULT" and Category == "AuditEvent" and OperationName in~ ("SecretGet", "SecretList")
+       | where TimeGenerated > ago(LookbackH) and ResourceProvider == "MICROSOFT.KEYVAULT" and Category == "AuditEvent" and OperationName in~ ("SecretGet", "SecretList") and coalesce(toint(column_ifexists("httpStatusCode_d", "")), 200) < 300
        | project TimeGenerated, SrcIp = tostring(column_ifexists("CallerIPAddress", "")), Actor = tolower(tostring(column_ifexists("identity_claim_oid_g", ""))));
   let MiSignIns = union isfuzzy=true
       (datatable(TimeGenerated:datetime, SpId:string, SpName:string)[]),
@@ -83,19 +83,19 @@ FunctionQuery: |-
                  TargetRid = tolower(tostring(column_ifexists("targetResourceId_s", ""))), Proto = tostring(column_ifexists("protocol_s", "")));
   // Presence measured on the BASE tables (take 1), BEFORE any attack filter.
   let Presence = union isfuzzy=true
-      (datatable(Src:string, Events:long)[]),
-      (AzureActivity | where TimeGenerated > ago(LookbackH) | take 1 | summarize Events = count() | extend Src = "AzureActivity"),
-      (AppServiceHTTPLogs | where TimeGenerated > ago(LookbackH) | take 1 | summarize Events = count() | extend Src = "AppServiceHTTPLogs"),
-      (AppServiceAuditLogs | where TimeGenerated > ago(LookbackH) | take 1 | summarize Events = count() | extend Src = "AppServiceAuditLogs"),
-      (FunctionAppLogs | where TimeGenerated > ago(LookbackH) | take 1 | summarize Events = count() | extend Src = "FunctionAppLogs"),
-      (LogicAppWorkflowRuntime | where TimeGenerated > ago(LookbackH) | take 1 | summarize Events = count() | extend Src = "LogicAppWorkflowRuntime"),
-      (AZKVAuditLogs | where TimeGenerated > ago(LookbackH) | take 1 | summarize Events = count() | extend Src = "AZKVAuditLogs_or_AzureDiagnostics"),
-      (AzureDiagnostics | where TimeGenerated > ago(LookbackH) and ResourceProvider == "MICROSOFT.KEYVAULT" | take 1 | summarize Events = count() | extend Src = "AZKVAuditLogs_or_AzureDiagnostics"),
-      (AADManagedIdentitySignInLogs | where TimeGenerated > ago(LookbackH) | take 1 | summarize Events = count() | extend Src = "AADManagedIdentitySignInLogs"),
-      (DeviceNetworkEvents | where Timestamp > ago(LookbackH) | take 1 | summarize Events = count() | extend Src = "DeviceNetworkEvents"),
-      (MicrosoftAzureBastionAuditLogs | where TimeGenerated > ago(LookbackH) | take 1 | summarize Events = count() | extend Src = "BastionAuditLogs"),
-      (AzureDiagnostics | where TimeGenerated > ago(LookbackH) and Category == "BastionAuditLogs" | take 1 | summarize Events = count() | extend Src = "BastionAuditLogs");
-  let ObservedArr = coalesce(toscalar(Presence | summarize Events = sum(Events) by Src | where Events > 0 | summarize make_set(Src)), dynamic([]));
+      (datatable(Src:string)[]),
+      (AzureActivity | where TimeGenerated > ago(LookbackH) | take 1 | project Src = "AzureActivity"),
+      (AppServiceHTTPLogs | where TimeGenerated > ago(LookbackH) | take 1 | project Src = "AppServiceHTTPLogs"),
+      (AppServiceAuditLogs | where TimeGenerated > ago(LookbackH) | take 1 | project Src = "AppServiceAuditLogs"),
+      (FunctionAppLogs | where TimeGenerated > ago(LookbackH) | take 1 | project Src = "FunctionAppLogs"),
+      (LogicAppWorkflowRuntime | where TimeGenerated > ago(LookbackH) | take 1 | project Src = "LogicAppWorkflowRuntime"),
+      (AZKVAuditLogs | where TimeGenerated > ago(LookbackH) | take 1 | project Src = "AZKVAuditLogs_or_AzureDiagnostics"),
+      (AzureDiagnostics | where TimeGenerated > ago(LookbackH) and ResourceProvider == "MICROSOFT.KEYVAULT" | take 1 | project Src = "AZKVAuditLogs_or_AzureDiagnostics"),
+      (AADManagedIdentitySignInLogs | where TimeGenerated > ago(LookbackH) | take 1 | project Src = "AADManagedIdentitySignInLogs"),
+      (DeviceNetworkEvents | where Timestamp > ago(LookbackH) | take 1 | project Src = "DeviceNetworkEvents"),
+      (MicrosoftAzureBastionAuditLogs | where TimeGenerated > ago(LookbackH) | take 1 | project Src = "BastionAuditLogs"),
+      (AzureDiagnostics | where TimeGenerated > ago(LookbackH) and Category == "BastionAuditLogs" | take 1 | project Src = "BastionAuditLogs");
+  let ObservedArr = coalesce(toscalar(Presence | summarize make_set(Src)), dynamic([]));
   // Baseline: without source data before the window, no origin is called never-seen.
   let BaselineScmOk = toscalar(union isfuzzy=true (datatable(x:long)[]), (AppServiceHTTPLogs | where TimeGenerated between (ago(LookbackH + BaselineD) .. ago(LookbackH)) | take 1 | project x = 1) | count) > 0;
   let BaselineBasOk = toscalar(BastionOps | where TimeGenerated <= ago(LookbackH) | take 1 | count) > 0;
@@ -120,15 +120,18 @@ FunctionQuery: |-
       | extend Known = true;
   let ScmNew = ScmHttp
       | where TimeGenerated > ago(LookbackH) and Code between (200 .. 299)
-      | summarize Reqs = count(), FirstReq = min(TimeGenerated), Uris = make_set(Uri, 6) by SiteKey, CIp
+      | summarize by SiteKey, CIp
       | lookup kind=leftouter ScmKnown on SiteKey, CIp
       | where BaselineScmOk and isnull(Known)
-      | lookup kind=leftouter (PublishLogons | summarize LogonCount = count() by SiteKey, UserAddress | project SiteKey, CIp = tostring(split(UserAddress, ":")[0]), LogonCount) on SiteKey, CIp
+      | lookup kind=leftouter (PublishLogons | summarize LogonCount = count() by SiteKey, CIp = tostring(split(UserAddress, ":")[0])) on SiteKey, CIp
       | extend PublishLogonSeen = isnotnull(LogonCount);
+  // Requests are limited to the window after the change before they are counted, so none is missed.
   let ScmCorrJoin = PublishOps
       | where isnotempty(SiteKey)
       | join kind=inner ScmNew on SiteKey
-      | where FirstReq between (TimeGenerated .. (TimeGenerated + CorrWindow))
+      | join kind=inner (ScmHttp | where Code between (200 .. 299) | project SiteKey, CIp, ReqTime = TimeGenerated, Uri) on SiteKey, CIp
+      | where ReqTime between (TimeGenerated .. (TimeGenerated + CorrWindow))
+      | summarize FirstReq = min(ReqTime), Reqs = count(), Uris = make_set(Uri, 6) by TimeGenerated, Op, Caller, CallerIp, SiteKey, CIp, PublishLogonSeen
       | extend SpanMinutes = datetime_diff("minute", FirstReq, TimeGenerated);
   let ScmCorrelated = ScmCorrJoin
       | project DetectionTimeUtc = FirstReq,

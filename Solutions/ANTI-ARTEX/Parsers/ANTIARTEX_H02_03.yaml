@@ -170,14 +170,15 @@ FunctionQuery: |-
           | where FileName endswith ".aspx" or FileName endswith ".ashx" or FileName endswith ".asmx" or FileName endswith ".exe" or FileName endswith ".ps1" or FileName endswith ".bat"
           | project EffTime = Time, EffHost = HostKey(DeviceName), EffKind = "W3wpFileDrop", EffDetail = substring(strcat(FolderPath, " ", FileName), 0, 160));
   let VariantOk = IisReq
-      | where Variant and Protected and Code between (200 .. 299)
-      | summarize DivTime = min(Time), Hits = count(), Sample = make_set(Stem, 3) by Caller, Host, Norm;
+      | where Variant and Protected and Code between (200 .. 299);
   // Corroborated effect does not require a previous canonical denial (401/403): a protected variant with success + effect in w3wp.exe of the same host is enough.
+  // Every successful variant is paired with the effects, so an early success does not hide a later one.
   let DivWithEffect = VariantOk
       | extend DivHost = HostKey(Host)
       | join kind=inner HostEffects on $left.DivHost == $right.EffHost
-      | where EffTime between (DivTime .. DivTime + EffectWindow)
-      | summarize EffTime = min(EffTime), EffKinds = make_set(EffKind), EffDetails = make_set(EffDetail, 4) by Caller, Host, Norm, DivTime, Hits;
+      | where EffTime between (Time .. Time + EffectWindow)
+      | summarize DivTime = min(Time), EffTime = min(EffTime), EffKinds = make_set(EffKind), EffDetails = make_set(EffDetail, 4) by Caller, Host, Norm
+      | join kind=inner (VariantOk | summarize Hits = count() by Caller, Host, Norm) on Caller, Host, Norm;
   let F_Effect = DivWithEffect
       | join kind=leftouter (Divergence | project DCaller = Caller, DHost = Host, DNorm = Norm, DenialSeen = true) on $left.Caller == $right.DCaller and $left.Host == $right.DHost and $left.Norm == $right.DNorm
       | project Time = EffTime, Prio = "P1", Branch = "R2-EFEITO", Stage = "Effect confirmed",
