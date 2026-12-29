@@ -52,8 +52,8 @@ FunctionQuery: |-
   let Office = union isfuzzy=true
       (OfficeActivity
           | where TimeGenerated > ago(Lookback)
-          | project Time = TimeGenerated, Upn = tolower(tostring(UserId)), Op = tostring(Operation), Ip = tostring(ClientIP)),
-      (datatable(Time:datetime, Upn:string, Op:string, Ip:string)[]);
+          | project Time = TimeGenerated, Upn = tolower(tostring(UserId)), Op = tostring(Operation), Ip = tostring(ClientIP), Result = tostring(column_ifexists("ResultStatus", ""))),
+      (datatable(Time:datetime, Upn:string, Op:string, Ip:string, Result:string)[]);
   let GraphUse = union isfuzzy=true
       (MicrosoftGraphActivityLogs
           | where TimeGenerated > ago(Lookback)
@@ -116,26 +116,39 @@ FunctionQuery: |-
       | where Code == 0 and (Transfer has "devicecode" or Protocol has "devicecode")
       | project Time, UserKey = Upn, Kind = "DeviceCode", Ip, Detail = App;
   let RegEvt = Audit
-      | where Time > ago(Lookback) and Op has_any ("Add device", "Register device", "Add registered owner to device")
+      | where Time > ago(Lookback) and Result =~ "success" and Op has_any ("Add device", "Register device", "Add registered owner to device")
       | project Time, UserKey = coalesce(TargetUpn, Actor), Kind = "DeviceRegistration", Ip = ActorIp, Detail = Op;
   let ActEvt = Office
-      | where Op in ("MailItemsAccessed", "New-InboxRule", "Set-InboxRule", "UpdateInboxRules", "FileDownloaded", "FileAccessed")
+      | where Op in ("MailItemsAccessed", "New-InboxRule", "Set-InboxRule", "UpdateInboxRules", "FileDownloaded", "FileAccessed") and Result !in~ ("Failed", "Failure", "False")
       | project Time, UserKey = Upn, Kind = "M365Action", Ip, Detail = Op;
-  let DcSessions = union DcEvt, RegEvt, ActEvt
+  let DcMarks = materialize(union DcEvt, RegEvt, ActEvt
       | where isnotempty(UserKey)
       | sort by UserKey asc, Time asc
-      | extend SessionKey = row_window_session(Time, SessionMax, 30m, UserKey != prev(UserKey))
+      | extend SessionKey = row_window_session(Time, SessionMax, 30m, UserKey != prev(UserKey)));
+  // Ordem exigida na sessao: Device Code, depois o registro, depois a acao M365.
+  let FirstReg = DcMarks
+      | where Kind == "DeviceRegistration"
+      | join kind=inner (DcMarks | where Kind == "DeviceCode" | summarize DcAt = min(Time) by UserKey, SessionKey) on UserKey, SessionKey
+      | where Time > DcAt
+      | summarize RegAt = min(Time), DcAt = min(DcAt) by UserKey, SessionKey;
+  let ActsAfterReg = DcMarks
+      | where Kind == "M365Action"
+      | join kind=inner FirstReg on UserKey, SessionKey
+      | where Time > RegAt
+      | summarize ActionsAfter = count() by UserKey, SessionKey;
+  let DcSessions = DcMarks
       | summarize StartT = min(Time), EndT = max(Time), Kinds = make_set(Kind), Ips = make_set(Ip, 10), Details = make_set(Detail, 8) by UserKey, SessionKey
-      | where set_has_element(Kinds, "DeviceCode") and set_has_element(Kinds, "DeviceRegistration")
-      | extend SpanMinutes = datetime_diff("minute", EndT, StartT);
+      | join kind=inner FirstReg on UserKey, SessionKey
+      | join kind=leftouter ActsAfterReg on UserKey, SessionKey
+      | extend ActionsAfter = coalesce(ActionsAfter, 0), SpanMinutes = datetime_diff("minute", EndT, StartT);
   let F_DeviceCode = DcSessions
-      | project Time = EndT, Prio = iff(set_has_element(Kinds, "M365Action"), "P1", "P2"), Branch = "R2",
-                Stage = iff(set_has_element(Kinds, "M365Action"), "Impact/Persistence", "Effect confirmed"),
+      | project Time = EndT, Prio = iff(ActionsAfter > 0, "P1", "P2"), Branch = "R2",
+                Stage = iff(ActionsAfter > 0, "Impact/Persistence", "Effect confirmed"),
                 Primary = UserKey,
                 Secondary = bag_pack("Ips", Ips, "Details", Details),
-                Summary = "Device Code session followed by device registration within 60 min; an M365 action in the same session corroborates persistence.",
-                SummaryEN = "Device Code session followed by device registration within 60 min; an M365 action in the same session corroborates persistence.",
-                Ev = bag_pack("SpanMinutes", SpanMinutes, "Kinds", Kinds);
+                Summary = "Device Code session followed, in this order, by device registration within 60 min; an M365 action after the registration, in the same session, corroborates persistence.",
+                SummaryEN = "Device Code session followed, in this order, by device registration within 60 min; an M365 action after the registration, in the same session, corroborates persistence.",
+                Ev = bag_pack("SpanMinutes", SpanMinutes, "Kinds", Kinds, "M365ActionsAfterRegistration", ActionsAfter);
   // ---------- R3: OAuth consent -> app use ----------
   let Consents = Audit
       | where Time > ago(Lookback) and Op has "Consent to application" and Result =~ "success"
@@ -164,10 +177,10 @@ FunctionQuery: |-
   // ---------- R4: Conditional Access (alteracao/exclusao) ----------
   let RiskUsers = union
       (SprayHits | project UserKey = Upn, RiskTime = SuccessTime, RiskKind = "SprayHit"),
-      (DcSessions | project UserKey, RiskTime = StartT, RiskKind = "DeviceCodeRegistration")
+      (DcSessions | project UserKey, RiskTime = DcAt, RiskKind = "DeviceCodeRegistration")
       | summarize RiskTime = min(RiskTime), RiskKinds = make_set(RiskKind) by RUser = UserKey;
   let F_CA = Audit
-      | where Time > ago(Lookback) and Op has "conditional access policy" and Op has_any ("Update", "Delete", "Add")
+      | where Time > ago(Lookback) and Result =~ "success" and Op has "conditional access policy" and Op has_any ("Update", "Delete", "Add")
       | join kind=leftouter RiskUsers on $left.Actor == $right.RUser
       | extend Correlated = isnotempty(RUser) and Time >= RiskTime and Time <= RiskTime + 24h
       | extend IsDelete = Op has "Delete", TouchesExclusion = tolower(Targets) has_any ("excludeusers", "excludegroups", "excludeapplications")

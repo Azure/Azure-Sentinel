@@ -132,22 +132,23 @@ FunctionQuery: |-
   // Branch C: Exact Decoy / Tarpit Touch with empty datatable guard
   let BranchDecoyTouch =
       union isfuzzy=true
-      (datatable(EvtTime:datetime, Actor:string, Decoy:string, Src:string, WasSuccess:bool)[]),
+      (datatable(EvtTime:datetime, Actor:string, Decoy:string, Src:string, WasSuccess:bool, DeviceName:string)[]),
       (SigninLogs | where TimeGenerated >= ago(ShortWindow) and tolower(UserPrincipalName) in~ (DecoyAccounts) | project EvtTime = TimeGenerated, Actor = coalesce(IPAddress, UserId), Decoy = UserPrincipalName, Src = "SigninLogs", WasSuccess = (ResultType == "0")),
-      (DeviceNetworkEvents | where Timestamp >= ago(ShortWindow) and (RemoteIP in (DecoyIpsOrHosts) or tolower(RemoteUrl) in~ (DecoyIpsOrHosts)) | project EvtTime = Timestamp, Actor = DeviceId, Decoy = coalesce(RemoteUrl, RemoteIP), Src = "DeviceNetworkEvents", WasSuccess = (ActionType == "ConnectionSuccess"))
+      (DeviceNetworkEvents | where Timestamp >= ago(ShortWindow) and (RemoteIP in (DecoyIpsOrHosts) or tolower(RemoteUrl) in~ (DecoyIpsOrHosts)) | project EvtTime = Timestamp, Actor = DeviceId, Decoy = coalesce(RemoteUrl, RemoteIP), Src = "DeviceNetworkEvents", WasSuccess = (ActionType == "ConnectionSuccess"), DeviceName = tostring(DeviceName))
       | summarize
           DetectionTimeUtc = max(EvtTime),
           TouchCount = count(),
           AnySuccess = countif(WasSuccess) > 0,
           DecoysTouched = make_set(Decoy, 5),
-          Sources = make_set(Src, 5)
+          Sources = make_set(Src, 5),
+          DeviceName = take_anyif(DeviceName, isnotempty(DeviceName))
         by Actor
       | extend
           Priority = "P1",
           HuntId = "H08-02-DECOY-TARPIT-TOUCH",
           StageConfirmed = iff(AnySuccess, "Effect confirmed", "Attempt"),
           PrimaryEntity = Actor,
-          SecondaryEntities = pack("DecoysTouched", DecoysTouched),
+          SecondaryEntities = pack("DeviceName", DeviceName, "DecoysTouched", DecoysTouched),
           SummaryNaturalEN = strcat("Exact touch of a defensive decoy (Decoy/Tarpit) by ", Actor, " (success=", tostring(AnySuccess), ")."),
           TechnicalEvidence = pack(
               "TouchCount", TouchCount,

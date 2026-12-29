@@ -37,7 +37,7 @@ query: |-
   // Known limit: the XDR schema does not expose the KeyId of the SPN credential; use of a pre-rotation SPN key is covered in the Sentinel variant.
   // The logic is in the function ANTIARTEX_XDR_H01_03, installed by this solution (Parsers/ANTIARTEX_XDR_H01_03.yaml), with its sources and comments.
   ANTIARTEX_XDR_H01_03
-  | extend IpAddr = iff(PrimaryEntity !contains "/" and (isnotnull(parse_ipv4(PrimaryEntity)) or isnotempty(parse_ipv6(PrimaryEntity))), PrimaryEntity, ""), AccountName = extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, PrimaryEntity), AadUserId = iff(PrimaryEntity matches regex @"^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$", PrimaryEntity, "")
+  | extend IpAddr = coalesce(iff(PrimaryEntity !contains "/" and (isnotnull(parse_ipv4(PrimaryEntity)) or isnotempty(parse_ipv6(PrimaryEntity))), PrimaryEntity, ""), iff(tostring(SecondaryEntities.SourceIp) !contains "/" and (isnotnull(parse_ipv4(tostring(SecondaryEntities.SourceIp))) or isnotempty(parse_ipv6(tostring(SecondaryEntities.SourceIp)))), tostring(SecondaryEntities.SourceIp), "")), AccountName = extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, PrimaryEntity), HostName = tostring(SecondaryEntities.DeviceName), AadUserId = iff(PrimaryEntity matches regex @"^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$", PrimaryEntity, ""), AccountSid = extract(@"^(S-1-[0-9-]+)$", 1, PrimaryEntity), AzureResourceId = iff(PrimaryEntity startswith "/subscriptions/", PrimaryEntity, "")
 entityMappings:
   - entityType: IP
     fieldMappings:
@@ -47,8 +47,20 @@ entityMappings:
     fieldMappings:
       - identifier: FullName
         columnName: AccountName
+  - entityType: Host
+    fieldMappings:
+      - identifier: FullName
+        columnName: HostName
   - entityType: Account
     fieldMappings:
       - identifier: AadUserId
         columnName: AadUserId
+  - entityType: Account
+    fieldMappings:
+      - identifier: Sid
+        columnName: AccountSid
+  - entityType: AzureResource
+    fieldMappings:
+      - identifier: ResourceId
+        columnName: AzureResourceId
 version: '3.5.1'

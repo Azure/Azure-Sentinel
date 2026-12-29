@@ -38,7 +38,7 @@ query: |-
   //
   // Unified normalized activity stream across 4 core behavioral planes (isfuzzy=true guarantees zero error if any table is missing)
   let UnifiedEvents = union isfuzzy=true
-      (datatable(TimeGenerated:datetime, Actor:string, Plane:string, ActionObj:string)[]),
+      (datatable(TimeGenerated:datetime, Actor:string, Plane:string, ActionObj:string, ActorOid:string)[]),
       (MicrosoftGraphActivityLogs
        | where TimeGenerated >= ago(Lookback + BaselineDays) and ResponseStatusCode between (200 .. 499)
        | extend Actor = tolower(coalesce(tostring(UserId), tostring(ServicePrincipalId), ""))
@@ -51,9 +51,9 @@ query: |-
        | project TimeGenerated, Actor, Plane = "AzureARM", ActionObj = strcat(OperationNameValue, "|", tostring(split(_ResourceId, "/")[4]))),
       (CloudAppEvents
        | where TimeGenerated >= ago(Lookback + BaselineDays)
-       | extend Actor = tolower(coalesce(tostring(AccountDisplayName), tostring(AccountId), ""))
+       | extend Actor = tolower(coalesce(tostring(AccountDisplayName), tostring(AccountId), "")), ActorOid = tostring(column_ifexists("AccountObjectId", ""))
        | where isnotempty(Actor)
-       | project TimeGenerated, Actor, Plane = "CloudAppsM365", ActionObj = strcat(ActionType, "|", Application)),
+       | project TimeGenerated, Actor, Plane = "CloudAppsM365", ActionObj = strcat(ActionType, "|", Application), ActorOid),
       (DeviceProcessEvents
        | where TimeGenerated >= ago(Lookback + BaselineDays)
        | extend Actor = tolower(strcat(DeviceName, "\\", AccountName))
@@ -96,6 +96,13 @@ query: |-
           LastSeen = max(TimeGenerated),
           SampleObjs = make_set(ActionObj, 4)
         by Actor, Plane, HourBucket = bin(TimeGenerated, 1h), CurHour;
+  //
+  // An account id only when the actor name has one in the whole window, before any score filter; homonyms stay without it.
+  let ActorAccounts = RecentRaw
+      | where isnotempty(ActorOid)
+      | summarize Oids = make_set(ActorOid, 2), AccountObjectId = take_any(ActorOid) by Actor, Plane
+      | where array_length(Oids) == 1
+      | project Actor, Plane, AccountObjectId;
   //
   // 3) Optional Sentinel UEBA enrichment (BehaviorAnalytics + UserPeerAnalytics TF-IDF peer groups; safe via union isfuzzy=true)
   let UebaBoost = union isfuzzy=true
@@ -149,6 +156,7 @@ query: |-
       LastSeen = max(LastSeen),
       Samples = make_set(SampleObjs, 4)
     by Actor, Plane
+  | join kind=leftouter ActorAccounts on Actor, Plane
   | project
       Priority = iff(MaxDisparityScore >= 5 or (MaxRatioP95 >= 8.0 and MinP50GapSec <= 1.0), "P1", "P2"),
       Affected = strcat(Plane, " | ", Actor),
@@ -158,13 +166,26 @@ query: |-
       LastSeen,
       Events = PeakEventsHr,
       Area = "Human vs. Machine Baseline + UEBA",
-      WhereToLook = "Hunt by area > Human Baseline Disparity (14d Self-Baseline + UEBA Peer + Cadence)"
+      WhereToLook = "Hunt by area > Human Baseline Disparity (14d Self-Baseline + UEBA Peer + Cadence)",
+      Actor, Plane, AccountObjectId
   | order by Priority asc, Events desc
   | take 50
-  | extend AccountName = coalesce(extract(@"^(?:User|Account|GitHubActor): ([^\s,;|/]+)$", 1, Affected), extract(@"^[A-Za-z][A-Za-z ]*: ([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, Affected))
+  | extend HostName = iff(Plane == "EndpointMDE", extract(@"^([^\\]+)\\", 1, Actor), ""), IpAddr = iff(Plane == "AzureARM", iff(Actor !contains "/" and (isnotnull(parse_ipv4(Actor)) or isnotempty(parse_ipv6(Actor))), Actor, ""), ""), AccountName = iff(Plane == "EndpointMDE", "", extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, Actor)), AadUserId = iff(isnotempty(AccountObjectId), AccountObjectId, iff(Plane in ("GraphAPI", "AzureARM"), extract(@"^([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})$", 1, Actor), ""))
 entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: FullName
+        columnName: HostName
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
   - entityType: Account
     fieldMappings:
       - identifier: FullName
         columnName: AccountName
+  - entityType: Account
+    fieldMappings:
+      - identifier: AadUserId
+        columnName: AadUserId
 version: '3.5.1'

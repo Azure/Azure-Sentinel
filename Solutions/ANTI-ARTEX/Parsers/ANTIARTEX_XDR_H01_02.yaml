@@ -95,27 +95,42 @@ FunctionQuery: |-
   let RegEvt = CloudAppEvents
       | where Timestamp > ago(Lookback)
       | where ActionType has_any ("Add device", "Register device", "Add registered owner to device")
+      | where tostring(RawEventData.ResultStatus) !in~ ("Failed", "Failure", "False")
       | extend TargetUpn = tolower(extract(@"([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+[.][A-Za-z]{2,})", 1, tostring(RawEventData)))
       | project Time = Timestamp, UserKey = coalesce(tolower(tostring(AccountId)), TargetUpn), Oid = "", Kind = "DeviceRegistration", Ip = IPAddress, Detail = ActionType;
   let ActEvt = CloudAppEvents
       | where Timestamp > ago(Lookback)
       | where ActionType in ("MailItemsAccessed", "New-InboxRule", "Set-InboxRule", "UpdateInboxRules", "FileDownloaded", "FileAccessed")
+      | where tostring(RawEventData.ResultStatus) !in~ ("Failed", "Failure", "False")
       | project Time = Timestamp, UserKey = tolower(tostring(AccountId)), Oid = "", Kind = "M365Action", Ip = IPAddress, Detail = ActionType;
-  let DcSessions = union DcEvt, RegEvt, ActEvt
+  let DcMarks = materialize(union DcEvt, RegEvt, ActEvt
       | where isnotempty(UserKey)
       | sort by UserKey asc, Time asc
-      | extend SessionKey = row_window_session(Time, SessionMax, 30m, UserKey != prev(UserKey))
+      | extend SessionKey = row_window_session(Time, SessionMax, 30m, UserKey != prev(UserKey)));
+  // Ordem exigida na sessao: Device Code, depois o registro, depois a acao M365.
+  let FirstReg = DcMarks
+      | where Kind == "DeviceRegistration"
+      | join kind=inner (DcMarks | where Kind == "DeviceCode" | summarize DcAt = min(Time) by UserKey, SessionKey) on UserKey, SessionKey
+      | where Time > DcAt
+      | summarize RegAt = min(Time), DcAt = min(DcAt) by UserKey, SessionKey;
+  let ActsAfterReg = DcMarks
+      | where Kind == "M365Action"
+      | join kind=inner FirstReg on UserKey, SessionKey
+      | where Time > RegAt
+      | summarize ActionsAfter = count() by UserKey, SessionKey;
+  let DcSessions = DcMarks
       | summarize StartT = min(Time), EndT = max(Time), Oid = max(Oid), Kinds = make_set(Kind), Ips = make_set(Ip, 10), Details = make_set(Detail, 8) by UserKey, SessionKey
-      | where set_has_element(Kinds, "DeviceCode") and set_has_element(Kinds, "DeviceRegistration")
-      | extend SpanMinutes = datetime_diff("minute", EndT, StartT);
+      | join kind=inner FirstReg on UserKey, SessionKey
+      | join kind=leftouter ActsAfterReg on UserKey, SessionKey
+      | extend ActionsAfter = coalesce(ActionsAfter, 0), SpanMinutes = datetime_diff("minute", EndT, StartT);
   let F_DeviceCode = DcSessions
-      | project Time = EndT, Prio = iff(set_has_element(Kinds, "M365Action"), "P1", "P2"), Branch = "R2",
-                Stage = iff(set_has_element(Kinds, "M365Action"), "Impact/Persistence", "Effect confirmed"),
+      | project Time = EndT, Prio = iff(ActionsAfter > 0, "P1", "P2"), Branch = "R2",
+                Stage = iff(ActionsAfter > 0, "Impact/Persistence", "Effect confirmed"),
                 Primary = UserKey, Oid = Oid,
                 Secondary = bag_pack("Ips", Ips, "Details", Details),
-                Summary = "Device Code session followed by device registration within 60 min; an M365 action in the same session corroborates persistence.",
-                SummaryEN = "Device Code session followed by device registration within 60 min; an M365 action in the same session corroborates persistence.",
-                Ev = bag_pack("SpanMinutes", SpanMinutes, "Kinds", Kinds);
+                Summary = "Device Code session followed, in this order, by device registration within 60 min; an M365 action after the registration, in the same session, corroborates persistence.",
+                SummaryEN = "Device Code session followed, in this order, by device registration within 60 min; an M365 action after the registration, in the same session, corroborates persistence.",
+                Ev = bag_pack("SpanMinutes", SpanMinutes, "Kinds", Kinds, "M365ActionsAfterRegistration", ActionsAfter);
   // ---------- R3: OAuth consent -> app use ----------
   let NewApps = OAuthSafe
       | summarize arg_max(Timestamp, *) by OAuthAppId
@@ -145,11 +160,12 @@ FunctionQuery: |-
   // ---------- R4: Conditional Access (alteracao/exclusao) ----------
   let RiskUsers = union
       (SprayHits | project UserKey = tolower(AccountUpn), RiskTime = SuccessTime, RiskKind = "SprayHit"),
-      (DcSessions | project UserKey, RiskTime = StartT, RiskKind = "DeviceCodeRegistration")
+      (DcSessions | project UserKey, RiskTime = DcAt, RiskKind = "DeviceCodeRegistration")
       | summarize RiskTime = min(RiskTime), RiskKinds = make_set(RiskKind) by RUser = UserKey;
   let F_CA = CloudAppEvents
       | where Timestamp > ago(Lookback)
       | where ActionType has "conditional access policy" and ActionType has_any ("Update", "Delete", "Add")
+      | where tostring(RawEventData.ResultStatus) !in~ ("Failed", "Failure", "False")
       | extend Actor = coalesce(tolower(tostring(AccountId)), tolower(tostring(AccountObjectId)), tolower(tostring(AccountDisplayName))), Raw = tostring(RawEventData)
       | join kind=leftouter RiskUsers on $left.Actor == $right.RUser
       | extend Correlated = isnotempty(RUser) and Timestamp >= RiskTime and Timestamp <= RiskTime + 24h
