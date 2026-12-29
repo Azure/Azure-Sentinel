@@ -1,0 +1,1662 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "author": "Ali Zemour - ali.zemour@gmail.com",
+    "comments": "Solution template for Odoo"
+  },
+  "parameters": {
+    "location": {
+      "type": "string",
+      "minLength": 1,
+      "defaultValue": "[resourceGroup().location]",
+      "metadata": {
+        "description": "Not used, but needed to pass arm-ttk test `Location-Should-Not-Be-Hardcoded`.  We instead use the `workspace-location` which is derived from the LA workspace"
+      }
+    },
+    "workspace-location": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "[concat('Region to deploy solution resources -- separate from location selection',parameters('location'))]"
+      }
+    },
+    "workspace": {
+      "defaultValue": "",
+      "type": "string",
+      "metadata": {
+        "description": "Workspace name for Log Analytics where Microsoft Sentinel is setup"
+      }
+    },
+    "resourceGroupName": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().name]",
+      "metadata": {
+        "description": "resource group name where Microsoft Sentinel is setup"
+      }
+    },
+    "subscription": {
+      "type": "string",
+      "defaultValue": "[last(split(subscription().id, '/'))]",
+      "metadata": {
+        "description": "subscription id where Microsoft Sentinel is setup"
+      }
+    },
+    "DeployAnalyticsRule": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the Microsoft Sentinel analytic rules carried by this solution (ContentKind AnalyticsRule and its AnalyticsRuleTemplate registration face)."
+      }
+    },
+    "DeployDataConnector": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the data connectors carried by this solution, together with their metadata and catalog entries (ContentKind DataConnector, ResourceDataConnector and DataType)."
+      }
+    },
+    "DeployHuntingQuery": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the Microsoft Sentinel hunting queries carried by this solution."
+      }
+    },
+    "DeployParser": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the parsers and their registrations carried by this solution."
+      }
+    }
+  },
+  "variables": {
+    "email": "ali.zemour@gmail.com",
+    "_email": "[variables('email')]",
+    "_solutionName": "Odoo",
+    "_solutionVersion": "3.2.2",
+    "solutionId": "alizemour.azure-sentinel-solution-odoo",
+    "_solutionId": "[variables('solutionId')]",
+    "workspaceResourceId": "[resourceId('microsoft.OperationalInsights/Workspaces', parameters('workspace'))]",
+    "dataConnectorCCPVersion": "3.2.2",
+    "_dataConnectorContentIdConnectorDefinition1": "OdooCCF",
+    "dataConnectorTemplateNameConnectorDefinition1": "[concat(parameters('workspace'),'-dc-',uniquestring(variables('_dataConnectorContentIdConnectorDefinition1')))]",
+    "_dataConnectorContentIdConnections1": "OdooCCFConnections",
+    "dataConnectorTemplateNameConnections1": "[concat(parameters('workspace'),'-dc-',uniquestring(variables('_dataConnectorContentIdConnections1')))]",
+    "dataCollectionEndpointId1": "[concat('/subscriptions/',parameters('subscription'),'/resourceGroups/',parameters('resourceGroupName'),'/providers/Microsoft.Insights/dataCollectionEndpoints/',parameters('workspace'))]",
+    "blanks": "[replace('b', 'b', '')]",
+    "parserObject1": {
+      "_parserName1": "[concat(parameters('workspace'),'/','OdooSessionEvent')]",
+      "_parserId1": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'OdooSessionEvent')]",
+      "parserTemplateSpecName1": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-pr-',uniquestring('OdooSessionEvent-Parser')))]",
+      "parserVersion1": "1.0.0",
+      "parserContentId1": "OdooSessionEvent-Parser"
+    },
+    "parserObject2": {
+      "_parserName2": "[concat(parameters('workspace'),'/','OdooAuditEvent')]",
+      "_parserId2": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'OdooAuditEvent')]",
+      "parserTemplateSpecName2": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-pr-',uniquestring('OdooAuditEvent-Parser')))]",
+      "parserVersion2": "1.0.0",
+      "parserContentId2": "OdooAuditEvent-Parser"
+    },
+    "analyticRuleObject1": {
+      "analyticRuleVersion1": "1.0.0",
+      "_analyticRulecontentId1": "987afd7d-a9c6-56a2-a586-204a9eda6248",
+      "analyticRuleId1": "[resourceId('Microsoft.SecurityInsights/AlertRuleTemplates', '987afd7d-a9c6-56a2-a586-204a9eda6248')]",
+      "analyticRuleTemplateSpecName1": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-ar-',uniquestring('987afd7d-a9c6-56a2-a586-204a9eda6248')))]",
+      "_analyticRulecontentProductId1": "[concat(take(variables('_solutionId'),50),'-','ar','-', uniqueString(concat(variables('_solutionId'),'-','AnalyticsRule','-','987afd7d-a9c6-56a2-a586-204a9eda6248','-', '1.0.0')))]"
+    },
+    "analyticRuleObject2": {
+      "analyticRuleVersion2": "1.0.0",
+      "_analyticRulecontentId2": "f355d714-a422-5c0d-a829-2b1a8a38d4ae",
+      "analyticRuleId2": "[resourceId('Microsoft.SecurityInsights/AlertRuleTemplates', 'f355d714-a422-5c0d-a829-2b1a8a38d4ae')]",
+      "analyticRuleTemplateSpecName2": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-ar-',uniquestring('f355d714-a422-5c0d-a829-2b1a8a38d4ae')))]",
+      "_analyticRulecontentProductId2": "[concat(take(variables('_solutionId'),50),'-','ar','-', uniqueString(concat(variables('_solutionId'),'-','AnalyticsRule','-','f355d714-a422-5c0d-a829-2b1a8a38d4ae','-', '1.0.0')))]"
+    },
+    "analyticRuleObject3": {
+      "analyticRuleVersion3": "1.0.0",
+      "_analyticRulecontentId3": "0b9305b5-a3e9-5146-8938-b1c4996bab2a",
+      "analyticRuleId3": "[resourceId('Microsoft.SecurityInsights/AlertRuleTemplates', '0b9305b5-a3e9-5146-8938-b1c4996bab2a')]",
+      "analyticRuleTemplateSpecName3": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-ar-',uniquestring('0b9305b5-a3e9-5146-8938-b1c4996bab2a')))]",
+      "_analyticRulecontentProductId3": "[concat(take(variables('_solutionId'),50),'-','ar','-', uniqueString(concat(variables('_solutionId'),'-','AnalyticsRule','-','0b9305b5-a3e9-5146-8938-b1c4996bab2a','-', '1.0.0')))]"
+    },
+    "huntingQueryObject1": {
+      "huntingQueryVersion1": "1.0.0",
+      "_huntingQuerycontentId1": "0f0931dc-0048-5d4a-b29a-ac50671b00cb",
+      "huntingQueryTemplateSpecName1": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-hq-',uniquestring('0f0931dc-0048-5d4a-b29a-ac50671b00cb')))]"
+    },
+    "_solutioncontentProductId": "[concat(take(variables('_solutionId'),50),'-','sl','-', uniqueString(concat(variables('_solutionId'),'-','Solution','-',variables('_solutionId'),'-', variables('_solutionVersion'))))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('dataConnectorTemplateNameConnectorDefinition1'), variables('dataConnectorCCPVersion'))]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+        "displayName": "Odoo (via Codeless Connector Framework)",
+        "contentKind": "DataConnector",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('dataConnectorCCPVersion')]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',variables('_dataConnectorContentIdConnectorDefinition1'))]",
+              "apiVersion": "2022-09-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectorDefinitions",
+              "location": "[parameters('workspace-location')]",
+              "kind": "Customizable",
+              "properties": {
+                "connectorUiConfig": {
+                  "id": "OdooCCF",
+                  "title": "Odoo (via Codeless Connector Framework)",
+                  "publisher": "Community",
+                  "logo": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgd2lkdGg9Ijc1IiBoZWlnaHQ9Ijc1Ij48cGF0aCBmaWxsPSIjNzE0QjY3IiBkPSJNMjEuMTAwMiAxNS43OTU3Yy0xLjYwMTUgMC0yLjg5OTctMS4yOTgzLTIuODk5Ny0yLjg5OThzMS4yOTgzLTIuODk5NyAyLjg5OTctMi44OTk3YzEuNjAxNSAwIDIuODk5OCAxLjI5ODIgMi44OTk4IDIuODk5NyAwIDEuNTk5OS0xLjI5NzkgMi44OTk4LTIuODk5OCAyLjg5OTh6bTAtMS4yYy45Mzg4LjAwMDYgMS43MDAzLS43NjAxIDEuNzAwOC0xLjY5ODkuMDAwNC0uOTM4OC0uNzYwMi0xLjcwMDMtMS42OTktMS43MDA3aC0uMDAxOGMtLjkzODguMDAwNC0xLjY5OTQuNzYxOS0xLjY5OSAxLjcwMDcuMDAwNS45MzgxLjc2MSAxLjY5ODUgMS42OTkgMS42OTl6bS02LjA2NTUgMS4yYy0xLjYwMTQgMC0yLjg5OTctMS4yOTgzLTIuODk5Ny0yLjg5OThzMS4yOTgzLTIuODk5NyAyLjg5OTctMi44OTk3YzEuNjAxNSAwIDIuODk5OCAxLjI5ODIgMi44OTk4IDIuODk5NyAwIDEuNTk5OS0xLjI5OTkgMi44OTk4LTIuODk5OCAyLjg5OTh6bTAtMS4yYy45Mzg5LjAwMDYgMS43MDAzLS43NjAxIDEuNzAwOC0xLjY5ODkuMDAwNS0uOTM4OC0uNzYwMi0xLjcwMDMtMS42OTktMS43MDA3aC0uMDAxOGMtLjkzODguMDAwNC0xLjY5OTQuNzYxOS0xLjY5OSAxLjcwMDcuMDAwNS45MzgxLjc2MSAxLjY5ODUgMS42OTkgMS42OTl6TTExLjg2NSAxMi44NThjMCAxLjYxOTktMS4yOTc5IDIuOTM3OC0yLjg5NzcgMi45Mzc4cy0yLjg5OTgtMS4zMTQtMi44OTk4LTIuOTM1OCAxLjE3OTktMi44NTk3IDIuODk5OC0yLjg1OTdjLjYzNTkgMCAxLjIyMzkuMTM0IDEuNjk5OC40ODR2LTEuNjhhLjYuNiAwIDAgMSAxLjIgMHY0LjA1MzdoLS4wMDJ6bS0yLjg5NzcgMS43Mzk5Yy45Mzg4LjAwMDUgMS43MDAyLS43NjAyIDEuNzAwNy0xLjY5OS4wMDA1LS45Mzg4LS43NjAyLTEuNzAwMy0xLjY5OS0xLjcwMDdoLS4wMDE3Yy0uOTM4OS4wMDA0LTEuNjk5NS43NjE5LTEuNjk5IDEuNzAwNy4wMDA0LjkzODEuNzYwOCAxLjY5ODUgMS42OTkgMS42OTl6bS02LjA2NzUgMS4xOTc5QzEuMjk4MyAxNS43OTU3IDAgMTQuNDk3NCAwIDEyLjg5NTlzMS4yOTgzLTIuODk5NyAyLjg5OTgtMi44OTk3IDIuODk5NyAxLjI5ODIgMi44OTk3IDIuODk5N2MwIDEuNTk5OS0xLjI5OTkgMi44OTk4LTIuODk5NyAyLjg5OTh6bTAtMS4yYy45Mzg4LjAwMDYgMS43MDAyLS43NjAxIDEuNzAwNy0xLjY5OS4wMDA1LS45Mzg3LS43NjAyLTEuNzAwMi0xLjY5OS0xLjcwMDZoLS4wMDE3Yy0uOTM4OC4wMDA0LTEuNjk5NS43NjE5LTEuNjk5IDEuNzAwNy4wMDA0LjkzODEuNzYwOCAxLjY5ODUgMS42OTkgMS42OTl6Ii8+PC9zdmc+Cg==",
+                  "descriptionMarkdown": "Collects user sessions and record changes from the Odoo API into Microsoft Sentinel. No Azure Function and no agent are needed.",
+                  "graphQueries": [
+                    {
+                      "metricName": "User sessions",
+                      "legend": "Odoo_Session_CL",
+                      "baseQuery": "Odoo_Session_CL"
+                    },
+                    {
+                      "metricName": "Record changes",
+                      "legend": "Odoo_Change_CL",
+                      "baseQuery": "Odoo_Change_CL"
+                    }
+                  ],
+                  "dataTypes": [
+                    {
+                      "name": "Odoo_Session_CL",
+                      "lastDataReceivedQuery": "Odoo_Session_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+                    },
+                    {
+                      "name": "Odoo_Change_CL",
+                      "lastDataReceivedQuery": "Odoo_Change_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+                    }
+                  ],
+                  "sampleQueries": [
+                    {
+                      "description": "Latest events: User sessions",
+                      "query": "Odoo_Session_CL\n| sort by TimeGenerated desc\n| take 100"
+                    },
+                    {
+                      "description": "Latest events: Record changes",
+                      "query": "Odoo_Change_CL\n| sort by TimeGenerated desc\n| take 100"
+                    }
+                  ],
+                  "connectivityCriteria": [
+                    {
+                      "type": "HasDataConnectors"
+                    }
+                  ],
+                  "availability": {
+                    "status": 1,
+                    "isPreview": true
+                  },
+                  "permissions": {
+                    "resourceProvider": [
+                      {
+                        "provider": "Microsoft.OperationalInsights/workspaces",
+                        "permissionsDisplayText": "Read and Write permissions are required.",
+                        "providerDisplayName": "Workspace",
+                        "scope": "Workspace",
+                        "requiredPermissions": {
+                          "write": true,
+                          "read": true,
+                          "delete": true
+                        }
+                      }
+                    ],
+                    "customs": [
+                      {
+                        "name": "Odoo credentials",
+                        "description": "Odoo 19 or later is needed, with a plan that includes the external API. The server must be reachable from the internet. Create a user for the integration and give it the **Settings** administration right. Sign in as this user, open **My Profile > Account Security** and select **New API Key**."
+                      }
+                    ]
+                  },
+                  "instructionSteps": [
+                    {
+                      "title": "Connect Odoo",
+                      "description": "Odoo 19 or later is needed, with a plan that includes the external API. The server must be reachable from the internet. Create a user for the integration and give it the **Settings** administration right. Sign in as this user, open **My Profile > Account Security** and select **New API Key**.",
+                      "instructions": [
+                        {
+                          "type": "Textbox",
+                          "parameters": {
+                            "label": "Odoo URL",
+                            "placeholder": "https://mycompany.odoo.com",
+                            "type": "text",
+                            "name": "apiUrl"
+                          }
+                        },
+                        {
+                          "type": "Textbox",
+                          "parameters": {
+                            "label": "API key",
+                            "placeholder": "API key",
+                            "type": "password",
+                            "name": "apiKey"
+                          }
+                        },
+                        {
+                          "type": "ConnectionToggleButton",
+                          "parameters": {
+                            "connectLabel": "Connect",
+                            "disconnectLabel": "Disconnect",
+                            "name": "toggle"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              },
+              "condition": "[parameters('DeployDataConnector')]"
+            },
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnectorDefinition1')))]",
+              "apiVersion": "2022-01-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "properties": {
+                "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectorDefinitions', variables('_dataConnectorContentIdConnectorDefinition1'))]",
+                "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+                "kind": "DataConnector",
+                "version": "[variables('dataConnectorCCPVersion')]",
+                "source": {
+                  "sourceId": "[variables('_solutionId')]",
+                  "name": "[variables('_solutionName')]",
+                  "kind": "Solution"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/TA-odoo_audit_for_splunk/issues"
+                },
+                "dependencies": {
+                  "criteria": [
+                    {
+                      "version": "[variables('dataConnectorCCPVersion')]",
+                      "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+                      "kind": "ResourcesDataConnector"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "OdooDCR",
+              "apiVersion": "2022-06-01",
+              "type": "Microsoft.Insights/dataCollectionRules",
+              "location": "[parameters('workspace-location')]",
+              "kind": "[variables('blanks')]",
+              "properties": {
+                "dataCollectionEndpointId": "[variables('dataCollectionEndpointId1')]",
+                "streamDeclarations": {
+                  "Custom-Odoo_Session_CL": {
+                    "columns": [
+                      {
+                        "name": "id",
+                        "type": "long"
+                      },
+                      {
+                        "name": "user_id",
+                        "type": "dynamic"
+                      },
+                      {
+                        "name": "ip_address",
+                        "type": "dynamic"
+                      },
+                      {
+                        "name": "country",
+                        "type": "dynamic"
+                      },
+                      {
+                        "name": "city",
+                        "type": "dynamic"
+                      },
+                      {
+                        "name": "platform",
+                        "type": "dynamic"
+                      },
+                      {
+                        "name": "browser",
+                        "type": "dynamic"
+                      },
+                      {
+                        "name": "device_type",
+                        "type": "dynamic"
+                      },
+                      {
+                        "name": "first_activity",
+                        "type": "string"
+                      },
+                      {
+                        "name": "last_activity",
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "Custom-Odoo_Change_CL": {
+                    "columns": [
+                      {
+                        "name": "id",
+                        "type": "long"
+                      },
+                      {
+                        "name": "create_date",
+                        "type": "string"
+                      },
+                      {
+                        "name": "create_uid",
+                        "type": "dynamic"
+                      },
+                      {
+                        "name": "model",
+                        "type": "dynamic"
+                      },
+                      {
+                        "name": "res_id",
+                        "type": "long"
+                      },
+                      {
+                        "name": "record_name",
+                        "type": "dynamic"
+                      },
+                      {
+                        "name": "message_type",
+                        "type": "string"
+                      },
+                      {
+                        "name": "subtype_id",
+                        "type": "dynamic"
+                      },
+                      {
+                        "name": "tracking_value_ids",
+                        "type": "dynamic"
+                      }
+                    ]
+                  }
+                },
+                "destinations": {
+                  "logAnalytics": [
+                    {
+                      "workspaceResourceId": "[variables('workspaceResourceId')]",
+                      "name": "clv2ws1"
+                    }
+                  ]
+                },
+                "dataFlows": [
+                  {
+                    "streams": [
+                      "Custom-Odoo_Session_CL"
+                    ],
+                    "destinations": [
+                      "clv2ws1"
+                    ],
+                    "transformKql": "source | project TimeGenerated = todatetime(last_activity), RecordId = ['id'], UserId = tostring(user_id[0]), UserName = tostring(user_id[1]), SourceIp = iff(tostring(ip_address) == \"false\", \"\", tostring(ip_address)), Country = iff(tostring(country) == \"false\", \"\", tostring(country)), City = iff(tostring(city) == \"false\", \"\", tostring(city)), Platform = iff(tostring(platform) == \"false\", \"\", tostring(platform)), Browser = iff(tostring(browser) == \"false\", \"\", tostring(browser)), DeviceType = iff(tostring(device_type) == \"false\", \"\", tostring(device_type)), FirstActivity = todatetime(first_activity)",
+                    "outputStream": "Custom-Odoo_Session_CL"
+                  },
+                  {
+                    "streams": [
+                      "Custom-Odoo_Change_CL"
+                    ],
+                    "destinations": [
+                      "clv2ws1"
+                    ],
+                    "transformKql": "source | project TimeGenerated = todatetime(create_date), RecordId = ['id'], UserId = tostring(create_uid[0]), UserName = tostring(create_uid[1]), ObjectModel = iff(tostring(model) == \"false\", \"\", tostring(model)), ObjectId = ['res_id'], ObjectName = iff(tostring(record_name) == \"false\", \"\", tostring(record_name)), MessageType = ['message_type'], Subtype = tostring(subtype_id[1]), TrackingValueIds = ['tracking_value_ids']",
+                    "outputStream": "Custom-Odoo_Change_CL"
+                  }
+                ]
+              }
+            },
+            {
+              "name": "Odoo_Session_CL",
+              "apiVersion": "2022-10-01",
+              "type": "Microsoft.OperationalInsights/workspaces/tables",
+              "location": "[parameters('workspace-location')]",
+              "kind": null,
+              "properties": {
+                "schema": {
+                  "name": "Odoo_Session_CL",
+                  "description": "Sessions of the users of an Odoo server.",
+                  "columns": [
+                    {
+                      "name": "TimeGenerated",
+                      "type": "datetime",
+                      "description": "Time of the last activity of the session, or of the change (UTC)."
+                    },
+                    {
+                      "name": "RecordId",
+                      "type": "long",
+                      "description": "Identifier of the entry in Odoo."
+                    },
+                    {
+                      "name": "UserId",
+                      "type": "string",
+                      "description": "Identifier of the user."
+                    },
+                    {
+                      "name": "UserName",
+                      "type": "string",
+                      "description": "Name of the user."
+                    },
+                    {
+                      "name": "SourceIp",
+                      "type": "string",
+                      "description": "IP address of the user."
+                    },
+                    {
+                      "name": "Country",
+                      "type": "string",
+                      "description": "Country that Odoo deduces from the address."
+                    },
+                    {
+                      "name": "City",
+                      "type": "string",
+                      "description": "City that Odoo deduces from the address."
+                    },
+                    {
+                      "name": "Platform",
+                      "type": "string",
+                      "description": "Operating system of the device."
+                    },
+                    {
+                      "name": "Browser",
+                      "type": "string",
+                      "description": "Browser of the device."
+                    },
+                    {
+                      "name": "DeviceType",
+                      "type": "string",
+                      "description": "Type of the device: computer or mobile."
+                    },
+                    {
+                      "name": "FirstActivity",
+                      "type": "datetime",
+                      "description": "Time of the first activity of the session (UTC)."
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "Odoo_Change_CL",
+              "apiVersion": "2022-10-01",
+              "type": "Microsoft.OperationalInsights/workspaces/tables",
+              "location": "[parameters('workspace-location')]",
+              "kind": null,
+              "properties": {
+                "schema": {
+                  "name": "Odoo_Change_CL",
+                  "description": "Creations and changes of Odoo records, without the text of the messages.",
+                  "columns": [
+                    {
+                      "name": "TimeGenerated",
+                      "type": "datetime",
+                      "description": "Time of the last activity of the session, or of the change (UTC)."
+                    },
+                    {
+                      "name": "RecordId",
+                      "type": "long",
+                      "description": "Identifier of the entry in Odoo."
+                    },
+                    {
+                      "name": "UserId",
+                      "type": "string",
+                      "description": "Identifier of the user."
+                    },
+                    {
+                      "name": "UserName",
+                      "type": "string",
+                      "description": "Name of the user."
+                    },
+                    {
+                      "name": "ObjectModel",
+                      "type": "string",
+                      "description": "Technical name of the type of record, such as res.partner.bank."
+                    },
+                    {
+                      "name": "ObjectId",
+                      "type": "long",
+                      "description": "Identifier of the record."
+                    },
+                    {
+                      "name": "ObjectName",
+                      "type": "string",
+                      "description": "Name of the record."
+                    },
+                    {
+                      "name": "MessageType",
+                      "type": "string",
+                      "description": "Type of the history entry: notification or auto_comment."
+                    },
+                    {
+                      "name": "Subtype",
+                      "type": "string",
+                      "description": "Kind of change, as Odoo shows it."
+                    },
+                    {
+                      "name": "TrackingValueIds",
+                      "type": "dynamic",
+                      "description": "Identifiers of the old and new values that Odoo keeps for this change."
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "contentProductId": "[concat(take(variables('_solutionId'), 50),'-','dc','-', uniqueString(concat(variables('_solutionId'),'-','DataConnector','-',variables('_dataConnectorContentIdConnectorDefinition1'),'-', variables('dataConnectorCCPVersion'))))]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "version": "[variables('dataConnectorCCPVersion')]"
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',variables('_dataConnectorContentIdConnectorDefinition1'))]",
+      "apiVersion": "2022-09-01-preview",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectorDefinitions",
+      "location": "[parameters('workspace-location')]",
+      "kind": "Customizable",
+      "properties": {
+        "connectorUiConfig": {
+          "id": "OdooCCF",
+          "title": "Odoo (via Codeless Connector Framework)",
+          "publisher": "Community",
+          "logo": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgd2lkdGg9Ijc1IiBoZWlnaHQ9Ijc1Ij48cGF0aCBmaWxsPSIjNzE0QjY3IiBkPSJNMjEuMTAwMiAxNS43OTU3Yy0xLjYwMTUgMC0yLjg5OTctMS4yOTgzLTIuODk5Ny0yLjg5OThzMS4yOTgzLTIuODk5NyAyLjg5OTctMi44OTk3YzEuNjAxNSAwIDIuODk5OCAxLjI5ODIgMi44OTk4IDIuODk5NyAwIDEuNTk5OS0xLjI5NzkgMi44OTk4LTIuODk5OCAyLjg5OTh6bTAtMS4yYy45Mzg4LjAwMDYgMS43MDAzLS43NjAxIDEuNzAwOC0xLjY5ODkuMDAwNC0uOTM4OC0uNzYwMi0xLjcwMDMtMS42OTktMS43MDA3aC0uMDAxOGMtLjkzODguMDAwNC0xLjY5OTQuNzYxOS0xLjY5OSAxLjcwMDcuMDAwNS45MzgxLjc2MSAxLjY5ODUgMS42OTkgMS42OTl6bS02LjA2NTUgMS4yYy0xLjYwMTQgMC0yLjg5OTctMS4yOTgzLTIuODk5Ny0yLjg5OThzMS4yOTgzLTIuODk5NyAyLjg5OTctMi44OTk3YzEuNjAxNSAwIDIuODk5OCAxLjI5ODIgMi44OTk4IDIuODk5NyAwIDEuNTk5OS0xLjI5OTkgMi44OTk4LTIuODk5OCAyLjg5OTh6bTAtMS4yYy45Mzg5LjAwMDYgMS43MDAzLS43NjAxIDEuNzAwOC0xLjY5ODkuMDAwNS0uOTM4OC0uNzYwMi0xLjcwMDMtMS42OTktMS43MDA3aC0uMDAxOGMtLjkzODguMDAwNC0xLjY5OTQuNzYxOS0xLjY5OSAxLjcwMDcuMDAwNS45MzgxLjc2MSAxLjY5ODUgMS42OTkgMS42OTl6TTExLjg2NSAxMi44NThjMCAxLjYxOTktMS4yOTc5IDIuOTM3OC0yLjg5NzcgMi45Mzc4cy0yLjg5OTgtMS4zMTQtMi44OTk4LTIuOTM1OCAxLjE3OTktMi44NTk3IDIuODk5OC0yLjg1OTdjLjYzNTkgMCAxLjIyMzkuMTM0IDEuNjk5OC40ODR2LTEuNjhhLjYuNiAwIDAgMSAxLjIgMHY0LjA1MzdoLS4wMDJ6bS0yLjg5NzcgMS43Mzk5Yy45Mzg4LjAwMDUgMS43MDAyLS43NjAyIDEuNzAwNy0xLjY5OS4wMDA1LS45Mzg4LS43NjAyLTEuNzAwMy0xLjY5OS0xLjcwMDdoLS4wMDE3Yy0uOTM4OS4wMDA0LTEuNjk5NS43NjE5LTEuNjk5IDEuNzAwNy4wMDA0LjkzODEuNzYwOCAxLjY5ODUgMS42OTkgMS42OTl6bS02LjA2NzUgMS4xOTc5QzEuMjk4MyAxNS43OTU3IDAgMTQuNDk3NCAwIDEyLjg5NTlzMS4yOTgzLTIuODk5NyAyLjg5OTgtMi44OTk3IDIuODk5NyAxLjI5ODIgMi44OTk3IDIuODk5N2MwIDEuNTk5OS0xLjI5OTkgMi44OTk4LTIuODk5NyAyLjg5OTh6bTAtMS4yYy45Mzg4LjAwMDYgMS43MDAyLS43NjAxIDEuNzAwNy0xLjY5OS4wMDA1LS45Mzg3LS43NjAyLTEuNzAwMi0xLjY5OS0xLjcwMDZoLS4wMDE3Yy0uOTM4OC4wMDA0LTEuNjk5NS43NjE5LTEuNjk5IDEuNzAwNy4wMDA0LjkzODEuNzYwOCAxLjY5ODUgMS42OTkgMS42OTl6Ii8+PC9zdmc+Cg==",
+          "descriptionMarkdown": "Collects user sessions and record changes from the Odoo API into Microsoft Sentinel. No Azure Function and no agent are needed.",
+          "graphQueries": [
+            {
+              "metricName": "User sessions",
+              "legend": "Odoo_Session_CL",
+              "baseQuery": "Odoo_Session_CL"
+            },
+            {
+              "metricName": "Record changes",
+              "legend": "Odoo_Change_CL",
+              "baseQuery": "Odoo_Change_CL"
+            }
+          ],
+          "dataTypes": [
+            {
+              "name": "Odoo_Session_CL",
+              "lastDataReceivedQuery": "Odoo_Session_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+            },
+            {
+              "name": "Odoo_Change_CL",
+              "lastDataReceivedQuery": "Odoo_Change_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+            }
+          ],
+          "sampleQueries": [
+            {
+              "description": "Latest events: User sessions",
+              "query": "Odoo_Session_CL\n| sort by TimeGenerated desc\n| take 100"
+            },
+            {
+              "description": "Latest events: Record changes",
+              "query": "Odoo_Change_CL\n| sort by TimeGenerated desc\n| take 100"
+            }
+          ],
+          "connectivityCriteria": [
+            {
+              "type": "HasDataConnectors"
+            }
+          ],
+          "availability": {
+            "status": 1,
+            "isPreview": true
+          },
+          "permissions": {
+            "resourceProvider": [
+              {
+                "provider": "Microsoft.OperationalInsights/workspaces",
+                "permissionsDisplayText": "Read and Write permissions are required.",
+                "providerDisplayName": "Workspace",
+                "scope": "Workspace",
+                "requiredPermissions": {
+                  "write": true,
+                  "read": true,
+                  "delete": true
+                }
+              }
+            ],
+            "customs": [
+              {
+                "name": "Odoo credentials",
+                "description": "Odoo 19 or later is needed, with a plan that includes the external API. The server must be reachable from the internet. Create a user for the integration and give it the **Settings** administration right. Sign in as this user, open **My Profile > Account Security** and select **New API Key**."
+              }
+            ]
+          },
+          "instructionSteps": [
+            {
+              "title": "Connect Odoo",
+              "description": "Odoo 19 or later is needed, with a plan that includes the external API. The server must be reachable from the internet. Create a user for the integration and give it the **Settings** administration right. Sign in as this user, open **My Profile > Account Security** and select **New API Key**.",
+              "instructions": [
+                {
+                  "type": "Textbox",
+                  "parameters": {
+                    "label": "Odoo URL",
+                    "placeholder": "https://mycompany.odoo.com",
+                    "type": "text",
+                    "name": "apiUrl"
+                  }
+                },
+                {
+                  "type": "Textbox",
+                  "parameters": {
+                    "label": "API key",
+                    "placeholder": "API key",
+                    "type": "password",
+                    "name": "apiKey"
+                  }
+                },
+                {
+                  "type": "ConnectionToggleButton",
+                  "parameters": {
+                    "connectLabel": "Connect",
+                    "disconnectLabel": "Disconnect",
+                    "name": "toggle"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnectorDefinition1')))]",
+      "apiVersion": "2022-01-01-preview",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+      "properties": {
+        "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectorDefinitions', variables('_dataConnectorContentIdConnectorDefinition1'))]",
+        "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+        "kind": "DataConnector",
+        "version": "[variables('dataConnectorCCPVersion')]",
+        "source": {
+          "sourceId": "[variables('_solutionId')]",
+          "name": "[variables('_solutionName')]",
+          "kind": "Solution"
+        },
+        "author": {
+          "name": "Ali Zemour",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Ali Zemour",
+          "email": "ali.zemour@gmail.com",
+          "tier": "Community",
+          "link": "https://github.com/zmour/TA-odoo_audit_for_splunk/issues"
+        },
+        "dependencies": {
+          "criteria": [
+            {
+              "version": "[variables('dataConnectorCCPVersion')]",
+              "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+              "kind": "ResourcesDataConnector"
+            }
+          ]
+        }
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('dataConnectorTemplateNameConnections1'), variables('dataConnectorCCPVersion'))]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+        "displayName": "Odoo (via Codeless Connector Framework)",
+        "contentKind": "ResourcesDataConnector",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('dataConnectorCCPVersion')]",
+          "parameters": {
+            "guidValue": {
+              "defaultValue": "[[newGuid()]",
+              "type": "securestring"
+            },
+            "innerWorkspace": {
+              "defaultValue": "[parameters('workspace')]",
+              "type": "securestring"
+            },
+            "connectorDefinitionName": {
+              "defaultValue": "Odoo (via Codeless Connector Framework)",
+              "type": "securestring",
+              "minLength": 1
+            },
+            "workspace": {
+              "defaultValue": "[parameters('workspace')]",
+              "type": "securestring"
+            },
+            "dcrConfig": {
+              "defaultValue": {
+                "dataCollectionEndpoint": "data collection Endpoint",
+                "dataCollectionRuleImmutableId": "data collection rule immutableId"
+              },
+              "type": "object"
+            },
+            "apiUrl": {
+              "defaultValue": "apiUrl",
+              "type": "securestring",
+              "minLength": 1
+            },
+            "apiKey": {
+              "defaultValue": "apiKey",
+              "type": "securestring",
+              "minLength": 1
+            }
+          },
+          "variables": {
+            "_dataConnectorContentIdConnections1": "[variables('_dataConnectorContentIdConnections1')]"
+          },
+          "resources": [
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnections1')))]",
+              "apiVersion": "2022-01-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "properties": {
+                "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectors', variables('_dataConnectorContentIdConnections1'))]",
+                "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+                "kind": "ResourcesDataConnector",
+                "version": "[variables('dataConnectorCCPVersion')]",
+                "source": {
+                  "sourceId": "[variables('_solutionId')]",
+                  "name": "[variables('_solutionName')]",
+                  "kind": "Solution"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/TA-odoo_audit_for_splunk/issues"
+                }
+              }
+            },
+            {
+              "name": "[[concat(parameters('innerWorkspace'),'/Microsoft.SecurityInsights/', 'OdooSessionPoller', parameters('guidValue'))]",
+              "apiVersion": "2023-02-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectors",
+              "location": "[parameters('workspace-location')]",
+              "kind": "RestApiPoller",
+              "properties": {
+                "connectorDefinitionName": "OdooCCF",
+                "dataType": "Odoo_Session_CL",
+                "dcrConfig": {
+                  "dataCollectionEndpoint": "[[parameters('dcrConfig').dataCollectionEndpoint]",
+                  "dataCollectionRuleImmutableId": "[[parameters('dcrConfig').dataCollectionRuleImmutableId]",
+                  "streamName": "Custom-Odoo_Session_CL"
+                },
+                "auth": {
+                  "type": "APIKey",
+                  "ApiKey": "[[parameters('apiKey')]",
+                  "ApiKeyName": "Authorization",
+                  "ApiKeyIdentifier": "bearer"
+                },
+                "request": {
+                  "apiEndpoint": "[[concat(parameters('apiUrl'), '/json/2/res.device.log/search_read')]",
+                  "httpMethod": "POST",
+                  "queryWindowInMin": 5,
+                  "queryTimeFormat": "yyyy-MM-dd HH:mm:ss",
+                  "rateLimitQps": 2,
+                  "retryCount": 3,
+                  "timeoutInSeconds": 60,
+                  "headers": {
+                    "Accept": "application/json",
+                    "Content-Type": "application/json"
+                  },
+                  "isPostPayloadJson": true,
+                  "queryParametersTemplate": "{\"domain\": [[\"last_activity\", \">=\", \"{_QueryWindowStartTime}\"], [\"last_activity\", \"<\", \"{_QueryWindowEndTime}\"]], \"fields\": [\"user_id\", \"ip_address\", \"country\", \"city\", \"platform\", \"browser\", \"device_type\", \"first_activity\", \"last_activity\"], \"order\": \"last_activity asc\"}"
+                },
+                "response": {
+                  "eventsJsonPaths": [
+                    "$"
+                  ],
+                  "format": "json"
+                },
+                "isActive": true
+              }
+            },
+            {
+              "name": "[[concat(parameters('innerWorkspace'),'/Microsoft.SecurityInsights/', 'OdooChangePoller', parameters('guidValue'))]",
+              "apiVersion": "2023-02-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectors",
+              "location": "[parameters('workspace-location')]",
+              "kind": "RestApiPoller",
+              "properties": {
+                "connectorDefinitionName": "OdooCCF",
+                "dataType": "Odoo_Change_CL",
+                "dcrConfig": {
+                  "dataCollectionEndpoint": "[[parameters('dcrConfig').dataCollectionEndpoint]",
+                  "dataCollectionRuleImmutableId": "[[parameters('dcrConfig').dataCollectionRuleImmutableId]",
+                  "streamName": "Custom-Odoo_Change_CL"
+                },
+                "auth": {
+                  "type": "APIKey",
+                  "ApiKey": "[[parameters('apiKey')]",
+                  "ApiKeyName": "Authorization",
+                  "ApiKeyIdentifier": "bearer"
+                },
+                "request": {
+                  "apiEndpoint": "[[concat(parameters('apiUrl'), '/json/2/mail.message/search_read')]",
+                  "httpMethod": "POST",
+                  "queryWindowInMin": 5,
+                  "queryTimeFormat": "yyyy-MM-dd HH:mm:ss",
+                  "rateLimitQps": 2,
+                  "retryCount": 3,
+                  "timeoutInSeconds": 60,
+                  "headers": {
+                    "Accept": "application/json",
+                    "Content-Type": "application/json"
+                  },
+                  "isPostPayloadJson": true,
+                  "queryParametersTemplate": "{\"domain\": [[\"create_date\", \">=\", \"{_QueryWindowStartTime}\"], [\"create_date\", \"<\", \"{_QueryWindowEndTime}\"], [\"message_type\", \"in\", [\"notification\", \"auto_comment\"]]], \"fields\": [\"create_date\", \"create_uid\", \"model\", \"res_id\", \"record_name\", \"message_type\", \"subtype_id\", \"tracking_value_ids\"], \"order\": \"create_date asc\"}"
+                },
+                "response": {
+                  "eventsJsonPaths": [
+                    "$"
+                  ],
+                  "format": "json"
+                },
+                "isActive": true
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "contentProductId": "[concat(take(variables('_solutionId'), 50),'-','rdc','-', uniqueString(concat(variables('_solutionId'),'-','ResourcesDataConnector','-',variables('_dataConnectorContentIdConnections1'),'-', variables('dataConnectorCCPVersion'))))]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "version": "[variables('dataConnectorCCPVersion')]"
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('parserObject1').parserTemplateSpecName1]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "OdooSessionEvent Data Parser with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('parserObject1').parserVersion1]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "name": "[variables('parserObject1')._parserName1]",
+              "apiVersion": "2025-07-01",
+              "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "eTag": "*",
+                "displayName": "Parser for OdooSessionEvent",
+                "category": "Microsoft Sentinel Parser",
+                "functionAlias": "OdooSessionEvent",
+                "query": "Odoo_Session_CL\n| extend ActorUsername = UserName, ActorUserId = UserId, SrcIpAddr = SourceIp, SrcGeoCountry = Country, SrcGeoCity = City, SrcDvcOs = Platform, HttpUserAgentBrowser = Browser\n| extend EventVendor = \"Odoo\", EventProduct = \"Odoo\", EventOriginalUid = tostring(RecordId)\n",
+                "functionParameters": "",
+                "version": 2,
+                "tags": [
+                  {
+                    "name": "description",
+                    "value": ""
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('Parser-', last(split(variables('parserObject1')._parserId1,'/'))))]",
+              "dependsOn": [
+                "[variables('parserObject1')._parserId1]"
+              ],
+              "properties": {
+                "parentId": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'OdooSessionEvent')]",
+                "contentId": "[variables('parserObject1').parserContentId1]",
+                "kind": "Parser",
+                "version": "[variables('parserObject1').parserVersion1]",
+                "source": {
+                  "name": "Odoo",
+                  "kind": "Solution",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/TA-odoo_audit_for_splunk/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('parserObject1').parserContentId1]",
+        "contentKind": "Parser",
+        "displayName": "Parser for OdooSessionEvent",
+        "contentProductId": "[concat(take(variables('_solutionId'),50),'-','pr','-', uniqueString(concat(variables('_solutionId'),'-','Parser','-',variables('parserObject1').parserContentId1,'-', '1.0.0')))]",
+        "id": "[concat(take(variables('_solutionId'),50),'-','pr','-', uniqueString(concat(variables('_solutionId'),'-','Parser','-',variables('parserObject1').parserContentId1,'-', '1.0.0')))]",
+        "version": "[variables('parserObject1').parserVersion1]"
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+      "apiVersion": "2025-07-01",
+      "name": "[variables('parserObject1')._parserName1]",
+      "location": "[parameters('workspace-location')]",
+      "properties": {
+        "eTag": "*",
+        "displayName": "Parser for OdooSessionEvent",
+        "category": "Microsoft Sentinel Parser",
+        "functionAlias": "OdooSessionEvent",
+        "query": "Odoo_Session_CL\n| extend ActorUsername = UserName, ActorUserId = UserId, SrcIpAddr = SourceIp, SrcGeoCountry = Country, SrcGeoCity = City, SrcDvcOs = Platform, HttpUserAgentBrowser = Browser\n| extend EventVendor = \"Odoo\", EventProduct = \"Odoo\", EventOriginalUid = tostring(RecordId)\n",
+        "functionParameters": "",
+        "version": 2,
+        "tags": [
+          {
+            "name": "description",
+            "value": ""
+          }
+        ]
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+      "apiVersion": "2022-01-01-preview",
+      "location": "[parameters('workspace-location')]",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('Parser-', last(split(variables('parserObject1')._parserId1,'/'))))]",
+      "dependsOn": [
+        "[variables('parserObject1')._parserId1]"
+      ],
+      "properties": {
+        "parentId": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'OdooSessionEvent')]",
+        "contentId": "[variables('parserObject1').parserContentId1]",
+        "kind": "Parser",
+        "version": "[variables('parserObject1').parserVersion1]",
+        "source": {
+          "kind": "Solution",
+          "name": "Odoo",
+          "sourceId": "[variables('_solutionId')]"
+        },
+        "author": {
+          "name": "Ali Zemour",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Ali Zemour",
+          "email": "ali.zemour@gmail.com",
+          "tier": "Community",
+          "link": "https://github.com/zmour/TA-odoo_audit_for_splunk/issues"
+        }
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('parserObject2').parserTemplateSpecName2]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "OdooAuditEvent Data Parser with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('parserObject2').parserVersion2]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "name": "[variables('parserObject2')._parserName2]",
+              "apiVersion": "2025-07-01",
+              "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "eTag": "*",
+                "displayName": "Parser for OdooAuditEvent",
+                "category": "Microsoft Sentinel Parser",
+                "functionAlias": "OdooAuditEvent",
+                "query": "Odoo_Change_CL\n| extend ActorUsername = UserName, ActorUserId = UserId, Operation = Subtype, Object = coalesce(ObjectName, tostring(ObjectId)), ObjectType = ObjectModel\n| extend EventVendor = \"Odoo\", EventProduct = \"Odoo\", EventSchema = \"AuditEvent\", EventType = \"Set\", EventResult = \"Success\", EventOriginalUid = tostring(RecordId)\n",
+                "functionParameters": "",
+                "version": 2,
+                "tags": [
+                  {
+                    "name": "description",
+                    "value": ""
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('Parser-', last(split(variables('parserObject2')._parserId2,'/'))))]",
+              "dependsOn": [
+                "[variables('parserObject2')._parserId2]"
+              ],
+              "properties": {
+                "parentId": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'OdooAuditEvent')]",
+                "contentId": "[variables('parserObject2').parserContentId2]",
+                "kind": "Parser",
+                "version": "[variables('parserObject2').parserVersion2]",
+                "source": {
+                  "name": "Odoo",
+                  "kind": "Solution",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/TA-odoo_audit_for_splunk/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('parserObject2').parserContentId2]",
+        "contentKind": "Parser",
+        "displayName": "Parser for OdooAuditEvent",
+        "contentProductId": "[concat(take(variables('_solutionId'),50),'-','pr','-', uniqueString(concat(variables('_solutionId'),'-','Parser','-',variables('parserObject2').parserContentId2,'-', '1.0.0')))]",
+        "id": "[concat(take(variables('_solutionId'),50),'-','pr','-', uniqueString(concat(variables('_solutionId'),'-','Parser','-',variables('parserObject2').parserContentId2,'-', '1.0.0')))]",
+        "version": "[variables('parserObject2').parserVersion2]"
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+      "apiVersion": "2025-07-01",
+      "name": "[variables('parserObject2')._parserName2]",
+      "location": "[parameters('workspace-location')]",
+      "properties": {
+        "eTag": "*",
+        "displayName": "Parser for OdooAuditEvent",
+        "category": "Microsoft Sentinel Parser",
+        "functionAlias": "OdooAuditEvent",
+        "query": "Odoo_Change_CL\n| extend ActorUsername = UserName, ActorUserId = UserId, Operation = Subtype, Object = coalesce(ObjectName, tostring(ObjectId)), ObjectType = ObjectModel\n| extend EventVendor = \"Odoo\", EventProduct = \"Odoo\", EventSchema = \"AuditEvent\", EventType = \"Set\", EventResult = \"Success\", EventOriginalUid = tostring(RecordId)\n",
+        "functionParameters": "",
+        "version": 2,
+        "tags": [
+          {
+            "name": "description",
+            "value": ""
+          }
+        ]
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+      "apiVersion": "2022-01-01-preview",
+      "location": "[parameters('workspace-location')]",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('Parser-', last(split(variables('parserObject2')._parserId2,'/'))))]",
+      "dependsOn": [
+        "[variables('parserObject2')._parserId2]"
+      ],
+      "properties": {
+        "parentId": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'OdooAuditEvent')]",
+        "contentId": "[variables('parserObject2').parserContentId2]",
+        "kind": "Parser",
+        "version": "[variables('parserObject2').parserVersion2]",
+        "source": {
+          "kind": "Solution",
+          "name": "Odoo",
+          "sourceId": "[variables('_solutionId')]"
+        },
+        "author": {
+          "name": "Ali Zemour",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Ali Zemour",
+          "email": "ali.zemour@gmail.com",
+          "tier": "Community",
+          "link": "https://github.com/zmour/TA-odoo_audit_for_splunk/issues"
+        }
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('analyticRuleObject1').analyticRuleTemplateSpecName1]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "OdooAccountInUseFromTwoCountries_AnalyticalRules Analytics Rule with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('analyticRuleObject1').analyticRuleVersion1]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+              "name": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+              "apiVersion": "2023-02-01-preview",
+              "kind": "Scheduled",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "description": "One account was in use from at least two countries in one hour. The password or the session may be stolen. A VPN can also explain it.",
+                "displayName": "Odoo - Account in use from two countries",
+                "enabled": false,
+                "query": "OdooSessionEvent\n| where isnotempty(SrcGeoCountry)\n| summarize Countries = make_set(SrcGeoCountry, 20), Addresses = make_set(SrcIpAddr, 50), StartTime = min(TimeGenerated), EndTime = max(TimeGenerated) by ActorUsername, ActorUserId\n| where array_length(Countries) >= 2\n",
+                "queryFrequency": "PT1H",
+                "queryPeriod": "PT1H",
+                "severity": "Medium",
+                "suppressionDuration": "PT1H",
+                "suppressionEnabled": false,
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "status": "Available",
+                "requiredDataConnectors": [
+                  {
+                    "dataTypes": [
+                      "Odoo_Session_CL"
+                    ],
+                    "connectorId": "OdooCCF"
+                  }
+                ],
+                "tactics": [
+                  "InitialAccess",
+                  "CredentialAccess"
+                ],
+                "techniques": [
+                  "T1078",
+                  "T1539"
+                ],
+                "entityMappings": [
+                  {
+                    "entityType": "Account",
+                    "fieldMappings": [
+                      {
+                        "columnName": "ActorUsername",
+                        "identifier": "Name"
+                      }
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('AnalyticsRule-', last(split(variables('analyticRuleObject1').analyticRuleId1,'/'))))]",
+              "properties": {
+                "description": "Odoo Analytics Rule 1",
+                "parentId": "[variables('analyticRuleObject1').analyticRuleId1]",
+                "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+                "kind": "AnalyticsRule",
+                "version": "[variables('analyticRuleObject1').analyticRuleVersion1]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "Odoo",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/TA-odoo_audit_for_splunk/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+        "contentKind": "AnalyticsRule",
+        "displayName": "Odoo - Account in use from two countries",
+        "contentProductId": "[variables('analyticRuleObject1')._analyticRulecontentProductId1]",
+        "id": "[variables('analyticRuleObject1')._analyticRulecontentProductId1]",
+        "version": "[variables('analyticRuleObject1').analyticRuleVersion1]"
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('analyticRuleObject2').analyticRuleTemplateSpecName2]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "OdooBankAccountCreatedOrChanged_AnalyticalRules Analytics Rule with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('analyticRuleObject2').analyticRuleVersion2]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+              "name": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+              "apiVersion": "2023-02-01-preview",
+              "kind": "Scheduled",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "description": "A bank account of a contact was created or changed. An attacker does this to receive the payments of a supplier. Check the new number with the contact, by a known phone number.",
+                "displayName": "Odoo - Bank account created or changed",
+                "enabled": false,
+                "query": "OdooAuditEvent\n| where ObjectType =~ \"res.partner.bank\"\n| summarize Changes = count(), StartTime = min(TimeGenerated), EndTime = max(TimeGenerated) by ActorUsername, Object, ObjectId\n",
+                "queryFrequency": "PT1H",
+                "queryPeriod": "PT1H",
+                "severity": "High",
+                "suppressionDuration": "PT1H",
+                "suppressionEnabled": false,
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "status": "Available",
+                "requiredDataConnectors": [
+                  {
+                    "dataTypes": [
+                      "Odoo_Change_CL"
+                    ],
+                    "connectorId": "OdooCCF"
+                  }
+                ],
+                "tactics": [
+                  "Impact"
+                ],
+                "techniques": [
+                  "T1565",
+                  "T1657"
+                ],
+                "entityMappings": [
+                  {
+                    "entityType": "Account",
+                    "fieldMappings": [
+                      {
+                        "columnName": "ActorUsername",
+                        "identifier": "Name"
+                      }
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('AnalyticsRule-', last(split(variables('analyticRuleObject2').analyticRuleId2,'/'))))]",
+              "properties": {
+                "description": "Odoo Analytics Rule 2",
+                "parentId": "[variables('analyticRuleObject2').analyticRuleId2]",
+                "contentId": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+                "kind": "AnalyticsRule",
+                "version": "[variables('analyticRuleObject2').analyticRuleVersion2]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "Odoo",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/TA-odoo_audit_for_splunk/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+        "contentKind": "AnalyticsRule",
+        "displayName": "Odoo - Bank account created or changed",
+        "contentProductId": "[variables('analyticRuleObject2')._analyticRulecontentProductId2]",
+        "id": "[variables('analyticRuleObject2')._analyticRulecontentProductId2]",
+        "version": "[variables('analyticRuleObject2').analyticRuleVersion2]"
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('analyticRuleObject3').analyticRuleTemplateSpecName3]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "OdooManyRecordsChangedByOneUser_AnalyticalRules Analytics Rule with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('analyticRuleObject3').analyticRuleVersion3]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+              "name": "[variables('analyticRuleObject3')._analyticRulecontentId3]",
+              "apiVersion": "2023-02-01-preview",
+              "kind": "Scheduled",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "description": "One user changed at least 200 records in one hour. An import explains it, or a stolen account. The system user of Odoo is excluded.",
+                "displayName": "Odoo - Many records changed by one user",
+                "enabled": false,
+                "query": "OdooAuditEvent\n| where ActorUserId != \"1\"\n| summarize Changes = count(), Records = dcount(strcat(ObjectType, \":\", ObjectId)), ObjectTypes = make_set(ObjectType, 20), StartTime = min(TimeGenerated), EndTime = max(TimeGenerated) by ActorUsername\n| where Records >= 200\n",
+                "queryFrequency": "PT1H",
+                "queryPeriod": "PT1H",
+                "severity": "Medium",
+                "suppressionDuration": "PT1H",
+                "suppressionEnabled": false,
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "status": "Available",
+                "requiredDataConnectors": [
+                  {
+                    "dataTypes": [
+                      "Odoo_Change_CL"
+                    ],
+                    "connectorId": "OdooCCF"
+                  }
+                ],
+                "tactics": [
+                  "Impact"
+                ],
+                "techniques": [
+                  "T1565"
+                ],
+                "entityMappings": [
+                  {
+                    "entityType": "Account",
+                    "fieldMappings": [
+                      {
+                        "columnName": "ActorUsername",
+                        "identifier": "Name"
+                      }
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('AnalyticsRule-', last(split(variables('analyticRuleObject3').analyticRuleId3,'/'))))]",
+              "properties": {
+                "description": "Odoo Analytics Rule 3",
+                "parentId": "[variables('analyticRuleObject3').analyticRuleId3]",
+                "contentId": "[variables('analyticRuleObject3')._analyticRulecontentId3]",
+                "kind": "AnalyticsRule",
+                "version": "[variables('analyticRuleObject3').analyticRuleVersion3]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "Odoo",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/TA-odoo_audit_for_splunk/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('analyticRuleObject3')._analyticRulecontentId3]",
+        "contentKind": "AnalyticsRule",
+        "displayName": "Odoo - Many records changed by one user",
+        "contentProductId": "[variables('analyticRuleObject3')._analyticRulecontentProductId3]",
+        "id": "[variables('analyticRuleObject3')._analyticRulecontentProductId3]",
+        "version": "[variables('analyticRuleObject3').analyticRuleVersion3]"
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('huntingQueryObject1').huntingQueryTemplateSpecName1]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "OdooAddressesUsedByOneAccountOnlyOnce_HuntingQueries Hunting Query with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('huntingQueryObject1').huntingQueryVersion1]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.OperationalInsights/savedSearches",
+              "apiVersion": "2025-07-01",
+              "name": "Odoo_Hunting_Query_1",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "eTag": "*",
+                "displayName": "Odoo - addresses used by one account only once",
+                "category": "Hunting Queries",
+                "query": "OdooSessionEvent\n| where isnotempty(SrcIpAddr)\n| summarize Sessions = dcount(FirstActivity), LastSeen = max(TimeGenerated) by ActorUsername, SrcGeoCountry, SrcDvcOs, Address = SrcIpAddr\n| where Sessions == 1\n| extend SrcIpAddr = Address\n",
+                "version": 2,
+                "tags": [
+                  {
+                    "name": "description",
+                    "value": "Lists the addresses that an account used for one session only. A rare address can show a stolen password."
+                  },
+                  {
+                    "name": "tactics",
+                    "value": "InitialAccess"
+                  },
+                  {
+                    "name": "techniques",
+                    "value": "T1078"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('HuntingQuery-', last(split(resourceId('Microsoft.OperationalInsights/savedSearches', variables('huntingQueryObject1')._huntingQuerycontentId1),'/'))))]",
+              "properties": {
+                "description": "Odoo Hunting Query 1",
+                "parentId": "[resourceId('Microsoft.OperationalInsights/savedSearches', variables('huntingQueryObject1')._huntingQuerycontentId1)]",
+                "contentId": "[variables('huntingQueryObject1')._huntingQuerycontentId1]",
+                "kind": "HuntingQuery",
+                "version": "[variables('huntingQueryObject1').huntingQueryVersion1]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "Odoo",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/TA-odoo_audit_for_splunk/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('huntingQueryObject1')._huntingQuerycontentId1]",
+        "contentKind": "HuntingQuery",
+        "displayName": "Odoo - addresses used by one account only once",
+        "contentProductId": "[concat(take(variables('_solutionId'),50),'-','hq','-', uniqueString(concat(variables('_solutionId'),'-','HuntingQuery','-',variables('huntingQueryObject1')._huntingQuerycontentId1,'-', '1.0.0')))]",
+        "id": "[concat(take(variables('_solutionId'),50),'-','hq','-', uniqueString(concat(variables('_solutionId'),'-','HuntingQuery','-',variables('huntingQueryObject1')._huntingQuerycontentId1,'-', '1.0.0')))]",
+        "version": "1.0.0"
+      },
+      "condition": "[parameters('DeployHuntingQuery')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentPackages",
+      "apiVersion": "2023-04-01-preview",
+      "location": "[parameters('workspace-location')]",
+      "properties": {
+        "version": "3.2.2",
+        "kind": "Solution",
+        "contentSchemaVersion": "3.0.0",
+        "displayName": "Odoo",
+        "publisherDisplayName": "Ali Zemour",
+        "descriptionHtml": "<p><strong>Note:</strong> Please refer to the following before installing the solution:</p>\n<p>• Review the solution <a href=\"https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/Odoo/ReleaseNotes.md\">Release Notes</a></p>\n<p>• There may be <a href=\"https://aka.ms/sentinelsolutionsknownissues\">known issues</a> pertaining to this Solution, please refer to them before installing.</p>\n<p>The Odoo solution for Microsoft Sentinel collects user sessions and record changes through the Codeless Connector Framework (CCF).</p>\n<p><strong>Data Connectors:</strong> 1, <strong>Parsers:</strong> 2, <strong>Analytic Rules:</strong> 3, <strong>Hunting Queries:</strong> 1</p>\n<p><a href=\"https://aka.ms/azuresentinel\">Learn more about Microsoft Sentinel</a> | <a href=\"https://aka.ms/azuresentinelsolutionsdoc\">Learn more about Solutions</a></p>\n",
+        "contentKind": "Solution",
+        "contentProductId": "[variables('_solutioncontentProductId')]",
+        "id": "[variables('_solutioncontentProductId')]",
+        "icon": "<img src=\"https://raw.githubusercontent.com/Azure/Azure-Sentinel/master/Logos/Odoo.svg\" width=\"75px\" height=\"75px\">",
+        "contentId": "[variables('_solutionId')]",
+        "parentId": "[variables('_solutionId')]",
+        "source": {
+          "kind": "Solution",
+          "name": "Odoo",
+          "sourceId": "[variables('_solutionId')]"
+        },
+        "author": {
+          "name": "Ali Zemour",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Ali Zemour",
+          "email": "ali.zemour@gmail.com",
+          "tier": "Community",
+          "link": "https://github.com/zmour/TA-odoo_audit_for_splunk/issues"
+        },
+        "dependencies": {
+          "operator": "AND",
+          "criteria": [
+            {
+              "kind": "DataConnector",
+              "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+              "version": "[variables('dataConnectorCCPVersion')]"
+            },
+            {
+              "kind": "Parser",
+              "contentId": "[variables('parserObject1').parserContentId1]",
+              "version": "[variables('parserObject1').parserVersion1]"
+            },
+            {
+              "kind": "Parser",
+              "contentId": "[variables('parserObject2').parserContentId2]",
+              "version": "[variables('parserObject2').parserVersion2]"
+            },
+            {
+              "kind": "AnalyticsRule",
+              "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+              "version": "[variables('analyticRuleObject1').analyticRuleVersion1]"
+            },
+            {
+              "kind": "AnalyticsRule",
+              "contentId": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+              "version": "[variables('analyticRuleObject2').analyticRuleVersion2]"
+            },
+            {
+              "kind": "AnalyticsRule",
+              "contentId": "[variables('analyticRuleObject3')._analyticRulecontentId3]",
+              "version": "[variables('analyticRuleObject3').analyticRuleVersion3]"
+            },
+            {
+              "kind": "HuntingQuery",
+              "contentId": "[variables('huntingQueryObject1')._huntingQuerycontentId1]",
+              "version": "[variables('huntingQueryObject1').huntingQueryVersion1]"
+            }
+          ]
+        },
+        "firstPublishDate": "2026-12-29",
+        "providers": [
+          "Community"
+        ],
+        "categories": {
+          "domains": [
+            "Application",
+            "Security - Others"
+          ]
+        }
+      },
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('_solutionId'))]"
+    }
+  ],
+  "outputs": {}
+}
