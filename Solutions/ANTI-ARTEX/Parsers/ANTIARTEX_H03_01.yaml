@@ -161,7 +161,7 @@ FunctionQuery: |-
           ExposureContext = "GraphUnavailable";
   let KvBurstAlone = KvBurst
       | where NewOrigin
-      | join kind=leftanti (KvControl | where isnotempty(VaultKey) | project VaultKey) on VaultKey
+      | join kind=leftanti (KvCorrJoin | project VaultKey, Actor, SrcIp, Win) on VaultKey, Actor, SrcIp, Win
       | project DetectionTimeUtc = FirstRead,
           Priority = "P2",
           HuntId = "H03-01-R1",
@@ -178,11 +178,11 @@ FunctionQuery: |-
       | project DetectionTimeUtc = TimeGenerated,
           Priority = "P2",
           HuntId = "H03-01-R1",
-          StageConfirmed = "Impact/Persistence",
+          StageConfirmed = iff(Ok, "Impact/Persistence", "Attempt"),
           PrimaryEntity = Rid,
           SecondaryEntities = bag_pack("Actor", Actor, "SrcIp", SrcIp, "Object", Obj),
-          SummaryNaturalEN = "Permanent purge of a Key Vault secret, key or certificate (bypasses soft-delete protection).",
-          TechnicalEvidence = bag_pack("ExpectedSources", ExpectedArr, "MissingSources", MissingArr, "SpanMinutes", long(null), "Operation", Op, "IsSynthetic", false),
+          SummaryNaturalEN = iff(Ok, "Permanent purge of a Key Vault secret, key or certificate (bypasses soft-delete protection).", "Failed attempt to purge a Key Vault secret, key or certificate; this call destroyed nothing."),
+          TechnicalEvidence = bag_pack("ExpectedSources", ExpectedArr, "MissingSources", MissingArr, "SpanMinutes", long(null), "Operation", Op, "Succeeded", Ok, "IsSynthetic", false),
           ObservedSources = ObservedArr,
           CoverageStatus = iff(HasKv, "Complete", "Partial"),
           ExposureContext = "GraphUnavailable";
@@ -232,14 +232,14 @@ FunctionQuery: |-
           CoverageStatus = iff(HasSt, "Complete", "Partial"),
           ExposureContext = "GraphUnavailable";
   let StBurstAlone = StBurst
-      | join kind=leftanti (StKeyOps | where isnotempty(AcctKey) | project AcctKey) on AcctKey
+      | join kind=leftanti (StCorrJoin | project AcctKey, SrcIp) on AcctKey, SrcIp
       | project DetectionTimeUtc = FirstUse,
           Priority = "P2",
           HuntId = "H03-01-R2",
           StageConfirmed = "Effect confirmed",
           PrimaryEntity = AcctKey,
           SecondaryEntities = bag_pack("SrcIp", SrcIp),
-          SummaryNaturalEN = strcat("Storage data access via SAS/account key from an origin unseen in the 14 days before the window (", tostring(Ops), " operations), with no key operation on the control plane in the window."),
+          SummaryNaturalEN = strcat("Storage data access via SAS/account key from an origin unseen in the 14 days before the window (", tostring(Ops), " operations), with no correlated key operation on the control plane."),
           TechnicalEvidence = bag_pack("ExpectedSources", ExpectedArr, "MissingSources", MissingArr, "SpanMinutes", datetime_diff("minute", LastUse, FirstUse), "Ops", Ops, "AuthTypes", AuthSet, "IsSynthetic", false),
           ObservedSources = ObservedArr,
           CoverageStatus = iff(HasSt, "Complete", "Partial"),

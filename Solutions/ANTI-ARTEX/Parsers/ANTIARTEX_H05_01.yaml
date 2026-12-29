@@ -18,7 +18,7 @@ FunctionQuery: |-
   let SessionGapMin = 60;
   let SensitiveSearchTerms = dynamic(["password", "secret", "machinekey", "kubeconfig", ".env", "client_secret", "private key", "token", "credential", "pfx", "connectionstring"]);
   let MailRuleOps = dynamic(["New-InboxRule", "Set-InboxRule", "New-TransportRule", "Add-MailboxPermission", "New-ManagementRoleAssignment"]);
-  let MailRiskParams = dynamic(["forwardingsmtpaddress", "forwardingaddress", "delete", "markasread", "movetofolder", "applicationimpersonation"]);
+  let MailRiskParams = dynamic(["forwardingsmtpaddress", "forwardingaddress", "forwardto", "forwardasattachmentto", "redirectto", "delete", "deletemessage", "markasread", "movetofolder", "applicationimpersonation"]);
   let ExpectedSourcesList = dynamic(["UrlClickEvents", "SigninLogs", "OfficeActivity", "MicrosoftGraphActivityLogs"]);
   let SentinelBlindCapabilities = dynamic(["DataSecurityEvents (Purview XDR preview - verify LA ingestion)", "ExposureGraphNodes (XDR-only)"]);
   //
@@ -53,11 +53,9 @@ FunctionQuery: |-
       (OfficeActivity | where TimeGenerated >= ago(LookbackWindow) | project TimeGenerated, UserId, Operation, Parameters = tostring(Parameters), SourceFileName = tostring(SourceFileName), ClientIP, OfficeWorkload, ResultStatus)
       | extend NormUpn = tolower(UserId)
       | where isnotempty(NormUpn)
-      | extend ParamsLower = tolower(Parameters)
-      | extend IsMailPersistence = (ResultStatus =~ "Succeeded" or isempty(ResultStatus))
-        and ((Operation in (MailRuleOps) and ParamsLower has_any (MailRiskParams))
-             or (Operation == "Set-Mailbox" and ParamsLower has_any (MailRiskParams)))
-      | extend IsSensitiveSearch = (Operation has "Search" and (tolower(SourceFileName) has_any (SensitiveSearchTerms) or ParamsLower has_any (SensitiveSearchTerms)))
+      | extend IsMailPersistence = (ResultStatus in~ ("Succeeded", "True") or isempty(ResultStatus))
+        and (Operation in (MailRuleOps) or Operation == "Set-Mailbox") and Parameters has_any (MailRiskParams)
+      | extend IsSensitiveSearch = (Operation has "Search" and (SourceFileName has_any (SensitiveSearchTerms) or Parameters has_any (SensitiveSearchTerms)))
       | extend IsMassDownload = Operation in ("FileDownloaded", "FileSyncDownloadedFull", "MailItemsAccessed")
       | where IsMailPersistence or IsSensitiveSearch or IsMassDownload
       | sort by NormUpn asc, TimeGenerated asc
