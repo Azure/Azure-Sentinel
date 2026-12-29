@@ -1,0 +1,1370 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "author": "Ali Zemour - ali.zemour@gmail.com",
+    "comments": "Solution template for Dolibarr"
+  },
+  "parameters": {
+    "location": {
+      "type": "string",
+      "minLength": 1,
+      "defaultValue": "[resourceGroup().location]",
+      "metadata": {
+        "description": "Not used, but needed to pass arm-ttk test `Location-Should-Not-Be-Hardcoded`.  We instead use the `workspace-location` which is derived from the LA workspace"
+      }
+    },
+    "workspace-location": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "[concat('Region to deploy solution resources -- separate from location selection',parameters('location'))]"
+      }
+    },
+    "workspace": {
+      "defaultValue": "",
+      "type": "string",
+      "metadata": {
+        "description": "Workspace name for Log Analytics where Microsoft Sentinel is setup"
+      }
+    },
+    "resourceGroupName": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().name]",
+      "metadata": {
+        "description": "resource group name where Microsoft Sentinel is setup"
+      }
+    },
+    "subscription": {
+      "type": "string",
+      "defaultValue": "[last(split(subscription().id, '/'))]",
+      "metadata": {
+        "description": "subscription id where Microsoft Sentinel is setup"
+      }
+    },
+    "DeployAnalyticsRule": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the Microsoft Sentinel analytic rules carried by this solution (ContentKind AnalyticsRule and its AnalyticsRuleTemplate registration face)."
+      }
+    },
+    "DeployDataConnector": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the data connectors carried by this solution, together with their metadata and catalog entries (ContentKind DataConnector, ResourceDataConnector and DataType)."
+      }
+    },
+    "DeployHuntingQuery": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the Microsoft Sentinel hunting queries carried by this solution."
+      }
+    },
+    "DeployParser": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the parsers and their registrations carried by this solution."
+      }
+    }
+  },
+  "variables": {
+    "email": "ali.zemour@gmail.com",
+    "_email": "[variables('email')]",
+    "_solutionName": "Dolibarr",
+    "_solutionVersion": "3.2.2",
+    "solutionId": "alizemour.azure-sentinel-solution-dolibarr",
+    "_solutionId": "[variables('solutionId')]",
+    "workspaceResourceId": "[resourceId('microsoft.OperationalInsights/Workspaces', parameters('workspace'))]",
+    "dataConnectorCCPVersion": "3.2.2",
+    "_dataConnectorContentIdConnectorDefinition1": "DolibarrCCF",
+    "dataConnectorTemplateNameConnectorDefinition1": "[concat(parameters('workspace'),'-dc-',uniquestring(variables('_dataConnectorContentIdConnectorDefinition1')))]",
+    "_dataConnectorContentIdConnections1": "DolibarrCCFConnections",
+    "dataConnectorTemplateNameConnections1": "[concat(parameters('workspace'),'-dc-',uniquestring(variables('_dataConnectorContentIdConnections1')))]",
+    "dataCollectionEndpointId1": "[concat('/subscriptions/',parameters('subscription'),'/resourceGroups/',parameters('resourceGroupName'),'/providers/Microsoft.Insights/dataCollectionEndpoints/',parameters('workspace'))]",
+    "blanks": "[replace('b', 'b', '')]",
+    "parserObject1": {
+      "_parserName1": "[concat(parameters('workspace'),'/','DolibarrAuditEvent')]",
+      "_parserId1": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'DolibarrAuditEvent')]",
+      "parserTemplateSpecName1": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-pr-',uniquestring('DolibarrAuditEvent-Parser')))]",
+      "parserVersion1": "1.0.0",
+      "parserContentId1": "DolibarrAuditEvent-Parser"
+    },
+    "analyticRuleObject1": {
+      "analyticRuleVersion1": "1.0.0",
+      "_analyticRulecontentId1": "e7535de1-bd4a-573f-82d3-ddcfb9b24086",
+      "analyticRuleId1": "[resourceId('Microsoft.SecurityInsights/AlertRuleTemplates', 'e7535de1-bd4a-573f-82d3-ddcfb9b24086')]",
+      "analyticRuleTemplateSpecName1": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-ar-',uniquestring('e7535de1-bd4a-573f-82d3-ddcfb9b24086')))]",
+      "_analyticRulecontentProductId1": "[concat(take(variables('_solutionId'),50),'-','ar','-', uniqueString(concat(variables('_solutionId'),'-','AnalyticsRule','-','e7535de1-bd4a-573f-82d3-ddcfb9b24086','-', '1.0.0')))]"
+    },
+    "analyticRuleObject2": {
+      "analyticRuleVersion2": "1.0.0",
+      "_analyticRulecontentId2": "6aa465e1-8565-5747-8d7a-6c839e97662e",
+      "analyticRuleId2": "[resourceId('Microsoft.SecurityInsights/AlertRuleTemplates', '6aa465e1-8565-5747-8d7a-6c839e97662e')]",
+      "analyticRuleTemplateSpecName2": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-ar-',uniquestring('6aa465e1-8565-5747-8d7a-6c839e97662e')))]",
+      "_analyticRulecontentProductId2": "[concat(take(variables('_solutionId'),50),'-','ar','-', uniqueString(concat(variables('_solutionId'),'-','AnalyticsRule','-','6aa465e1-8565-5747-8d7a-6c839e97662e','-', '1.0.0')))]"
+    },
+    "analyticRuleObject3": {
+      "analyticRuleVersion3": "1.0.0",
+      "_analyticRulecontentId3": "395584e1-5595-5389-be7e-e2691ab46656",
+      "analyticRuleId3": "[resourceId('Microsoft.SecurityInsights/AlertRuleTemplates', '395584e1-5595-5389-be7e-e2691ab46656')]",
+      "analyticRuleTemplateSpecName3": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-ar-',uniquestring('395584e1-5595-5389-be7e-e2691ab46656')))]",
+      "_analyticRulecontentProductId3": "[concat(take(variables('_solutionId'),50),'-','ar','-', uniqueString(concat(variables('_solutionId'),'-','AnalyticsRule','-','395584e1-5595-5389-be7e-e2691ab46656','-', '1.0.0')))]"
+    },
+    "huntingQueryObject1": {
+      "huntingQueryVersion1": "1.0.0",
+      "_huntingQuerycontentId1": "84150287-e1a1-506f-9244-fd8d56f54446",
+      "huntingQueryTemplateSpecName1": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-hq-',uniquestring('84150287-e1a1-506f-9244-fd8d56f54446')))]"
+    },
+    "_solutioncontentProductId": "[concat(take(variables('_solutionId'),50),'-','sl','-', uniqueString(concat(variables('_solutionId'),'-','Solution','-',variables('_solutionId'),'-', variables('_solutionVersion'))))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('dataConnectorTemplateNameConnectorDefinition1'), variables('dataConnectorCCPVersion'))]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+        "displayName": "Dolibarr (via Codeless Connector Framework)",
+        "contentKind": "DataConnector",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('dataConnectorCCPVersion')]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',variables('_dataConnectorContentIdConnectorDefinition1'))]",
+              "apiVersion": "2022-09-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectorDefinitions",
+              "location": "[parameters('workspace-location')]",
+              "kind": "Customizable",
+              "properties": {
+                "connectorUiConfig": {
+                  "id": "DolibarrCCF",
+                  "title": "Dolibarr (via Codeless Connector Framework)",
+                  "publisher": "Community",
+                  "logo": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgd2lkdGg9Ijc1IiBoZWlnaHQ9Ijc1Ij48cGF0aCBmaWxsPSIjMjYzQzVDIiBkPSJNMjAuMjc1IDBhMy4xOCAzLjE2OCAwIDAgMC0zLjE4IDMuMTY5IDMuMTggMy4xNjggMCAwIDAgMy4xOCAzLjE2OCAzLjE4IDMuMTY4IDAgMCAwIDMuMTgtMy4xNjhBMy4xOCAzLjE2OCAwIDAgMCAyMC4yNzUgMFpNLjU0NS4zNTN2MjMuNjQ1SDcuNjNMNy42NCA3LjEwNGgyLjM5NWM0LjA2NiAwIDYuMDk5IDEuNjAyIDYuMDk5IDQuODA2IDAgMy40MS0yLjA2OCA1LjExNS02LjIwNCA1LjExNUg4Ljc5NHY2Ljk3czEuNjgzLjAwNSAyLjExNC4wMDVjMy42NyAwIDYuNjctMS4xMjUgOS0zLjM3NiAyLjMzLTIuMjUgMy40OTUtNS4xNTUgMy40OTUtOC43MTQgMC0yLjA3Mi0uNDIzLTMuOTAzLTEuMjY4LTUuNDkzYTMuODAzIDMuODAzIDAgMCAxLTEuODYuNDk1Yy0uOTgyIDAtMS45Ni0uNDAzLTIuNjU0LTEuMDk2YTMuNzgyIDMuNzgyIDAgMCAxLTEuMS0yLjY0N2MwLS41MzMuMTItMS4wNjMuMzQtMS41NDhDMTQuOTEzLjc3NiAxMi41NTcuMzUzIDkuNzkuMzUzWiIvPjwvc3ZnPgo=",
+                  "descriptionMarkdown": "Collects changes of users, third parties, bank accounts and invoices from the Dolibarr API into Microsoft Sentinel. No Azure Function and no agent are needed.",
+                  "graphQueries": [
+                    {
+                      "metricName": "Events",
+                      "legend": "Dolibarr_Event_CL",
+                      "baseQuery": "Dolibarr_Event_CL"
+                    }
+                  ],
+                  "dataTypes": [
+                    {
+                      "name": "Dolibarr_Event_CL",
+                      "lastDataReceivedQuery": "Dolibarr_Event_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+                    }
+                  ],
+                  "sampleQueries": [
+                    {
+                      "description": "Latest events: Events",
+                      "query": "Dolibarr_Event_CL\n| sort by TimeGenerated desc\n| take 100"
+                    }
+                  ],
+                  "connectivityCriteria": [
+                    {
+                      "type": "HasDataConnectors"
+                    }
+                  ],
+                  "availability": {
+                    "status": 1,
+                    "isPreview": true
+                  },
+                  "permissions": {
+                    "resourceProvider": [
+                      {
+                        "provider": "Microsoft.OperationalInsights/workspaces",
+                        "permissionsDisplayText": "Read and Write permissions are required.",
+                        "providerDisplayName": "Workspace",
+                        "scope": "Workspace",
+                        "requiredPermissions": {
+                          "write": true,
+                          "read": true,
+                          "delete": true
+                        }
+                      }
+                    ],
+                    "customs": [
+                      {
+                        "name": "Dolibarr credentials",
+                        "description": "Dolibarr 20 or later is needed, and the server must be reachable from the internet. Turn on the **Events/Agenda** and **API/Web services (REST)** modules, and select the actions to record in the setup of the first one. Create a user for the integration, with the rights to read the events of all users and to see all third parties, and generate its API key.\n\n**Delay**: Dolibarr filters the events by the time of its server. If the server is on UTC or ahead of it (Europe, Asia), keep 10: the events arrive late by the offset of the server, for example 1 to 2 hours for Paris. If it is behind UTC (Americas), enter the largest offset of the year in minutes plus 10, for example 310 for New York. A smaller value loses events."
+                      }
+                    ]
+                  },
+                  "instructionSteps": [
+                    {
+                      "title": "Connect Dolibarr",
+                      "description": "Dolibarr 20 or later is needed, and the server must be reachable from the internet. Turn on the **Events/Agenda** and **API/Web services (REST)** modules, and select the actions to record in the setup of the first one. Create a user for the integration, with the rights to read the events of all users and to see all third parties, and generate its API key.\n\n**Delay**: Dolibarr filters the events by the time of its server. If the server is on UTC or ahead of it (Europe, Asia), keep 10: the events arrive late by the offset of the server, for example 1 to 2 hours for Paris. If it is behind UTC (Americas), enter the largest offset of the year in minutes plus 10, for example 310 for New York. A smaller value loses events.",
+                      "instructions": [
+                        {
+                          "type": "Textbox",
+                          "parameters": {
+                            "label": "Dolibarr URL",
+                            "placeholder": "https://erp.example.com",
+                            "type": "text",
+                            "name": "apiUrl"
+                          }
+                        },
+                        {
+                          "type": "Textbox",
+                          "parameters": {
+                            "label": "API key",
+                            "placeholder": "API key",
+                            "type": "password",
+                            "name": "apiKey"
+                          }
+                        },
+                        {
+                          "type": "Textbox",
+                          "parameters": {
+                            "label": "Delay (minutes)",
+                            "placeholder": "10",
+                            "type": "text",
+                            "name": "delayMinutes",
+                            "defaultValue": "10"
+                          }
+                        },
+                        {
+                          "type": "ConnectionToggleButton",
+                          "parameters": {
+                            "connectLabel": "Connect",
+                            "disconnectLabel": "Disconnect",
+                            "name": "toggle"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              },
+              "condition": "[parameters('DeployDataConnector')]"
+            },
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnectorDefinition1')))]",
+              "apiVersion": "2022-01-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "properties": {
+                "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectorDefinitions', variables('_dataConnectorContentIdConnectorDefinition1'))]",
+                "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+                "kind": "DataConnector",
+                "version": "[variables('dataConnectorCCPVersion')]",
+                "source": {
+                  "sourceId": "[variables('_solutionId')]",
+                  "name": "[variables('_solutionName')]",
+                  "kind": "Solution"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/TA-dolibarr_audit_for_splunk/issues"
+                },
+                "dependencies": {
+                  "criteria": [
+                    {
+                      "version": "[variables('dataConnectorCCPVersion')]",
+                      "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+                      "kind": "ResourcesDataConnector"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "DolibarrDCR",
+              "apiVersion": "2022-06-01",
+              "type": "Microsoft.Insights/dataCollectionRules",
+              "location": "[parameters('workspace-location')]",
+              "kind": "[variables('blanks')]",
+              "properties": {
+                "dataCollectionEndpointId": "[variables('dataCollectionEndpointId1')]",
+                "streamDeclarations": {
+                  "Custom-Dolibarr_Event_CL": {
+                    "columns": [
+                      {
+                        "name": "id",
+                        "type": "string"
+                      },
+                      {
+                        "name": "entity",
+                        "type": "string"
+                      },
+                      {
+                        "name": "code",
+                        "type": "string"
+                      },
+                      {
+                        "name": "label",
+                        "type": "string"
+                      },
+                      {
+                        "name": "note_private",
+                        "type": "string"
+                      },
+                      {
+                        "name": "datec",
+                        "type": "long"
+                      },
+                      {
+                        "name": "authorid",
+                        "type": "string"
+                      },
+                      {
+                        "name": "socid",
+                        "type": "string"
+                      },
+                      {
+                        "name": "elementid",
+                        "type": "string"
+                      },
+                      {
+                        "name": "elementtype",
+                        "type": "string"
+                      },
+                      {
+                        "name": "fk_project",
+                        "type": "string"
+                      },
+                      {
+                        "name": "ip",
+                        "type": "string"
+                      }
+                    ]
+                  }
+                },
+                "destinations": {
+                  "logAnalytics": [
+                    {
+                      "workspaceResourceId": "[variables('workspaceResourceId')]",
+                      "name": "clv2ws1"
+                    }
+                  ]
+                },
+                "dataFlows": [
+                  {
+                    "streams": [
+                      "Custom-Dolibarr_Event_CL"
+                    ],
+                    "destinations": [
+                      "clv2ws1"
+                    ],
+                    "transformKql": "source | project TimeGenerated = datetime(1970-01-01) + datec * 1s, EventId = ['id'], Entity = ['entity'], Action = ['code'], Label = ['label'], Details = ['note_private'], AuthorId = ['authorid'], ThirdPartyId = ['socid'], ObjectId = ['elementid'], ObjectType = ['elementtype'], ProjectId = ['fk_project'], SourceIp = ['ip']",
+                    "outputStream": "Custom-Dolibarr_Event_CL"
+                  }
+                ]
+              }
+            },
+            {
+              "name": "Dolibarr_Event_CL",
+              "apiVersion": "2022-10-01",
+              "type": "Microsoft.OperationalInsights/workspaces/tables",
+              "location": "[parameters('workspace-location')]",
+              "kind": null,
+              "properties": {
+                "schema": {
+                  "name": "Dolibarr_Event_CL",
+                  "description": "Automatic events of the Agenda module of Dolibarr.",
+                  "columns": [
+                    {
+                      "name": "TimeGenerated",
+                      "type": "datetime",
+                      "description": "Time of the event (UTC)."
+                    },
+                    {
+                      "name": "EventId",
+                      "type": "string",
+                      "description": "Unique identifier of the event."
+                    },
+                    {
+                      "name": "Entity",
+                      "type": "string",
+                      "description": "Identifier of the company, on a server with several companies."
+                    },
+                    {
+                      "name": "Action",
+                      "type": "string",
+                      "description": "Code of the event, such as AC_USER_CREATE."
+                    },
+                    {
+                      "name": "Label",
+                      "type": "string",
+                      "description": "Title of the event."
+                    },
+                    {
+                      "name": "Details",
+                      "type": "string",
+                      "description": "Details of the event."
+                    },
+                    {
+                      "name": "AuthorId",
+                      "type": "string",
+                      "description": "Identifier of the user who did the action."
+                    },
+                    {
+                      "name": "ThirdPartyId",
+                      "type": "string",
+                      "description": "Identifier of the third party."
+                    },
+                    {
+                      "name": "ObjectId",
+                      "type": "string",
+                      "description": "Identifier of the object."
+                    },
+                    {
+                      "name": "ObjectType",
+                      "type": "string",
+                      "description": "Type of the object, such as user or societe_rib."
+                    },
+                    {
+                      "name": "ProjectId",
+                      "type": "string",
+                      "description": "Identifier of the project."
+                    },
+                    {
+                      "name": "SourceIp",
+                      "type": "string",
+                      "description": "IP address, if Dolibarr recorded it."
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "contentProductId": "[concat(take(variables('_solutionId'), 50),'-','dc','-', uniqueString(concat(variables('_solutionId'),'-','DataConnector','-',variables('_dataConnectorContentIdConnectorDefinition1'),'-', variables('dataConnectorCCPVersion'))))]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "version": "[variables('dataConnectorCCPVersion')]"
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',variables('_dataConnectorContentIdConnectorDefinition1'))]",
+      "apiVersion": "2022-09-01-preview",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectorDefinitions",
+      "location": "[parameters('workspace-location')]",
+      "kind": "Customizable",
+      "properties": {
+        "connectorUiConfig": {
+          "id": "DolibarrCCF",
+          "title": "Dolibarr (via Codeless Connector Framework)",
+          "publisher": "Community",
+          "logo": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgd2lkdGg9Ijc1IiBoZWlnaHQ9Ijc1Ij48cGF0aCBmaWxsPSIjMjYzQzVDIiBkPSJNMjAuMjc1IDBhMy4xOCAzLjE2OCAwIDAgMC0zLjE4IDMuMTY5IDMuMTggMy4xNjggMCAwIDAgMy4xOCAzLjE2OCAzLjE4IDMuMTY4IDAgMCAwIDMuMTgtMy4xNjhBMy4xOCAzLjE2OCAwIDAgMCAyMC4yNzUgMFpNLjU0NS4zNTN2MjMuNjQ1SDcuNjNMNy42NCA3LjEwNGgyLjM5NWM0LjA2NiAwIDYuMDk5IDEuNjAyIDYuMDk5IDQuODA2IDAgMy40MS0yLjA2OCA1LjExNS02LjIwNCA1LjExNUg4Ljc5NHY2Ljk3czEuNjgzLjAwNSAyLjExNC4wMDVjMy42NyAwIDYuNjctMS4xMjUgOS0zLjM3NiAyLjMzLTIuMjUgMy40OTUtNS4xNTUgMy40OTUtOC43MTQgMC0yLjA3Mi0uNDIzLTMuOTAzLTEuMjY4LTUuNDkzYTMuODAzIDMuODAzIDAgMCAxLTEuODYuNDk1Yy0uOTgyIDAtMS45Ni0uNDAzLTIuNjU0LTEuMDk2YTMuNzgyIDMuNzgyIDAgMCAxLTEuMS0yLjY0N2MwLS41MzMuMTItMS4wNjMuMzQtMS41NDhDMTQuOTEzLjc3NiAxMi41NTcuMzUzIDkuNzkuMzUzWiIvPjwvc3ZnPgo=",
+          "descriptionMarkdown": "Collects changes of users, third parties, bank accounts and invoices from the Dolibarr API into Microsoft Sentinel. No Azure Function and no agent are needed.",
+          "graphQueries": [
+            {
+              "metricName": "Events",
+              "legend": "Dolibarr_Event_CL",
+              "baseQuery": "Dolibarr_Event_CL"
+            }
+          ],
+          "dataTypes": [
+            {
+              "name": "Dolibarr_Event_CL",
+              "lastDataReceivedQuery": "Dolibarr_Event_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+            }
+          ],
+          "sampleQueries": [
+            {
+              "description": "Latest events: Events",
+              "query": "Dolibarr_Event_CL\n| sort by TimeGenerated desc\n| take 100"
+            }
+          ],
+          "connectivityCriteria": [
+            {
+              "type": "HasDataConnectors"
+            }
+          ],
+          "availability": {
+            "status": 1,
+            "isPreview": true
+          },
+          "permissions": {
+            "resourceProvider": [
+              {
+                "provider": "Microsoft.OperationalInsights/workspaces",
+                "permissionsDisplayText": "Read and Write permissions are required.",
+                "providerDisplayName": "Workspace",
+                "scope": "Workspace",
+                "requiredPermissions": {
+                  "write": true,
+                  "read": true,
+                  "delete": true
+                }
+              }
+            ],
+            "customs": [
+              {
+                "name": "Dolibarr credentials",
+                "description": "Dolibarr 20 or later is needed, and the server must be reachable from the internet. Turn on the **Events/Agenda** and **API/Web services (REST)** modules, and select the actions to record in the setup of the first one. Create a user for the integration, with the rights to read the events of all users and to see all third parties, and generate its API key.\n\n**Delay**: Dolibarr filters the events by the time of its server. If the server is on UTC or ahead of it (Europe, Asia), keep 10: the events arrive late by the offset of the server, for example 1 to 2 hours for Paris. If it is behind UTC (Americas), enter the largest offset of the year in minutes plus 10, for example 310 for New York. A smaller value loses events."
+              }
+            ]
+          },
+          "instructionSteps": [
+            {
+              "title": "Connect Dolibarr",
+              "description": "Dolibarr 20 or later is needed, and the server must be reachable from the internet. Turn on the **Events/Agenda** and **API/Web services (REST)** modules, and select the actions to record in the setup of the first one. Create a user for the integration, with the rights to read the events of all users and to see all third parties, and generate its API key.\n\n**Delay**: Dolibarr filters the events by the time of its server. If the server is on UTC or ahead of it (Europe, Asia), keep 10: the events arrive late by the offset of the server, for example 1 to 2 hours for Paris. If it is behind UTC (Americas), enter the largest offset of the year in minutes plus 10, for example 310 for New York. A smaller value loses events.",
+              "instructions": [
+                {
+                  "type": "Textbox",
+                  "parameters": {
+                    "label": "Dolibarr URL",
+                    "placeholder": "https://erp.example.com",
+                    "type": "text",
+                    "name": "apiUrl"
+                  }
+                },
+                {
+                  "type": "Textbox",
+                  "parameters": {
+                    "label": "API key",
+                    "placeholder": "API key",
+                    "type": "password",
+                    "name": "apiKey"
+                  }
+                },
+                {
+                  "type": "Textbox",
+                  "parameters": {
+                    "label": "Delay (minutes)",
+                    "placeholder": "10",
+                    "type": "text",
+                    "name": "delayMinutes",
+                    "defaultValue": "10"
+                  }
+                },
+                {
+                  "type": "ConnectionToggleButton",
+                  "parameters": {
+                    "connectLabel": "Connect",
+                    "disconnectLabel": "Disconnect",
+                    "name": "toggle"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnectorDefinition1')))]",
+      "apiVersion": "2022-01-01-preview",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+      "properties": {
+        "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectorDefinitions', variables('_dataConnectorContentIdConnectorDefinition1'))]",
+        "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+        "kind": "DataConnector",
+        "version": "[variables('dataConnectorCCPVersion')]",
+        "source": {
+          "sourceId": "[variables('_solutionId')]",
+          "name": "[variables('_solutionName')]",
+          "kind": "Solution"
+        },
+        "author": {
+          "name": "Ali Zemour",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Ali Zemour",
+          "email": "ali.zemour@gmail.com",
+          "tier": "Community",
+          "link": "https://github.com/zmour/TA-dolibarr_audit_for_splunk/issues"
+        },
+        "dependencies": {
+          "criteria": [
+            {
+              "version": "[variables('dataConnectorCCPVersion')]",
+              "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+              "kind": "ResourcesDataConnector"
+            }
+          ]
+        }
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('dataConnectorTemplateNameConnections1'), variables('dataConnectorCCPVersion'))]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+        "displayName": "Dolibarr (via Codeless Connector Framework)",
+        "contentKind": "ResourcesDataConnector",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('dataConnectorCCPVersion')]",
+          "parameters": {
+            "guidValue": {
+              "defaultValue": "[[newGuid()]",
+              "type": "securestring"
+            },
+            "innerWorkspace": {
+              "defaultValue": "[parameters('workspace')]",
+              "type": "securestring"
+            },
+            "connectorDefinitionName": {
+              "defaultValue": "Dolibarr (via Codeless Connector Framework)",
+              "type": "securestring",
+              "minLength": 1
+            },
+            "workspace": {
+              "defaultValue": "[parameters('workspace')]",
+              "type": "securestring"
+            },
+            "dcrConfig": {
+              "defaultValue": {
+                "dataCollectionEndpoint": "data collection Endpoint",
+                "dataCollectionRuleImmutableId": "data collection rule immutableId"
+              },
+              "type": "object"
+            },
+            "apiUrl": {
+              "defaultValue": "apiUrl",
+              "type": "securestring",
+              "minLength": 1
+            },
+            "apiKey": {
+              "defaultValue": "apiKey",
+              "type": "securestring",
+              "minLength": 1
+            },
+            "delayMinutes": {
+              "defaultValue": "delayMinutes",
+              "type": "securestring",
+              "minLength": 1
+            }
+          },
+          "variables": {
+            "_dataConnectorContentIdConnections1": "[variables('_dataConnectorContentIdConnections1')]"
+          },
+          "resources": [
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnections1')))]",
+              "apiVersion": "2022-01-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "properties": {
+                "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectors', variables('_dataConnectorContentIdConnections1'))]",
+                "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+                "kind": "ResourcesDataConnector",
+                "version": "[variables('dataConnectorCCPVersion')]",
+                "source": {
+                  "sourceId": "[variables('_solutionId')]",
+                  "name": "[variables('_solutionName')]",
+                  "kind": "Solution"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/TA-dolibarr_audit_for_splunk/issues"
+                }
+              }
+            },
+            {
+              "name": "[[concat(parameters('innerWorkspace'),'/Microsoft.SecurityInsights/', 'DolibarrEventPoller', parameters('guidValue'))]",
+              "apiVersion": "2023-02-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectors",
+              "location": "[parameters('workspace-location')]",
+              "kind": "RestApiPoller",
+              "properties": {
+                "connectorDefinitionName": "DolibarrCCF",
+                "dataType": "Dolibarr_Event_CL",
+                "dcrConfig": {
+                  "dataCollectionEndpoint": "[[parameters('dcrConfig').dataCollectionEndpoint]",
+                  "dataCollectionRuleImmutableId": "[[parameters('dcrConfig').dataCollectionRuleImmutableId]",
+                  "streamName": "Custom-Dolibarr_Event_CL"
+                },
+                "auth": {
+                  "type": "APIKey",
+                  "ApiKey": "[[parameters('apiKey')]",
+                  "ApiKeyName": "DOLAPIKEY"
+                },
+                "request": {
+                  "apiEndpoint": "[[concat(parameters('apiUrl'), '/api/index.php/agendaevents')]",
+                  "httpMethod": "GET",
+                  "queryWindowInMin": 5,
+                  "queryTimeFormat": "yyyy-MM-dd HH:mm:ss",
+                  "rateLimitQps": 2,
+                  "retryCount": 3,
+                  "timeoutInSeconds": 60,
+                  "headers": {
+                    "Accept": "application/json"
+                  },
+                  "queryWindowDelayInMin": "[[int(parameters('delayMinutes'))]",
+                  "queryParameters": {
+                    "sortfield": "t.id",
+                    "sortorder": "ASC",
+                    "limit": "0",
+                    "properties": "id,entity,code,label,note_private,datec,authorid,socid,elementid,elementtype,fk_project,ip",
+                    "sqlfilters": "((t.datec:>=:'{_QueryWindowStartTime}') and (t.datec:<:'{_QueryWindowEndTime}') and (t.fk_action:=:40))"
+                  }
+                },
+                "response": {
+                  "eventsJsonPaths": [
+                    "$"
+                  ],
+                  "format": "json"
+                },
+                "isActive": true
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "contentProductId": "[concat(take(variables('_solutionId'), 50),'-','rdc','-', uniqueString(concat(variables('_solutionId'),'-','ResourcesDataConnector','-',variables('_dataConnectorContentIdConnections1'),'-', variables('dataConnectorCCPVersion'))))]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "version": "[variables('dataConnectorCCPVersion')]"
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('parserObject1').parserTemplateSpecName1]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "DolibarrAuditEvent Data Parser with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('parserObject1').parserVersion1]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "name": "[variables('parserObject1')._parserName1]",
+              "apiVersion": "2025-07-01",
+              "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "eTag": "*",
+                "displayName": "Parser for DolibarrAuditEvent",
+                "category": "Microsoft Sentinel Parser",
+                "functionAlias": "DolibarrAuditEvent",
+                "query": "Dolibarr_Event_CL\n| extend ActorUsername = AuthorId, ActorUserId = AuthorId, Operation = Action, Object = coalesce(ObjectId, ThirdPartyId), SrcIpAddr = SourceIp\n| extend EventType = case(Action endswith_cs \"_DELETE\", \"Delete\", Action endswith_cs \"_CREATE\", \"Create\", \"Set\")\n| extend EventVendor = \"Dolibarr\", EventProduct = \"Dolibarr\", EventSchema = \"AuditEvent\", EventResult = \"Success\", EventOriginalUid = EventId\n",
+                "functionParameters": "",
+                "version": 2,
+                "tags": [
+                  {
+                    "name": "description",
+                    "value": ""
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('Parser-', last(split(variables('parserObject1')._parserId1,'/'))))]",
+              "dependsOn": [
+                "[variables('parserObject1')._parserId1]"
+              ],
+              "properties": {
+                "parentId": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'DolibarrAuditEvent')]",
+                "contentId": "[variables('parserObject1').parserContentId1]",
+                "kind": "Parser",
+                "version": "[variables('parserObject1').parserVersion1]",
+                "source": {
+                  "name": "Dolibarr",
+                  "kind": "Solution",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/TA-dolibarr_audit_for_splunk/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('parserObject1').parserContentId1]",
+        "contentKind": "Parser",
+        "displayName": "Parser for DolibarrAuditEvent",
+        "contentProductId": "[concat(take(variables('_solutionId'),50),'-','pr','-', uniqueString(concat(variables('_solutionId'),'-','Parser','-',variables('parserObject1').parserContentId1,'-', '1.0.0')))]",
+        "id": "[concat(take(variables('_solutionId'),50),'-','pr','-', uniqueString(concat(variables('_solutionId'),'-','Parser','-',variables('parserObject1').parserContentId1,'-', '1.0.0')))]",
+        "version": "[variables('parserObject1').parserVersion1]"
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+      "apiVersion": "2025-07-01",
+      "name": "[variables('parserObject1')._parserName1]",
+      "location": "[parameters('workspace-location')]",
+      "properties": {
+        "eTag": "*",
+        "displayName": "Parser for DolibarrAuditEvent",
+        "category": "Microsoft Sentinel Parser",
+        "functionAlias": "DolibarrAuditEvent",
+        "query": "Dolibarr_Event_CL\n| extend ActorUsername = AuthorId, ActorUserId = AuthorId, Operation = Action, Object = coalesce(ObjectId, ThirdPartyId), SrcIpAddr = SourceIp\n| extend EventType = case(Action endswith_cs \"_DELETE\", \"Delete\", Action endswith_cs \"_CREATE\", \"Create\", \"Set\")\n| extend EventVendor = \"Dolibarr\", EventProduct = \"Dolibarr\", EventSchema = \"AuditEvent\", EventResult = \"Success\", EventOriginalUid = EventId\n",
+        "functionParameters": "",
+        "version": 2,
+        "tags": [
+          {
+            "name": "description",
+            "value": ""
+          }
+        ]
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+      "apiVersion": "2022-01-01-preview",
+      "location": "[parameters('workspace-location')]",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('Parser-', last(split(variables('parserObject1')._parserId1,'/'))))]",
+      "dependsOn": [
+        "[variables('parserObject1')._parserId1]"
+      ],
+      "properties": {
+        "parentId": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'DolibarrAuditEvent')]",
+        "contentId": "[variables('parserObject1').parserContentId1]",
+        "kind": "Parser",
+        "version": "[variables('parserObject1').parserVersion1]",
+        "source": {
+          "kind": "Solution",
+          "name": "Dolibarr",
+          "sourceId": "[variables('_solutionId')]"
+        },
+        "author": {
+          "name": "Ali Zemour",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Ali Zemour",
+          "email": "ali.zemour@gmail.com",
+          "tier": "Community",
+          "link": "https://github.com/zmour/TA-dolibarr_audit_for_splunk/issues"
+        }
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('analyticRuleObject1').analyticRuleTemplateSpecName1]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "DolibarrBankAccountCreatedOrChanged_AnalyticalRules Analytics Rule with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('analyticRuleObject1').analyticRuleVersion1]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+              "name": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+              "apiVersion": "2023-02-01-preview",
+              "kind": "Scheduled",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "description": "A bank account of a third party was created or changed. An attacker does this to receive the payments of a supplier. Check the new number with the supplier, by a known phone number.",
+                "displayName": "Dolibarr - Bank account created or changed",
+                "enabled": false,
+                "query": "DolibarrAuditEvent\n| where Operation startswith \"AC_COMPANY_RIB_\" and EventType in (\"Create\", \"Set\")\n| summarize Changes = count(), Operations = make_set(Operation, 10), StartTime = min(TimeGenerated), EndTime = max(TimeGenerated) by ActorUsername, ThirdPartyId\n",
+                "queryFrequency": "PT1H",
+                "queryPeriod": "PT1H",
+                "severity": "High",
+                "suppressionDuration": "PT1H",
+                "suppressionEnabled": false,
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "status": "Available",
+                "requiredDataConnectors": [
+                  {
+                    "connectorId": "DolibarrCCF",
+                    "dataTypes": [
+                      "Dolibarr_Event_CL"
+                    ]
+                  }
+                ],
+                "tactics": [
+                  "Impact"
+                ],
+                "techniques": [
+                  "T1565",
+                  "T1657"
+                ],
+                "entityMappings": [
+                  {
+                    "fieldMappings": [
+                      {
+                        "identifier": "Name",
+                        "columnName": "ActorUsername"
+                      }
+                    ],
+                    "entityType": "Account"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('AnalyticsRule-', last(split(variables('analyticRuleObject1').analyticRuleId1,'/'))))]",
+              "properties": {
+                "description": "Dolibarr Analytics Rule 1",
+                "parentId": "[variables('analyticRuleObject1').analyticRuleId1]",
+                "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+                "kind": "AnalyticsRule",
+                "version": "[variables('analyticRuleObject1').analyticRuleVersion1]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "Dolibarr",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/TA-dolibarr_audit_for_splunk/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+        "contentKind": "AnalyticsRule",
+        "displayName": "Dolibarr - Bank account created or changed",
+        "contentProductId": "[variables('analyticRuleObject1')._analyticRulecontentProductId1]",
+        "id": "[variables('analyticRuleObject1')._analyticRulecontentProductId1]",
+        "version": "[variables('analyticRuleObject1').analyticRuleVersion1]"
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('analyticRuleObject2').analyticRuleTemplateSpecName2]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "DolibarrUserAccountCreated_AnalyticalRules Analytics Rule with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('analyticRuleObject2').analyticRuleVersion2]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+              "name": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+              "apiVersion": "2023-02-01-preview",
+              "kind": "Scheduled",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "description": "A user account was created. Check that an administrator expected it.",
+                "displayName": "Dolibarr - User account created",
+                "enabled": false,
+                "query": "DolibarrAuditEvent\n| where Operation =~ \"AC_USER_CREATE\"\n| project TimeGenerated, ActorUsername, Operation, CreatedUserId = ObjectId, Label\n",
+                "queryFrequency": "PT1H",
+                "queryPeriod": "PT1H",
+                "severity": "Medium",
+                "suppressionDuration": "PT1H",
+                "suppressionEnabled": false,
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "status": "Available",
+                "requiredDataConnectors": [
+                  {
+                    "connectorId": "DolibarrCCF",
+                    "dataTypes": [
+                      "Dolibarr_Event_CL"
+                    ]
+                  }
+                ],
+                "tactics": [
+                  "Persistence"
+                ],
+                "techniques": [
+                  "T1136"
+                ],
+                "entityMappings": [
+                  {
+                    "fieldMappings": [
+                      {
+                        "identifier": "Name",
+                        "columnName": "ActorUsername"
+                      }
+                    ],
+                    "entityType": "Account"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('AnalyticsRule-', last(split(variables('analyticRuleObject2').analyticRuleId2,'/'))))]",
+              "properties": {
+                "description": "Dolibarr Analytics Rule 2",
+                "parentId": "[variables('analyticRuleObject2').analyticRuleId2]",
+                "contentId": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+                "kind": "AnalyticsRule",
+                "version": "[variables('analyticRuleObject2').analyticRuleVersion2]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "Dolibarr",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/TA-dolibarr_audit_for_splunk/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+        "contentKind": "AnalyticsRule",
+        "displayName": "Dolibarr - User account created",
+        "contentProductId": "[variables('analyticRuleObject2')._analyticRulecontentProductId2]",
+        "id": "[variables('analyticRuleObject2')._analyticRulecontentProductId2]",
+        "version": "[variables('analyticRuleObject2').analyticRuleVersion2]"
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('analyticRuleObject3').analyticRuleTemplateSpecName3]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "DolibarrManyObjectsDeleted_AnalyticalRules Analytics Rule with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('analyticRuleObject3').analyticRuleVersion3]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+              "name": "[variables('analyticRuleObject3')._analyticRulecontentId3]",
+              "apiVersion": "2023-02-01-preview",
+              "kind": "Scheduled",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "description": "One user deleted at least 20 objects in one hour. The account may be stolen, or somebody destroys data.",
+                "displayName": "Dolibarr - Many objects deleted",
+                "enabled": false,
+                "query": "DolibarrAuditEvent\n| where EventType == \"Delete\"\n| summarize Deletions = count(), Operations = make_set(Operation, 20), StartTime = min(TimeGenerated), EndTime = max(TimeGenerated) by ActorUsername\n| where Deletions >= 20\n",
+                "queryFrequency": "PT1H",
+                "queryPeriod": "PT1H",
+                "severity": "High",
+                "suppressionDuration": "PT1H",
+                "suppressionEnabled": false,
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "status": "Available",
+                "requiredDataConnectors": [
+                  {
+                    "connectorId": "DolibarrCCF",
+                    "dataTypes": [
+                      "Dolibarr_Event_CL"
+                    ]
+                  }
+                ],
+                "tactics": [
+                  "Impact"
+                ],
+                "techniques": [
+                  "T1485"
+                ],
+                "entityMappings": [
+                  {
+                    "fieldMappings": [
+                      {
+                        "identifier": "Name",
+                        "columnName": "ActorUsername"
+                      }
+                    ],
+                    "entityType": "Account"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('AnalyticsRule-', last(split(variables('analyticRuleObject3').analyticRuleId3,'/'))))]",
+              "properties": {
+                "description": "Dolibarr Analytics Rule 3",
+                "parentId": "[variables('analyticRuleObject3').analyticRuleId3]",
+                "contentId": "[variables('analyticRuleObject3')._analyticRulecontentId3]",
+                "kind": "AnalyticsRule",
+                "version": "[variables('analyticRuleObject3').analyticRuleVersion3]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "Dolibarr",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/TA-dolibarr_audit_for_splunk/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('analyticRuleObject3')._analyticRulecontentId3]",
+        "contentKind": "AnalyticsRule",
+        "displayName": "Dolibarr - Many objects deleted",
+        "contentProductId": "[variables('analyticRuleObject3')._analyticRulecontentProductId3]",
+        "id": "[variables('analyticRuleObject3')._analyticRulecontentProductId3]",
+        "version": "[variables('analyticRuleObject3').analyticRuleVersion3]"
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('huntingQueryObject1').huntingQueryTemplateSpecName1]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "DolibarrUsersWhoChangedBankAccounts_HuntingQueries Hunting Query with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('huntingQueryObject1').huntingQueryVersion1]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.OperationalInsights/savedSearches",
+              "apiVersion": "2025-07-01",
+              "name": "Dolibarr_Hunting_Query_1",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "eTag": "*",
+                "displayName": "Dolibarr - users who changed bank accounts",
+                "category": "Hunting Queries",
+                "query": "DolibarrAuditEvent\n| where Operation startswith \"AC_COMPANY_RIB_\"\n| summarize Changes = count(), ThirdParties = dcount(ThirdPartyId), LastSeen = max(TimeGenerated) by ActorUsername\n",
+                "version": 2,
+                "tags": [
+                  {
+                    "name": "description",
+                    "value": "Lists the users who created or changed bank accounts of third parties. Only a few persons should do it."
+                  },
+                  {
+                    "name": "tactics",
+                    "value": "Impact"
+                  },
+                  {
+                    "name": "techniques",
+                    "value": "T1565"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('HuntingQuery-', last(split(resourceId('Microsoft.OperationalInsights/savedSearches', variables('huntingQueryObject1')._huntingQuerycontentId1),'/'))))]",
+              "properties": {
+                "description": "Dolibarr Hunting Query 1",
+                "parentId": "[resourceId('Microsoft.OperationalInsights/savedSearches', variables('huntingQueryObject1')._huntingQuerycontentId1)]",
+                "contentId": "[variables('huntingQueryObject1')._huntingQuerycontentId1]",
+                "kind": "HuntingQuery",
+                "version": "[variables('huntingQueryObject1').huntingQueryVersion1]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "Dolibarr",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/TA-dolibarr_audit_for_splunk/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('huntingQueryObject1')._huntingQuerycontentId1]",
+        "contentKind": "HuntingQuery",
+        "displayName": "Dolibarr - users who changed bank accounts",
+        "contentProductId": "[concat(take(variables('_solutionId'),50),'-','hq','-', uniqueString(concat(variables('_solutionId'),'-','HuntingQuery','-',variables('huntingQueryObject1')._huntingQuerycontentId1,'-', '1.0.0')))]",
+        "id": "[concat(take(variables('_solutionId'),50),'-','hq','-', uniqueString(concat(variables('_solutionId'),'-','HuntingQuery','-',variables('huntingQueryObject1')._huntingQuerycontentId1,'-', '1.0.0')))]",
+        "version": "1.0.0"
+      },
+      "condition": "[parameters('DeployHuntingQuery')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentPackages",
+      "apiVersion": "2023-04-01-preview",
+      "location": "[parameters('workspace-location')]",
+      "properties": {
+        "version": "3.2.2",
+        "kind": "Solution",
+        "contentSchemaVersion": "3.0.0",
+        "displayName": "Dolibarr",
+        "publisherDisplayName": "Ali Zemour",
+        "descriptionHtml": "<p><strong>Note:</strong> Please refer to the following before installing the solution:</p>\n<p>• Review the solution <a href=\"https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/Dolibarr/ReleaseNotes.md\">Release Notes</a></p>\n<p>• There may be <a href=\"https://aka.ms/sentinelsolutionsknownissues\">known issues</a> pertaining to this Solution, please refer to them before installing.</p>\n<p>The Dolibarr solution for Microsoft Sentinel collects changes of users, third parties, bank accounts and invoices through the Codeless Connector Framework (CCF).</p>\n<p><strong>Data Connectors:</strong> 1, <strong>Parsers:</strong> 1, <strong>Analytic Rules:</strong> 3, <strong>Hunting Queries:</strong> 1</p>\n<p><a href=\"https://aka.ms/azuresentinel\">Learn more about Microsoft Sentinel</a> | <a href=\"https://aka.ms/azuresentinelsolutionsdoc\">Learn more about Solutions</a></p>\n",
+        "contentKind": "Solution",
+        "contentProductId": "[variables('_solutioncontentProductId')]",
+        "id": "[variables('_solutioncontentProductId')]",
+        "icon": "<img src=\"https://raw.githubusercontent.com/Azure/Azure-Sentinel/master/Logos/Dolibarr.svg\" width=\"75px\" height=\"75px\">",
+        "contentId": "[variables('_solutionId')]",
+        "parentId": "[variables('_solutionId')]",
+        "source": {
+          "kind": "Solution",
+          "name": "Dolibarr",
+          "sourceId": "[variables('_solutionId')]"
+        },
+        "author": {
+          "name": "Ali Zemour",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Ali Zemour",
+          "email": "ali.zemour@gmail.com",
+          "tier": "Community",
+          "link": "https://github.com/zmour/TA-dolibarr_audit_for_splunk/issues"
+        },
+        "dependencies": {
+          "operator": "AND",
+          "criteria": [
+            {
+              "kind": "DataConnector",
+              "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+              "version": "[variables('dataConnectorCCPVersion')]"
+            },
+            {
+              "kind": "Parser",
+              "contentId": "[variables('parserObject1').parserContentId1]",
+              "version": "[variables('parserObject1').parserVersion1]"
+            },
+            {
+              "kind": "AnalyticsRule",
+              "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+              "version": "[variables('analyticRuleObject1').analyticRuleVersion1]"
+            },
+            {
+              "kind": "AnalyticsRule",
+              "contentId": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+              "version": "[variables('analyticRuleObject2').analyticRuleVersion2]"
+            },
+            {
+              "kind": "AnalyticsRule",
+              "contentId": "[variables('analyticRuleObject3')._analyticRulecontentId3]",
+              "version": "[variables('analyticRuleObject3').analyticRuleVersion3]"
+            },
+            {
+              "kind": "HuntingQuery",
+              "contentId": "[variables('huntingQueryObject1')._huntingQuerycontentId1]",
+              "version": "[variables('huntingQueryObject1').huntingQueryVersion1]"
+            }
+          ]
+        },
+        "firstPublishDate": "2026-12-29",
+        "providers": [
+          "Community"
+        ],
+        "categories": {
+          "domains": [
+            "Application",
+            "Security - Others"
+          ]
+        }
+      },
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('_solutionId'))]"
+    }
+  ],
+  "outputs": {}
+}
