@@ -1,0 +1,163 @@
+id: 2b682dd8-9bf7-5692-a500-ad609e9a3404
+Function:
+  Title: 'ANTI-ARTEX H08-01: Telemetry health, ingestion lag and blind spots'
+  Version: '3.5.0'
+  LastUpdated: '2026-12-28'
+Category: Microsoft Sentinel Parser
+FunctionName: ANTIARTEX_H08_01
+FunctionAlias: ANTIARTEX_H08_01
+FunctionQuery: |-
+  // H08-01 (Variante B - Microsoft Sentinel / Log Analytics): saude da coleta e cegueira de telemetria.
+  // Dual contract of 12 fields. All rows are Priority = "Coverage", StageConfirmed = "Control".
+  // No false silence: the list of expected sources always produces rows (one per source), even with a missing table.
+  // Computable states (ASCII): Healthy | No data in the window | High p95 delay | Source not resolved.
+  // "No permission" is NOT computable in KQL: treat as an operational notice (CoverageStatus = Blind) outside the runtime.
+  // Formal exception M1: ingestion_time() is used ONLY in this hunt, for the p95 ingestion latency.
+  // Device* nativo no Sentinel: Timestamp e o relogio de ocorrencia.
+  // Variant B has no ExposureGraph*: ExposureContext = "GraphUnavailable".
+  // Validate in the tenant: behavior of union isfuzzy=true when NO table resolves; column names per connector.
+  let ShortWindow = 1h;
+  let LongWindow = 24h;
+  let P95ThresholdMin = 15.0;
+  // Expected sources per domain. Active1h = true when the source should have events every hour in the environment.
+  // InvRef is the inventory used to compare distinct entities (Heartbeat or DeviceInfo).
+  let Expected = datatable(Src:string, Domain:string, InvRef:string, Active1h:bool)[
+      "SigninLogs", "Identity", "", true,
+      "AADServicePrincipalSignInLogs", "Identity", "", false,
+      "AADManagedIdentitySignInLogs", "Identity", "", false,
+      "MicrosoftGraphActivityLogs", "Identity", "", false,
+      "AuditLogs", "Identity", "", true,
+      "AzureActivity", "Azure", "", true,
+      "W3CIISLog", "Web/IIS", "Heartbeat", false,
+      "SecurityEvent", "Windows", "Heartbeat", true,
+      "DeviceProcessEvents", "Endpoint", "DeviceInfo", true,
+      "Heartbeat", "Agent", "", true
+  ];
+  // Each leg only contributes a row when the table RESOLVES (count() without "by" returns N24 = 0 for an empty table).
+  let Stats = union isfuzzy=true
+      (SigninLogs
+       | where TimeGenerated > ago(LongWindow)
+       | extend Ent = tostring(UserId), Occ = TimeGenerated, DelayMin = datetime_diff("second", ingestion_time(), TimeGenerated) / 60.0
+       | summarize N24 = count(), N1 = countif(Occ > ago(ShortWindow)), Ent24 = dcount(Ent), MaxOcc = max(Occ), P95DelayMin = percentile(DelayMin, 95)
+       | extend StatSrc = "SigninLogs"),
+      (AADServicePrincipalSignInLogs
+       | where TimeGenerated > ago(LongWindow)
+       | extend Ent = tostring(ServicePrincipalId), Occ = TimeGenerated, DelayMin = datetime_diff("second", ingestion_time(), TimeGenerated) / 60.0
+       | summarize N24 = count(), N1 = countif(Occ > ago(ShortWindow)), Ent24 = dcount(Ent), MaxOcc = max(Occ), P95DelayMin = percentile(DelayMin, 95)
+       | extend StatSrc = "AADServicePrincipalSignInLogs"),
+      (AADManagedIdentitySignInLogs
+       | where TimeGenerated > ago(LongWindow)
+       | extend Ent = tostring(ServicePrincipalId), Occ = TimeGenerated, DelayMin = datetime_diff("second", ingestion_time(), TimeGenerated) / 60.0
+       | summarize N24 = count(), N1 = countif(Occ > ago(ShortWindow)), Ent24 = dcount(Ent), MaxOcc = max(Occ), P95DelayMin = percentile(DelayMin, 95)
+       | extend StatSrc = "AADManagedIdentitySignInLogs"),
+      (MicrosoftGraphActivityLogs
+       | where TimeGenerated > ago(LongWindow)
+       | extend Ent = tostring(AppId), Occ = TimeGenerated, DelayMin = datetime_diff("second", ingestion_time(), TimeGenerated) / 60.0
+       | summarize N24 = count(), N1 = countif(Occ > ago(ShortWindow)), Ent24 = dcount(Ent), MaxOcc = max(Occ), P95DelayMin = percentile(DelayMin, 95)
+       | extend StatSrc = "MicrosoftGraphActivityLogs"),
+      (AuditLogs
+       | where TimeGenerated > ago(LongWindow)
+       | extend Ent = iff(isnotempty(tostring(InitiatedBy.app.servicePrincipalId)), tostring(InitiatedBy.app.servicePrincipalId), tostring(InitiatedBy.user.id)), Occ = TimeGenerated, DelayMin = datetime_diff("second", ingestion_time(), TimeGenerated) / 60.0
+       | summarize N24 = count(), N1 = countif(Occ > ago(ShortWindow)), Ent24 = dcount(Ent), MaxOcc = max(Occ), P95DelayMin = percentile(DelayMin, 95)
+       | extend StatSrc = "AuditLogs"),
+      (AzureActivity
+       | where TimeGenerated > ago(LongWindow)
+       | extend Ent = tostring(Caller), Occ = TimeGenerated, DelayMin = datetime_diff("second", ingestion_time(), TimeGenerated) / 60.0
+       | summarize N24 = count(), N1 = countif(Occ > ago(ShortWindow)), Ent24 = dcount(Ent), MaxOcc = max(Occ), P95DelayMin = percentile(DelayMin, 95)
+       | extend StatSrc = "AzureActivity"),
+      (W3CIISLog
+       | where TimeGenerated > ago(LongWindow)
+       | extend Ent = tolower(tostring(Computer)), Occ = TimeGenerated, DelayMin = datetime_diff("second", ingestion_time(), TimeGenerated) / 60.0
+       | summarize N24 = count(), N1 = countif(Occ > ago(ShortWindow)), Ent24 = dcount(Ent), MaxOcc = max(Occ), P95DelayMin = percentile(DelayMin, 95)
+       | extend StatSrc = "W3CIISLog"),
+      (SecurityEvent
+       | where TimeGenerated > ago(LongWindow)
+       | extend Ent = tolower(tostring(Computer)), Occ = TimeGenerated, DelayMin = datetime_diff("second", ingestion_time(), TimeGenerated) / 60.0
+       | summarize N24 = count(), N1 = countif(Occ > ago(ShortWindow)), Ent24 = dcount(Ent), MaxOcc = max(Occ), P95DelayMin = percentile(DelayMin, 95)
+       | extend StatSrc = "SecurityEvent"),
+      (DeviceProcessEvents
+       | where Timestamp > ago(LongWindow)
+       | extend Ent = tostring(DeviceId), Occ = Timestamp, DelayMin = datetime_diff("second", ingestion_time(), Timestamp) / 60.0
+       | summarize N24 = count(), N1 = countif(Occ > ago(ShortWindow)), Ent24 = dcount(Ent), MaxOcc = max(Occ), P95DelayMin = percentile(DelayMin, 95)
+       | extend StatSrc = "DeviceProcessEvents"),
+      (Heartbeat
+       | where TimeGenerated > ago(LongWindow)
+       | extend Ent = tolower(tostring(Computer)), Occ = TimeGenerated, DelayMin = datetime_diff("second", ingestion_time(), TimeGenerated) / 60.0
+       | summarize N24 = count(), N1 = countif(Occ > ago(ShortWindow)), Ent24 = dcount(Ent), MaxOcc = max(Occ), P95DelayMin = percentile(DelayMin, 95)
+       | extend StatSrc = "Heartbeat"),
+      // Typed empty leg: prevents a failure when no table resolves (B-L1-01).
+      (datatable(N24:long, N1:long, Ent24:long, MaxOcc:datetime, P95DelayMin:real, StatSrc:string)[]);
+  // Reference inventories (0 when the table does not resolve).
+  let HbHosts = tolong(toscalar(union isfuzzy=true
+      (Heartbeat | where TimeGenerated > ago(LongWindow) | summarize N = dcount(Computer)),
+      (print N = long(0))
+      | summarize max(N)));
+  let InvDevices = tolong(toscalar(union isfuzzy=true
+      (DeviceInfo | where Timestamp > ago(7d) | summarize N = dcount(DeviceId)),
+      (print N = long(0))
+      | summarize max(N)));
+  let ExpectedSet = toscalar(Expected | summarize make_set(Src));
+  let ObservedRaw = toscalar(Stats | where N24 > 0 | summarize make_set(StatSrc));
+  let ObservedSet = iff(isnull(ObservedRaw), dynamic([]), ObservedRaw);
+  let MissingSet = set_difference(ExpectedSet, ObservedSet);
+  let HealthRows = Expected
+      | join kind=leftouter Stats on $left.Src == $right.StatSrc
+      | extend Resolved = isnotempty(StatSrc)
+      | extend InvCount = case(InvRef == "Heartbeat", HbHosts, InvRef == "DeviceInfo", InvDevices, long(-1))
+      | extend HostCoverageRatio = iff(InvCount > 0, round(todouble(Ent24) / todouble(InvCount), 3), real(null))
+      | extend HealthState = case(
+          not(Resolved), "Source not resolved",
+          N24 == 0, "No data in the window",
+          Active1h and N1 == 0, "No data in the window",
+          P95DelayMin > P95ThresholdMin, "High p95 delay",
+          "Healthy")
+      | extend Window = case(not(Resolved), "n/a", N24 == 0, "24h", Active1h and N1 == 0, "1h", "ok")
+      | extend CoverageStatus = case(HealthState == "Healthy", "Complete", HealthState == "High p95 delay", "Partial", "Blind")
+      | extend DomainEn = case(Domain == "Identity", "Identity", Domain == "Agent", "Agent", Domain),
+          HealthStateEn = case(HealthState == "Healthy", "Healthy", HealthState == "High p95 delay", "High p95 delay", HealthState == "No data in the window", "No data in the window", HealthState == "Source not resolved", "Source not resolved", HealthState),
+          Events1hText = iff(Resolved, tostring(N1), "n/a"), Events24hText = iff(Resolved, tostring(N24), "n/a")
+      | project
+          DetectionTimeUtc = now(),
+          Priority = "Coverage",
+          HuntId = "H08-01",
+          StageConfirmed = "Control",
+          PrimaryEntity = tostring(Src),
+          SecondaryEntities = bag_pack("Domain", DomainEn, "InventoryRef", InvRef),
+          SummaryNaturalEN = strcat("Source ", Src, " (", DomainEn, "): state ", HealthStateEn, "; window ", Window, "; events 1h=", Events1hText, ", 24h=", Events24hText, "."),
+          EvidenceRaw = bag_pack(
+              "HealthState", HealthStateEn, "HealthStateCode", HealthState, "Window", Window,
+              "Events1h", N1, "Events24h", N24,
+              "DistinctEntities24h", Ent24, "InventoryCount", InvCount, "HostCoverageRatio", HostCoverageRatio,
+              "LastOccurrenceUtc", MaxOcc, "P95IngestionDelayMin", P95DelayMin, "P95ThresholdMin", P95ThresholdMin,
+              "LatencyMethod", "ingestion_time-minus-occurrence",
+              "ExpectedSources", ExpectedSet, "MissingSources", MissingSet,
+              "OperationalNote", "A missing permission cannot be computed in KQL: check RBAC, DCR and diagnostic settings outside the query"),
+          ObservedSources = ObservedSet,
+          CoverageStatus = CoverageStatus,
+          ExposureContext = "GraphUnavailable"
+      | extend TechnicalEvidence = bag_set_key(EvidenceRaw, "OperationalNote", "Missing permission cannot be computed in KQL: validate RBAC, DCR and diagnostic settings outside the runtime");
+  // SentinelHealth: connector/rule failures in the long window (Variant B only).
+  let ConnectorRow = union isfuzzy=true
+      (SentinelHealth
+       | where TimeGenerated > ago(LongWindow)
+       | where OperationName in ("Data fetch status change", "Data fetch failure summary")
+       | where Status in ("Failure", "Warning", "Failed")
+       | summarize FailureEvents = count(), LastFailure = max(TimeGenerated), Resources = make_set(SentinelResourceName, 10)),
+      (datatable(FailureEvents:long, LastFailure:datetime, Resources:dynamic)[])
+      | summarize FailureEvents = sum(FailureEvents), LastFailure = max(LastFailure), Resources = take_any(Resources)
+      | where FailureEvents > 0
+      | project
+          DetectionTimeUtc = now(),
+          Priority = "Coverage",
+          HuntId = "H08-01",
+          StageConfirmed = "Control",
+          PrimaryEntity = "SentinelHealth",
+          SecondaryEntities = bag_pack("Resources", Resources),
+          SummaryNaturalEN = strcat("SentinelHealth recorded ", tostring(FailureEvents), " connector failures/warnings in the last ", toint(LongWindow / 1h), " h."),
+          TechnicalEvidence = bag_pack("FailureEvents", FailureEvents, "LastFailureUtc", LastFailure, "ExpectedSources", ExpectedSet, "MissingSources", MissingSet),
+          ObservedSources = ObservedSet,
+          CoverageStatus = "Partial",
+          ExposureContext = "GraphUnavailable";
+  union HealthRows, ConnectorRow
+  | project DetectionTimeUtc, Priority, HuntId, StageConfirmed = case(StageConfirmed == "Effect confirmed", "Effect confirmed", StageConfirmed == "Attempt", "Attempt", StageConfirmed == "Control", "Control", StageConfirmed == "Hypothesis", "Hypothesis", StageConfirmed), PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext
+  | order by CoverageStatus asc, PrimaryEntity asc

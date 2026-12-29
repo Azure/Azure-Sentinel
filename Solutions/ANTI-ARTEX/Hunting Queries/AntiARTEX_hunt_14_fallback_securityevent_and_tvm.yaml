@@ -1,0 +1,97 @@
+id: f51f21b5-61b7-52aa-bcb8-a5ac12038361
+name: 'ANTI-ARTEX hunt 14: Fallback with Windows events, vulnerability exposure and incidents'
+description: 'Searches Windows security events when Defender for Endpoint is absent, and lists vulnerability exposure and active incidents.'
+description-detailed: 'Without Defender for Endpoint: SecurityEvent fallback, TVM exposure and active incidents.'
+requiredDataConnectors:
+  - connectorId: SecurityEvents
+    dataTypes:
+      - SecurityEvent
+  - connectorId: WindowsSecurityEvents
+    dataTypes:
+      - SecurityEvent
+tactics:
+  - Execution
+  - Persistence
+  - InitialAccess
+relevantTechniques:
+  - T1059
+  - T1053
+  - T1543.003
+  - T1190
+query: |-
+  // ARTEX v8.0 - Hunt 14: Graceful Fallback (Windows SecurityEvent 4688/4698/7045 when MDE is absent),
+  // Defender TVM Vulnerability Exposure (NemesIIS/IIS/iis2bleed), and Active Sentinel Incidents with Deep Links
+  // Primary sources:
+  // - Microsoft Learn SecurityEvent: https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/securityevent
+  // - Microsoft Learn DeviceTvmSoftwareVulnerabilities: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-devicetvmsoftwarevulnerabilities-table
+  // - Microsoft Learn SecurityIncident: https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/securityincident
+  //
+  let Lookback = 24h;
+  //
+  // 1) Fallback for environments without MDE: Windows SecurityEvent 4688 (w3wp spawning shell/compiler) & 4698/7045 (persistence)
+  let C_SecEvt_Fallback = union isfuzzy=true
+      (datatable(TimeGenerated:datetime, Computer:string, EventID:int, ParentProcessName:string, NewProcessName:string, CommandLine:string)[]),
+      (SecurityEvent
+       | where TimeGenerated >= ago(Lookback) and EventID == 4688
+       | where tolower(ParentProcessName) endswith "w3wp.exe"
+         and tolower(NewProcessName) has_any ("cmd.exe", "powershell.exe", "pwsh.exe", "whoami.exe", "certutil.exe", "msbuild.exe", "vbc.exe")
+       | project TimeGenerated, Computer, EventID, ParentProcessName, NewProcessName, CommandLine = tostring(CommandLine))
+  | summarize LastSeen = max(TimeGenerated), Events = count(), Procs = make_set(NewProcessName, 6), Samples = make_set(substring(CommandLine, 0, 150), 3) by Computer
+  | project
+      Priority = "P1",
+      Affected = strcat("Server: ", Computer),
+      Finding = "SecurityEvent 4688 fallback: w3wp.exe spawned suspicious shell or compiler (NemesIIS/IIS)",
+      Action = "Isolate IIS server, apply .NET (Dec 8) and IIS OOB (Dec 10) patches, rotate machineKey and perform full OS reboot",
+      Evidence = strcat("Procs=", tostring(Procs), "; Samples=", tostring(Samples)),
+      LastSeen,
+      Events,
+      Area = "Web and Servers (4688 Fallback)",
+      WhereToLook = "Hunt by area > Web and IIS (SecurityEvent 4688 Fallback)";
+  //
+  // 2) Defender TVM Exposure: Servers vulnerable to NemesIIS (CVE-2026-142748, CISA KEV), IIS OOB (CVE-2026-105519, CISA KEV)
+  // or iis2bleed (CVE-2026-145705, not in CISA KEV as of 2026-12-15).
+  // IMPORTANT: DeviceTvmSoftwareVulnerabilities is NOT ingested into Sentinel by default; an empty result does NOT prove
+  // zero exposure unless TVM ingestion is configured, and TVM CVE matching does not distinguish 32-bit vs 64-bit architecture.
+  let TvmRows = union isfuzzy=true
+      (datatable(DeviceName:string, CveId:string, VulnerabilitySeverityLevel:string, SoftwareName:string, RecommendedSecurityUpdate:string)[]),
+      (DeviceTvmSoftwareVulnerabilities
+       | where CveId in ("CVE-2026-142748", "CVE-2026-105519", "CVE-2026-145705")
+       | project DeviceName, CveId, VulnerabilitySeverityLevel, SoftwareName, RecommendedSecurityUpdate);
+  //
+  let TvmTablePresent = toscalar(union isfuzzy=true (datatable(DeviceName:string)[]), (DeviceTvmSoftwareVulnerabilities | take 1 | project DeviceName) | count) > 0;
+  //
+  let C_Tvm_Exposure = TvmRows
+  | summarize Cves = make_set(CveId, 5), Severities = make_set(VulnerabilitySeverityLevel, 3), Updates = make_set(RecommendedSecurityUpdate, 4), Count = count() by DeviceName
+  | project
+      Priority = iff(Cves has_any ("CVE-2026-142748", "CVE-2026-105519"), "P1", "P2"),
+      Affected = strcat("Server: ", DeviceName),
+      Finding = strcat("Active vulnerability exposure (Defender TVM): server vulnerable to ", tostring(Cves)),
+      Action = "Confirm 32/64-bit applicability, apply .NET and IIS patches, rotate machineKey if exposed and perform full OS reboot; track in Defender Vulnerability Management",
+      Evidence = strcat("Severities=", tostring(Severities), "; Updates=", tostring(Updates)),
+      LastSeen = now(),
+      Events = Count,
+      Area = "Exposure and Defender TVM",
+      WhereToLook = "Defend & Respond > Exposure, Attack Paths & Remediations";
+  //
+  let C_Tvm_BlindSpot = datatable(Dummy:int)[1]
+  | where not(TvmTablePresent)
+  | project
+      Priority = "Info",
+      Affected = "Table: DeviceTvmSoftwareVulnerabilities",
+      Finding = "Defender TVM table not ingested in Sentinel (do not assume zero CVE exposure without checking Defender XDR portal)",
+      Action = "Check CVE-2026-142748, CVE-2026-105519 and CVE-2026-145705 exposure in Defender XDR Advanced Hunting or enable TVM ingestion",
+      Evidence = "DeviceTvmSoftwareVulnerabilities=0 rows in Sentinel (default behavior)",
+      LastSeen = now(),
+      Events = 0,
+      Area = "Detection Health",
+      WhereToLook = "Defend & Respond > Exposure, Attack Paths & Remediations";
+  //
+  union isfuzzy=true C_SecEvt_Fallback, C_Tvm_Exposure, C_Tvm_BlindSpot
+  | order by Priority asc, LastSeen desc
+  | extend AccountName = coalesce(extract(@"^(?:User|Account): ([^\s,;|/]+)$", 1, Affected), extract(@"^[A-Za-z][A-Za-z ]*: ([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, Affected))
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+version: '3.5.0'

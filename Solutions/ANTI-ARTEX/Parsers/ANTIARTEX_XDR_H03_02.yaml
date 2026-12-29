@@ -1,0 +1,250 @@
+id: ed8ca677-3a71-53fb-853e-0c733d1a9fe5
+Function:
+  Title: 'ANTI-ARTEX XDR H03-02: Remote execution by Azure management and metadata token theft'
+  Version: '3.5.0'
+  LastUpdated: '2026-12-28'
+Category: Microsoft Sentinel Parser
+FunctionName: ANTIARTEX_XDR_H03_02
+FunctionAlias: ANTIARTEX_XDR_H03_02
+FunctionQuery: |-
+  // Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  // Tables: CloudAuditEvents, CloudKeyVaultEvents, DeviceNetworkEvents, EntraIdSpnSignInEvents, ExposureGraphNodes
+  // Licenses by table: CloudAuditEvents: Defender for Cloud; CloudKeyVaultEvents: per Defender product; DeviceNetworkEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); EntraIdSpnSignInEvents: Entra ID P2; ExposureGraphNodes: Microsoft Security Exposure Management
+  // Needs the tables and licenses above.
+  // Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+  // ---
+  // H03-02 Variante A (Microsoft Defender XDR / ISOC Advanced Hunting) - Kudu/SCM, VMs, Azure Arc, IMDS/Managed Identity,
+  // persistence (Runbook/Logic App) and defense tampering. Occurrence time: Timestamp.
+  // Tables: CloudAuditEvents (ARM), CloudKeyVaultEvents, EntraIdSpnSignInEvents, DeviceNetworkEvents, ExposureGraphNodes,
+  // all wrapped in union isfuzzy=true with an empty datatable (preview or optional tables).
+  // HONEST LIMITS: XDR has no AppServiceHTTPLogs, AppServiceAuditLogs, FunctionAppLogs, LogicAppWorkflowRuntime or
+  // Bastion (BastionAuditLogs): those branches stay in MissingSources and the maximum Kudu stage is "Attempt".
+  // Cloud* column names (preview) must be validated in the tenant (documentation check, not operational).
+  let LookbackH = 24h;
+  let BaselineD = 14d;
+  let CorrWindow = 30m;
+  let SendWindow = 5m;
+  let TamperWindow = 60m;
+  let ApprovedDeployers = dynamic([]);
+  let ExpectedArr = dynamic(["CloudAuditEvents", "CloudKeyVaultEvents", "EntraIdSpnSignInEvents", "DeviceNetworkEvents", "ExposureGraphNodes", "AppServiceHTTPLogs(Sentinel-only)", "AppServiceAuditLogs(Sentinel-only)", "FunctionAppLogs(Sentinel-only)", "LogicAppWorkflowRuntime(Sentinel-only)", "BastionAuditLogs(Sentinel-only)"]);
+  let VmRegex = @"(/subscriptions/[^/]+/resourcegroups/[^/]+/providers/microsoft\.(?:compute|hybridcompute)/(?:virtualmachines|machines)/[^/]+)";
+  let ArmAll = union isfuzzy=true
+      (datatable(Timestamp:datetime, Caller:string, CallerIp:string, Op:string, Rid:string, Body:string)[]),
+      (CloudAuditEvents
+       | where Timestamp > ago(LookbackH + BaselineD)
+       | extend Op = tolower(tostring(OperationName))
+       | where Op startswith "microsoft."
+       | extend Rid = tolower(coalesce(tostring(column_ifexists("AzureResourceId", "")), tostring(column_ifexists("ResourceId", ""))))
+       | extend Status = tostring(RawEventData.status.value)
+       | where isempty(Status) or Status in~ ("Succeeded", "Success")
+       | project Timestamp, Caller = tolower(tostring(RawEventData.caller)),
+                 CallerIp = coalesce(tostring(RawEventData.httpRequest.clientIpAddress), tostring(column_ifexists("IPAddress", ""))),
+                 Op, Rid, Body = tolower(tostring(RawEventData)));
+  let Arm = ArmAll | where Timestamp > ago(LookbackH);
+  let KvReads = union isfuzzy=true
+      (datatable(Timestamp:datetime, SrcIp:string, Rid:string)[]),
+      (CloudKeyVaultEvents
+       | where Timestamp > ago(LookbackH) and ActivityName has_any ("SecretGet", "SecretList")
+       | project Timestamp, SrcIp = tostring(IPAddress), Rid = tolower(tostring(AzureResourceId)));
+  let MiSet = union isfuzzy=true
+      (datatable(SpId:string, SpName:string)[]),
+      (EntraIdSpnSignInEvents
+       | where Timestamp > ago(LookbackH + BaselineD) and tostring(IsManagedIdentity) in~ ("1", "true")
+       | summarize SpName = take_any(tolower(tostring(ServicePrincipalName))) by SpId = tolower(tostring(ServicePrincipalId)));
+  // Legitimate platform agents are excluded; the command line is used only as a filter and never projected (L12).
+  let ImdsNet = union isfuzzy=true
+      (datatable(ImdsTime:datetime, DeviceKey:string, Proc:string)[]),
+      (DeviceNetworkEvents
+       | where Timestamp > ago(LookbackH) and RemoteIP == "169.254.169.254"
+       | where InitiatingProcessFileName in~ ("w3wp.exe", "php-cgi.exe", "php-fpm", "httpd", "apache2", "nginx", "node", "node.exe", "java", "java.exe", "dotnet", "dotnet.exe", "tomcat9", "python", "python3")
+       | where not(InitiatingProcessCommandLine has_any ("waagent", "WALinuxAgent", "cloud-init", "himdsd", "azcmagent"))
+       | project ImdsTime = Timestamp, DeviceKey = tolower(tostring(split(DeviceName, ".")[0])), Proc = tostring(InitiatingProcessFileName));
+  // Exposicao: countif evita a comparacao lexicografica de strings ("unknown" > "true").
+  let ExposureNodes = union isfuzzy=true
+      (datatable(ArmId:string, IsExposed:bool, IsNotExposed:bool)[]),
+      (ExposureGraphNodes
+       | extend ExState = tolower(tostring(coalesce(NodeProperties.rawData.exposedToInternet, NodeProperties.rawData.IsInternetFacing)))
+       | mv-expand Entity = EntityIds
+       | extend ArmId = tolower(tostring(Entity.id))
+       | where ArmId startswith "/subscriptions/"
+       | summarize IsExposed = countif(ExState == "true") > 0, IsNotExposed = countif(ExState == "false") > 0 by ArmId);
+  // Presence measured on the BASE tables (take 1), without an attack filter.
+  let PresenceArr = toscalar(
+      union isfuzzy=true
+          (datatable(Src:string, Events:long)[]),
+          (CloudAuditEvents | where Timestamp > ago(LookbackH) | take 1 | summarize Events = count() | extend Src = "CloudAuditEvents"),
+          (CloudKeyVaultEvents | where Timestamp > ago(LookbackH) | take 1 | summarize Events = count() | extend Src = "CloudKeyVaultEvents"),
+          (EntraIdSpnSignInEvents | where Timestamp > ago(LookbackH) | take 1 | summarize Events = count() | extend Src = "EntraIdSpnSignInEvents"),
+          (DeviceNetworkEvents | where Timestamp > ago(LookbackH) | take 1 | summarize Events = count() | extend Src = "DeviceNetworkEvents"),
+          (ExposureGraphNodes | take 1 | summarize Events = count() | extend Src = "ExposureGraphNodes")
+      | where Events > 0
+      | summarize make_set(Src));
+  let ObservedArr = coalesce(PresenceArr, dynamic([]));
+  // Baseline: without ARM events before the window, no managed identity IP is called never-seen.
+  let BaselineMiOk = toscalar(ArmAll | where Timestamp <= ago(LookbackH) | take 1 | count) > 0;
+  let MissingArr = array_concat(set_union(
+      set_difference(dynamic(["CloudAuditEvents", "CloudKeyVaultEvents", "EntraIdSpnSignInEvents", "DeviceNetworkEvents", "ExposureGraphNodes"]), ObservedArr),
+      dynamic(["AppServiceHTTPLogs(Sentinel-only)", "AppServiceAuditLogs(Sentinel-only)", "FunctionAppLogs(Sentinel-only)", "LogicAppWorkflowRuntime(Sentinel-only)", "BastionAuditLogs(Sentinel-only)"])),
+      iff(set_has_element(ObservedArr, "CloudAuditEvents") and not(BaselineMiOk), dynamic(["Baseline: CloudAuditEvents"]), dynamic([])));
+  let CovAll = iff(array_length(ObservedArr) == 0, "Blind", "Partial");
+  // ---------- R1: App Service / Kudu (ARM order only; SCM HTTP not observable in XDR) ----------
+  let PublishAlone = Arm
+      | where Op in ("microsoft.web/sites/basicpublishingcredentialspolicies/write", "microsoft.web/sites/publishxml/action", "microsoft.web/sites/host/listkeys/action", "microsoft.web/sites/functions/listkeys/action")
+      | where Caller !in~ (ApprovedDeployers)
+      | project DetectionTimeUtc = Timestamp,
+          Priority = "P2",
+          HuntId = "H03-02-R1",
+          StageConfirmed = "Attempt",
+          PrimaryEntity = Rid,
+          SecondaryEntities = bag_pack("Caller", Caller, "CallerIp", CallerIp),
+          SummaryNaturalEN = strcat("Sensitive publishing/key operation on App Service/Function (", Op, "). XDR does not see SCM/Kudu access: the effect can only be confirmed in Variant B."),
+          TechnicalEvidence = bag_pack("ExpectedSources", ExpectedArr, "MissingSources", MissingArr, "SpanMinutes", long(null), "Operation", Op, "IsSynthetic", false),
+          ObservedSources = ObservedArr,
+          CoverageStatus = "Blind",
+          ExposureContext = "Unknown";
+  // ---------- R2: VM / Azure Arc / Serial Console / Runbook / Logic App ----------
+  let ExecOps = Arm
+      | where Op in ("microsoft.compute/virtualmachines/runcommand/action", "microsoft.compute/virtualmachines/runcommands/write", "microsoft.compute/virtualmachines/extensions/write", "microsoft.hybridcompute/machines/runcommands/write", "microsoft.hybridcompute/machines/extensions/write", "microsoft.serialconsole/serialports/connect/action")
+      | where Op !has "extensions/write" or Body has_any ("customscript", "runcommand", "scriptextension", "vmaccess", "commandtoexecute")
+      | extend Kind = case(Op has "serialconsole", "SerialConsole", Op has "hybridcompute" and Op has "extensions", "ArcExtension", Op has "hybridcompute", "ArcRunCommand", Op has "extensions", "VmExtension", "VmRunCommand")
+      | extend VmKey = tolower(extract(VmRegex, 1, Rid));
+  let PersistOps = Arm
+      | where Op in ("microsoft.automation/automationaccounts/runbooks/write", "microsoft.automation/automationaccounts/runbooks/draft/write", "microsoft.automation/automationaccounts/runbooks/publish/action", "microsoft.automation/automationaccounts/webhooks/write", "microsoft.automation/automationaccounts/schedules/write", "microsoft.automation/automationaccounts/jobschedules/write", "microsoft.logic/workflows/write")
+      | where Caller !in~ (ApprovedDeployers)
+      | project DetectionTimeUtc = Timestamp,
+          Priority = "P2",
+          HuntId = "H03-02-R2",
+          StageConfirmed = "Impact/Persistence",
+          PrimaryEntity = Rid,
+          SecondaryEntities = bag_pack("Caller", Caller, "CallerIp", CallerIp),
+          SummaryNaturalEN = strcat("Runbook/Webhook/Schedule/Logic App created or changed (", Op, "): possible persistence or scheduled execution. Confirm whether it belongs to an approved pipeline."),
+          TechnicalEvidence = bag_pack("ExpectedSources", ExpectedArr, "MissingSources", MissingArr, "SpanMinutes", long(null), "Operation", Op, "IsSynthetic", false),
+          ObservedSources = ObservedArr,
+          CoverageStatus = "Partial",
+          ExposureContext = "Unknown";
+  // SendMinute: Key Vault secret read up to 5 min before the remote command. CloudKeyVaultEvents does not expose the identity
+  // reliably, so the correlation is by IP (MatchBy = CallerIp); Variant B correlates by Caller first.
+  let ExecSecretMatches = ExecOps
+      | where isnotempty(CallerIp)
+      | join kind=inner (KvReads | where isnotempty(SrcIp) | project ReadTime = Timestamp, SrcIp) on $left.CallerIp == $right.SrcIp
+      | where ReadTime between ((Timestamp - SendWindow) .. Timestamp)
+      | summarize SendMinute = min(datetime_diff("minute", Timestamp, ReadTime)), SecretReads = count() by DetectionTimeUtc = Timestamp, Kind, VmKey, Rid, Caller, CallerIp, Op;
+  let ExecAfterSecret = ExecSecretMatches
+      | project DetectionTimeUtc,
+          Priority = "P1",
+          HuntId = "H03-02-R2",
+          StageConfirmed = "Effect confirmed",
+          PrimaryEntity = iff(isnotempty(VmKey), VmKey, Rid),
+          SecondaryEntities = bag_pack("Caller", Caller, "CallerIp", CallerIp),
+          SummaryNaturalEN = strcat("Key Vault secret read and remote command (", Kind, ") within ", tostring(SendMinute), " min from the same IP. The ARM log does not prove the effect in the guest; corroborate on the endpoint."),
+          TechnicalEvidence = bag_pack("ExpectedSources", ExpectedArr, "MissingSources", MissingArr, "SpanMinutes", SendMinute, "SendMinute", SendMinute, "SecretReads", SecretReads, "Operation", Op, "MatchBy", "CallerIp", "IsSynthetic", false),
+          ObservedSources = ObservedArr,
+          CoverageStatus = "Partial",
+          ExposureContext = "Unknown";
+  let ExecAlone = ExecOps
+      | join kind=leftanti (ExecSecretMatches | project Timestamp = DetectionTimeUtc, Rid, Op) on Timestamp, Rid, Op
+      | project DetectionTimeUtc = Timestamp,
+          Priority = "P2",
+          HuntId = "H03-02-R2",
+          StageConfirmed = "Attempt",
+          PrimaryEntity = iff(isnotempty(VmKey), VmKey, Rid),
+          SecondaryEntities = bag_pack("Caller", Caller, "CallerIp", CallerIp),
+          SummaryNaturalEN = strcat("Remote execution through the control plane (", Kind, "), including Azure Arc, with no related secret read. Bastion sessions cannot be observed in XDR."),
+          TechnicalEvidence = bag_pack("ExpectedSources", ExpectedArr, "MissingSources", MissingArr, "SpanMinutes", long(null), "Operation", Op, "IsSynthetic", false),
+          ObservedSources = ObservedArr,
+          CoverageStatus = "Partial",
+          ExposureContext = "Unknown";
+  // ---------- R3: SSRF/XXE -> IMDS and external use of Managed Identity ----------
+  let MiKnownIps = ArmAll
+      | where Timestamp <= ago(LookbackH)
+      | join kind=inner (MiSet | project Caller = SpId) on Caller
+      | summarize by Caller, CallerIp
+      | extend Known = true;
+  let MiExternal = Arm
+      | join kind=inner MiSet on $left.Caller == $right.SpId
+      | lookup kind=leftouter MiKnownIps on Caller, CallerIp
+      | where BaselineMiOk and isnull(Known) and isnotempty(CallerIp)
+      | join kind=leftouter ImdsNet on $left.SpName == $right.DeviceKey
+      | where isnull(ImdsTime) or ImdsTime between ((Timestamp - CorrWindow) .. Timestamp)
+      | summarize ImdsEvidence = countif(isnotnull(ImdsTime)), SpanMinutes = min(datetime_diff("minute", Timestamp, ImdsTime)), Procs = make_set(Proc, 4), Ops = make_set(Op, 6) by DetectionTimeUtc = Timestamp, Caller, CallerIp, SpName
+      | project DetectionTimeUtc,
+          Priority = iff(ImdsEvidence > 0, "P1", "P2"),
+          HuntId = "H03-02-R3",
+          StageConfirmed = iff(ImdsEvidence > 0, "Effect confirmed", "Hypothesis"),
+          PrimaryEntity = Caller,
+          SecondaryEntities = bag_pack("CallerIp", CallerIp, "PrincipalName", SpName),
+          SummaryNaturalEN = iff(ImdsEvidence > 0,
+              strcat("Managed Identity used from a new external IP within ", tostring(SpanMinutes), " min after a web process accessed IMDS on the matching host: SSRF/XXE pattern for token theft."),
+              "Managed Identity used from a new external IP with no local evidence of IMDS access in the window. Classified as isolated anomalous use; the token origin must be investigated."),
+          TechnicalEvidence = bag_pack("ExpectedSources", ExpectedArr, "MissingSources", MissingArr, "SpanMinutes", SpanMinutes, "ImdsEvidence", ImdsEvidence, "ImdsProcesses", Procs, "Operations", Ops, "IsSynthetic", false),
+          ObservedSources = ObservedArr,
+          CoverageStatus = iff(set_has_element(ObservedArr, "DeviceNetworkEvents") and set_has_element(ObservedArr, "EntraIdSpnSignInEvents"), "Partial", "Blind"),
+          ExposureContext = "Unknown";
+  // ---------- R5: tampering de defesas ----------
+  let Tamper = Arm
+      | where (Op == "microsoft.security/pricings/write" and Body has "free")
+          or Op in ("microsoft.security/pricings/delete", "microsoft.insights/diagnosticsettings/delete", "microsoft.insights/datacollectionrules/delete", "microsoft.insights/datacollectionruleassociations/delete", "microsoft.operationalinsights/workspaces/delete", "microsoft.securityinsights/alertrules/delete", "microsoft.securityinsights/dataconnectors/delete", "microsoft.security/securitycontacts/delete")
+          or (Op == "microsoft.insights/diagnosticsettings/write" and Body matches regex @"enabled.{0,4}false")
+          or (Op == "microsoft.security/autoprovisioningsettings/write" and Body has "off")
+      | extend TamperKind = case(Op has "pricings", "DefenderPlan", Op has "diagnosticsettings", "DiagnosticSetting", Op has "datacollectionrule", "Dcr", Op has "securityinsights", "SentinelContent", "OtherDefense");
+  let ExecPub = ExecOps | project ExecTime = Timestamp, ExecCaller = Caller, ExecIp = CallerIp, ExecKind = Kind;
+  let TamperByCaller = Tamper
+      | where isnotempty(Caller)
+      | join kind=inner (ExecPub | where isnotempty(ExecCaller)) on $left.Caller == $right.ExecCaller
+      | extend MatchBy = "Caller";
+  let TamperByIp = Tamper
+      | where isnotempty(CallerIp)
+      | join kind=inner (ExecPub | where isnotempty(ExecIp)) on $left.CallerIp == $right.ExecIp
+      | extend MatchBy = "CallerIp";
+  let TamperExecMatches = union TamperByCaller, TamperByIp
+      | where ExecTime between ((Timestamp - TamperWindow) .. Timestamp)
+      | summarize SpanMinutes = min(datetime_diff("minute", Timestamp, ExecTime)), ExecKinds = make_set(ExecKind, 4), MatchBy = min(MatchBy) by DetectionTimeUtc = Timestamp, TamperKind, Op, Rid, Caller, CallerIp;
+  let TamperAfterExec = TamperExecMatches
+      | project DetectionTimeUtc,
+          Priority = "P1",
+          HuntId = "H03-02-R5",
+          StageConfirmed = "Effect confirmed",
+          PrimaryEntity = Rid,
+          SecondaryEntities = bag_pack("Caller", Caller, "CallerIp", CallerIp),
+          SummaryNaturalEN = strcat("Defense disabled (", TamperKind, ") within ", tostring(SpanMinutes), " min after remote execution (correlated by ", MatchBy, "): pattern of blinding monitoring after acting."),
+          TechnicalEvidence = bag_pack("ExpectedSources", ExpectedArr, "MissingSources", MissingArr, "SpanMinutes", SpanMinutes, "Operation", Op, "PriorActions", ExecKinds, "MatchBy", MatchBy, "IsSynthetic", false),
+          ObservedSources = ObservedArr,
+          CoverageStatus = "Partial",
+          ExposureContext = "Unknown";
+  let TamperAlone = Tamper
+      | join kind=leftanti (TamperExecMatches | project Timestamp = DetectionTimeUtc, Rid, Op) on Timestamp, Rid, Op
+      | project DetectionTimeUtc = Timestamp,
+          Priority = "P2",
+          HuntId = "H03-02-R5",
+          StageConfirmed = "Effect confirmed",
+          PrimaryEntity = Rid,
+          SecondaryEntities = bag_pack("Caller", Caller, "CallerIp", CallerIp),
+          SummaryNaturalEN = strcat("Telemetry or protection reduced (", TamperKind, ", ", Op, "). It may be legitimate maintenance; confirm an approved change."),
+          TechnicalEvidence = bag_pack("ExpectedSources", ExpectedArr, "MissingSources", MissingArr, "SpanMinutes", long(null), "Operation", Op, "IsSynthetic", false),
+          ObservedSources = ObservedArr,
+          CoverageStatus = "Partial",
+          ExposureContext = "Unknown";
+  // Exposure enrichment: classifies "Exposed"/"NotExposed" only with the field present; absence stays "Unknown".
+  let FindingsRaw = union PublishAlone, PersistOps, ExecAfterSecret, ExecAlone, MiExternal, TamperAfterExec, TamperAlone;
+  let Findings = FindingsRaw
+      | project-away ExposureContext
+      | extend ArmId = tolower(PrimaryEntity)
+      | lookup kind=leftouter ExposureNodes on ArmId
+      | extend ExposureContext = case(IsExposed == true, "Exposed", IsNotExposed == true, "NotExposed", "Unknown")
+      | project-away ArmId, IsExposed, IsNotExposed;
+  let FindingCount = toscalar(Findings | count);
+  let Control = print Probe = 1
+      | project DetectionTimeUtc = now(),
+          Priority = "Coverage",
+          HuntId = "H03-02-CTRL",
+          StageConfirmed = "Control",
+          PrimaryEntity = "H03-02",
+          SecondaryEntities = bag_pack("Scope", "CoverageControl"),
+          SummaryNaturalEN = strcat(iff(FindingCount == 0, "No findings in the XDR sources that answered. ", "Findings present with partial coverage. "), "Sources missing or Sentinel-only: ", tostring(MissingArr), ". Without SCM/Kudu HTTP or Bastion in XDR, the highest Kudu stage is Attempt."),
+          TechnicalEvidence = bag_pack("ExpectedSources", ExpectedArr, "MissingSources", MissingArr, "SpanMinutes", long(null), "FindingCount", FindingCount, "IsSynthetic", false),
+          ObservedSources = ObservedArr,
+          CoverageStatus = CovAll,
+          ExposureContext = "Unknown";
+  union Findings, Control
+  | project DetectionTimeUtc, Priority, HuntId, StageConfirmed = case(StageConfirmed == "Effect confirmed", "Effect confirmed", StageConfirmed == "Attempt", "Attempt", StageConfirmed == "Control", "Control", StageConfirmed == "Hypothesis", "Hypothesis", StageConfirmed), PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext
+  | sort by DetectionTimeUtc desc

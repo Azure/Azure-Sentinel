@@ -1,0 +1,47 @@
+id: '88fe18e9-54c2-5bc0-882c-779fb7a0312d'
+name: 'ANTI-ARTEX H03-01: Key Vault, storage and database pivot to data plane'
+description: 'Identifies self-granted access or storage key listing followed by reads of secrets, blobs or sensitive databases.'
+description-detailed: 'Self-granted access or listKeys, then reading secrets, blobs or sensitive databases.'
+requiredDataConnectors:
+  - connectorId: AzureActivity
+    dataTypes:
+      - AzureActivity
+  - connectorId: AzureKeyVault
+    dataTypes:
+      - KeyVaultData
+  - connectorId: AzureSql
+    dataTypes:
+      - SQLSecurityAuditEvents
+  - connectorId: AzureStorageAccount
+    dataTypes:
+      - StorageBlobLogs
+  - connectorId: WAF
+    dataTypes:
+      - AzureDiagnostics
+tactics:
+  - CredentialAccess
+  - Collection
+  - PrivilegeEscalation
+relevantTechniques:
+  - T1555.006
+  - T1530
+  - T1098.003
+query: |-
+  // H03-01 Variante B (Microsoft Sentinel / Log Analytics) - Key Vault, Storage e Bancos (control plane -> data plane)
+  // Occurrence time: TimeGenerated. Without ExposureGraph: ExposureContext = "GraphUnavailable".
+  // Sources: AzureActivity (control plane); AZKVAuditLogs or AzureDiagnostics (Key Vault); StorageBlobLogs;
+  // SQLSecurityAuditEvents; CDBDataPlaneRequests. Data plane requires Diagnostic Settings per resource/subresource.
+  // Documentation check, not operational: validate column names in the tenant before deploying as a rule.
+  // The logic is in the function ANTIARTEX_H03_01, installed by this solution (Parsers/ANTIARTEX_H03_01.yaml), with its sources and comments.
+  ANTIARTEX_H03_01
+  | extend IpAddr = iff(PrimaryEntity !contains "/" and (isnotnull(parse_ipv4(PrimaryEntity)) or isnotempty(parse_ipv6(PrimaryEntity))), PrimaryEntity, ""), AccountName = extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, PrimaryEntity)
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+version: '3.5.0'

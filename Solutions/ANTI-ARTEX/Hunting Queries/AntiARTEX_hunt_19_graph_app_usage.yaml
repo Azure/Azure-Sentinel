@@ -1,0 +1,65 @@
+id: '83c8ab33-44a0-5dc0-a577-e200a7de7482'
+name: 'ANTI-ARTEX hunt 19: Microsoft Graph use by application'
+description: 'Calculates Microsoft Graph requests, errors, sensitive endpoints and IP addresses per application over the last 7 days.'
+description-detailed: 'Microsoft Graph use by application: volume, errors, sensitive endpoints and IPs.'
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - MicrosoftGraphActivityLogs
+tactics:
+  - Discovery
+  - Collection
+relevantTechniques:
+  - T1087
+  - T1069
+  - T1213
+  - T1114
+query: |-
+  // ARTEX v8.0 - Hunt 19: Microsoft Graph use by application (volume, errors, sensitive endpoints, IPs).
+  // MITRE T1087, T1069, T1213, T1114. Read only. Needs MicrosoftGraphActivityLogs (Entra ID P1 or P2 and its diagnostic
+  // setting): https://learn.microsoft.com/en-us/graph/microsoft-graph-activity-logs-overview
+  let Lookback = 7d;
+  let Sensitive = @"(?i)/(messages|mailFolders|contacts|events|onenote|drive|drives|sites|chats|users|groups|applications|servicePrincipals|directoryRoles|roleManagement|oauth2PermissionGrants|auditLogs)(/|$|[(])";
+  let Calls = union isfuzzy=true
+      (datatable(TimeGenerated:datetime, AppId:string, ServicePrincipalId:string, UserId:string, RequestMethod:string, ResponseStatusCode:int, RequestUri:string, IPAddress:string, UserAgent:string)[]),
+      (MicrosoftGraphActivityLogs
+      | where TimeGenerated >= ago(Lookback)
+      | project TimeGenerated, AppId, ServicePrincipalId, UserId, RequestMethod, ResponseStatusCode, RequestUri, IPAddress, UserAgent);
+  // One row when the table and its columns can be read, even with no events; none when they cannot.
+  let Source = union isfuzzy=true
+      (datatable(Events:long)[]),
+      (MicrosoftGraphActivityLogs
+      | where TimeGenerated >= ago(Lookback)
+      | project TimeGenerated, AppId, ServicePrincipalId, UserId, RequestMethod, ResponseStatusCode, RequestUri, IPAddress, UserAgent
+      | summarize Events = count());
+  let Apps = Calls
+      | extend Path = tostring(split(RequestUri, "?")[0])
+      // Classified call by call: one application can use both its own identity and delegated access.
+      | extend IsSensitive = Path matches regex Sensitive, Kind = case(isnotempty(UserId), "delegated", isnotempty(ServicePrincipalId), "app", "unknown")
+      | summarize Requests = count(), Writes = countif(RequestMethod !in~ ("GET", "HEAD", "OPTIONS")),
+          Errors = countif(ResponseStatusCode >= 400), Denied = countif(ResponseStatusCode in (401, 403)), Throttled = countif(ResponseStatusCode == 429),
+          SensitiveRequests = countif(IsSensitive), SensitivePaths = make_set_if(Path, IsSensitive, 10),
+          Users = dcountif(UserId, isnotempty(UserId)), IPCount = dcount(IPAddress), IPs = make_set(IPAddress, 10), IPAddress = take_any(IPAddress),
+          UserAgents = make_set(UserAgent, 5), ServicePrincipalId = take_anyif(ServicePrincipalId, isnotempty(ServicePrincipalId)),
+          SampleUserId = take_anyif(UserId, isnotempty(UserId)), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by AppId, Kind
+      // A delegated row sums several users, so it maps no account; SampleUserId is only a lead.
+      | extend ErrorPercent = round(100.0 * Errors / Requests, 1), AccountId = iff(Kind == "app", ServicePrincipalId, "")
+      | extend Access = case(Kind == "app", "application (own identity)", Kind == "delegated", "delegated (on behalf of users)", "identity not recorded");
+  let Status = print AppId = case(
+          toscalar(Source | count) == 0, "MicrosoftGraphActivityLogs is not available (table or columns missing): use is unknown, not clean",
+          toscalar(Calls | count) == 0, "No Microsoft Graph requests in the last 7 days: check that the diagnostic setting still sends data",
+          "")
+      | where isnotempty(AppId);
+  union Apps, Status
+  | project AppId, Access, AccountId, ServicePrincipalId, SampleUserId, Requests, SensitiveRequests, Writes, Errors, ErrorPercent, Denied, Throttled, Users, IPCount, IPs, IPAddress, UserAgents, SensitivePaths, FirstSeen, LastSeen
+  | order by SensitiveRequests desc, Denied desc, Requests desc
+version: '3.5.0'
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: AadUserId
+        columnName: AccountId
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPAddress

@@ -1,0 +1,284 @@
+id: 788c9a18-5a3d-5a4d-a04a-50bfc9dcf71c
+Function:
+  Title: 'ANTI-ARTEX XDR H08-02: Cross-domain machine speed, recurrence and decoys'
+  Version: '3.5.0'
+  LastUpdated: '2026-12-28'
+Category: Microsoft Sentinel Parser
+FunctionName: ANTIARTEX_XDR_H08_02
+FunctionAlias: ANTIARTEX_XDR_H08_02
+FunctionQuery: |-
+  // Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  // Tables: AlertEvidence, AlertInfo, DeviceNetworkEvents, EntraIdSignInEvents, ExposureGraphEdges, ExposureGraphNodes
+  // Licenses by table: AlertEvidence: per Defender product; AlertInfo: per Defender product; DeviceNetworkEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); EntraIdSignInEvents: Entra ID P2; ExposureGraphEdges: Microsoft Security Exposure Management; ExposureGraphNodes: Microsoft Security Exposure Management
+  // Needs the tables and licenses above.
+  // Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+  // ---
+  // HuntId: H08-02 (Variant A - Microsoft Defender XDR / ISOC Advanced Hunting)
+  // Scope: (A) Cross-Domain Machine-Speed Meta-Hunt (ATT&CK techniques expanded, typed entities, P2->P1 BlastRadius elevation),
+  //        (B) Post-Containment Recurrence (explicit ContainmentCutoffUtc -> confirmed; without cutoff -> Hypothesis P2),
+  //        (C) Defensive Decoys / Tarpits Touch (exact match, Tentativa on failed auth, P1 high fidelity).
+  // Pure ASCII per Constitution L13. Uses occurrence clock (Timestamp).
+  // R2 fixes: preserves ALL (DeviceId, NodeId) pairs before the hop distance step (no any(NodeId)), implements real P2->P1
+  //           blast elevation, expands AttackTechniques, typed EntityKey, exact decoy matching, dynamic ObservedSources.
+  //
+  let ShortWindow = 24h;
+  let RecurrenceWindow = 30d;
+  let SilenceGapDays = 7;
+  let ContainmentCutoffUtc = datetime(null); // Populate after real containment to upgrade recurrence from Hypothesis to Impact/Persistence
+  let ExpectedSourcesList = dynamic(["AlertInfo", "AlertEvidence", "ExposureGraphNodes", "ExposureGraphEdges", "EntraIdSignInEvents", "DeviceNetworkEvents"]);
+  //
+  let DecoyAccounts = dynamic(["svc-decoy-artex-01@contoso.invalid", "admin-honeypot-lab@contoso.invalid"]);
+  let DecoyIpsOrHosts = dynamic(["198.51.100.250", "decoy-iis-tarpit.internal.invalid"]);
+  //
+  let SourceProbe =
+      union isfuzzy=true
+      (datatable(Src:string)[]),
+      (AlertInfo | where Timestamp >= ago(ShortWindow) | take 1 | project Src = "AlertInfo"),
+      (AlertEvidence | where Timestamp >= ago(ShortWindow) | take 1 | project Src = "AlertEvidence"),
+      (ExposureGraphNodes | take 1 | project Src = "ExposureGraphNodes"),
+      (ExposureGraphEdges | take 1 | project Src = "ExposureGraphEdges"),
+      (EntraIdSignInEvents | where Timestamp >= ago(ShortWindow) | take 1 | project Src = "EntraIdSignInEvents"),
+      (DeviceNetworkEvents | where Timestamp >= ago(ShortWindow) | take 1 | project Src = "DeviceNetworkEvents")
+      | summarize Observed = make_set(Src);
+  let ObservedList = coalesce(toscalar(SourceProbe | project Observed), dynamic([]));
+  // Recurrence needs alerts before the window (Advanced Hunting keeps 30 days).
+  let BaselineRecOk = toscalar(union isfuzzy=true (datatable(x:long)[]), (AlertEvidence | where Timestamp between (ago(ShortWindow + RecurrenceWindow) .. ago(ShortWindow)) | take 1 | project x = 1) | count) > 0;
+  let MissingList = array_concat(set_difference(ExpectedSourcesList, ObservedList), iff(BaselineRecOk, dynamic([]), dynamic(["Baseline: no alerts before the analysed window; recurrence not measured"])));
+  let BaseCoverage = case(array_length(ObservedList) == 0, "Blind", array_length(MissingList) == 0, "Complete", "Partial");
+  //
+  // Wrap ExposureGraphNodes, ExposureGraphEdges, AlertInfo, AlertEvidence with empty typed datatables (R2 blocker fix)
+  let SafeGraphNodes =
+      union isfuzzy=true
+      (datatable(NodeId:string, Categories:string, EntityIds:dynamic, NodeProperties:dynamic)[]),
+      (ExposureGraphNodes | project NodeId, Categories = tostring(Categories), EntityIds, NodeProperties);
+  //
+  let SafeGraphEdges =
+      union isfuzzy=true
+      (datatable(EdgeId:string, SourceNodeId:string, TargetNodeId:string, EdgeLabel:string)[]),
+      (ExposureGraphEdges | project EdgeId, SourceNodeId, TargetNodeId, EdgeLabel);
+  //
+  let SafeAlertInfo =
+      union isfuzzy=true
+      (datatable(Timestamp:datetime, AlertId:string, AttackTechniques:string, Category:string, Title:string)[]),
+      (AlertInfo | where Timestamp >= ago(ShortWindow) | project Timestamp, AlertId, AttackTechniques = tostring(AttackTechniques), Category, Title);
+  //
+  let SafeAlertEvidence =
+      union isfuzzy=true
+      (datatable(Timestamp:datetime, AlertId:string, DeviceId:string, AccountObjectId:string)[]),
+      (AlertEvidence | where Timestamp >= ago(ShortWindow + RecurrenceWindow) | project Timestamp, AlertId, DeviceId, AccountObjectId);
+  //
+  // Preserve ALL (DeviceId, NodeId) pairs before graph distance calculation
+  let CriticalNodes =
+      SafeGraphNodes
+      | where toint(NodeProperties.rawData.criticalityLevel.criticalityLevel) in (0, 1)
+         or Categories has "critical"
+      | distinct NodeId;
+  //
+  let DeviceNodePairs =
+      SafeGraphNodes
+      | mv-expand Entity = EntityIds
+      | where tostring(Entity.type) == "DeviceInventoryId"
+      | extend DeviceId = tostring(Entity.id)
+      | where isnotempty(DeviceId)
+      | extend RawInet = coalesce(
+          tolower(tostring(NodeProperties.rawData.IsInternetFacing)),
+          tolower(tostring(NodeProperties.rawData.exposedToInternet)))
+      | distinct DeviceId, NodeId, RawInet;
+  //
+  // Hop joins instead of make-graph + graph-match 1..3, which returned HTTP 500 in Advanced Hunting from every node. The
+  // shortest path with at least one edge never repeats an edge, so the minimum hop count from 1 to 3 is the same.
+  let PathEdgesOnly =
+      SafeGraphEdges
+      // "Can Authenticate As" and "CanRemoteInteractiveLogonTo" as spelled in
+      // https://learn.microsoft.com/en-us/security-exposure-management/query-enterprise-exposure-graph
+      // "affecting" is the edge label example in
+      // https://learn.microsoft.com/en-us/security-exposure-management/schemas-operators
+      | where EdgeLabel in~ ("can authenticate as", "has permissions to", "contains", "has role on", "can remote interactive logon to", "CanRemoteInteractiveLogonTo", "affects", "affecting")
+      | distinct SourceNodeId, TargetNodeId;
+  let Hop1 = PathEdgesOnly | join kind=leftsemi (CriticalNodes) on $left.TargetNodeId == $right.NodeId | distinct NodeId = SourceNodeId;
+  let Hop2 = PathEdgesOnly | join kind=leftsemi (Hop1) on $left.TargetNodeId == $right.NodeId | distinct NodeId = SourceNodeId;
+  let Hop3 = PathEdgesOnly | join kind=leftsemi (Hop2) on $left.TargetNodeId == $right.NodeId | distinct NodeId = SourceNodeId;
+  let GraphPaths =
+      union (Hop1 | extend Hops = 1), (Hop2 | extend Hops = 2), (Hop3 | extend Hops = 3)
+      | summarize MinHopsToCritical = min(Hops) by NodeId;
+  //
+  let DeviceBlastRadius =
+      DeviceNodePairs
+      | extend IsDirectCritical = NodeId in (CriticalNodes)
+      | join kind=leftouter GraphPaths on NodeId
+      | extend NodeHops = case(IsDirectCritical, 0, isnotnull(MinHopsToCritical), MinHopsToCritical, 99)
+      | summarize
+          MinHops = min(NodeHops),
+          ExposureContext = case(
+              countif(RawInet == "true") > 0, "Exposed",
+              countif(RawInet == "false") > 0, "NotExposed",
+              "Unknown")
+        by DeviceId
+      | extend BlastHops = iff(MinHops == 99, -1, MinHops)
+      | project DeviceId, ExposureContext, BlastHops;
+  //
+  // Branch A: Cross-Domain Meta-Hunt preserving P2 and elevating P2 -> P1 via ExposureGraph blast radius
+  let AlertExpanded =
+      SafeAlertInfo
+      | mv-expand Technique = parse_json(AttackTechniques)
+      | extend TechniqueNorm = tolower(trim(" ", tostring(Technique)))
+      | join kind=inner (
+          SafeAlertEvidence
+          | where Timestamp >= ago(ShortWindow)
+          | extend TypedEntity = case(
+              isnotempty(DeviceId), strcat("Device:", DeviceId),
+              isnotempty(AccountObjectId), strcat("Account:", AccountObjectId),
+              "")
+          | where isnotempty(TypedEntity)
+          | distinct AlertId, TypedEntity, DeviceId
+      ) on AlertId
+      | summarize
+          AlertTime = min(Timestamp),
+          Techniques = make_set_if(TechniqueNorm, isnotempty(TechniqueNorm), 10),
+          Category = any(Category),
+          Title = any(Title),
+          DeviceId = any(DeviceId)
+        by AlertId, TypedEntity;
+  //
+  let BranchMachineSpeed =
+      AlertExpanded
+      | mv-expand Tech = Techniques
+      | sort by TypedEntity asc, AlertTime asc
+      | extend SessionId = row_window_session(AlertTime, 30m, 15m, TypedEntity != prev(TypedEntity))
+      | summarize
+          FirstAlert = min(AlertTime),
+          LastAlert = max(AlertTime),
+          DistinctAlerts = dcount(AlertId),
+          DistinctCategories = dcount(Category),
+          DistinctTechniques = dcount(tostring(Tech)),
+          Categories = make_set(Category, 10),
+          TechniqueList = make_set(tostring(Tech), 10),
+          Titles = make_set(Title, 10),
+          DeviceId = any(DeviceId)
+        by TypedEntity, SessionId
+      | extend SpanMinutes = datetime_diff("minute", LastAlert, FirstAlert)
+      | where SpanMinutes <= 30 and DistinctAlerts >= 2 and (DistinctTechniques >= 2 or DistinctCategories >= 2)
+      | join kind=leftouter DeviceBlastRadius on DeviceId
+      | extend IsHighBlast = (ExposureContext == "Exposed" and BlastHops between (0 .. 3))
+      | extend BaseP1 = (DistinctAlerts >= 3 and DistinctTechniques >= 3)
+      | extend
+          DetectionTimeUtc = LastAlert,
+          Priority = iff(BaseP1 or IsHighBlast, "P1", "P2"),
+          HuntId = case(BaseP1, "H08-02-METAHUNT-MACHINESPEED", IsHighBlast, "H08-02-BLAST-RADIUS-ELEVATED", "H08-02-MULTI-SIGNAL-P2"),
+          StageConfirmed = iff(BaseP1 or IsHighBlast, "Impact/Persistence", "Effect confirmed"),
+          PrimaryEntity = TypedEntity,
+          SecondaryEntities = pack("DeviceId", DeviceId, "Categories", Categories, "Titles", Titles),
+          SummaryNaturalEN = strcat("Meta-Hunt XDR: ", DistinctAlerts, " alerts (", DistinctTechniques, " techniques, ", DistinctCategories, " categories) on ", TypedEntity, " within ", SpanMinutes, " min (Exposed=", coalesce(ExposureContext, "Unknown"), ", BlastHops=", coalesce(BlastHops, -1), ")."),
+          TechnicalEvidence = pack(
+              "SpanMinutes", SpanMinutes,
+              "DistinctAlerts", DistinctAlerts,
+              "DistinctCategories", DistinctCategories,
+              "DistinctTechniques", DistinctTechniques,
+              "TechniqueList", TechniqueList,
+              "BlastHopsToCritical", coalesce(BlastHops, -1),
+              "ElevatedByExposureGraph", (not(BaseP1) and IsHighBlast),
+              "ExpectedSources", ExpectedSourcesList,
+              "MissingSources", MissingList),
+          ObservedSources = ObservedList,
+          CoverageStatus = BaseCoverage,
+          ExposureContext = coalesce(ExposureContext, "Unknown")
+      | project DetectionTimeUtc, Priority, HuntId, StageConfirmed, PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext;
+  //
+  // Branch B: Recurrence using SafeAlertEvidence
+  let BranchRecurrence =
+      SafeAlertEvidence
+      | extend TypedEntity = case(
+          isnotempty(DeviceId), strcat("Device:", DeviceId),
+          isnotempty(AccountObjectId), strcat("Account:", AccountObjectId),
+          "")
+      | where isnotempty(TypedEntity)
+      | summarize AlertTime = min(Timestamp) by AlertId, TypedEntity
+      | sort by TypedEntity asc, AlertTime asc
+      | extend PrevAlertTime = prev(AlertTime), PrevEntity = prev(TypedEntity)
+      | where TypedEntity == PrevEntity
+      | extend GapDays = datetime_diff("day", AlertTime, PrevAlertTime)
+      | where GapDays >= SilenceGapDays and AlertTime >= ago(ShortWindow)
+      | extend ConfirmedAfterCutoff = isnotnull(ContainmentCutoffUtc) and AlertTime > ContainmentCutoffUtc and PrevAlertTime <= ContainmentCutoffUtc
+      | summarize
+          DetectionTimeUtc = max(AlertTime),
+          MaxGapDays = max(GapDays),
+          ReturnAlerts = dcount(AlertId),
+          ConfirmedPostContainment = max(toint(ConfirmedAfterCutoff)) > 0
+        by TypedEntity
+      | extend
+          Priority = iff(ConfirmedPostContainment, "P1", "P2"),
+          HuntId = "H08-02-RECURRENCE-POST-CONTAINMENT",
+          StageConfirmed = iff(ConfirmedPostContainment, "Impact/Persistence", "Hypothesis"),
+          PrimaryEntity = TypedEntity,
+          SecondaryEntities = pack("MaxGapDays", MaxGapDays),
+          SummaryNaturalEN = strcat("Recurrence detected for ", TypedEntity, " after ", MaxGapDays, " day(s) of silence (containment milestone provided=", tostring(ConfirmedPostContainment), ")."),
+          TechnicalEvidence = pack(
+              "MaxGapDays", MaxGapDays,
+              "ReturnAlerts", ReturnAlerts,
+              "ContainmentCutoffProvided", isnotnull(ContainmentCutoffUtc),
+              "ExpectedSources", ExpectedSourcesList,
+              "MissingSources", MissingList),
+          ObservedSources = ObservedList,
+          CoverageStatus = BaseCoverage,
+          ExposureContext = "Unknown"
+      | project DetectionTimeUtc, Priority, HuntId, StageConfirmed, PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext;
+  //
+  // Branch C: Exact Decoy / Tarpit Match (Attempt on failed auth; Effect confirmed on success/network)
+  let BranchDecoyTouch =
+      union isfuzzy=true
+      (datatable(EvtTime:datetime, Actor:string, Decoy:string, Src:string, WasSuccess:bool)[]),
+      (EntraIdSignInEvents | where Timestamp >= ago(ShortWindow) and tolower(AccountUpn) in~ (DecoyAccounts) | project EvtTime = Timestamp, Actor = coalesce(IPAddress, AccountObjectId), Decoy = AccountUpn, Src = "EntraIdSignInEvents", WasSuccess = (ErrorCode == 0)),
+      (DeviceNetworkEvents | where Timestamp >= ago(ShortWindow) and (RemoteIP in (DecoyIpsOrHosts) or tolower(RemoteUrl) in~ (DecoyIpsOrHosts)) | project EvtTime = Timestamp, Actor = DeviceId, Decoy = coalesce(RemoteUrl, RemoteIP), Src = "DeviceNetworkEvents", WasSuccess = (ActionType == "ConnectionSuccess"))
+      | summarize
+          DetectionTimeUtc = max(EvtTime),
+          TouchCount = count(),
+          AnySuccess = countif(WasSuccess) > 0,
+          DecoysTouched = make_set(Decoy, 5),
+          Sources = make_set(Src, 5)
+        by Actor
+      | extend
+          Priority = "P1",
+          HuntId = "H08-02-DECOY-TARPIT-TOUCH",
+          StageConfirmed = iff(AnySuccess, "Effect confirmed", "Attempt"),
+          PrimaryEntity = Actor,
+          SecondaryEntities = pack("DecoysTouched", DecoysTouched),
+          SummaryNaturalEN = strcat("Exact touch of a defensive decoy (Decoy/Tarpit) by ", Actor, " (success=", tostring(AnySuccess), ")."),
+          TechnicalEvidence = pack(
+              "TouchCount", TouchCount,
+              "AnySuccess", AnySuccess,
+              "DecoysTouched", DecoysTouched,
+              "ExpectedSources", ExpectedSourcesList,
+              "MissingSources", MissingList),
+          ObservedSources = ObservedList,
+          CoverageStatus = BaseCoverage,
+          ExposureContext = "Unknown"
+      | project DetectionTimeUtc, Priority, HuntId, StageConfirmed, PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext;
+  //
+  let Findings = union BranchMachineSpeed, BranchRecurrence, BranchDecoyTouch;
+  //
+  let CoverageRow =
+      print Placeholder = 1
+      | extend FindingCount = toscalar(Findings | count)
+      | where FindingCount == 0
+      | extend
+          DetectionTimeUtc = now(),
+          Priority = "Coverage",
+          HuntId = "H08-02-COVERAGE",
+          StageConfirmed = "Control",
+          PrimaryEntity = "XDR-Tenant",
+          SecondaryEntities = dynamic({}),
+          SummaryNaturalEN = "H08-02 (XDR) with no findings in the window. Configure DecoyAccounts, DecoyIpsOrHosts and ContainmentCutoffUtc.",
+          TechnicalEvidence = pack(
+              "FindingsCount", FindingCount,
+              "ShortWindow", tostring(ShortWindow),
+              "RecurrenceWindow", tostring(RecurrenceWindow),
+              "ExpectedSources", ExpectedSourcesList,
+              "MissingSources", MissingList),
+          ObservedSources = ObservedList,
+          CoverageStatus = BaseCoverage,
+          ExposureContext = "Unknown"
+      | project DetectionTimeUtc, Priority, HuntId, StageConfirmed, PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext;
+  //
+  union Findings, CoverageRow
+  | project DetectionTimeUtc, Priority, HuntId, StageConfirmed = case(StageConfirmed == "Effect confirmed", "Effect confirmed", StageConfirmed == "Attempt", "Attempt", StageConfirmed == "Control", "Control", StageConfirmed == "Hypothesis", "Hypothesis", StageConfirmed), PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext
+  | order by Priority asc, DetectionTimeUtc desc

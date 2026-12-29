@@ -1,0 +1,61 @@
+id: c41577ed-49fa-5787-8cc9-09f34cca2227
+name: 'ANTI-ARTEX hunt 17: Execution recurrence, informational'
+description: 'Calculates how regularly a parent process starts a child process. It is informational, not a verdict.'
+description-detailed: 'Informational: how regularly a parent process starts a child. Not a verdict; no alert.'
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceProcessEvents
+  - connectorId: SecurityEvents
+    dataTypes:
+      - SecurityEvent
+  - connectorId: WindowsSecurityEvents
+    dataTypes:
+      - SecurityEvent
+tactics:
+  - Execution
+relevantTechniques:
+  - T1059
+query: |-
+  // Anti-ARTEX v8.0 - Hunt 17 (Variant B: Microsoft Sentinel / Log Analytics): Execution Recurrence (manual, defensive, informational)
+  // EN: Estimates how regularly the same parent process starts the same child process on the same device, using only process-creation events.
+  //     It returns numbers, not a verdict: median interval in seconds, regularity (IQR / median), interval count, first and last occurrence and a coverage state.
+  //     A periodic routine (service, scheduled task, monitoring or deployment agent) is recurrent without being suspicious. Recurrence alone never raises P1/P2 or an alert.
+  //     Returns numbers, not a verdict: median interval in seconds, regularity (IQR / median), number of intervals, first and last occurrence and coverage state.
+  //     A periodic routine (service, scheduled task, monitoring or deployment agent) is recurrent without being suspicious. Recurrence alone never produces P1/P2 or an alert.
+  // Window: Lookback (24h by default). Sample: at least 5 useful intervals (6 events) per series; a smaller series is only counted in the Coverage row.
+  // Tolerance: (P75 - P25) / median of the useful intervals must be at most 0.30, so the middle half of the intervals stays within 30% of the median.
+  //     Gaps shorter than 1 second belong to one burst and are not intervals. Percentiles are nearest-rank estimates (see the percentile reference).
+  // Series: sensor + stable device identity + parent image name + child image name. Image names only: no command line is read or returned.
+  // Device identity: DeviceId (DeviceProcessEvents) or SourceComputerId (SecurityEvent 4688); fallback: the fully qualified name.
+  //     Short names, IP addresses, empty and all-zero identities are never merged: they are counted in the Coverage row and not evaluated.
+  // Sensors / Sensores: DeviceProcessEvents and SecurityEvent 4688 have different identity spaces and are never merged. The same process creation seen by both appears as two series.
+  // Order / Ordem: duplicates are removed by sensor + device + event id (ReportId or EventRecordId) + event time; events are then ordered by event time
+  //     (Timestamp when the column exists, otherwise TimeGenerated) and the gap to the previous event of the same series is the interval.
+  // Coverage: the Coverage row always comes last. State Unknown means no process-creation event was read: that is not a clean result.
+  // Cost / Custo: the 2000 busiest series (by raw rows) are evaluated and the Coverage row says when this cap applies. Reduce Lookback if the query times out.
+  // Limits / Limites: (1) A cadence under about 2 seconds, offensive tool lists and attack paths belong to Hunt 16, not to this hunt.
+  //     (2) If the child image changes on every beat, no parent and child series reaches the sample. (3) A burst whose executions are spaced by more than MinGapSec reads as irregular;
+  //     inside a burst the interval is measured from its last event, so it can be shorter than the beat by up to the burst length.
+  //     (4) The time stored in Sentinel can differ slightly from the real event time. (5) Percentiles are estimates and the regularity ratio is a heuristic, not a proof.
+  //     (6) Series use image file names, not full paths: two different binaries with the same file name on one device share a series.
+  // Tunable lets: Lookback (window), MinGapSec (burst floor in seconds, keep it at 1 or more), MinIntervals (sample), MaxIqrRatio (tolerance). en is the language placeholder of the Anti-ARTEX queries: pasted as is, the text is English; write pt in its place for Portuguese.
+  // Public references:
+  // - DeviceProcessEvents, Defender XDR schema: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-deviceprocessevents-table
+  // - DeviceProcessEvents, Azure Monitor and Sentinel table: https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/deviceprocessevents
+  // - SecurityEvent, Azure Monitor and Sentinel table (event 4688 columns): https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/securityevent
+  // - prev() needs a serialized row set: https://learn.microsoft.com/en-us/kusto/query/prev-function
+  // - percentile() is a nearest-rank estimate: https://learn.microsoft.com/en-us/kusto/query/percentiles-aggregation-function
+  // - summarize on an empty input returns one row with default values: https://learn.microsoft.com/en-us/kusto/query/summarize-operator
+  // - union isfuzzy=true turns resolution failures into warnings: https://learn.microsoft.com/en-us/kusto/query/union-operator
+  // - timespan division returns a real number: https://learn.microsoft.com/en-us/kusto/query/scalar-data-types/timespan
+  //
+  // The logic is in the function ANTIARTEX_hunt_17_execution_recurrence, installed by this solution (Parsers/ANTIARTEX_hunt_17_execution_recurrence.yaml), with its sources and comments.
+  ANTIARTEX_hunt_17_execution_recurrence
+  | extend AccountName = coalesce(extract(@"^(?:User|Account): ([^\s,;|/]+)$", 1, Affected), extract(@"^[A-Za-z][A-Za-z ]*: ([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, Affected))
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+version: '3.5.0'

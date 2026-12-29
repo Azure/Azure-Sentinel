@@ -1,0 +1,49 @@
+id: f6cff9ff-42ee-5114-a907-802c231d2864
+name: 'ANTI-ARTEX XDR H03-03: AKS, containers, registry and DNS tunneling'
+description: 'Identifies privileged containers, Kubernetes secret access, unusual registry pulls and DNS exfiltration. Runs only in Defender XDR advanced hunting, with the workspace connected to the Defender portal.'
+description-detailed: |-
+  Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  Tables: CloudAuditEvents, CloudDnsEvents, CloudProcessEvents
+  Licenses by table: CloudAuditEvents: Defender for Cloud; CloudDnsEvents: per Defender product; CloudProcessEvents: Defender for Containers
+  Needs the tables and licenses above.
+  Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+requiredDataConnectors: []
+tactics:
+  - Execution
+  - PrivilegeEscalation
+  - CredentialAccess
+  - Exfiltration
+relevantTechniques:
+  - T1610
+  - T1611
+  - T1552.007
+  - T1048
+  - T1071.004
+query: |-
+  // Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  // Tables: CloudAuditEvents, CloudDnsEvents, CloudProcessEvents
+  // Licenses by table: CloudAuditEvents: Defender for Cloud; CloudDnsEvents: per Defender product; CloudProcessEvents: Defender for Containers
+  // Needs the tables and licenses above.
+  // Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+  // ---
+  // H03-03 Variante A (Microsoft Defender XDR / ISOC Advanced Hunting) - AKS, containers e DNS exfiltration/tunneling
+  // Occurrence time: Timestamp. Tables: CloudAuditEvents (Kubernetes audit through Defender for Containers),
+  // CloudProcessEvents, CloudDnsEvents, all in preview and wrapped in union isfuzzy=true with an empty datatable.
+  // ACR (ContainerRegistry*Events) does not exist in XDR: branch R4 is Blind here.
+  // HONEST LIMITS: get/list coverage of secrets in CloudAuditEvents depends on the audit policy of
+  // Defender for Containers and is not guaranteed; AKSAuditAdmin omits get/list. So branch R1 is always Partial.
+  // L12: no raw command line is projected; only sanitized boolean CommandFlags.
+  // Cloud* column names (preview) must be validated in the tenant (documentation check, not operational).
+  // The logic is in the function ANTIARTEX_XDR_H03_03, installed by this solution (Parsers/ANTIARTEX_XDR_H03_03.yaml), with its sources and comments.
+  ANTIARTEX_XDR_H03_03
+  | extend IpAddr = iff(PrimaryEntity !contains "/" and (isnotnull(parse_ipv4(PrimaryEntity)) or isnotempty(parse_ipv6(PrimaryEntity))), PrimaryEntity, ""), AccountName = extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, PrimaryEntity)
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+version: '3.5.0'

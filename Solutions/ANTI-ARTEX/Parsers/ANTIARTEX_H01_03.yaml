@@ -1,0 +1,200 @@
+id: 7cde2b38-6b56-5340-b8ff-75eed00fc72a
+Function:
+  Title: 'ANTI-ARTEX H01-03: Hybrid Active Directory, old key reuse and Azure Lighthouse'
+  Version: '3.5.0'
+  LastUpdated: '2026-12-28'
+Category: Microsoft Sentinel Parser
+FunctionName: ANTIARTEX_H01_03
+FunctionAlias: ANTIARTEX_H01_03
+FunctionQuery: |-
+  // H01-03 | Variante B (Microsoft Sentinel / Log Analytics) | Lote 2
+  // AD on-premises/hibrido (MDI): reconnaissance IdentityQueryEvents -> abuso IdentityDirectoryEvents/IdentityLogonEvents (15 min),
+  // pre-rotation credential in use (30 d retrospective; SPN KeyId + AD sign-in failures) and cross-tenant delegations / Azure Lighthouse.
+  // Contrato Dual de 12 campos. Valores de enum em ASCII (ex.: "Impact/Persistence", "Hypothesis").
+  // Parameters: RotationCutoffUtc (rotation mark; enables R2) and ApprovedManagingTenants (lowercase GUIDs; R3).
+  // Native Identity* tables use Timestamp as the occurrence clock. Each table is read through union isfuzzy=true
+  // with an empty datatable of the same schema: a missing table does not break the query and appears in MissingSources.
+  // No graph in Sentinel: ExposureContext = GraphUnavailable.
+  let Lookback = 24h;
+  let ReconWindow = 15m;
+  let RotationRetro = 30d;
+  let RotationCutoffUtc = datetime(null);
+  let ApprovedManagingTenants = dynamic([]);
+  let PrivilegedRoleGuids = dynamic(["8e3af657-a8ff-443c-a75c-2fe8c4bcb635", "b24988ac-6180-42a0-ab88-20f7382dd24c", "18d7d88d-d35e-4fb5-a5c3-7773c20a72d9"]);
+  let ExpectedSources = dynamic(["IdentityQueryEvents", "IdentityDirectoryEvents", "IdentityLogonEvents", "AzureActivity", "AuditLogs", "AADServicePrincipalSignInLogs"]);
+  let ExpectedTbl = datatable(Source:string)["IdentityQueryEvents", "IdentityDirectoryEvents", "IdentityLogonEvents", "AzureActivity", "AuditLogs", "AADServicePrincipalSignInLogs"];
+  let IdQuery = union isfuzzy=true
+      (IdentityQueryEvents
+          | where Timestamp > ago(Lookback)
+          | project Time = Timestamp, Sid = tostring(AccountSid), QTarget = tostring(QueryTarget), QText = tostring(Query), QType = tostring(QueryType),
+                    Dev = tostring(DeviceName), Ip = tostring(IPAddress)),
+      (datatable(Time:datetime, Sid:string, QTarget:string, QText:string, QType:string, Dev:string, Ip:string)[]);
+  let IdDir = union isfuzzy=true
+      (IdentityDirectoryEvents
+          | where Timestamp > ago(Lookback)
+          | project Time = Timestamp, Sid = tostring(AccountSid), Action = tostring(ActionType)),
+      (datatable(Time:datetime, Sid:string, Action:string)[]);
+  let IdLogon = union isfuzzy=true
+      (IdentityLogonEvents
+          | where Timestamp > ago(Lookback + RotationRetro)
+          | project Time = Timestamp, Sid = tostring(AccountSid), Action = tostring(ActionType), Dest = tostring(DestinationDeviceName),
+                    Dev = tostring(DeviceName), Ip = tostring(IPAddress), Reason = tostring(FailureReason)),
+      (datatable(Time:datetime, Sid:string, Action:string, Dest:string, Dev:string, Ip:string, Reason:string)[]);
+  let Arm = union isfuzzy=true
+      (AzureActivity
+          | where TimeGenerated > ago(Lookback)
+          | project Time = TimeGenerated, Op = tolower(tostring(OperationNameValue)), Status = tostring(ActivityStatusValue),
+                    Caller = tostring(Caller), Ip = tostring(CallerIpAddress), ResId = tostring(_ResourceId),
+                    Payload = tolower(tostring(Properties))),
+      (datatable(Time:datetime, Op:string, Status:string, Caller:string, Ip:string, ResId:string, Payload:string)[]);
+  let Audit = union isfuzzy=true
+      (AuditLogs
+          | where TimeGenerated > ago(Lookback + RotationRetro)
+          | project Time = TimeGenerated, Op = tostring(OperationName), Result = tostring(Result),
+                    Actor = tostring(coalesce(InitiatedBy.user.userPrincipalName, InitiatedBy.app.displayName)),
+                    Targets = tostring(TargetResources),
+                    Guids = extract_all(@"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", tolower(tostring(TargetResources)))),
+      (datatable(Time:datetime, Op:string, Result:string, Actor:string, Targets:string, Guids:dynamic)[]);
+  let SpnSignIns = union isfuzzy=true
+      (AADServicePrincipalSignInLogs
+          | where TimeGenerated > ago(Lookback + RotationRetro)
+          | project Time = TimeGenerated, SpId = tolower(tostring(ServicePrincipalId)), AppId = tolower(tostring(AppId)), Code = toint(ResultType),
+                    KeyId = tostring(column_ifexists("ServicePrincipalCredentialKeyId", "")), Ip = tostring(IPAddress)),
+      (datatable(Time:datetime, SpId:string, AppId:string, Code:int, KeyId:string, Ip:string)[]);
+  let Observed = union
+      (IdQuery | summarize N = count() | extend Source = "IdentityQueryEvents"),
+      (IdDir | summarize N = count() | extend Source = "IdentityDirectoryEvents"),
+      (IdLogon | where Time > ago(Lookback) | summarize N = count() | extend Source = "IdentityLogonEvents"),
+      (Arm | summarize N = count() | extend Source = "AzureActivity"),
+      (Audit | where Time > ago(Lookback) | summarize N = count() | extend Source = "AuditLogs"),
+      (SpnSignIns | where Time > ago(Lookback) | summarize N = count() | extend Source = "AADServicePrincipalSignInLogs");
+  let Cov = ExpectedTbl
+      | join kind=leftouter Observed on Source
+      | summarize Obs = make_set_if(Source, N > 0), Miss = make_set_if(Source, isnull(N) or N == 0);
+  let ObsList = toscalar(Cov | project Obs);
+  let MissList = array_concat(toscalar(Cov | project Miss), iff(isnull(RotationCutoffUtc), dynamic(["RotationCutoffUtc"]), dynamic([])));
+  let CovStatus = iff(array_length(ObsList) == 0, "Blind", iff(array_length(MissList) == 0, "Complete", "Partial"));
+  // ---------- R1: reconnaissance AD -> abuso em 15 min ----------
+  let QueryBursts = IdQuery
+      | where isnotempty(Sid)
+      | extend Sensitive = QTarget has_any ("Domain Admins", "Enterprise Admins", "Schema Admins", "krbtgt", "adminCount", "servicePrincipalName", "trustedDomain")
+                           or QText has_any ("Domain Admins", "Enterprise Admins", "krbtgt", "adminCount")
+      | summarize Queries = count(), Targets = dcount(QTarget), SensitiveCount = countif(Sensitive),
+                  StartT = min(Time), EndT = max(Time), Devices = make_set(Dev, 5), Ips = make_set(Ip, 5), Types = make_set(QType, 8)
+                  by Sid, Bin = bin(Time, ReconWindow)
+      | where (Queries >= 25 and Targets >= 15) or SensitiveCount >= 3;
+  let DirAbuse = IdDir
+      | where isnotempty(Sid) and Action has_any ("Group Membership changed", "Password", "SPN", "Account Disabled", "Account Enabled", "Delegation", "Directory Services")
+      | project DirTime = Time, DSid = Sid, DirAction = Action;
+  let LogonFan = IdLogon
+      | where Time > ago(Lookback) and Action == "LogonSuccess" and isnotempty(Sid)
+      | project LogTime = Time, LSid = Sid, LDest = Dest;
+  let BurstDir = QueryBursts
+      | join kind=inner DirAbuse on $left.Sid == $right.DSid
+      | where DirTime between (EndT .. EndT + ReconWindow)
+      | summarize FirstT = min(DirTime), N = count(), Detail = make_set(DirAction, 8) by Sid, Bin
+      | extend Kind = "DirectoryChange";
+  let BurstLogon = QueryBursts
+      | join kind=inner LogonFan on $left.Sid == $right.LSid
+      | where LogTime between (EndT .. EndT + ReconWindow) and isnotempty(LDest)
+      | summarize FirstT = min(LogTime), N = dcount(LDest), Detail = make_set(LDest, 8) by Sid, Bin
+      | where N >= 3
+      | extend Kind = "LateralLogon";
+  let F_ReconChain = union BurstDir, BurstLogon
+      | join kind=inner QueryBursts on Sid, Bin
+      | project Time = FirstT, Prio = "P1", Branch = "R1", Stage = "Effect confirmed",
+                Primary = Sid,
+                Secondary = bag_pack("Devices", Devices, "Ips", Ips, "Detail", Detail),
+                Summary = "Burst of LDAP/AD queries followed within 15 min by a directory change or logons to 3+ destinations by the same account.",
+                SummaryEN = "Burst of LDAP/AD queries followed within 15 min by a directory change or logons to 3+ destinations by the same account.",
+                Ev = bag_pack("Kind", Kind, "Queries", Queries, "DistinctTargets", Targets, "SensitiveQueries", SensitiveCount, "MinutesToAbuse", datetime_diff("minute", FirstT, EndT), "AbuseCount", N);
+  let F_ReconOnly = QueryBursts
+      | where SensitiveCount >= 3 or Queries >= 100
+      | join kind=leftanti (union BurstDir, BurstLogon | project Sid, Bin) on Sid, Bin
+      | project Time = EndT, Prio = "P2", Branch = "R1-PROBING", Stage = "Probing",
+                Primary = Sid,
+                Secondary = bag_pack("Devices", Devices, "Ips", Ips, "QueryTypes", Types),
+                Summary = "Burst of LDAP/AD queries against sensitive targets with no correlated abuse within 15 min; isolated probing, no proof of effect.",
+                SummaryEN = "Burst of LDAP/AD queries against sensitive targets with no correlated abuse within 15 min; isolated probing, no proof of effect.",
+                Ev = bag_pack("Queries", Queries, "DistinctTargets", Targets, "SensitiveQueries", SensitiveCount);
+  // ---------- R2a: SPN key older than the rotation still accepted (30 d retrospective) ----------
+  let RotationEvents = Audit
+      | where Op has_any ("Update application", "Update service principal", "service principal credentials", "Certificates and secrets management")
+      | where Time between ((RotationCutoffUtc - 48h) .. (RotationCutoffUtc + 48h))
+      | mv-expand RGuid = Guids to typeof(string)
+      | summarize RotationTime = min(Time), RotationOps = make_set(Op, 5) by RGuid;
+  let PreKeys = SpnSignIns
+      | where Time between ((RotationCutoffUtc - RotationRetro) .. RotationCutoffUtc) and Code == 0 and isnotempty(KeyId)
+      | summarize PreUses = count() by PSpId = SpId, PKeyId = KeyId;
+  let StaleKeyUse = SpnSignIns
+      | where Time > RotationCutoffUtc and Code == 0 and isnotempty(KeyId)
+      | join kind=inner PreKeys on $left.SpId == $right.PSpId and $left.KeyId == $right.PKeyId
+      | join kind=leftouter RotationEvents on $left.SpId == $right.RGuid
+      | join kind=leftouter (RotationEvents | project AGuid = RGuid, ATime = RotationTime, AOps = RotationOps) on $left.AppId == $right.AGuid
+      | extend RotationSeen = isnotempty(RGuid) or isnotempty(AGuid), RotOps = coalesce(RotationOps, AOps)
+      | summarize LastUse = max(Time), FirstUse = min(Time), Uses = count(), Ips = make_set(Ip, 5), PreUses = max(PreUses), RotationSeen = max(toint(RotationSeen)), RotOps = make_set(RotOps, 5) by SpId, AppId, KeyId;
+  let F_StaleKey = StaleKeyUse
+      | project Time = LastUse, Prio = iff(RotationSeen == 1, "P1", "P2"), Branch = "R2-SPN", Stage = iff(RotationSeen == 1, "Effect confirmed", "Hypothesis"),
+                Primary = SpId,
+                Secondary = bag_pack("AppId", AppId, "KeyId", KeyId, "Ips", Ips),
+                Summary = "A service principal credential used before the cutoff keeps signing in successfully after it; with a rotation event for the same SP/app, the rotation is incomplete.",
+                SummaryEN = "A service principal credential used before the cutoff keeps signing in successfully after it; with a rotation event for the same SP/app, the rotation is incomplete.",
+                Ev = bag_pack("UsesAfterRotation", Uses, "UsesBeforeRotation", PreUses, "RotationEventSeen", RotationSeen == 1, "RotationOps", RotOps, "SpanMinutes", datetime_diff("minute", LastUse, FirstUse));
+  // ---------- R2b: AD origin that still tries the old password ----------
+  let PreSources = IdLogon
+      | where Time between ((RotationCutoffUtc - RotationRetro) .. RotationCutoffUtc) and Action == "LogonSuccess"
+      | summarize PreLogons = count() by PSid = Sid, PDevice = Dev, PIp = Ip;
+  let StaleHolders = IdLogon
+      | where Time > RotationCutoffUtc and Action == "LogonFailed" and (Reason contains "assword" or Reason contains "redential")
+      | join kind=inner PreSources on $left.Sid == $right.PSid and $left.Dev == $right.PDevice and $left.Ip == $right.PIp
+      | summarize Fails = count(), FirstFail = min(Time), LastFail = max(Time), PreLogons = max(PreLogons) by PSid, PDevice, PIp
+      | where Fails >= 3;
+  let F_Stale = StaleHolders
+      | project Time = LastFail, Prio = "P2", Branch = "R2-AD", Stage = "Hypothesis",
+                Primary = PSid,
+                Secondary = bag_pack("DeviceName", PDevice, "SourceIp", PIp),
+                Summary = "An origin that signed in before the rotation keeps trying the old credential after the cutoff; it may be a forgotten service or an actor with a stolen secret.",
+                SummaryEN = "An origin that signed in before the rotation keeps trying the old credential after the cutoff; it may be a forgotten service or an actor with a stolen secret.",
+                Ev = bag_pack("FailsAfterRotation", Fails, "PreRotationLogons", PreLogons, "RotationCutoffUtc", RotationCutoffUtc, "SpanMinutes", datetime_diff("minute", LastFail, FirstFail));
+  // ---------- R3: delegacoes cross-tenant / Azure Lighthouse ----------
+  let F_Lighthouse = Arm
+      | where Op has "microsoft.managedservices" and Op has_any ("registrationassignments/write", "registrationdefinitions/write")
+      | where Status in ("Succeeded", "Success")
+      | extend Guids = extract_all(@"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", Payload)
+      | extend ManagedByTenant = extract(@"managedbytenantid\W+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", 1, Payload)
+      | extend PrivRole = array_length(set_intersect(Guids, PrivilegedRoleGuids)) > 0
+      | extend UnapprovedTenant = array_length(ApprovedManagingTenants) > 0
+                                  and iff(isnotempty(ManagedByTenant), not(set_has_element(ApprovedManagingTenants, ManagedByTenant)),
+                                          array_length(set_difference(Guids, ApprovedManagingTenants)) == array_length(Guids))
+      | project Time, Prio = iff(PrivRole or UnapprovedTenant, "P1", "P2"), Branch = "R3", Stage = "Effect confirmed",
+                Primary = ResId,
+                Secondary = bag_pack("Operation", Op, "Caller", Caller, "SourceIp", Ip, "ManagedByTenant", ManagedByTenant, "PayloadGuids", Guids),
+                Summary = "Azure Lighthouse delegation created or changed; a privileged role or a managing tenant outside the approved list raises it to P1.",
+                SummaryEN = "Azure Lighthouse delegation created or changed; a privileged role or a managing tenant outside the approved list raises it to P1.",
+                Ev = bag_pack("PrivilegedRole", PrivRole, "UnapprovedTenant", UnapprovedTenant, "ApprovedListConfigured", array_length(ApprovedManagingTenants) > 0);
+  let F_CrossTenant = Audit
+      | where Time > ago(Lookback) and Op has_any ("cross-tenant access", "cross tenant access", "partner to cross tenant")
+      | project Time, Prio = "P2", Branch = "R3-XTENANT", Stage = "Hypothesis",
+                Primary = Actor,
+                Secondary = bag_pack("Operation", Op),
+                Summary = "Cross-tenant access settings changed; validate the partner and scope in Entra (operation name to be validated in the tenant).",
+                SummaryEN = "Cross-tenant access settings changed; validate the partner and scope in Entra (operation name to be validated in the tenant).",
+                Ev = bag_pack("Result", Result);
+  // ---------- Consolidation and control row ----------
+  let Findings = union F_ReconChain, F_ReconOnly, F_StaleKey, F_Stale, F_Lighthouse, F_CrossTenant;
+  let FindingCount = toscalar(Findings | count);
+  let Output = Findings
+      | project DetectionTimeUtc = Time, Priority = Prio, HuntId = strcat("H01-03-", Branch), StageConfirmed = Stage,
+                PrimaryEntity = Primary, SecondaryEntities = Secondary, SummaryNaturalEN = SummaryEN,
+                TechnicalEvidence = bag_merge(Ev, bag_pack("ExpectedSources", ExpectedSources, "MissingSources", MissList, "LookbackHours", toint(Lookback / 1h))),
+                ObservedSources = ObsList, CoverageStatus = CovStatus, ExposureContext = "GraphUnavailable";
+  let CoverageRow = print DetectionTimeUtc = now()
+      | where FindingCount == 0 or CovStatus != "Complete"
+      | project DetectionTimeUtc, Priority = "Coverage", HuntId = "H01-03-CTRL", StageConfirmed = "Control",
+                PrimaryEntity = "H01-03", SecondaryEntities = dynamic([]),
+                SummaryNaturalEN = iff(FindingCount == 0, "No findings in the window; missing sources or parameters are listed in MissingSources. No findings with a missing source is not absence of attack.", "Findings present, but expected sources or parameters are missing."),
+                TechnicalEvidence = bag_pack("ExpectedSources", ExpectedSources, "MissingSources", MissList, "LookbackHours", toint(Lookback / 1h), "FindingCount", FindingCount),
+                ObservedSources = ObsList, CoverageStatus = CovStatus, ExposureContext = "GraphUnavailable";
+  union Output, CoverageRow
+  | project DetectionTimeUtc, Priority, HuntId, StageConfirmed = case(StageConfirmed == "Effect confirmed", "Effect confirmed", StageConfirmed == "Attempt", "Attempt", StageConfirmed == "Control", "Control", StageConfirmed == "Hypothesis", "Hypothesis", StageConfirmed), PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext
+  | sort by DetectionTimeUtc desc

@@ -1,0 +1,203 @@
+id: b9876de8-c1dc-5875-a6b2-d90d39670099
+Function:
+  Title: 'ANTI-ARTEX hunt 15: User token theft and replay across devices'
+  Version: '3.5.0'
+  LastUpdated: '2026-12-28'
+Category: Microsoft Sentinel Parser
+FunctionName: ANTIARTEX_hunt_15_user_token_replay_cross_device
+FunctionAlias: ANTIARTEX_hunt_15_user_token_replay_cross_device
+FunctionQuery: |-
+  // ARTEX v8.0 - Hunt 15: User Token Theft and Replay Across Devices (4 behavioral branches + preventive posture)
+  // Branch A UTI_CrossOrigin_Replay (P1): same token id (uti) used from 2+ distinct external IPs AND (ASN, country or DeviceId divergence, a browser IP distinct from a programmatic-client IP, or a managed sign-in IP distinct from an unmanaged sign-in IP).
+  // Branch B SessionId_CrossDevice_Hijack (P1/P2): same SessionId seen with managed device -> unmanaged/empty device on a distinct IP, different DeviceId, or OS change.
+  // Branch C Entra_AnomalousToken_Corroborated (P1 even without correlated activity): Entra ID Protection anomalousToken / tokenIssuerAnomaly (latest state per risk Id; resolved RequestId/CorrelationId removed from sign-ins)
+  // with Graph/Azure activity of the same user observed in the window (activity is NOT proven to follow the risk event).
+  // Branch D TokenProtection_Posture (Info): bound vs unbound sessions from TokenProtectionStatusDetails. Never an attack alert on its own.
+  // Anti-FP guardrails: IPs from watchlist EgressIPs / 0.0.0.0 and private/loopback IPs are ignored; On-Behalf-Of and confidential-client calls are excluded
+  // (ClientAuthMethod != 0 in Graph, ClientCredentialType other than none in sign-ins); IPs are compared in canonical form (parse_ipv6); an IP change that keeps the SAME non-empty DeviceId,
+  // the SAME OS, the same country and the same client class never fires.
+  // Residual limits (transparency): (1) a single replay in MicrosoftGraphActivityLogs that keeps the stolen token DeviceId and an identical User-Agent, from the same country and without a second sign-in or risk event,
+  // is NOT detectable by these branches; it depends on Branch C (anomalousToken), Continuous Access Evaluation and Token Protection (bound sessions).
+  // (2) OfficeActivity.ClientIP can be the IP of an intermediary application instead of the user device, so Office rows are weaker evidence.
+  // Schema notes (Microsoft Learn): DeviceDetail, LocationDetails and TokenProtectionStatusDetails are string in AADNonInteractiveUserSignInLogs and dynamic in SigninLogs,
+  // hence todynamic(tostring(...)) in an extend BEFORE the union of the two tables. In MicrosoftGraphActivityLogs SignInActivityId joins with UniqueTokenIdentifier of the sign-in logs (UniqueTokenId is the fallback).
+  // Public references:
+  // - Linkable identifiers in Microsoft Graph activity logs: https://learn.microsoft.com/en-us/entra/identity/authentication/how-to-authentication-track-linkable-identifiers
+  // - Token theft playbook: https://learn.microsoft.com/en-us/security/operations/token-theft-playbook
+  // - Entra ID Protection risk detections (anomalousToken, tokenIssuerAnomaly): https://learn.microsoft.com/en-us/entra/id-protection/concept-identity-protection-risks
+  // - Token protection (bound vs unbound): https://learn.microsoft.com/en-us/entra/identity/conditional-access/concept-token-protection
+  // - Continuous Access Evaluation: https://learn.microsoft.com/en-us/entra/identity/conditional-access/concept-continuous-access-evaluation
+  // - Office audit log detailed properties (ClientIP): https://learn.microsoft.com/en-us/purview/audit-log-detailed-properties
+  // - parse_ipv6: https://learn.microsoft.com/en-us/kusto/query/parse-ipv6-function
+  // - SigninLogs schema: https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/signinlogs
+  // - AADNonInteractiveUserSignInLogs schema: https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/aadnoninteractiveusersigninlogs
+  // - MicrosoftGraphActivityLogs schema: https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs
+  // - MITRE ATT&CK T1528: https://attack.mitre.org/techniques/T1528/  T1550.001: https://attack.mitre.org/techniques/T1550/001/  T1550.004: https://attack.mitre.org/techniques/T1550/004/
+  //
+  let Lookback = 24h;
+  let ProxyIps = split(replace_string("0.0.0.0", " ", ""), ",");
+  let ProgRx = @"(?i)(python|curl/|go-http|node-fetch|node/|axios|powershell|azsdk|wget/|postmanruntime|libwww|aiohttp|httpx|graphrunner|roadtools|tokentactics|msal-python|azure-identity|azure-cli|okhttp|java/|headlesschrome|playwright|puppeteer)";
+  let BrwRx = @"(?i)(mozilla|edg/|chrome|safari|firefox)";
+  let Act = "Confirm with the user, revoke sessions and force re-authentication (evaluate Token Protection/CAE)";
+  let Ar = "Identity and Tokens";
+  let W = "Identity & CI/CD (User Token Replay - Hunt 15)";
+  //
+  // Corporate egress / proxy IPs (watchlist EgressIPs plus 0.0.0.0; plain IPs or CIDRs; safe if the watchlist is absent)
+  let EgressSet = coalesce(toscalar(union isfuzzy=true
+      (datatable(Ip:string)[]),
+      (print Ip = ProxyIps | mv-expand Ip = Ip to typeof(string)),
+      (_GetWatchlist("EgressIPs") | extend Ip = trim(" ", tolower(coalesce(tostring(column_ifexists("SearchKey", "")), tostring(column_ifexists("EgressIp", ""))))) | project Ip)
+      | where isnotempty(Ip) and Ip != "0.0.0.0"
+      | summarize make_set(Ip, 2000)), dynamic([]));
+  //
+  // Risk Ids whose LATEST state is resolved: their RequestId / CorrelationId must not survive through older sign-in rows
+  let ResolvedIds = union isfuzzy=true
+      (datatable(RK:string, RiskK:string)[]),
+      (AADUserRiskEvents
+       | where TimeGenerated >= ago(Lookback)
+       | summarize arg_max(TimeGenerated, *) by Id
+       | where tolower(tostring(column_ifexists("RiskState", ""))) in ("remediated", "dismissed", "confirmedsafe", "none")
+       | project RequestId = tostring(column_ifexists("RequestId", "")), CorrelationId = tostring(column_ifexists("CorrelationId", "")), RiskK = tolower(tostring(RiskEventType))
+       | mv-expand RK = pack_array(RequestId, CorrelationId) to typeof(string)
+       | where isnotempty(RK)
+       | distinct RK, RiskK);
+  //
+  // Normalized token-use stream (isfuzzy=true + empty datatable guarantee zero error when a table is missing)
+  let TU = materialize(union isfuzzy=true
+      (datatable(TimeGenerated:datetime, Src:string, Upn:string, ObjId:string, Uti:string, Sid:string, Ip:string, Ua:string, Dev:string, Asn:string, Ctry:string, Os:string, Cmp:bool, Tp:string)[]),
+      (union isfuzzy=true
+          (SigninLogs | where TimeGenerated >= ago(Lookback) | extend Src = "SigninLogs", dd = todynamic(tostring(DeviceDetail)), ld = todynamic(tostring(column_ifexists("LocationDetails", ""))), tpd = todynamic(tostring(column_ifexists("TokenProtectionStatusDetails", "")))),
+          (AADNonInteractiveUserSignInLogs | where TimeGenerated >= ago(Lookback) | extend Src = "NonInteractive", dd = todynamic(tostring(DeviceDetail)), ld = todynamic(tostring(column_ifexists("LocationDetails", ""))), tpd = todynamic(tostring(column_ifexists("TokenProtectionStatusDetails", ""))))
+       | where tostring(ResultType) == "0" and tolower(tostring(column_ifexists("ClientCredentialType", ""))) in ("", "none")
+       | project TimeGenerated, Src, Upn = tolower(tostring(UserPrincipalName)), ObjId = tolower(tostring(column_ifexists("UserId", ""))),
+                 Uti = tostring(column_ifexists("UniqueTokenIdentifier", "")), Sid = tostring(column_ifexists("SessionId", "")),
+                 Ip = tostring(IPAddress), Ua = tostring(column_ifexists("UserAgent", "")),
+                 Dev = replace_string(tolower(tostring(dd.deviceId)), "00000000-0000-0000-0000-000000000000", ""),
+                 Asn = tostring(column_ifexists("AutonomousSystemNumber", "")), Ctry = tolower(tostring(ld.countryOrRegion)),
+                 Os = tolower(tostring(dd.operatingSystem)),
+                 Cmp = coalesce(tobool(dd.isCompliant), false) or coalesce(tobool(dd.isManaged), false),
+                 Tp = tolower(tostring(tpd["signInSessionStatus"]))),
+      (MicrosoftGraphActivityLogs
+       | where TimeGenerated >= ago(Lookback) and isnotempty(UserId) and ResponseStatusCode between (200 .. 299) and coalesce(toint(column_ifexists("ClientAuthMethod", 0)), 0) == 0
+       | project TimeGenerated, Src = "Graph", Upn = "", ObjId = tolower(tostring(UserId)),
+                 Uti = coalesce(tostring(column_ifexists("SignInActivityId", "")), tostring(column_ifexists("UniqueTokenId", ""))),
+                 Sid = tostring(column_ifexists("SessionId", "")), Ip = tostring(IPAddress), Ua = tostring(column_ifexists("UserAgent", "")),
+                 Dev = replace_string(tolower(tostring(column_ifexists("DeviceId", ""))), "00000000-0000-0000-0000-000000000000", ""), Asn = "", Ctry = "", Os = "",
+                 Cmp = false, Tp = ""),
+      (OfficeActivity
+       | where TimeGenerated >= ago(Lookback) and isnotempty(tostring(column_ifexists("AppAccessContext", "")))
+       | extend aac = todynamic(tostring(column_ifexists("AppAccessContext", "")))
+       | project TimeGenerated, Src = "Office", Upn = tolower(tostring(UserId)), ObjId = "",
+                 Uti = tostring(aac.UniqueTokenId), Sid = tostring(aac.AADSessionId),
+                 Ip = coalesce(tostring(column_ifexists("ClientIP", "")), tostring(column_ifexists("Client_IPAddress", "")), tostring(column_ifexists("ActorIpAddress", ""))),
+                 Ua = coalesce(tostring(column_ifexists("UserAgent", "")), tostring(column_ifexists("ClientInfoString", ""))),
+                 Dev = "", Asn = "", Ctry = "", Os = "", Cmp = false, Tp = "")
+      | extend Ip = tolower(trim(" ", Ip))
+      | extend Ip = iff(Ip startswith "[", tostring(split(substring(Ip, 1), "]")[0]), Ip)
+      | extend Ip = iff(Ip matches regex @"^[0-9.]+:[0-9]+$", tostring(split(Ip, ":")[0]), Ip)
+      | extend Ip = iff(Ip startswith "::ffff:" and Ip has ".", substring(Ip, 7), Ip)
+      | extend IsInt = coalesce(ipv4_is_private(Ip), false) or Ip startswith "127." or Ip == "::1" or Ip startswith "fe80:" or (Ip has ":" and (Ip startswith "fc" or Ip startswith "fd")),
+               IsEgr = array_length(EgressSet) > 0 and (Ip in (EgressSet) or coalesce(ipv4_is_in_any_range(Ip, EgressSet), false) or (Ip has ":" and coalesce(ipv6_is_in_any_range(Ip, EgressSet), false)))
+      | where isnotempty(Ip) and not(IsInt) and not(IsEgr)
+      | extend IpKey = coalesce(parse_ipv6(Ip), Ip)
+      | extend Os = case(Os startswith "windows", "windows", Os startswith "mac" or Os == "os x", "macos", Os startswith "ios" or Os startswith "iphone", "ios", Os startswith "android", "android", Os matches regex "linux|ubuntu|debian|fedora", "linux", Os));
+  //
+  // Exact managed -> unmanaged transitions (no set truncation): a Uti (Branch A, sign-ins only) or Sid (Branch B) with an IP that has ONLY unmanaged rows while another IP has managed rows
+  let M2uUtis = TU
+      | where isnotempty(Uti) and Src in ("SigninLogs", "NonInteractive")
+      | summarize HD = countif(isnotempty(Dev)) > 0, HN = countif(isempty(Dev)) > 0 by Uti, IpKey
+      | summarize AnyD = countif(HD) > 0, NoDevOnly = countif(HN and not(HD)) > 0 by Uti
+      | where AnyD and NoDevOnly
+      | project Uti;
+  let M2uSids = TU
+      | where isnotempty(Sid)
+      | summarize HM = countif(Cmp) > 0, HU = countif(Src in ("SigninLogs", "NonInteractive") and not(Cmp) and isempty(Dev) and isnotempty(Os)) > 0 by Sid, IpKey
+      | summarize AnyM = countif(HM) > 0, UnmOnly = countif(HU and not(HM)) > 0 by Sid
+      | where AnyM and UnmOnly
+      | project Sid;
+  //
+  // Branch A: same token identifier used from 2+ external IPs with a real divergence signal
+  let BranchA = TU
+      | where isnotempty(Uti)
+      | summarize IpN = dcount(IpKey), Ips = make_set(Ip, 6), Asns = make_set_if(Asn, isnotempty(Asn), 6), Ctrs = make_set_if(Ctry, isnotempty(Ctry), 4),
+                  Devs = make_set_if(Dev, isnotempty(Dev), 4), Oss = make_set_if(Os, isnotempty(Os), 4),
+                  ProgIps = make_set_if(IpKey, Ua matches regex ProgRx, 100),
+                  BrwIps = make_set_if(IpKey, isnotempty(Ua) and not(Ua matches regex ProgRx) and Ua matches regex BrwRx, 100),
+                  Unb = countif(Tp has "unbound"), Bnd = countif(Tp == "bound"), Who = take_anyif(Upn, isnotempty(Upn)), Obj = take_anyif(ObjId, isnotempty(ObjId)),
+                  Srcs = make_set(Src, 4), Events = count(), LastSeen = max(TimeGenerated) by Uti
+      | where IpN >= 2
+      | extend UaSwitch = array_length(ProgIps) > 0 and array_length(BrwIps) > 0 and array_length(set_difference(ProgIps, BrwIps)) > 0, DevDiv = array_length(Devs) >= 2, AsnDiv = array_length(Asns) >= 2, CtryDiv = array_length(Ctrs) >= 2, SignInM2U = Uti in (M2uUtis)
+      | extend SameDev = array_length(Devs) == 1 and array_length(Oss) <= 1 and not(UaSwitch) and not(CtryDiv) and not(SignInM2U)
+      | where (UaSwitch or DevDiv or AsnDiv or CtryDiv or SignInM2U) and not(SameDev)
+      | project Priority = "P1", Affected = strcat("User: ", coalesce(Who, Obj, "unknown")),
+                Finding = "Same token identifier (uti) used from distinct external origins (possible token replay)",
+                Action = Act,
+                Evidence = strcat("Signal=UTI_CrossOrigin_Replay; Signals=", iff(UaSwitch, "UA_browser_to_programmatic ", ""), iff(DevDiv, "DeviceId_diverge ", ""), iff(AsnDiv, "ASN_diverge ", ""), iff(CtryDiv, "Country_diverge ", ""), iff(SignInM2U, "Managed_to_unmanaged", ""), "; IPs=", tostring(Ips), "; ASNs=", tostring(Asns), "; Countries=", tostring(Ctrs), "; Devices=", array_length(Devs), "; TokenProtection(bound=", Bnd, ", unbound=", Unb, "); Src=", tostring(Srcs)),
+                LastSeen, Events, Area = Ar, WhereToLook = W;
+  //
+  // Branch B: same session id across devices (managed -> unmanaged/other device on a distinct IP, or OS change) with external IPs
+  let BranchB = TU
+      | where isnotempty(Sid)
+      | summarize IpN = dcount(IpKey), Ips = make_set(Ip, 6), Devs = make_set_if(Dev, isnotempty(Dev), 4), Oss = make_set_if(Os, isnotempty(Os), 4),
+                  Unb = countif(Tp has "unbound"), Bnd = countif(Tp == "bound"), Who = take_anyif(Upn, isnotempty(Upn)), Obj = take_anyif(ObjId, isnotempty(ObjId)),
+                  Srcs = make_set(Src, 4), Events = count(), LastSeen = max(TimeGenerated) by Sid
+      | where IpN >= 2
+      | extend DevDiv = array_length(Devs) >= 2, OsDiv = array_length(Oss) >= 2, M2U = Sid in (M2uSids)
+      | where DevDiv or OsDiv or M2U
+      | project Priority = iff(DevDiv or M2U, "P1", "P2"), Affected = strcat("User: ", coalesce(Who, Obj, "unknown")),
+                Finding = "Same SessionId across devices: managed to unmanaged, other DeviceId or OS change",
+                Action = Act,
+                Evidence = strcat("Signal=SessionId_CrossDevice_Hijack; Signals=", iff(M2U, "Managed_to_unmanaged ", ""), iff(DevDiv, "DeviceId_diverge ", ""), iff(OsDiv, "OS_change", ""), "; OS=", tostring(Oss), "; IPs=", tostring(Ips), "; Devices=", array_length(Devs), "; TokenProtection(bound=", Bnd, ", unbound=", Unb, "); Src=", tostring(Srcs)),
+                LastSeen, Events, Area = Ar, WhereToLook = W;
+  //
+  // Branch C: Entra ID Protection token risk events (latest state per risk Id; resolved ids removed from sign-ins) with Graph / Azure activity observed for the same user
+  let RiskSrc = union isfuzzy=true
+      (datatable(TimeGenerated:datetime, Upn:string, ObjId:string, Ip:string, Risk:string)[]),
+      (AADUserRiskEvents
+       | where TimeGenerated >= ago(Lookback)
+       | summarize arg_max(TimeGenerated, *) by Id
+       | where tostring(RiskEventType) in~ ("anomalousToken", "tokenIssuerAnomaly") and tolower(tostring(column_ifexists("RiskState", ""))) !in ("remediated", "dismissed", "confirmedsafe", "none")
+       | project TimeGenerated, Upn = tolower(tostring(UserPrincipalName)), ObjId = tolower(tostring(column_ifexists("UserId", ""))), Ip = tostring(IpAddress), Risk = tostring(RiskEventType)),
+      (union isfuzzy=true SigninLogs, AADNonInteractiveUserSignInLogs
+       | where TimeGenerated >= ago(Lookback) and tostring(column_ifexists("RiskEventTypes_V2", "")) has_any ("anomalousToken", "tokenIssuerAnomaly") and tolower(tostring(column_ifexists("RiskState", ""))) !in ("remediated", "dismissed", "confirmedsafe", "none")
+       | mv-expand Risk = dynamic(["anomalousToken", "tokenIssuerAnomaly"]) to typeof(string)
+       | where tostring(column_ifexists("RiskEventTypes_V2", "")) has Risk
+       | extend RiskK = tolower(Risk), OriginalRequestId = tostring(column_ifexists("OriginalRequestId", ""))
+       | join kind=leftanti ResolvedIds on $left.CorrelationId == $right.RK and $left.RiskK == $right.RiskK
+       | join kind=leftanti ResolvedIds on $left.OriginalRequestId == $right.RK and $left.RiskK == $right.RiskK
+       | project TimeGenerated, Upn = tolower(tostring(UserPrincipalName)), ObjId = tolower(tostring(column_ifexists("UserId", ""))), Ip = tostring(IPAddress), Risk)
+      | where isnotempty(Upn) or isnotempty(ObjId);
+  let GraphAgg = union isfuzzy=true
+      (datatable(GK:string, GraphEv:long)[]),
+      (MicrosoftGraphActivityLogs | where TimeGenerated >= ago(Lookback) and isnotempty(UserId) | summarize GraphEv = count() by GK = tolower(tostring(UserId)));
+  let AzureAgg = union isfuzzy=true
+      (datatable(AK:string, AzureEv:long)[]),
+      (AzureActivity | where TimeGenerated >= ago(Lookback) and isnotempty(Caller) | summarize AzureEv = count() by AK = tolower(tostring(Caller)));
+  let BranchC = RiskSrc
+      | join kind=leftouter GraphAgg on $left.ObjId == $right.GK
+      | join kind=leftouter AzureAgg on $left.Upn == $right.AK
+      | join kind=leftouter (AzureAgg | project AK2 = AK, AzureEv2 = AzureEv) on $left.ObjId == $right.AK2
+      | summarize LastSeen = max(TimeGenerated), Events = count(), Risks = make_set(Risk, 4), Ips = make_set(Ip, 4), GraphEv = max(coalesce(GraphEv, 0)), AzureEv = max(coalesce(AzureEv, 0) + iff(Upn != ObjId, coalesce(AzureEv2, 0), 0)) by Upn, ObjId
+      | project Priority = "P1", Affected = strcat("User: ", coalesce(Upn, ObjId)),
+                Finding = strcat("Entra ID Protection flagged an anomalous token", iff(GraphEv + AzureEv > 0, " with Graph/Azure activity observed in the user window", " (no Graph/Azure activity in the window)")),
+                Action = Act,
+                Evidence = strcat("Signal=Entra_AnomalousToken_Corroborated; Risks=", tostring(Risks), "; IPs=", tostring(Ips), "; GraphEvents=", GraphEv, "; AzureEvents=", AzureEv),
+                LastSeen, Events, Area = Ar, WhereToLook = W;
+  //
+  // Branch D: preventive posture, informational only (never an attack alert)
+  let BranchD = union isfuzzy=true
+      (datatable(TimeGenerated:datetime, Tp:string)[]),
+      (SigninLogs | where TimeGenerated >= ago(Lookback) | project TimeGenerated, Tp = tolower(tostring(todynamic(tostring(column_ifexists("TokenProtectionStatusDetails", "")))["signInSessionStatus"]))),
+      (AADNonInteractiveUserSignInLogs | where TimeGenerated >= ago(Lookback) | project TimeGenerated, Tp = tolower(tostring(todynamic(tostring(column_ifexists("TokenProtectionStatusDetails", "")))["signInSessionStatus"])))
+      | summarize Total = count(), Bound = countif(Tp == "bound"), Unbound = countif(Tp has "unbound"), LastSeen = max(TimeGenerated)
+      | where Total > 0
+      | project Priority = "Info", Affected = "Tenant: Token Protection posture",
+                Finding = strcat("Token Protection posture: ", Bound, " bound and ", Unbound, " unbound sessions out of ", Total, " sign-ins"),
+                Action = "Informational: expand Token Protection coverage in Conditional Access to reduce the replay surface",
+                Evidence = strcat("Signal=TokenProtection_Posture; Total=", Total, "; Bound=", Bound, "; Unbound=", Unbound, "; Unknown=", Total - Bound - Unbound),
+                LastSeen, Events = Total,
+                Area = Ar, WhereToLook = W;
+  //
+  union isfuzzy=true BranchA, BranchB, BranchC, BranchD
+  | order by case(Priority == "P1", 1, Priority == "P2", 2, 3) asc, LastSeen desc
+  | take 100

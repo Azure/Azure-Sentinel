@@ -1,0 +1,170 @@
+id: '3f0c5ca1-21f2-5a53-a5fb-aca40dc447e1'
+name: 'ANTI-ARTEX: NemesIIS, Autohunt and IIS module persistence'
+description: 'Identifies execution from w3wp.exe after dynamic compilation (NemesIIS, CVE-2026-142748), Autohunt worm signals and IIS module changes (T1505.004). Review each result before action.'
+severity: High
+status: Available
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceFileEvents
+      - DeviceImageLoadEvents
+      - DeviceNetworkEvents
+      - DeviceProcessEvents
+queryFrequency: '1h'
+queryPeriod: '6h'
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - InitialAccess
+  - Execution
+  - Persistence
+relevantTechniques:
+  - T1190
+  - T1505
+query: |-
+  let Lookback = 6h;
+  let NemesComp = union isfuzzy=true
+  (datatable(TimeGenerated:datetime, DeviceId:string, DeviceName:string, FileName:string, ProcessCommandLine:string, InitiatingProcessFileName:string, Pool:string, Ing:datetime)[]),
+  (DeviceProcessEvents
+  | where TimeGenerated >= ago(Lookback)
+  | where tolower(InitiatingProcessFileName) == "w3wp.exe"
+  | where tolower(FileName) in ("vbc.exe", "csc.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "whoami.exe", "nltest.exe", "certutil.exe", "curl.exe", "bitsadmin.exe", "msbuild.exe")
+  | project TimeGenerated, DeviceId, DeviceName, FileName=tolower(FileName), ProcessCommandLine=tostring(ProcessCommandLine), InitiatingProcessFileName=tolower(InitiatingProcessFileName), PI=tostring(column_ifexists("InitiatingProcessId", "")), PC=tostring(column_ifexists("InitiatingProcessCreationTime", "")), Ing=ingestion_time()
+  | extend Pool=iff(isnotempty(PI) and isnotempty(PC), strcat(PI, '@', PC), ""))
+  | summarize Ing=min(Ing) by TimeGenerated, DeviceId, DeviceName, FileName, ProcessCommandLine, InitiatingProcessFileName, Pool;
+  let NemesDll = union isfuzzy=true
+  (datatable(TimeGenerated:datetime, DeviceId:string, DeviceName:string, FileName:string, InitiatingProcessFileName:string, Pool:string, Ing:datetime)[]),
+  (DeviceImageLoadEvents
+  | where TimeGenerated >= ago(Lookback)
+  | where tolower(InitiatingProcessFileName) == "w3wp.exe"
+  | where FileName matches regex @"(?i)^App_Web_.*\.dll$"
+  | project TimeGenerated, DeviceId, DeviceName, FileName, InitiatingProcessFileName=tolower(InitiatingProcessFileName), PI=tostring(column_ifexists("InitiatingProcessId", "")), PC=tostring(column_ifexists("InitiatingProcessCreationTime", "")), Ing=ingestion_time()
+  | extend Pool=iff(isnotempty(PI) and isnotempty(PC), strcat(PI, '@', PC), ""));
+  let NemesEv=union (NemesComp|where FileName=="vbc.exe"|project DeviceId,Pool,EvT=TimeGenerated,EvIng=Ing),(NemesDll|project DeviceId,Pool,EvT=TimeGenerated,EvIng=Ing);
+  let EvDev=NemesEv|summarize EvIng=min(EvIng) by DeviceId,Pool|summarize EvPools=count(),EvIng=max(EvIng) by DeviceId;
+  let Paired=NemesComp
+  |where isnotempty(Pool) and FileName !in ("vbc.exe","csc.exe")
+  |join kind=inner NemesEv on DeviceId,Pool
+  |where TimeGenerated>=EvT
+  |summarize PIng=min(max_of(Ing,EvIng)) by DeviceId,Pool
+  |summarize PIng=max(PIng) by DeviceId;
+  let C_NemesIIS_Corroborated = NemesComp
+  | summarize
+  LastSeen=max(TimeGenerated),
+  Events=count(),
+  HasSuspChild=countif(FileName in ("cmd.exe","powershell.exe","pwsh.exe","whoami.exe","nltest.exe","certutil.exe","curl.exe","bitsadmin.exe","msbuild.exe"))>0,
+  Tools=make_set(FileName,10),
+  SampleCmd=take_anyif(substring(ProcessCommandLine,0,180),isnotempty(ProcessCommandLine)),
+  ChildIng=maxif(Ing,FileName !in ("vbc.exe","csc.exe"))
+  by DeviceId, DeviceName
+  | join kind=inner EvDev on DeviceId
+  | where HasSuspChild
+  | lookup kind=leftouter Paired on DeviceId
+  | extend Linked=isnotnull(PIng)
+  | project Ing=iff(Linked, PIng, max_of(ChildIng, EvIng)),
+  Priority = iff(Linked, "P1", "P2"),
+  Affected = strcat("Server: ", DeviceName),
+  Finding = iff(Linked, "IIS post-compilation execution consistent with NemesIIS (CVE-2026-142748)", "Compile/DLL and child process without a proven IIS worker link"),
+  Action = "Isolate IIS server, apply .NET (Dec 8) and IIS OOB (Dec 10) patches, rotate machineKey, hunt web shells/certs and perform full OS reboot",
+  Evidence = strcat("Tools=", tostring(Tools), "; CompileOrDllWorkers=", EvPools, "; Sample=", SampleCmd),
+  LastSeen,
+  Events,
+  Area = "Web and Servers",
+  WhereToLook = "Hunt by area > Web and IIS (NemesIIS / DeviceProcessEvents + DeviceImageLoadEvents)";
+  let AutoHost = union isfuzzy=true
+  (datatable(TimeGenerated:datetime, DeviceId:string, DeviceName:string, Sig:string, Detail:string, Ing:datetime)[]),
+  (DeviceProcessEvents
+  | where TimeGenerated >= ago(Lookback)
+  | where ProcessCommandLine has_any ("Add-MpPreference", "ExclusionPath", "autohunt/1.0", "WinDefUpd", "WinDefUpdBoot", "schtasks /create", "Register-ScheduledTask")
+  and (tolower(InitiatingProcessFileName) in ("w3wp.exe", "cmd.exe", "powershell.exe", "pwsh.exe") or ProcessCommandLine has_any ("inetpub", "autohunt/1.0", "WinDefUpd", "WinDefUpdBoot"))
+  | project TimeGenerated, DeviceId, DeviceName, Sig = iff(ProcessCommandLine has_any ("autohunt/1.0", "WinDefUpd", "WinDefUpdBoot"), "AutohuntMarker", iff(ProcessCommandLine has_any ("Add-MpPreference", "ExclusionPath"), "AvTamper", "TaskPersist")), Detail = substring(ProcessCommandLine, 0, 160), Ing = ingestion_time()),
+  // Scan: per port, on any port except 25, 53 and 587 (normal outbound e-mail and DNS) and 465 (SMTP submission over TLS, RFC 8314); web ports added up as one group.
+  (DeviceNetworkEvents
+  | where TimeGenerated >= ago(Lookback)
+  | extend Proc = tolower(InitiatingProcessFileName), Dir = replace_regex(InitiatingProcessFolderPath, @"(?i)^\\\\\?\\(UNC(\\))?", @"\2\2"), Web = RemotePort in (80,443,8080,8443)
+  | where Proc in ("w3wp.exe","powershell.exe","pwsh.exe","cmd.exe","curl.exe","iis.exe","iisadmin.exe","iisadmin.exe.exe","dll.exe","sihosts.exe") or (Proc == "dllhost.exe" and isnotempty(Dir) and not(Dir matches regex @"(?i)^\w:\\win(dows|nt)\\sys(tem32|wow64)(\\|$)"))
+  | where Web or (RemoteIPType == "Public" and RemotePort !in (25,53,465,587) and ActionType in ("ConnectionSuccess","ConnectionAttempt","ConnectionFailed"))
+  | extend Ing = ingestion_time()
+  // Per target first, so only a new target re-raises the scan.
+  | summarize LastT = max(TimeGenerated), Ing = min(Ing) by DeviceId, DeviceName, Proc, Port = iff(Web, "web", tostring(RemotePort)), RemoteIP
+  | summarize Targets = dcount(RemoteIP), LastT = max(LastT), Ing = max(Ing) by DeviceId, DeviceName, Proc, Port
+  | where Targets >= 25
+  | project TimeGenerated = LastT, DeviceId, DeviceName, Sig = "OutboundHttpScan", Detail = strcat("Process=", Proc, " Port=", Port, " Targets=", Targets), Ing)
+  | summarize Ing = min(Ing) by TimeGenerated, DeviceId, DeviceName, Sig, Detail;
+  let C_Autohunt = AutoHost
+  | summarize LastSeen = max(TimeGenerated), Events = count(), Sigs = make_set(Sig, 10), Samples = make_set(Detail, 3), Ing = max(Ing) by DeviceId, DeviceName
+  | where array_length(Sigs) >= 2 or Sigs has "AutohuntMarker"
+  | project Ing,
+  Priority = "P1",
+  Affected = strcat("Server: ", DeviceName),
+  Finding = "Activity consistent with NemesIIS Autohunt worm persistence or propagation",
+  Action = "Isolate host immediately, block outbound HTTP/HTTPS from server, remove rogue tasks/AV exclusions, rotate machineKey and reboot after patching",
+  Evidence = strcat("Signals=", tostring(Sigs), "; Samples=", tostring(Samples)),
+  LastSeen,
+  Events,
+  Area = "Web and Servers",
+  WhereToLook = "Hunt by area > Web and IIS (Autohunt / DeviceProcessEvents + DeviceNetworkEvents)";
+  let IisMod = union isfuzzy=true
+  (datatable(TimeGenerated:datetime, DeviceId:string, DeviceName:string, Sig:string, Detail:string, Ing:datetime)[]),
+  (DeviceProcessEvents
+  | where TimeGenerated >= ago(Lookback)
+  | where tolower(FileName) in ("appcmd.exe", "powershell.exe", "pwsh.exe")
+  and ProcessCommandLine has_any ("install module", "New-WebGlobalModule", "New-WebManagedModule", "system.webServer/globalModules", "system.webServer/modules")
+  | project TimeGenerated, DeviceId, DeviceName, Sig = "ModuleInstallCmd", Detail = substring(ProcessCommandLine, 0, 160), Ing = ingestion_time()),
+  (DeviceFileEvents
+  | where TimeGenerated >= ago(Lookback)
+  | where tolower(FileName) == "applicationhost.config" and ActionType in ("FileModified", "FileCreated")
+  | project TimeGenerated, DeviceId, DeviceName, Sig = "AppHostConfigModified", Detail = strcat(InitiatingProcessFileName, " -> ", FolderPath), Ing = ingestion_time())
+  | summarize Ing = min(Ing) by TimeGenerated, DeviceId, DeviceName, Sig, Detail;
+  let C_IIS_ModulePersist = IisMod
+  | summarize LastSeen = max(TimeGenerated), Events = count(), Sigs = make_set(Sig, 5), Samples = make_set(Detail, 3), Ing = max(Ing) by DeviceId, DeviceName
+  | project Ing,
+  Priority = iff(array_length(Sigs) >= 2, "P1", "P2"),
+  Affected = strcat("Server: ", DeviceName),
+  Finding = "IIS module installation or configuration change (MITRE T1505.004)",
+  Action = "Confirm approved change to applicationHost.config and modules loaded by w3wp.exe; if unauthorized, isolate server and remove malicious DLL",
+  Evidence = strcat("Signals=", tostring(Sigs), "; Samples=", tostring(Samples)),
+  LastSeen,
+  Events,
+  Area = "Web and Servers",
+  WhereToLook = "Hunt by area > Web and IIS (IIS Module Persistence T1505.004)";
+  union isfuzzy=true C_NemesIIS_Corroborated, C_Autohunt, C_IIS_ModulePersist
+  | where isnull(Ing) or (Ing > ago(1h) and Ing <= now())
+  | order by Priority asc, LastSeen desc
+  | where Priority in ("P1", "P2")
+  | extend EntityValue = trim(" ", extract(@"^[^:]+:\s*(.*)$", 1, Affected)), EntityKind = extract(@"^([^:]+):", 1, Affected)
+  | extend HostName = iff(EntityKind in ("Host", "Server", "EDR Host"), EntityValue, ""), IpAddr = iff(EntityKind == "IP", EntityValue, ""), AccountName = iff(EntityKind has_any ("Actor", "ServicePrincipal", "ManagedIdentity", "Decoy"), EntityValue, ""), SeverityCol = iff(Priority == "P1", "High", "Medium"),TimeGenerated=LastSeen
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: HostName
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountName
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+customDetails:
+  ArtexArea: Area
+  ArtexEvents: Events
+  ArtexWhereToLook: WhereToLook
+alertDetailsOverride:
+  alertDisplayNameFormat: 'ANTI-ARTEX: {{Finding}}'
+  alertDescriptionFormat: '{{Action}}. Evidence: {{Evidence}}'
+  alertSeverityColumnName: SeverityCol
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: false
+    reopenClosedIncident: false
+    lookbackDuration: PT5H
+    matchingMethod: AllEntities
+suppressionEnabled: false
+suppressionDuration: '5h'
+version: '3.5.0'
+kind: Scheduled

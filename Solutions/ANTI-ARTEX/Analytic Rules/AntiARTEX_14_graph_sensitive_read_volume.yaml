@@ -1,0 +1,89 @@
+id: '3eb7a613-d75e-558f-90b4-7ecc310c89d8'
+name: 'ANTI-ARTEX: Application reads far more sensitive Microsoft Graph data than usual'
+description: Identifies an application that reads sensitive Microsoft Graph data far more than in its own previous 12 days. Applications seen on fewer than 7 days are not evaluated. It needs Microsoft Graph activity logs.
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - MicrosoftGraphActivityLogs
+queryFrequency: '1h'
+queryPeriod: '14d'
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Collection
+relevantTechniques:
+  - T1213
+  - T1114
+query: |-
+  // Own baseline per application: https://learn.microsoft.com/en-us/graph/microsoft-graph-activity-logs-overview
+  let RunTime = now();
+  let RunEvery = 1h;
+  // 13 days, so the first hour of the previous run, one hour earlier, is still inside the 14 day query period.
+  let Lookback = 13d;
+  // The last day is compared; the days before it are the baseline, so an ongoing theft does not raise its own baseline.
+  let Recent = 1d;
+  let MinReads = 500;
+  let Factor = 3;
+  let MinDays = 7;
+  let PreviousRun = RunTime - RunEvery;
+  let Sensitive = @"(?i)/(messages|mailFolders|contacts|events|onenote|drive|drives|sites|chats|users|groups|applications|servicePrincipals|directoryRoles|roleManagement|oauth2PermissionGrants|auditLogs)(/|$|[(])";
+  let Hourly = materialize(MicrosoftGraphActivityLogs
+      | where TimeGenerated >= bin(PreviousRun - Lookback, 1h) + 1h
+      | where isnotempty(ServicePrincipalId) and isempty(UserId) and RequestMethod =~ "GET" and ResponseStatusCode between (200 .. 299)
+      | extend Ingested = ingestion_time()
+      | where Ingested <= RunTime
+      | extend Path = tostring(split(RequestUri, "?")[0])
+      | where Path matches regex Sensitive
+      | summarize Reads = count(), ReadsBefore = countif(Ingested <= PreviousRun), IPs = make_set(IPAddress, 10), IPAddress = take_any(IPAddress), Samples = make_set(Path, 5), UserAgents = make_set(UserAgent, 5) by AppId, ServicePrincipalId, Hour = bin(TimeGenerated, 1h));
+  let Baseline = Hourly
+      | where Hour >= bin(RunTime - Lookback, 1h) + 1h and Hour < bin(RunTime - Recent, 1h)
+      | summarize Peak = max(Reads), ActiveDays = dcount(startofday(Hour)) by AppId, ServicePrincipalId
+      | where ActiveDays >= MinDays;
+  // The baseline as the previous run saw it: history that arrives late must not hide an hour it could not alert on.
+  let Previous = Hourly
+      | where Hour < bin(PreviousRun - Recent, 1h) and ReadsBefore > 0
+      | summarize PeakBefore = max(ReadsBefore), DaysBefore = dcount(startofday(Hour)) by AppId, ServicePrincipalId;
+  Hourly
+  | where Hour >= bin(RunTime - Recent, 1h)
+  | join kind=inner Baseline on AppId, ServicePrincipalId
+  | join kind=leftouter Previous on AppId, ServicePrincipalId
+  | extend Threshold = max_of(tolong(MinReads), Factor * Peak)
+  // Each hour alerts once: not if the previous run could already raise it.
+  | extend AlertedBefore = coalesce(DaysBefore, 0) >= MinDays and ReadsBefore >= max_of(tolong(MinReads), Factor * coalesce(PeakBefore, 0))
+  | where Reads >= Threshold and not(AlertedBefore)
+  | project TimeGenerated = Hour, AppId, ServicePrincipalId, Reads, BaselinePeak = Peak, Threshold, ActiveDays, IPs, IPAddress, Samples, UserAgents
+  | order by Reads desc
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: AadUserId
+        columnName: ServicePrincipalId
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPAddress
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+customDetails:
+  AppId: AppId
+  ServicePrincipalId: ServicePrincipalId
+  Reads: Reads
+  BaselinePeak: BaselinePeak
+alertDetailsOverride:
+  alertDisplayNameFormat: 'ANTI-ARTEX: Application read sensitive Microsoft Graph data {{Reads}} times in one hour'
+  alertDescriptionFormat: 'Application {{AppId}}, highest previous hour {{BaselinePeak}}, from {{IPs}}. Confirm with the owner; if unknown, revoke its secrets and remove permissions it does not need.'
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: PT24H
+    matchingMethod: Selected
+    groupByEntities:
+      - Account
+suppressionEnabled: false
+suppressionDuration: '5h'
+version: '3.5.0'
+kind: Scheduled

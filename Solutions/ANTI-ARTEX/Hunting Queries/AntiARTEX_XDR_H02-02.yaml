@@ -1,0 +1,50 @@
+id: '077b0c30-b7b4-590a-9a1e-a0a16cfabe81'
+name: 'ANTI-ARTEX XDR H02-02: ViewState machineKey and IIS module persistence'
+description: 'Identifies persistence on a patched web server through stolen machine keys or hidden IIS modules. Runs only in Defender XDR advanced hunting, with the workspace connected to the Defender portal.'
+description-detailed: |-
+  Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  Tables: DeviceFileEvents, DeviceImageLoadEvents, DeviceProcessEvents, ExposureGraphNodes
+  Licenses by table: DeviceFileEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceImageLoadEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceProcessEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); ExposureGraphNodes: Microsoft Security Exposure Management
+  Needs the tables and licenses above.
+  Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceFileEvents
+      - DeviceImageLoadEvents
+      - DeviceProcessEvents
+tactics:
+  - Persistence
+  - CredentialAccess
+relevantTechniques:
+  - T1505.004
+  - T1505.003
+  - T1552.001
+query: |-
+  // Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  // Tables: DeviceFileEvents, DeviceImageLoadEvents, DeviceProcessEvents, ExposureGraphNodes
+  // Licenses by table: DeviceFileEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceImageLoadEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceProcessEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); ExposureGraphNodes: Microsoft Security Exposure Management
+  // Needs the tables and licenses above.
+  // Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+  // ---
+  // H02-02 (Variant A - Defender XDR): post-containment ASP.NET (ViewState/machineKey hypothesis) and IIS persistence T1505.004.
+  // Branch A (Hypothesis, Partial): requires ContainmentCutoffUtc. If empty, outputs an explicit Blind row WITHOUT assuming a default.
+  //   Acknowledged limits: __VIEWSTATE travels in the POST body (outside W3C/MDE); MDE does not record the read of
+  //   web.config/AutoGenKeyV4. Variant A has no W3CIISLog: the .aspx POST is NOT observable; the requirement is replaced
+  //   by an EFFECT in the same w3wp.exe PID after the mark (MissingSources declares W3CIISLog).
+  // Branch B (Effect confirmed): change of applicationHost.config/web.config (even without appcmd) + rare load of
+  //   modulo/DLL no w3wp.exe contra lista aprovada e baseline de 14 dias.
+  // Scope: IIS/.NET Framework. Validate in the tenant: FileModified telemetry in inetsrv\config.
+  // The logic is in the function ANTIARTEX_XDR_H02_02, installed by this solution (Parsers/ANTIARTEX_XDR_H02_02.yaml), with its sources and comments.
+  ANTIARTEX_XDR_H02_02
+  | extend IpAddr = iff(PrimaryEntity !contains "/" and (isnotnull(parse_ipv4(PrimaryEntity)) or isnotempty(parse_ipv6(PrimaryEntity))), PrimaryEntity, ""), AccountName = extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, PrimaryEntity)
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+version: '3.5.0'

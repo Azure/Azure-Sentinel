@@ -1,0 +1,142 @@
+id: ab76be23-7a2a-5a20-a83c-06b9021ac14b
+Function:
+  Title: 'ANTI-ARTEX hunt 09: ASP.NET machineKey harvesting and third-party EDR events'
+  Version: '3.5.0'
+  LastUpdated: '2026-12-28'
+Category: Microsoft Sentinel Parser
+FunctionName: ANTIARTEX_hunt_09_artex_machinekey_and_edr_thirdparty
+FunctionAlias: ANTIARTEX_hunt_09_artex_machinekey_and_edr_thirdparty
+FunctionQuery: |-
+  // ARTEX v8.0 - Hunt 09: ASP.NET MachineKey Harvesting & Third-Party EDR Normalization
+  // Primary sources:
+  // - Microsoft Security Blog MachineKey Code Injection (06 Feb 2025): https://www.microsoft.com/en-us/security/blog/2025/02/06/code-injection-attacks-using-publicly-disclosed-asp-net-machine-keys/
+  // - Microsoft Security Blog NemesIIS/IIS (11 Dec 2026): https://www.microsoft.com/en-us/security/blog/2026/12/11/critical-asp-net-iis-vulnerabilities-exploitation-mitigation-microsoft-defender-guidance/
+  // - Sophos NemesIIS Machine Keys (09 Dec 2026, rev. 14 Dec 2026): https://www.sophos.com/en-us/blog/nemesiis-exploitation-targets-asp-net-machine-keys
+  //
+  let Lookback = 24h;
+  //
+  // 1) ASP.NET machineKey / web.config / Exchange Auth Cert harvesting on Windows hosts
+  let C_MachineKey_Search = union isfuzzy=true
+      (datatable(TimeGenerated:datetime, DeviceId:string, DeviceName:string, FileName:string, ProcessCommandLine:string, InitiatingProcessFileName:string)[]),
+      (DeviceProcessEvents
+       | where TimeGenerated >= ago(Lookback)
+       | where ProcessCommandLine has_any ("machineKey", "validationKey", "decryptionKey", "web.config", "applicationHost.config", "Microsoft Exchange Server Auth Certificate")
+         and (tolower(InitiatingProcessFileName) in ("w3wp.exe", "cmd.exe", "powershell.exe", "pwsh.exe")
+              or ProcessCommandLine has_any ("findstr", "select-string", "type ", "get-content", "certutil", "export-pfxcertificate"))
+       | project TimeGenerated, DeviceId, DeviceName, FileName = tolower(FileName), ProcessCommandLine = tostring(ProcessCommandLine), InitiatingProcessFileName = tolower(InitiatingProcessFileName))
+  | summarize LastSeen = max(TimeGenerated), Events = count(), Parents = make_set(InitiatingProcessFileName, 5), Samples = make_set(substring(ProcessCommandLine, 0, 160), 3) by DeviceId, DeviceName
+  | project
+      Priority = "P1",
+      Affected = strcat("Server: ", DeviceName),
+      Finding = "Suspicious search or read targeting ASP.NET machineKey, web.config or Exchange Auth Certificate",
+      Action = "Isolate server, assume key compromise, apply .NET/IIS patches, rotate machineKey across all app nodes and perform full OS reboot",
+      Evidence = strcat("Parents=", tostring(Parents), "; Samples=", tostring(Samples)),
+      LastSeen,
+      Events,
+      Area = "Web and Servers",
+      WhereToLook = "Hunt by area > Endpoints and EDR (ASP.NET machineKey Harvesting)";
+  //
+  // 2) Third-Party EDR detections / ARTEX markers (CrowdStrike Falcon, SentinelOne, Trend Vision One, ASIM, Custom)
+  let EdrVendor = "none";
+  let C_ThirdParty_Edr = union isfuzzy=true
+      (datatable(TimeGenerated:datetime, Host:string, Proc:string, Cmd:string, Det:string)[]),
+      (// Third-party EDR: replace the empty datatable below with your table, set EdrVendor above and your column names in column_ifexists below.
+         datatable(TimeGenerated:datetime, Host:string, Proc:string, Cmd:string, Det:string)[]
+       | where EdrVendor != "none" and TimeGenerated >= ago(Lookback)
+       | project TimeGenerated,
+                 Host = tostring(column_ifexists("none", "")),
+                 Proc = tostring(column_ifexists("none", "")),
+                 Cmd = tostring(column_ifexists("none", "")),
+                 Det = tostring(column_ifexists("none", ""))
+       | where Cmd matches regex @"(?i)(artex-[0-9]{3,6}|artex-enrich|autohunt/1\.0|machineKey|validationKey|decryptionKey|w3wp.*(whoami|powershell|cmd\.exe))"
+          or Det has_any ("Artex", "NemesIIS", "IISNemes", "Autohunt", "WebShell", "ViewState"))
+  | where isnotempty(Host)
+  | summarize LastSeen = max(TimeGenerated), Events = count(), Dets = make_set(Det, 5), Samples = make_set(substring(Cmd, 0, 160), 3) by Host
+  | project
+      Priority = "P1",
+      Affected = strcat("EDR Host: ", Host),
+      Finding = "ARTEX, NemesIIS or post-exploitation signal in third-party EDR",
+      Action = "Open alert in third-party EDR console, isolate host and inspect child processes, web shells and exposed credentials",
+      Evidence = strcat("Vendor=", EdrVendor, "; Detections=", tostring(Dets), "; Samples=", tostring(Samples)),
+      LastSeen,
+      Events,
+      Area = "Endpoints and EDR",
+      WhereToLook = "Hunt by area > Endpoints and EDR (Third-Party EDR)";
+  //
+  // 3) Linux Post-Exploitation Memory Execution & Persistence (NVISO ZQAgent pattern: memfd:/dev/shm + systemd/cron + outbound; emits explicit blind-spot notice when Linux runtime telemetry is absent)
+  // Primary source: https://blog.nviso.eu/2026/11/23/artex-fog0003-zqagent-backdoor/
+  let LinuxSensorPresent = coalesce(toscalar(
+      union isfuzzy=true
+          (datatable(TimeGenerated:datetime, FolderPath:string)[]),
+          (DeviceProcessEvents | where TimeGenerated >= ago(Lookback) and FolderPath startswith "/" | take 1 | project TimeGenerated, FolderPath)
+      | count), 0) > 0;
+  //
+  let LinuxSignals = union isfuzzy=true
+      (datatable(TimeGenerated:datetime, DeviceId:string, DeviceName:string, Sig:string, Detail:string)[]),
+      (DeviceProcessEvents
+       | where TimeGenerated >= ago(Lookback)
+       | where FolderPath has_any ("/dev/shm", "/tmp/", "memfd:") or ProcessCommandLine has_any ("memfd:", "/dev/shm/", "crontab ", "systemctl enable")
+       | project TimeGenerated, DeviceId, DeviceName, Sig = iff(FolderPath has "memfd:" or ProcessCommandLine has "memfd:", "MemfdExec", iff(ProcessCommandLine has_any ("crontab", "systemctl enable"), "LinuxPersist", "TmpExec")), Detail = substring(strcat(FileName, " ", ProcessCommandLine), 0, 150)),
+      (DeviceFileEvents
+       | where TimeGenerated >= ago(Lookback) and ActionType in ("FileCreated", "FileModified")
+       | where FolderPath has_any ("/etc/systemd/system", "/etc/cron", "/var/spool/cron")
+       | project TimeGenerated, DeviceId, DeviceName, Sig = "LinuxPersistFile", Detail = strcat(InitiatingProcessFileName, " -> ", FolderPath, "/", FileName)),
+      (DeviceNetworkEvents
+       | where TimeGenerated >= ago(Lookback) and ActionType == "ConnectionSuccess" and not(ipv4_is_private(RemoteIP))
+       | where InitiatingProcessFolderPath has_any ("/dev/shm", "/tmp/", "memfd:")
+       | project TimeGenerated, DeviceId, DeviceName, Sig = "LinuxOutbound", Detail = strcat(InitiatingProcessFileName, " -> ", RemoteIP, ":", RemotePort));
+  //
+  let C_Linux_Memfd_Persist = union isfuzzy=true
+      (LinuxSignals
+       | summarize LastSeen = max(TimeGenerated), Events = count(), Sigs = make_set(Sig, 6), Samples = make_set(Detail, 3) by DeviceId, DeviceName
+       | where array_length(Sigs) >= 2 or Sigs has "MemfdExec"
+       | project
+           Priority = iff(array_length(Sigs) >= 2, "P1", "P2"),
+           Affected = strcat("Linux Host: ", DeviceName),
+           Finding = "Linux in-memory execution (memfd/shm), systemd/cron persistence or outbound connection",
+           Action = "Isolate Linux server, inspect /proc/<pid>/exe, /etc/systemd/system units, crontabs and external connections",
+           Evidence = strcat("Signals=", tostring(Sigs), "; Samples=", tostring(Samples)),
+           LastSeen, Events, Area = "Endpoints and EDR", WhereToLook = "Endpoints & EDR (Linux memfd & Persistence)"),
+      (print Present = LinuxSensorPresent | where not(Present)
+       | project Priority = "Info", Affected = "Table: DeviceProcessEvents (Linux)",
+                 Finding = "Blind spot: no Linux runtime telemetry in window (empty rows do not prove absence of persistence)",
+                 Action = "Onboard Linux servers to Microsoft Defender for Endpoint or configure third-party EDR in Connected environments",
+                 Evidence = "LinuxProcessRows=0", LastSeen = now(), Events = 0,
+                 Area = "Endpoints and EDR", WhereToLook = "Endpoints & EDR (Linux Blind Spot)");
+  //
+  // 4) Database-Mediated Execution & Linked Server Pivot (Sophos CTU: normalized HostKey across EDR + SQLSecurityAuditEvents; never presumes Succeeded=true when column is absent)
+  // Primary source: https://www.sophos.com/en-us/blog/backstage-at-an-artex-financial-campaign
+  let SqlSignals = union isfuzzy=true
+      (datatable(TimeGenerated:datetime, HostKey:string, DisplayHost:string, Sig:string, IsSuccess:bool, Detail:string)[]),
+      (DeviceProcessEvents
+       | where TimeGenerated >= ago(Lookback)
+       | where tolower(InitiatingProcessFileName) == "sqlservr.exe"
+         and tolower(FileName) in ("cmd.exe", "powershell.exe", "pwsh.exe", "whoami.exe", "nltest.exe", "curl.exe", "certutil.exe")
+       | project TimeGenerated, HostKey = tolower(tostring(split(DeviceName, ".")[0])), DisplayHost = DeviceName, Sig = "SqlSpawnsShell", IsSuccess = true, Detail = strcat(FileName, " ", substring(ProcessCommandLine, 0, 140))),
+      (DeviceNetworkEvents
+       | where TimeGenerated >= ago(Lookback) and ActionType == "ConnectionSuccess" and tolower(InitiatingProcessFileName) == "sqlservr.exe" and RemotePort in (1433, 445, 5985, 5986, 80, 443)
+       | project TimeGenerated, HostKey = tolower(tostring(split(DeviceName, ".")[0])), DisplayHost = DeviceName, Sig = "SqlOutboundPivot", IsSuccess = true, Detail = strcat("-> ", RemoteIP, ":", RemotePort)),
+      (SQLSecurityAuditEvents
+       | where TimeGenerated >= ago(Lookback)
+       | where Statement has_any ("xp_cmdshell", "sp_configure", "OPENQUERY", "sp_addlinkedserver")
+       | extend _SuccRaw = tostring(column_ifexists("Succeeded", ""))
+       | extend _SuccBool = case(tolower(_SuccRaw) == "true", true, tolower(_SuccRaw) == "false", false, bool(null))
+       | project TimeGenerated, HostKey = tolower(tostring(split(LogicalServerName, ".")[0])), DisplayHost = LogicalServerName, Sig = "SqlPrivOrLinked", IsSuccess = _SuccBool, Detail = strcat(ServerPrincipalName, " (ok=", coalesce(_SuccRaw, "unknown"), ") -> ", substring(Statement, 0, 120)));
+  //
+  let C_Sql_PostExploit = SqlSignals
+  | where isnotempty(HostKey)
+  | summarize LastSeen = max(TimeGenerated), Events = count(), AuditOkCount = countif(Sig == "SqlPrivOrLinked" and IsSuccess == true), AuditFailCount = countif(Sig == "SqlPrivOrLinked" and IsSuccess == false), UnknownCount = countif(Sig == "SqlPrivOrLinked" and isnull(IsSuccess)), DisplayHost = take_any(DisplayHost), Sigs = make_set(Sig, 6), Samples = make_set(Detail, 3) by HostKey
+  | where Sigs has_any ("SqlSpawnsShell", "SqlPrivOrLinked")
+  | project
+      Priority = iff(Sigs has "SqlSpawnsShell" or (AuditOkCount > 0 and Sigs has "SqlOutboundPivot"), "P1", iff(AuditOkCount > 0, "P2", "Info")),
+      Affected = strcat("SQL Host: ", DisplayHost),
+      Finding = "Database-mediated execution (sqlservr.exe -> shell/pivot, xp_cmdshell or linked server)",
+      Action = "Confirm approved maintenance, verify HostKey FQDN/domain, separate denied/unknown audit from confirmed success and disable xp_cmdshell",
+      Evidence = strcat("HostKey=", HostKey, "; AuditOk=", AuditOkCount, "; AuditFail=", AuditFailCount, "; Unknown=", UnknownCount, "; Signals=", tostring(Sigs), "; Samples=", tostring(Samples)),
+      LastSeen,
+      Events,
+      Area = "Endpoints and EDR",
+      WhereToLook = "Endpoints & EDR (SQL Execution & Linked Server)";
+  //
+  union isfuzzy=true C_MachineKey_Search, C_ThirdParty_Edr, C_Linux_Memfd_Persist, C_Sql_PostExploit
+  | order by Priority asc, LastSeen desc

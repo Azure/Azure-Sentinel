@@ -1,0 +1,47 @@
+id: fb3ecff5-c014-59d2-a0b5-4b1871910f38
+name: 'ANTI-ARTEX XDR H07-01: Shadow AI agents and MCP server credential access'
+description: 'Identifies AI agents outside the approved list and coding agents that read cloud keys. Runs only in Defender XDR advanced hunting, with the workspace connected to the Defender portal.'
+description-detailed: |-
+  Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  Tables: AgentsInfo, DeviceNetworkEvents, DeviceProcessEvents, ExposureGraphNodes, GraphAPIAuditEvents
+  Licenses by table: AgentsInfo: per Defender product; DeviceNetworkEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceProcessEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); ExposureGraphNodes: Microsoft Security Exposure Management; GraphAPIAuditEvents: per Defender product
+  Needs the tables and licenses above.
+  Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceNetworkEvents
+      - DeviceProcessEvents
+tactics:
+  - Execution
+  - CredentialAccess
+relevantTechniques:
+  - T1059
+  - T1552.001
+query: |-
+  // Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  // Tables: AgentsInfo, DeviceNetworkEvents, DeviceProcessEvents, ExposureGraphNodes, GraphAPIAuditEvents
+  // Licenses by table: AgentsInfo: per Defender product; DeviceNetworkEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceProcessEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); ExposureGraphNodes: Microsoft Security Exposure Management; GraphAPIAuditEvents: per Defender product
+  // Needs the tables and licenses above.
+  // Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+  // ---
+  // HuntId: H07-01 (Variant A - Microsoft Defender XDR / ISOC Advanced Hunting)
+  // Scope: Shadow AI Agent Governance (AgentsInfo -> ExposureGraphNodes -> GraphAPIAuditEvents via ServicePrincipalId/AccountObjectId)
+  //        and MCP Server Credential/Download Abuse grouped strictly by (DeviceId, InitiatingProcessId, InitiatingProcessCreationTime).
+  // Pure ASCII per Constitution L13. Sanitizes command evidence (L12: no raw ProcessCommandLine).
+  // R2 fixes: arg_max before filtering, approved AgentId inventory, ServicePrincipalId+AccountObjectId correlation,
+  //           strict parent instance grouping for MCP + network corroboration for P1, empty datatable guards, dynamic ObservedSources.
+  //
+  // The logic is in the function ANTIARTEX_XDR_H07_01, installed by this solution (Parsers/ANTIARTEX_XDR_H07_01.yaml), with its sources and comments.
+  ANTIARTEX_XDR_H07_01
+  | extend IpAddr = iff(PrimaryEntity !contains "/" and (isnotnull(parse_ipv4(PrimaryEntity)) or isnotempty(parse_ipv6(PrimaryEntity))), PrimaryEntity, ""), AccountName = extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, PrimaryEntity)
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+version: '3.5.0'

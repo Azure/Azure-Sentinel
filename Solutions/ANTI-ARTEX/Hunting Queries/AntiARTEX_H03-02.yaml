@@ -1,0 +1,49 @@
+id: '788ccf74-c36b-5fae-a650-6f4b30ab5900'
+name: 'ANTI-ARTEX H03-02: Remote execution by Azure management and metadata token theft'
+description: 'Identifies remote execution through Azure management (Kudu, RunCommand, Arc) and theft of metadata service tokens.'
+description-detailed: 'Remote execution via Azure management (Kudu, RunCommand, Arc) and metadata token theft.'
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - AADManagedIdentitySignInLogs
+  - connectorId: AzureActivity
+    dataTypes:
+      - AzureActivity
+  - connectorId: AzureKeyVault
+    dataTypes:
+      - KeyVaultData
+  - connectorId: AzureLogicApps_CCP
+    dataTypes:
+      - LogicAppWorkflowRuntime
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceNetworkEvents
+tactics:
+  - Execution
+  - CredentialAccess
+  - LateralMovement
+relevantTechniques:
+  - T1651
+  - T1552.005
+  - T1021.007
+query: |-
+  // H03-02 Variante B (Microsoft Sentinel / Log Analytics) - Kudu/SCM, Functions, VMs, Azure Arc, IMDS/Managed Identity,
+  // Bastion, persistence (Runbook/Logic App) e tampering de defesas (planos Defender, Diagnostic Settings, DCRs).
+  // Occurrence time: TimeGenerated (Timestamp on Device* tables). Without ExposureGraph: ExposureContext = "GraphUnavailable".
+  // LIMITS: AppServiceAuditLogs records only successful publishing logons, not each Kudu action; AzureActivity
+  // shows the ARM order, not the execution in the guest; the MI log shows the token issuance, not its later use.
+  // FunctionAppLogs and LogicAppWorkflowRuntime enter the presence measurement (coverage) and as response context.
+  // Documentation check, not operational: validate column names in the tenant before deploying as a rule.
+  // The logic is in the function ANTIARTEX_H03_02, installed by this solution (Parsers/ANTIARTEX_H03_02.yaml), with its sources and comments.
+  ANTIARTEX_H03_02
+  | extend IpAddr = iff(PrimaryEntity !contains "/" and (isnotnull(parse_ipv4(PrimaryEntity)) or isnotempty(parse_ipv6(PrimaryEntity))), PrimaryEntity, ""), AccountName = extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, PrimaryEntity)
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+version: '3.5.0'

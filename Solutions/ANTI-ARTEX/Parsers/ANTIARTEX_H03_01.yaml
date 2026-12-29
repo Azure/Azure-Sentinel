@@ -1,0 +1,313 @@
+id: d6d0b41c-98f7-5601-a28b-8845fa8590ed
+Function:
+  Title: 'ANTI-ARTEX H03-01: Key Vault, storage and database pivot to data plane'
+  Version: '3.5.0'
+  LastUpdated: '2026-12-28'
+Category: Microsoft Sentinel Parser
+FunctionName: ANTIARTEX_H03_01
+FunctionAlias: ANTIARTEX_H03_01
+FunctionQuery: |-
+  // H03-01 Variante B (Microsoft Sentinel / Log Analytics) - Key Vault, Storage e Bancos (control plane -> data plane)
+  // Occurrence time: TimeGenerated. Without ExposureGraph: ExposureContext = "GraphUnavailable".
+  // Sources: AzureActivity (control plane); AZKVAuditLogs or AzureDiagnostics (Key Vault); StorageBlobLogs;
+  // SQLSecurityAuditEvents; CDBDataPlaneRequests. Data plane requires Diagnostic Settings per resource/subresource.
+  // Documentation check, not operational: validate column names in the tenant before deploying as a rule.
+  let LookbackH = 24h;
+  let BaselineD = 14d;
+  let CorrWindow = 30m;
+  let BurstWindow = 15m;
+  let KvBurstReads = 20;
+  let KvBurstObjects = 10;
+  let StorageBurstOps = 20;
+  let ExpectedArr = dynamic(["AzureActivity", "AZKVAuditLogs_or_AzureDiagnostics", "StorageBlobLogs", "SQLSecurityAuditEvents_or_CDBDataPlaneRequests"]);
+  // IP without port, compatible with IPv4 (a.b.c.d:port), IPv6 in brackets ([::1]:port) and plain IPv6.
+  let CleanIp = (ip:string) {
+      case(ip startswith "[", extract(@"^\[([^\]]+)\]", 1, ip),
+           ip matches regex @"^\d{1,3}(\.\d{1,3}){3}:\d+$", tostring(split(ip, ":")[0]),
+           ip)
+  };
+  let VaultRegex = @"(/subscriptions/[^/]+/resourcegroups/[^/]+/providers/microsoft\.keyvault/vaults/[^/]+)";
+  let StorageRegex = @"(/subscriptions/[^/]+/resourcegroups/[^/]+/providers/microsoft\.storage/storageaccounts/[^/]+)";
+  let ServerRegex = @"(/subscriptions/[^/]+/resourcegroups/[^/]+/providers/[^/]+/[^/]+/[^/]+)";
+  // Normalized control plane (listKeys, RBAC, firewall, purge stay only here).
+  let Arm = union isfuzzy=true
+      (datatable(TimeGenerated:datetime, Caller:string, CallerIp:string, Op:string, Rid:string, Body:string)[]),
+      (AzureActivity
+       | where TimeGenerated > ago(LookbackH)
+       | where ActivityStatusValue in~ ("Success", "Succeeded")
+       | project TimeGenerated, Caller = tolower(tostring(Caller)), CallerIp = tostring(CallerIpAddress),
+                 Op = tolower(OperationNameValue), Rid = tolower(_ResourceId), Body = tolower(tostring(Properties)));
+  // Normalized Key Vault data plane (14 days for the origin baseline). Ok accepts a success ResultType or HTTP 2xx.
+  let KvOps = union isfuzzy=true
+      (datatable(TimeGenerated:datetime, Actor:string, SrcIp:string, Op:string, Rid:string, Obj:string, Ok:bool)[]),
+      (AZKVAuditLogs
+       | where TimeGenerated > ago(LookbackH + BaselineD)
+       | extend ActorOid = tostring(parse_json(tostring(column_ifexists("Identity", ""))).claim.oid)
+       | extend SrcIpRaw = tostring(column_ifexists("CallerIpAddress", ""))
+       | project TimeGenerated, Actor = tolower(iff(isnotempty(ActorOid), ActorOid, SrcIpRaw)), SrcIp = SrcIpRaw,
+                 Op = tostring(OperationName), Rid = tolower(column_ifexists("_ResourceId", "")),
+                 Obj = tostring(column_ifexists("RequestUri", "")),
+                 Ok = tostring(column_ifexists("ResultType", "")) in~ ("Success", "OK") or toint(column_ifexists("HttpStatusCode", 0)) between (200 .. 299)),
+      (AzureDiagnostics
+       | where TimeGenerated > ago(LookbackH + BaselineD)
+       | where ResourceProvider == "MICROSOFT.KEYVAULT" and Category == "AuditEvent"
+       | extend ActorOid = tostring(column_ifexists("identity_claim_oid_g", ""))
+       | extend SrcIpRaw = tostring(column_ifexists("CallerIPAddress", ""))
+       | project TimeGenerated, Actor = tolower(iff(isnotempty(ActorOid), ActorOid, SrcIpRaw)), SrcIp = SrcIpRaw,
+                 Op = tostring(OperationName), Rid = tolower(column_ifexists("_ResourceId", "")),
+                 Obj = tostring(column_ifexists("requestUri_s", "")),
+                 Ok = tostring(column_ifexists("ResultType", "")) in~ ("Success", "OK") or toint(column_ifexists("httpStatusCode_d", 0)) between (200 .. 299));
+  // Storage data plane: AuthenticationType inclui AccountSAS, ServiceSAS e UserDelegationSAS (has "SAS") e AccountKey.
+  let StUse = union isfuzzy=true
+      (datatable(TimeGenerated:datetime, AcctKey:string, SrcIp:string, Auth:string, Op:string, Code:int)[]),
+      (StorageBlobLogs
+       | where TimeGenerated > ago(LookbackH + BaselineD)
+       | where AuthenticationType has "SAS" or AuthenticationType =~ "AccountKey"
+       | project TimeGenerated, AcctKey = tolower(extract(StorageRegex, 1, tolower(column_ifexists("_ResourceId", "")))), SrcIp = CleanIp(tostring(CallerIpAddress)),
+                 Auth = tostring(AuthenticationType), Op = tostring(OperationName), Code = toint(StatusCode));
+  // Databases: SQL and Cosmos DB normalized to the same shape (Ok with default false).
+  let DbUse = union isfuzzy=true
+      (datatable(TimeGenerated:datetime, DbKey:string, ClientIp:string, Principal:string, Ok:bool)[]),
+      (SQLSecurityAuditEvents
+       | where TimeGenerated > ago(LookbackH + BaselineD)
+       | project TimeGenerated, DbKey = tolower(extract(ServerRegex, 1, tolower(column_ifexists("_ResourceId", "")))),
+                 ClientIp = tostring(column_ifexists("ClientIp", "")),
+                 Principal = tostring(column_ifexists("ServerPrincipalName", "")),
+                 Ok = tobool(column_ifexists("Succeeded", false))),
+      (CDBDataPlaneRequests
+       | where TimeGenerated > ago(LookbackH + BaselineD)
+       | project TimeGenerated, DbKey = tolower(extract(ServerRegex, 1, tolower(column_ifexists("_ResourceId", "")))),
+                 ClientIp = tostring(column_ifexists("ClientIpAddress", "")),
+                 Principal = tostring(column_ifexists("AadPrincipalId", "")),
+                 Ok = toint(column_ifexists("StatusCode", 0)) between (200 .. 299));
+  // Presence measured on the BASE tables (take 1), before any attack filter: separates "no attack" from "dead source".
+  let Presence = union isfuzzy=true
+      (datatable(Src:string, Events:long)[]),
+      (AzureActivity | where TimeGenerated > ago(LookbackH) | take 1 | summarize Events = count() | extend Src = "AzureActivity"),
+      (AZKVAuditLogs | where TimeGenerated > ago(LookbackH) | take 1 | summarize Events = count() | extend Src = "AZKVAuditLogs_or_AzureDiagnostics"),
+      (AzureDiagnostics | where TimeGenerated > ago(LookbackH) and ResourceProvider == "MICROSOFT.KEYVAULT" | take 1 | summarize Events = count() | extend Src = "AZKVAuditLogs_or_AzureDiagnostics"),
+      (StorageBlobLogs | where TimeGenerated > ago(LookbackH) | take 1 | summarize Events = count() | extend Src = "StorageBlobLogs"),
+      (SQLSecurityAuditEvents | where TimeGenerated > ago(LookbackH) | take 1 | summarize Events = count() | extend Src = "SQLSecurityAuditEvents_or_CDBDataPlaneRequests"),
+      (CDBDataPlaneRequests | where TimeGenerated > ago(LookbackH) | take 1 | summarize Events = count() | extend Src = "SQLSecurityAuditEvents_or_CDBDataPlaneRequests");
+  let ObservedArr = coalesce(toscalar(Presence | summarize Events = sum(Events) by Src | where Events > 0 | summarize make_set(Src)), dynamic([]));
+  let HasKv = set_has_element(ObservedArr, "AZKVAuditLogs_or_AzureDiagnostics");
+  let HasSt = set_has_element(ObservedArr, "StorageBlobLogs");
+  let HasDb = set_has_element(ObservedArr, "SQLSecurityAuditEvents_or_CDBDataPlaneRequests");
+  // Baseline per plane: without source data before the window, nothing is called a never-seen origin.
+  let BaselineKvOk = toscalar(KvOps | where TimeGenerated <= ago(LookbackH) | take 1 | count) > 0;
+  let BaselineStOk = toscalar(StUse | where TimeGenerated <= ago(LookbackH) | take 1 | count) > 0;
+  let BaselineDbOk = toscalar(DbUse | where TimeGenerated <= ago(LookbackH) | take 1 | count) > 0;
+  let MissingArr = array_concat(set_difference(ExpectedArr, ObservedArr),
+      iff(HasKv and not(BaselineKvOk), dynamic(["Baseline: Key Vault"]), dynamic([])),
+      iff(HasSt and not(BaselineStOk), dynamic(["Baseline: Storage"]), dynamic([])),
+      iff(HasDb and not(BaselineDbOk), dynamic(["Baseline: databases"]), dynamic([])));
+  let CovAll = case(array_length(MissingArr) == 0, "Complete", array_length(ObservedArr) == 0, "Blind", "Partial");
+  // ---------- R1: Key Vault ----------
+  let KvControl = Arm
+      | where Op in ("microsoft.keyvault/vaults/accesspolicies/write", "microsoft.keyvault/vaults/write", "microsoft.keyvault/vaults/delete", "microsoft.keyvault/locations/deletedvaults/purge/action")
+          or (Op == "microsoft.authorization/roleassignments/write" and Rid has "microsoft.keyvault/vaults")
+      | extend Kind = case(Op has "purge", "Purge",
+                           Op has "delete", "VaultDelete",
+                           Op has "accesspolicies", "AccessPolicy",
+                           Op has "roleassignments", "Rbac",
+                           Body matches regex @"enablesoftdelete.{0,4}false" or Body matches regex @"enablepurgeprotection.{0,4}false", "SoftDeleteTamper",
+                           Body has_any ("networkacls", "defaultaction", "iprules", "publicnetworkaccess"), "Firewall",
+                           "VaultWrite")
+      | extend VaultKey = tolower(extract(VaultRegex, 1, Rid));
+  let KvKnown = KvOps
+      | where TimeGenerated <= ago(LookbackH) and Ok
+      | summarize by Actor, SrcIp
+      | extend Known = true;
+  let KvBurst = KvOps
+      | where TimeGenerated > ago(LookbackH)
+      | where Op in~ ("SecretGet", "SecretList", "SecretListVersions", "KeyGet", "KeyList", "KeyListVersions", "CertificateGet", "CertificateList", "CertificateListVersions")
+      | extend VaultKey = extract(VaultRegex, 1, Rid)
+      | summarize Reads = count(), OkReads = countif(Ok), DistinctObjects = dcount(Obj),
+                  FirstRead = min(TimeGenerated), LastRead = max(TimeGenerated)
+                  by Actor, SrcIp, VaultKey, Win = bin(TimeGenerated, BurstWindow)
+      | where Reads >= KvBurstReads or DistinctObjects >= KvBurstObjects
+      | lookup kind=leftouter KvKnown on Actor, SrcIp
+      | extend NewOrigin = BaselineKvOk and isnull(Known);
+  let KvCorrJoin = KvControl
+      | where isnotempty(VaultKey) and Kind != "Purge"
+      | join kind=inner (KvBurst | where OkReads > 0) on VaultKey
+      | where FirstRead between (TimeGenerated .. (TimeGenerated + CorrWindow))
+      | extend SpanMinutes = datetime_diff("minute", FirstRead, TimeGenerated);
+  let KvCorrelated = KvCorrJoin
+      | project DetectionTimeUtc = FirstRead,
+          Priority = iff(NewOrigin, "P1", "P2"),
+          HuntId = "H03-01-R1",
+          StageConfirmed = "Effect confirmed",
+          PrimaryEntity = VaultKey,
+          SecondaryEntities = bag_pack("Caller", Caller, "CallerIp", CallerIp, "Actor", Actor, "SrcIp", SrcIp),
+          SummaryNaturalEN = strcat("Key Vault change (", Kind, ") followed within ", tostring(SpanMinutes), " min by burst reads of secrets/keys (", tostring(Reads), " reads, ", tostring(DistinctObjects), " objects). New origin: ", tostring(NewOrigin), "."),
+          TechnicalEvidence = bag_pack("ExpectedSources", ExpectedArr, "MissingSources", MissingArr, "SpanMinutes", SpanMinutes, "ControlKind", Kind, "Reads", Reads, "DistinctObjects", DistinctObjects, "NewOrigin", NewOrigin, "Window", "30m", "IsSynthetic", false),
+          ObservedSources = ObservedArr,
+          CoverageStatus = iff(HasKv, "Complete", "Partial"),
+          ExposureContext = "GraphUnavailable";
+  // Only control events actually correlated are output: Purge and VaultDelete never enter KvCorrJoin.
+  let KvControlAlone = KvControl
+      | join kind=leftanti (KvCorrJoin | project VaultKey, TimeGenerated, Op) on VaultKey, TimeGenerated, Op
+      | project DetectionTimeUtc = TimeGenerated,
+          Priority = "P2",
+          HuntId = "H03-01-R1",
+          StageConfirmed = iff(Kind in ("Purge", "VaultDelete", "SoftDeleteTamper"), "Impact/Persistence", "Effect confirmed"),
+          PrimaryEntity = iff(isnotempty(VaultKey), VaultKey, Rid),
+          SecondaryEntities = bag_pack("Caller", Caller, "CallerIp", CallerIp),
+          SummaryNaturalEN = strcat("Sensitive Key Vault change (", Kind, ") with no related burst read in the window. It may be legitimate administration; confirm with the owner."),
+          TechnicalEvidence = bag_pack("ExpectedSources", ExpectedArr, "MissingSources", MissingArr, "SpanMinutes", long(null), "ControlKind", Kind, "Operation", Op, "IsSynthetic", false),
+          ObservedSources = ObservedArr,
+          CoverageStatus = iff(HasKv, "Complete", "Partial"),
+          ExposureContext = "GraphUnavailable";
+  let KvBurstAlone = KvBurst
+      | where NewOrigin
+      | join kind=leftanti (KvControl | where isnotempty(VaultKey) | project VaultKey) on VaultKey
+      | project DetectionTimeUtc = FirstRead,
+          Priority = "P2",
+          HuntId = "H03-01-R1",
+          StageConfirmed = iff(OkReads > 0, "Effect confirmed", "Probing"),
+          PrimaryEntity = VaultKey,
+          SecondaryEntities = bag_pack("Actor", Actor, "SrcIp", SrcIp),
+          SummaryNaturalEN = strcat("Burst read of Key Vault by an identity/origin with no history in the 14 days before the window (", tostring(Reads), " reads, ", tostring(OkReads), " successful)."),
+          TechnicalEvidence = bag_pack("ExpectedSources", ExpectedArr, "MissingSources", MissingArr, "SpanMinutes", datetime_diff("minute", LastRead, FirstRead), "Reads", Reads, "DistinctObjects", DistinctObjects, "IsSynthetic", false),
+          ObservedSources = ObservedArr,
+          CoverageStatus = iff(HasKv, "Complete", "Partial"),
+          ExposureContext = "GraphUnavailable";
+  let KvObjectPurge = KvOps
+      | where TimeGenerated > ago(LookbackH) and Op in~ ("SecretPurge", "KeyPurge", "CertificatePurge")
+      | project DetectionTimeUtc = TimeGenerated,
+          Priority = "P2",
+          HuntId = "H03-01-R1",
+          StageConfirmed = "Impact/Persistence",
+          PrimaryEntity = Rid,
+          SecondaryEntities = bag_pack("Actor", Actor, "SrcIp", SrcIp, "Object", Obj),
+          SummaryNaturalEN = "Permanent purge of a Key Vault secret, key or certificate (bypasses soft-delete protection).",
+          TechnicalEvidence = bag_pack("ExpectedSources", ExpectedArr, "MissingSources", MissingArr, "SpanMinutes", long(null), "Operation", Op, "IsSynthetic", false),
+          ObservedSources = ObservedArr,
+          CoverageStatus = iff(HasKv, "Complete", "Partial"),
+          ExposureContext = "GraphUnavailable";
+  // ---------- R2: Storage (listKeys/regenerateKey -> use of SAS or account key) ----------
+  // SAS generation is local (account key) and produces no event; the useful signal is the later use in StorageBlobLogs.
+  let StKeyOps = Arm
+      | where Op in ("microsoft.storage/storageaccounts/listkeys/action", "microsoft.storage/storageaccounts/regeneratekey/action", "microsoft.storage/storageaccounts/listaccountsas/action", "microsoft.storage/storageaccounts/listservicesas/action")
+      | extend AcctKey = tolower(extract(StorageRegex, 1, Rid)), KeyOp = tostring(split(Op, "/")[-2]);
+  let StKnown = StUse
+      | where TimeGenerated <= ago(LookbackH) and Code between (200 .. 299)
+      | summarize by AcctKey, SrcIp
+      | extend Known = true;
+  let StBurst = StUse
+      | where TimeGenerated > ago(LookbackH) and Code between (200 .. 299)
+      | summarize Ops = count(), FirstUse = min(TimeGenerated), LastUse = max(TimeGenerated), AuthSet = make_set(Auth, 4) by AcctKey, SrcIp
+      | where Ops >= StorageBurstOps
+      | lookup kind=leftouter StKnown on AcctKey, SrcIp
+      | where BaselineStOk and isnull(Known);
+  let StCorrJoin = StKeyOps
+      | where isnotempty(AcctKey)
+      | join kind=inner StBurst on AcctKey
+      | where FirstUse between (TimeGenerated .. (TimeGenerated + CorrWindow))
+      | extend SpanMinutes = datetime_diff("minute", FirstUse, TimeGenerated);
+  let StCorrelated = StCorrJoin
+      | project DetectionTimeUtc = FirstUse,
+          Priority = "P1",
+          HuntId = "H03-01-R2",
+          StageConfirmed = "Effect confirmed",
+          PrimaryEntity = AcctKey,
+          SecondaryEntities = bag_pack("Caller", Caller, "CallerIp", CallerIp, "SrcIp", SrcIp),
+          SummaryNaturalEN = strcat("Storage account operation ", KeyOp, " followed within ", tostring(SpanMinutes), " min by data access via SAS/account key from a new origin (", tostring(Ops), " successful operations)."),
+          TechnicalEvidence = bag_pack("ExpectedSources", ExpectedArr, "MissingSources", MissingArr, "SpanMinutes", SpanMinutes, "KeyOperation", KeyOp, "Ops", Ops, "AuthTypes", AuthSet, "IsSynthetic", false),
+          ObservedSources = ObservedArr,
+          CoverageStatus = iff(HasSt, "Complete", "Partial"),
+          ExposureContext = "GraphUnavailable";
+  let StKeyAlone = StKeyOps
+      | join kind=leftanti (StCorrJoin | project AcctKey, TimeGenerated, Op) on AcctKey, TimeGenerated, Op
+      | project DetectionTimeUtc = TimeGenerated,
+          Priority = iff(KeyOp == "regeneratekey", "P2", "P3"),
+          HuntId = "H03-01-R2",
+          StageConfirmed = iff(KeyOp == "regeneratekey", "Effect confirmed", "Hypothesis"),
+          PrimaryEntity = iff(isnotempty(AcctKey), AcctKey, Rid),
+          SecondaryEntities = bag_pack("Caller", Caller, "CallerIp", CallerIp),
+          SummaryNaturalEN = strcat("Storage account key/SAS operation (", KeyOp, ") with no related SAS/key use from a new origin in the window."),
+          TechnicalEvidence = bag_pack("ExpectedSources", ExpectedArr, "MissingSources", MissingArr, "SpanMinutes", long(null), "KeyOperation", KeyOp, "IsSynthetic", false),
+          ObservedSources = ObservedArr,
+          CoverageStatus = iff(HasSt, "Complete", "Partial"),
+          ExposureContext = "GraphUnavailable";
+  let StBurstAlone = StBurst
+      | join kind=leftanti (StKeyOps | where isnotempty(AcctKey) | project AcctKey) on AcctKey
+      | project DetectionTimeUtc = FirstUse,
+          Priority = "P2",
+          HuntId = "H03-01-R2",
+          StageConfirmed = "Effect confirmed",
+          PrimaryEntity = AcctKey,
+          SecondaryEntities = bag_pack("SrcIp", SrcIp),
+          SummaryNaturalEN = strcat("Storage data access via SAS/account key from an origin unseen in the 14 days before the window (", tostring(Ops), " operations), with no key operation on the control plane in the window."),
+          TechnicalEvidence = bag_pack("ExpectedSources", ExpectedArr, "MissingSources", MissingArr, "SpanMinutes", datetime_diff("minute", LastUse, FirstUse), "Ops", Ops, "AuthTypes", AuthSet, "IsSynthetic", false),
+          ObservedSources = ObservedArr,
+          CoverageStatus = iff(HasSt, "Complete", "Partial"),
+          ExposureContext = "GraphUnavailable";
+  // ---------- R3: SQL/Cosmos (firewall opened -> data plane access within 30 min) ----------
+  // WorldOpen = 0.0.0.0/0 or up to 255.255.255.255; AzureServicesOnly = 0.0.0.0 rule (Azure services, Cosmos AzureServicesOnly).
+  let DbFwChanges = Arm
+      | where Op in ("microsoft.sql/servers/firewallrules/write", "microsoft.dbforpostgresql/flexibleservers/firewallrules/write", "microsoft.dbformysql/flexibleservers/firewallrules/write", "microsoft.documentdb/databaseaccounts/write")
+      | extend WorldOpen = Body matches regex @"0\.0\.0\.0/0|255\.255\.255\.255"
+      | extend AzSvcOnly = not(WorldOpen) and Body matches regex @"(?:^|[^0-9.])0\.0\.0\.0(?:[^0-9./]|$)"
+      | extend FwKind = case(WorldOpen, "WorldOpen", AzSvcOnly, "AzureServicesOnly", "Other")
+      | extend DbKey = tolower(extract(ServerRegex, 1, Rid));
+  let DbKnown = DbUse
+      | where TimeGenerated <= ago(LookbackH) and Ok
+      | summarize by DbKey, ClientIp
+      | extend Known = true;
+  let DbRecent = DbUse
+      | where TimeGenerated > ago(LookbackH) and Ok and isnotempty(ClientIp)
+      | summarize Accesses = count(), FirstAccess = min(TimeGenerated), LastAccess = max(TimeGenerated), Principals = make_set(Principal, 5) by DbKey, ClientIp
+      | lookup kind=leftouter DbKnown on DbKey, ClientIp
+      | extend NewIp = BaselineDbOk and isnull(Known);
+  let DbCorrJoin = DbFwChanges
+      | where isnotempty(DbKey)
+      | join kind=inner DbRecent on DbKey
+      | where FirstAccess between (TimeGenerated .. (TimeGenerated + CorrWindow))
+      | extend SpanMinutes = datetime_diff("minute", FirstAccess, TimeGenerated);
+  let DbCorrelated = DbCorrJoin
+      | project DetectionTimeUtc = FirstAccess,
+          Priority = iff(NewIp, "P1", "P2"),
+          HuntId = "H03-01-R3",
+          StageConfirmed = "Effect confirmed",
+          PrimaryEntity = DbKey,
+          SecondaryEntities = bag_pack("Caller", Caller, "CallerIp", CallerIp, "ClientIp", ClientIp),
+          SummaryNaturalEN = strcat("Firewall rule changed (", FwKind, ") and database access within ", tostring(SpanMinutes), " min. New client IP: ", tostring(NewIp), "."),
+          TechnicalEvidence = bag_pack("ExpectedSources", ExpectedArr, "MissingSources", MissingArr, "SpanMinutes", SpanMinutes, "FirewallKind", FwKind, "NewClientIp", NewIp, "Accesses", Accesses, "Principals", Principals, "IsSynthetic", false),
+          ObservedSources = ObservedArr,
+          CoverageStatus = iff(HasDb, "Complete", "Partial"),
+          ExposureContext = "GraphUnavailable";
+  let DbFwAlone = DbFwChanges
+      | where FwKind in ("WorldOpen", "AzureServicesOnly")
+      | join kind=leftanti (DbCorrJoin | project DbKey, TimeGenerated, Op) on DbKey, TimeGenerated, Op
+      | project DetectionTimeUtc = TimeGenerated,
+          Priority = iff(FwKind == "WorldOpen", "P2", "P3"),
+          HuntId = "H03-01-R3",
+          StageConfirmed = "Attempt",
+          PrimaryEntity = DbKey,
+          SecondaryEntities = bag_pack("Caller", Caller, "CallerIp", CallerIp),
+          SummaryNaturalEN = iff(HasDb, strcat("Database firewall changed (", FwKind, ") with no related data plane access in the window."), strcat("Database firewall changed (", FwKind, "). WARNING: data plane auditing (SQL Auditing / Cosmos DataPlaneRequests) is not arriving; later access cannot be observed.")),
+          TechnicalEvidence = bag_pack("ExpectedSources", ExpectedArr, "MissingSources", MissingArr, "SpanMinutes", long(null), "FirewallKind", FwKind, "IsSynthetic", false),
+          ObservedSources = ObservedArr,
+          CoverageStatus = iff(HasDb, "Complete", "Partial"),
+          ExposureContext = "GraphUnavailable";
+  let Findings = union KvCorrelated, KvControlAlone, KvBurstAlone, KvObjectPurge, StCorrelated, StKeyAlone, StBurstAlone, DbCorrelated, DbFwAlone;
+  let FindingCount = toscalar(Findings | count);
+  // Control row: zero findings OR any expected source missing (explicit notice of a disabled data plane).
+  let Control = print Probe = 1
+      | where FindingCount == 0 or array_length(MissingArr) > 0
+      | project DetectionTimeUtc = now(),
+          Priority = "Coverage",
+          HuntId = "H03-01-CTRL",
+          StageConfirmed = "Control",
+          PrimaryEntity = "H03-01",
+          SecondaryEntities = bag_pack("Scope", "CoverageControl"),
+          SummaryNaturalEN = strcat(iff(FindingCount == 0, "No findings in the sources that answered. ", "Findings present, but with partial coverage. "), "Sources or baselines missing in the ", toint(LookbackH / 1h), " h window: ", tostring(MissingArr), ". A missing data plane (Key Vault, Storage, SQL, Cosmos) means blindness, not safety."),
+          TechnicalEvidence = bag_pack("ExpectedSources", ExpectedArr, "MissingSources", MissingArr, "SpanMinutes", long(null), "FindingCount", FindingCount, "IsSynthetic", false),
+          ObservedSources = ObservedArr,
+          CoverageStatus = CovAll,
+          ExposureContext = "GraphUnavailable";
+  union Findings, Control
+  | project DetectionTimeUtc, Priority, HuntId, StageConfirmed = case(StageConfirmed == "Effect confirmed", "Effect confirmed", StageConfirmed == "Attempt", "Attempt", StageConfirmed == "Control", "Control", StageConfirmed == "Hypothesis", "Hypothesis", StageConfirmed), PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext
+  | sort by DetectionTimeUtc desc

@@ -1,0 +1,47 @@
+id: aa143eb4-909d-5503-b6ae-4347c014ea27
+name: 'ANTI-ARTEX hunt 18: External exposure from Defender EASM and attempts seen'
+description: 'Finds exposed assets with an exploited CVE, a risky open port or a high severity EASM finding, and attempts seen against them.'
+description-detailed: 'Exposed assets with an exploited CVE, a risky open port or a high EASM finding, and attempts seen.'
+requiredDataConnectors:
+  - connectorId: CEF
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: CefAma
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: WAF
+    dataTypes:
+      - AGWFirewallLogs
+      - AzureDiagnostics
+tactics:
+  - Reconnaissance
+  - InitialAccess
+relevantTechniques:
+  - T1595
+  - T1190
+  - T1133
+query: |-
+  // ARTEX v8.0 - Hunt 18: Where the attacker aims (external exposure from Defender EASM and attempts seen).
+  // MITRE T1595, T1190, T1133. Read only. Without EASM data the INFO row says so: unknown, not clean.
+  // Shared by the EASM rule and hunts (expanded by the Content Hub build). One row per exposure reason and EASM export.
+  // Data: a Defender EASM data connection to this workspace with both asset data and attack surface insights, approved
+  // assets only: https://learn.microsoft.com/en-us/azure/external-attack-surface-management/data-connections
+  // Column names with the _s and _t suffixes, as in https://github.com/Azure/MDEASM-Solutions; names without suffix are
+  // also read. Exploited CVEs: https://www.cisa.gov/known-exploited-vulnerabilities-catalog
+  // The logic is in the function ANTIARTEX_hunt_18_easm_exposure, installed by this solution (Parsers/ANTIARTEX_hunt_18_easm_exposure.yaml), with its sources and comments.
+  ANTIARTEX_hunt_18_easm_exposure
+  | extend HostName = iff(AssetType in~ ("Host", "Domain") and Asset !contains "://", Asset, ""), IPAddress = iff(AssetType =~ "IP Address" and (isnotnull(parse_ipv4(Asset)) or isnotempty(parse_ipv6(Asset))), Asset, ""), Url = iff(AssetType =~ "Page" and Asset contains "://", Asset, "")
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: FullName
+        columnName: HostName
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPAddress
+  - entityType: URL
+    fieldMappings:
+      - identifier: Url
+        columnName: Url
+version: '3.5.0'

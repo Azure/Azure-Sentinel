@@ -1,0 +1,48 @@
+id: '6d05c0bc-19eb-5502-8474-69c4413184d7'
+name: 'ANTI-ARTEX hunt 10: Password spray, risky sign-ins and privilege persistence'
+description: 'Identifies Entra ID password spraying, risky sign-ins, privilege persistence and evidence that credentials were rotated.'
+description-detailed: 'Entra password spraying, risky sign-ins, privilege persistence and rotation proof.'
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - AADNonInteractiveUserSignInLogs
+      - AADServicePrincipalRiskEvents
+      - AADServicePrincipalSignInLogs
+      - AADUserRiskEvents
+      - AuditLogs
+      - SigninLogs
+  - connectorId: AzureActivity
+    dataTypes:
+      - AzureActivity
+  - connectorId: AzureKeyVault
+    dataTypes:
+      - KeyVaultData
+tactics:
+  - CredentialAccess
+  - InitialAccess
+  - Persistence
+  - PrivilegeEscalation
+relevantTechniques:
+  - T1110.003
+  - T1078.004
+  - T1098.003
+query: |-
+  // ARTEX v8.0 - Hunt 10: Identity (Entra ID / M365) Password Spray, High-Risk Sign-ins, Privilege Persistence & Rotation Proof
+  // Primary sources:
+  // - Microsoft Security Blog Storm-0940 / ARTEX (21 Oct & 25 Nov 2026): https://www.microsoft.com/en-us/security/blog/2026/11/25/what-defenders-need-to-know-artex-agentic-ai-framework-threat-actors-abuse/
+  // - FBI PSA261205 (05 Dec 2026): https://www.ic3.gov/PSA/2026/PSA261205
+  // - Microsoft Learn SigninLogs & AuditLogs: https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/signinlogs
+  //
+  // The logic is in the function ANTIARTEX_hunt_10_identity_entra_spray_and_persistence, installed by this solution (Parsers/ANTIARTEX_hunt_10_identity_entra_spray_and_persistence.yaml), with its sources and comments.
+  ANTIARTEX_hunt_10_identity_entra_spray_and_persistence
+  | extend IpAddr = iff(Affected startswith_cs "IP: " and Affected !contains "/" and (isnotnull(parse_ipv4(substring(Affected, 4))) or isnotempty(parse_ipv6(substring(Affected, 4)))), substring(Affected, 4), ""), AccountName = coalesce(extract(@"^(?:User|Account): ([^\s,;|/]+)$", 1, Affected), extract(@"^[A-Za-z][A-Za-z ]*: ([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, Affected))
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+version: '3.5.0'

@@ -1,0 +1,49 @@
+id: f5c5052b-3f47-58b0-95ed-7b0215720ec1
+name: 'ANTI-ARTEX H02-04: Linux and non-IIS web server compromise'
+description: 'Identifies non-IIS web servers with shell bursts, web shells, cron jobs or reverse shells.'
+description-detailed: 'Non-IIS web servers with shell bursts, web shells, cron jobs or reverse shells.'
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceFileEvents
+      - DeviceInfo
+      - DeviceNetworkEvents
+      - DeviceProcessEvents
+  - connectorId: Syslog
+    dataTypes:
+      - Syslog
+  - connectorId: SyslogAma
+    dataTypes:
+      - Syslog
+tactics:
+  - InitialAccess
+  - Execution
+  - Persistence
+relevantTechniques:
+  - T1190
+  - T1059.004
+  - T1505.003
+  - T1053.003
+query: |-
+  // H02-04 | Variante B (Microsoft Sentinel / Log Analytics) | Lote 2
+  // Servidores web Linux/Windows no MDE (nginx, apache2, httpd, php-fpm, java/Tomcat, node, dotnet/Kestrel) gerando burst de
+  // shells/interpreters (sh, bash, python, curl, wget) within 5-15 min, corroborated by a write to webroot/cron/systemd or by an
+  // outbound connection (reverse shell) to a public IP. prev() measures the cadence between children of the same parent process.
+  // Syslog (when collected) adds the hypothesis of a crontab change by a web service account.
+  // Contrato Dual de 12 campos. Valores de enum em ASCII (ex.: "Impact/Persistence", "Hypothesis").
+  // Native Device* tables use Timestamp as the occurrence clock. Each table is read through union isfuzzy=true with an
+  // empty datatable of the same schema: a missing table does not break the query and appears in MissingSources.
+  // No graph in Sentinel: ExposureContext = GraphUnavailable.
+  // The logic is in the function ANTIARTEX_H02_04, installed by this solution (Parsers/ANTIARTEX_H02_04.yaml), with its sources and comments.
+  ANTIARTEX_H02_04
+  | extend IpAddr = iff(PrimaryEntity !contains "/" and (isnotnull(parse_ipv4(PrimaryEntity)) or isnotempty(parse_ipv6(PrimaryEntity))), PrimaryEntity, ""), AccountName = extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, PrimaryEntity)
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+version: '3.5.0'

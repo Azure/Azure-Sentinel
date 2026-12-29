@@ -1,0 +1,45 @@
+id: e4f2eb8d-eaf4-57f3-af65-622dbddad8b7
+name: 'ANTI-ARTEX H01-02: Password spray, device code, Conditional Access and PIM abuse'
+description: 'Identifies password spraying at machine speed, stolen device code sessions and Conditional Access or PIM changes.'
+description-detailed: 'Machine-speed password spraying, stolen Device Code sessions, Conditional Access or PIM changes.'
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - AADNonInteractiveUserSignInLogs
+      - AuditLogs
+      - MicrosoftGraphActivityLogs
+      - SigninLogs
+  - connectorId: Office365
+    dataTypes:
+      - OfficeActivity
+tactics:
+  - CredentialAccess
+  - DefenseEvasion
+  - Persistence
+  - PrivilegeEscalation
+relevantTechniques:
+  - T1110.003
+  - T1528
+  - T1556.009
+  - T1098.003
+query: |-
+  // H01-02 | Variante B (Microsoft Sentinel / Log Analytics) | Lote 2
+  // Entra users: distributed spray, Device Code + device registration, OAuth consent -> use,
+  // Conditional Access, Token Protection bypass/replay e ativacao PIM anomala.
+  // Contrato Dual de 12 campos. Valores de enum em ASCII (ex.: "Impact/Persistence", "Hypothesis").
+  // Each table is read through union isfuzzy=true with an empty datatable of the same schema: a missing table does not break the query
+  // and appears in MissingSources (zero findings with a missing source is never silence).
+  // User key = lowercase UPN (OfficeActivity and AuditLogs expose UPN). No graph in Sentinel: GraphUnavailable.
+  // The logic is in the function ANTIARTEX_H01_02, installed by this solution (Parsers/ANTIARTEX_H01_02.yaml), with its sources and comments.
+  ANTIARTEX_H01_02
+  | extend IpAddr = iff(PrimaryEntity !contains "/" and (isnotnull(parse_ipv4(PrimaryEntity)) or isnotempty(parse_ipv6(PrimaryEntity))), PrimaryEntity, ""), AccountName = extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, PrimaryEntity)
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+version: '3.5.0'

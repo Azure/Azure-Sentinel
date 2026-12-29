@@ -1,0 +1,260 @@
+id: 6824d7a1-68d0-5c76-ab18-ba424b636664
+Function:
+  Title: 'ANTI-ARTEX H01-01: Workload identities from new origins'
+  Version: '3.5.0'
+  LastUpdated: '2026-12-28'
+Category: Microsoft Sentinel Parser
+FunctionName: ANTIARTEX_H01_01
+FunctionAlias: ANTIARTEX_H01_01
+FunctionQuery: |-
+  // H01-01 (Variante B - Sentinel / Log Analytics): workload identity (Service Principal e Managed Identity).
+  // Three mandatory branches (parity with sentinel/rules/01 and 02, which stay unchanged):
+  //   R1 P3: NEW origin with success (no "failure -> success" gate).
+  //   R2 P2: ISOLATED credential/role change (SPN: AuditLogs; MI: AzureActivity roleAssignments/write).
+  //   R3 P1: full chain new origin -> change within 60 min (fast <= 15 min); secondary window 24 h = P2.
+  // Previous failure and "3+ resources" are score MODIFIERS in TechnicalEvidence, NOT gates.
+  // Origin = /24 prefix (IPv4) or approximate /64 (IPv6); ASN is not a reliable column in these logs. Validate in the tenant.
+  // Graph -> sign-in in LA: MicrosoftGraphActivityLogs.SignInActivityId == UniqueTokenIdentifier (own column: UniqueTokenId).
+  // Without ExposureGraph*: ExposureContext = "GraphUnavailable". Validate in the tenant: columns of AADManagedIdentitySignInLogs.
+  let Lookback = 24h;
+  let BaselineStart = 30d;
+  let MinBaselineEvents = 5;
+  let ChainWindowMin = 60;
+  let FastChainMin = 15;
+  let SecondaryWindowMin = 1440;
+  // Recent covers Lookback + 24 h so that a new origin whose change happens within 24 h is not lost (A-L1-02).
+  let RecentWindow = Lookback + 24h;
+  let PrivRoleIds = dynamic(["8e3af657-a8ff-443c-a75c-2fe8c4bcb635", "b24988ac-6180-42a0-ab88-20f7382dd24c", "18d7d88d-d35e-4fb5-a5c3-7773c20a72d9"]);
+  // IPv4: /24; IPv6: /64 canonico via parse_ipv6_mask (cobre enderecos comprimidos).
+  let OriginKey = (ip:string) {
+      iff(ip contains ":", tostring(parse_ipv6_mask(ip, 64)), extract(@"^(\d{1,3}\.\d{1,3}\.\d{1,3})\.", 1, ip))
+  };
+  let SpnSignIn = union isfuzzy=true
+      (AADServicePrincipalSignInLogs
+       | where TimeGenerated > ago(RecentWindow + BaselineStart)
+       | project TimeGenerated = coalesce(todatetime(column_ifexists("CreatedDateTime", datetime(null))), TimeGenerated), ServicePrincipalId = tostring(ServicePrincipalId), ServicePrincipalName = tostring(ServicePrincipalName), AppId = tostring(AppId), IPAddress = tostring(IPAddress), ResultType = tostring(ResultType), ResourceDisplayName = tostring(ResourceDisplayName), UniqueTokenIdentifier = tostring(UniqueTokenIdentifier)
+       | extend PrincipalType = "ServicePrincipal", Src = "AADServicePrincipalSignInLogs"),
+      (AADManagedIdentitySignInLogs
+       | where TimeGenerated > ago(RecentWindow + BaselineStart)
+       | project TimeGenerated = coalesce(todatetime(column_ifexists("CreatedDateTime", datetime(null))), TimeGenerated), ServicePrincipalId = tostring(ServicePrincipalId), ServicePrincipalName = tostring(ServicePrincipalName), AppId = tostring(AppId), IPAddress = tostring(IPAddress), ResultType = tostring(ResultType), ResourceDisplayName = tostring(ResourceDisplayName), UniqueTokenIdentifier = tostring(UniqueTokenIdentifier)
+       | extend PrincipalType = "ManagedIdentity", Src = "AADManagedIdentitySignInLogs"),
+      (datatable(TimeGenerated:datetime, ServicePrincipalId:string, ServicePrincipalName:string, AppId:string, IPAddress:string, ResultType:string, ResourceDisplayName:string, UniqueTokenIdentifier:string, PrincipalType:string, Src:string)[])
+      | where isnotempty(ServicePrincipalId)
+      | extend SourceOrigin = OriginKey(IPAddress), IsSuccess = (ResultType == "0");
+  let AppMap = SpnSignIn | summarize MapSp = take_any(ServicePrincipalId) by MapAppId = AppId;
+  let AppMapA = AppMap | project MapAppIdA = MapAppId, MapSpA = MapSp;
+  let AppMapT = AppMap | project MapAppIdT = MapAppId, MapSpT = MapSp;
+  // Baseline: the days from BaselineStart before the analyzed window. Without any sign-in there, no new origin or dormancy is claimed.
+  let BaselineOk = toscalar(SpnSignIn | where TimeGenerated < ago(RecentWindow) | count) > 0;
+  let Baseline = SpnSignIn
+      | where TimeGenerated < ago(RecentWindow) and IsSuccess and isnotempty(SourceOrigin)
+      | summarize BaselineEvents = count(), KnownOrigins = make_set(SourceOrigin, 500) by ServicePrincipalId;
+  let Recent = SpnSignIn
+      | where TimeGenerated >= ago(RecentWindow) and isnotempty(SourceOrigin)
+      | summarize
+          FirstSuccess = minif(TimeGenerated, IsSuccess),
+          SuccessCount = countif(IsSuccess),
+          FailureCount = countif(not(IsSuccess)),
+          ResourceCount = dcountif(ResourceDisplayName, IsSuccess),
+          ResourceNames = make_set_if(ResourceDisplayName, IsSuccess, 10),
+          TokenIds = make_set_if(UniqueTokenIdentifier, IsSuccess, 5),
+          SourceIps = make_set(IPAddress, 5),
+          PrincipalType = take_any(PrincipalType),
+          ServicePrincipalName = take_any(ServicePrincipalName),
+          AppId = take_any(AppId)
+          by ServicePrincipalId, SourceOrigin
+      | where SuccessCount > 0;
+  // Dormant SPNs (< MinBaselineEvents sign-ins in the baseline) enter R3 as P2 (never P1) and do not produce R1.
+  let NewOriginAll = Recent
+      | join kind=leftouter Baseline on ServicePrincipalId
+      | extend BaselineEvents = coalesce(BaselineEvents, long(0))
+      | extend Dormant = BaselineEvents < MinBaselineEvents
+      | extend KnownOrigin = iff(isnull(KnownOrigins), false, set_has_element(KnownOrigins, SourceOrigin))
+      | where BaselineOk and (Dormant or not(KnownOrigin));
+  let NewOrigin = NewOriginAll | where not(Dormant);
+  // Graph -> sign-in: SignInActivityId == UniqueTokenIdentifier of the sign-in (own column of Graph in LA: UniqueTokenId).
+  let GraphByToken = union isfuzzy=true
+      (MicrosoftGraphActivityLogs
+       | where TimeGenerated >= ago(RecentWindow)
+       | project SignInActivityId = tostring(SignInActivityId), RequestMethod = tostring(RequestMethod), ResponseStatusCode = toint(ResponseStatusCode)),
+      (datatable(SignInActivityId:string, RequestMethod:string, ResponseStatusCode:int)[])
+      | where isnotempty(SignInActivityId)
+      | summarize GraphCalls = count(), GraphWrites = countif(RequestMethod in ("POST", "PATCH", "PUT", "DELETE")), GraphOk2xx = countif(ResponseStatusCode between (200 .. 299)) by SignInActivityId;
+  let GraphEnrich = NewOriginAll
+      | project ServicePrincipalId, SourceOrigin, TokenIds
+      | mv-expand Token = TokenIds to typeof(string)
+      | join kind=inner GraphByToken on $left.Token == $right.SignInActivityId
+      | summarize GraphCalls = sum(GraphCalls), GraphWrites = sum(GraphWrites), GraphOk2xx = sum(GraphOk2xx) by ServicePrincipalId, SourceOrigin;
+  // Alteracoes: SPN via AuditLogs; MI/SPN via AzureActivity (roleAssignments/write).
+  let AuditChanges = union isfuzzy=true
+      (AuditLogs
+       | where TimeGenerated >= ago(Lookback) and Result =~ "success"
+       | where OperationName has_any ("Add service principal credentials", "Certificates and secrets management", "Add app role assignment to service principal", "Add delegated permission grant", "Consent to application", "Add owner to service principal", "Add owner to application", "Add member to role", "federated")
+       | mv-expand Target = TargetResources
+       // Only SP/Application targets; Application uses the appId mapped to ServicePrincipalId (validate modifiedProperties in the tenant).
+       | where tostring(Target.type) in~ ("ServicePrincipal", "Application")
+       | extend TargetType = tostring(Target.type)
+       | extend TargetAppId = extract(@"(?i)appid[^0-9a-f]{0,24}([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", 1, tostring(Target.modifiedProperties))
+       | project ChangeTime = coalesce(todatetime(ActivityDateTime), TimeGenerated), Operation = tostring(OperationName), CorrelationId = tostring(CorrelationId), TargetType, TargetObjectId = tostring(Target.id), TargetAppId, ActorSp = tostring(InitiatedBy.app.servicePrincipalId), ActorAppId = tostring(InitiatedBy.app.appId), ActorUser = tostring(InitiatedBy.user.id), ChangeIp = coalesce(tostring(InitiatedBy.app.ipAddress), tostring(InitiatedBy.user.ipAddress))
+       | join kind=leftouter AppMapA on $left.ActorAppId == $right.MapAppIdA
+       | join kind=leftouter AppMapT on $left.TargetAppId == $right.MapAppIdT
+       | extend TargetId = iff(TargetType =~ "ServicePrincipal", TargetObjectId, coalesce(MapSpT, "")), ActorSp = iff(isnotempty(ActorSp), ActorSp, coalesce(MapSpA, ""))
+       | extend ChangeSource = "AuditLogs", PrivilegedRole = false
+       | extend CredentialOp = Operation has_any ("credentials", "Certificates and secrets", "federated"), RoleOp = Operation has_any ("app role", "Add member to role", "delegated permission", "Consent to application")
+       | project ChangeTime, Operation, CorrelationId, TargetId, ActorSp, ActorUser, ChangeIp, ChangeSource, PrivilegedRole, CredentialOp, RoleOp),
+      (datatable(ChangeTime:datetime, Operation:string, CorrelationId:string, TargetId:string, ActorSp:string, ActorUser:string, ChangeIp:string, ChangeSource:string, PrivilegedRole:bool, CredentialOp:bool, RoleOp:bool)[]);
+  // AzureActivity: the target is the principalId of the assignment body (not _ResourceId); a human Caller is kept in ActorUser.
+  let ArmChanges = union isfuzzy=true
+      (AzureActivity
+       | where TimeGenerated >= ago(Lookback)
+       | where OperationNameValue =~ "MICROSOFT.AUTHORIZATION/ROLEASSIGNMENTS/WRITE" and ActivityStatusValue in~ ("Success", "Succeeded")
+       | extend PropText = tostring(Properties)
+       | extend CallerIsGuid = tostring(Caller) matches regex @"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+       | extend TargetPrincipalId = extract(@'(?i)principalid\W{1,6}([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})', 1, PropText)
+       | project ChangeTime = TimeGenerated, Operation = tostring(OperationNameValue), CorrelationId = tostring(CorrelationId), TargetId = TargetPrincipalId, ActorSp = iff(CallerIsGuid, tostring(Caller), ""), ActorUser = iff(CallerIsGuid, "", tostring(Caller)), ChangeIp = tostring(CallerIpAddress), PrivilegedRole = PropText has_any (PrivRoleIds)
+       | extend ChangeSource = "AzureActivity", CredentialOp = false, RoleOp = true),
+      (datatable(ChangeTime:datetime, Operation:string, CorrelationId:string, TargetId:string, ActorSp:string, ActorUser:string, ChangeIp:string, ChangeSource:string, PrivilegedRole:bool, CredentialOp:bool, RoleOp:bool)[]);
+  // Each change is linked to the principal as ACTOR (ActorSp) and as TARGET (TargetId): InitiatedBy is not the target.
+  let Changes = union AuditChanges, ArmChanges
+      | extend Cands = pack_array(bag_pack("Id", ActorSp, "Role", "Actor"), bag_pack("Id", TargetId, "Role", "Target"))
+      | mv-expand Cand = Cands
+      | extend LinkedPrincipal = tostring(Cand.Id), LinkRole = tostring(Cand.Role)
+      | where isnotempty(LinkedPrincipal)
+      | project ChangeTime, Operation, CorrelationId, LinkedPrincipal, LinkRole, ChangeIp, ChangeSource, PrivilegedRole, CredentialOp, RoleOp;
+  let PrincipalTypes = SpnSignIn | summarize PrincipalTypeKnown = take_any(PrincipalType) by ServicePrincipalId;
+  let ExpectedSet = dynamic(["AADServicePrincipalSignInLogs", "AADManagedIdentitySignInLogs", "AuditLogs", "AzureActivity", "MicrosoftGraphActivityLogs"]);
+  // Probes RAW tables (take 1): does not report a dead source when the attack filters return no rows (A-L1-01).
+  let ObservedRaw = toscalar(union isfuzzy=true
+      (AADServicePrincipalSignInLogs | where TimeGenerated > ago(Lookback) | take 1 | project Src = "AADServicePrincipalSignInLogs"),
+      (AADManagedIdentitySignInLogs | where TimeGenerated > ago(Lookback) | take 1 | project Src = "AADManagedIdentitySignInLogs"),
+      (AuditLogs | where TimeGenerated > ago(Lookback) | take 1 | project Src = "AuditLogs"),
+      (AzureActivity | where TimeGenerated > ago(Lookback) | take 1 | project Src = "AzureActivity"),
+      (MicrosoftGraphActivityLogs | where TimeGenerated > ago(Lookback) | take 1 | project Src = "MicrosoftGraphActivityLogs"),
+      (datatable(Src:string)[])
+      | where isnotempty(Src)
+      | summarize make_set(Src));
+  let ObservedSet = iff(isnull(ObservedRaw), dynamic([]), ObservedRaw);
+  let MissingSet = array_concat(set_difference(ExpectedSet, ObservedSet), iff(BaselineOk, dynamic([]), dynamic(["Baseline: no sign-in history before the analysed window; new origin and dormancy not measured"])));
+  // R3 chain (core): new origin (includes dormant SPN) + change linked to the principal; MinutesToChange accepts a skew of -5 min.
+  let R3Core = NewOriginAll
+      | join kind=inner Changes on $left.ServicePrincipalId == $right.LinkedPrincipal
+      | extend MinutesToChange = datetime_diff("minute", ChangeTime, FirstSuccess)
+      | where MinutesToChange between (-5 .. SecondaryWindowMin)
+      | extend SameOrigin = (OriginKey(ChangeIp) == SourceOrigin)
+      | summarize
+          MinutesToChange = min(MinutesToChange),
+          LastChange = max(ChangeTime),
+          Ops = make_set(Operation, 10),
+          CredentialOps = countif(CredentialOp),
+          RoleOps = countif(RoleOp),
+          PrivilegedRoleOps = countif(PrivilegedRole),
+          SameOriginChanges = countif(SameOrigin),
+          ChangeSources = make_set(ChangeSource),
+          ServicePrincipalName = take_any(ServicePrincipalName),
+          AppId = take_any(AppId),
+          PrincipalType = take_any(PrincipalType),
+          FirstSuccess = take_any(FirstSuccess),
+          FailureCount = take_any(FailureCount),
+          ResourceCount = take_any(ResourceCount),
+          ResourceNames = take_any(ResourceNames),
+          TokenIds = take_any(TokenIds),
+          SourceIps = take_any(SourceIps),
+          Dormant = take_any(Dormant),
+          BaselineEvents = take_any(BaselineEvents)
+          by ServicePrincipalId, SourceOrigin;
+  // ---------- R1 (P3): new origin with success (pairs already covered by R3 are excluded: deduplication) ----------
+  let BranchR1 = NewOrigin
+      | join kind=leftanti (R3Core | project ServicePrincipalId, SourceOrigin) on ServicePrincipalId, SourceOrigin
+      | join kind=leftouter GraphEnrich on ServicePrincipalId, SourceOrigin
+      | extend Score = 1 + iff(FailureCount > 0, 1, 0) + iff(ResourceCount >= 3, 1, 0) + iff(coalesce(GraphWrites, long(0)) > 0, 1, 0)
+      | project
+          DetectionTimeUtc = todatetime(FirstSuccess),
+          Priority = "P3",
+          HuntId = "H01-01-R1",
+          StageConfirmed = "Attempt",
+          PrimaryEntity = tostring(ServicePrincipalId),
+          SecondaryEntities = bag_pack("ServicePrincipalName", ServicePrincipalName, "AppId", AppId, "SourceOrigin", SourceOrigin, "SourceIps", SourceIps, "Resources", ResourceNames),
+          SummaryNaturalEN = strcat("Application identity ", ServicePrincipalName, " (", PrincipalType, ") signed in successfully from a network origin not seen in the 30 days before the analysed window."),
+          TechnicalEvidence = bag_pack(
+              "PrincipalType", PrincipalType, "BaselineEvents", BaselineEvents, "SuccessCount", SuccessCount,
+              "PriorFailureModifier", FailureCount, "ResourceCountModifier", ResourceCount, "GraphWrites", coalesce(GraphWrites, long(0)), "GraphOk2xx", coalesce(GraphOk2xx, long(0)),
+              "TokenIds", TokenIds, "Score", Score, "Gate", "none-failure-or-3-resources-are-score-only",
+              "ExpectedSources", ExpectedSet, "MissingSources", MissingSet),
+          ObservedSources = ObservedSet,
+          CoverageStatus = iff(array_length(MissingSet) == 0, "Complete", "Partial"),
+          ExposureContext = "GraphUnavailable";
+  // ---------- R2 (P2): isolated credential/role change ----------
+  let BranchR2 = Changes
+      | summarize
+          FirstChange = min(ChangeTime),
+          LastChange = max(ChangeTime),
+          Ops = make_set(Operation, 10),
+          Roles = make_set(LinkRole),
+          CredentialOps = countif(CredentialOp),
+          RoleOps = countif(RoleOp),
+          PrivilegedRoleOps = countif(PrivilegedRole),
+          Sources = make_set(ChangeSource),
+          Ips = make_set(ChangeIp, 5)
+          by LinkedPrincipal
+      | join kind=leftouter PrincipalTypes on $left.LinkedPrincipal == $right.ServicePrincipalId
+      | extend CredentialPlusRole = (CredentialOps > 0 and RoleOps > 0)
+      | extend SpanMinutes = datetime_diff("minute", LastChange, FirstChange)
+      | project
+          DetectionTimeUtc = todatetime(FirstChange),
+          Priority = "P2",
+          HuntId = "H01-01-R2",
+          StageConfirmed = "Effect confirmed",
+          PrimaryEntity = tostring(LinkedPrincipal),
+          SecondaryEntities = bag_pack("Operations", Ops, "LinkRoles", Roles, "ChangeIps", Ips),
+          SummaryNaturalEN = strcat("A credential or role change involving identity ", LinkedPrincipal, " (", coalesce(PrincipalTypeKnown, "UnknownType"), ") was applied successfully."),
+          TechnicalEvidence = bag_pack(
+              "PrincipalType", coalesce(PrincipalTypeKnown, "Unknown"), "CredentialPlusRole", CredentialPlusRole, "SpanMinutes", SpanMinutes,
+              "CredentialOps", CredentialOps, "RoleOps", RoleOps, "PrivilegedRoleOps", PrivilegedRoleOps, "ChangeSources", Sources,
+              "Branching", "SPN-AuditLogs-vs-MI-AzureActivity",
+              "ExpectedSources", ExpectedSet, "MissingSources", MissingSet),
+          ObservedSources = ObservedSet,
+          CoverageStatus = iff(array_length(MissingSet) == 0, "Complete", "Partial"),
+          ExposureContext = "GraphUnavailable";
+  // ---------- R3 (P1 within 60 min; P2 up to 24 h): full chain ----------
+  let BranchR3 = R3Core
+      | join kind=leftouter GraphEnrich on ServicePrincipalId, SourceOrigin
+      | extend CredentialPlusRole = (CredentialOps > 0 and RoleOps > 0)
+      | extend SpanMinutes = datetime_diff("minute", LastChange, FirstSuccess)
+      | extend Primary = MinutesToChange <= ChainWindowMin
+      | extend Score = 3 + iff(FailureCount > 0, 1, 0) + iff(ResourceCount >= 3, 1, 0) + iff(CredentialPlusRole, 1, 0) + iff(coalesce(GraphWrites, long(0)) > 0, 1, 0) + iff(SameOriginChanges > 0, 1, 0) + iff(PrivilegedRoleOps > 0, 1, 0)
+      | project
+          DetectionTimeUtc = todatetime(FirstSuccess),
+          Priority = iff(Primary and not(Dormant), "P1", "P2"),
+          HuntId = case(Dormant, "H01-01-R3-Dormant", Primary, "H01-01-R3", "H01-01-R3-24h"),
+          StageConfirmed = "Effect confirmed",
+          PrimaryEntity = tostring(ServicePrincipalId),
+          SecondaryEntities = bag_pack("ServicePrincipalName", ServicePrincipalName, "AppId", AppId, "SourceOrigin", SourceOrigin, "SourceIps", SourceIps, "Resources", ResourceNames),
+          SummaryNaturalEN = strcat("Identity ", ServicePrincipalName, " (", PrincipalType, ") signed in from a new origin and, ", tostring(MinutesToChange), " minutes later, a credential or role was changed successfully."),
+          TechnicalEvidence = bag_pack(
+              "PrincipalType", PrincipalType, "MinutesToChange", MinutesToChange, "SpanMinutes", SpanMinutes, "CredentialPlusRole", CredentialPlusRole,
+              "FastChain", MinutesToChange <= FastChainMin, "WindowTier", iff(Primary, "primary-60min", "secondary-24h"),
+              "DormantPrincipal", Dormant, "BaselineEvents", BaselineEvents,
+              "SameOriginChanges", SameOriginChanges, "PriorFailureModifier", FailureCount, "ResourceCountModifier", ResourceCount,
+              "GraphWrites", coalesce(GraphWrites, long(0)), "GraphOk2xx", coalesce(GraphOk2xx, long(0)), "Operations", Ops, "ChangeSources", ChangeSources,
+              "TokenIds", TokenIds, "Score", Score, "Gate", "none-failure-or-3-resources-are-score-only",
+              "ExpectedSources", ExpectedSet, "MissingSources", MissingSet),
+          ObservedSources = ObservedSet,
+          CoverageStatus = iff(array_length(MissingSet) == 0, "Complete", "Partial"),
+          ExposureContext = "GraphUnavailable";
+  let Findings = union BranchR1, BranchR2, BranchR3;
+  let CoverageRow = print
+          DetectionTimeUtc = now(),
+          Priority = "Coverage",
+          HuntId = "H01-01",
+          StageConfirmed = "Control",
+          PrimaryEntity = "H01-01",
+          SecondaryEntities = dynamic({}),
+          SummaryNaturalEN = iff(BaselineOk, "No application identity finding in the window; this row shows that the hunt ran and reports source coverage.", "Baseline unavailable: no sign-ins before the analysed window; new origin and dormancy were not measured."),
+          TechnicalEvidence = bag_pack("ExpectedSources", ExpectedSet, "MissingSources", MissingSet, "Baseline", "30d pre-window / ServicePrincipalId", "MinBaselineEvents", MinBaselineEvents),
+          ObservedSources = ObservedSet,
+          CoverageStatus = case(array_length(MissingSet) == 0, "Complete", set_has_element(MissingSet, "AADServicePrincipalSignInLogs") and set_has_element(MissingSet, "AuditLogs"), "Blind", "Partial"),
+          ExposureContext = "GraphUnavailable"
+      | where toscalar(Findings | count) == 0 or not(BaselineOk);
+  union Findings, CoverageRow
+  | project DetectionTimeUtc, Priority, HuntId, StageConfirmed = case(StageConfirmed == "Effect confirmed", "Effect confirmed", StageConfirmed == "Attempt", "Attempt", StageConfirmed == "Control", "Control", StageConfirmed == "Hypothesis", "Hypothesis", StageConfirmed), PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext
+  | order by case(Priority == "P1", 1, Priority == "P2", 2, Priority == "P3", 3, 4) asc, DetectionTimeUtc desc

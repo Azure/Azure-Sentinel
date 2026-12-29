@@ -1,0 +1,219 @@
+id: f3e61956-5ba7-5312-b61e-caa974338c9f
+Function:
+  Title: 'ANTI-ARTEX XDR hunt 16: Metronomic cadence, tool bursts, LLM failover and attack path'
+  Version: '3.5.0'
+  LastUpdated: '2026-12-28'
+Category: Microsoft Sentinel Parser
+FunctionName: ANTIARTEX_XDR_16_artex_metronomic_burst_llm_attackpath
+FunctionAlias: ANTIARTEX_XDR_16_artex_metronomic_burst_llm_attackpath
+FunctionQuery: |-
+  // Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  // Tables: DeviceNetworkEvents, DeviceProcessEvents, ExposureGraphNodes
+  // Licenses by table: DeviceNetworkEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceProcessEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); ExposureGraphNodes: Microsoft Security Exposure Management
+  // Needs the tables and licenses above.
+  // Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+  // ---
+  // Anti-ARTEX v8.0 - Hunt 16 (Variant A: Microsoft Defender XDR / ISOC Advanced Hunting)
+  // Super Behavioral Hunt: Metronomic Cadence (15s/30s/60s/300s/600s with +-25% jitter margin & anti-cron entropy filter),
+  // Agentic Host Tool Bursts & Noise-Profile Flags, Multi-LLM API Failover Correlation, Directed Attack Path,
+  // and native ExposureGraphNodes internet-exposure enrichment.
+  // Pure ASCII per Constitution L13. Uses XDR Timestamp and emits explicit Coverage row on zero findings.
+  //
+  let Lookback = 24h;
+  let ReconOffTools = dynamic(["nmap", "nmap.exe", "naabu", "masscan", "nuclei", "nuclei.exe", "httpx", "katana", "ffuf", "ffuf.exe", "dalfox", "gobuster", "feroxbuster", "sqlmap", "sqlmap.py", "hydra", "kerbrute", "netexec", "nxc", "curl", "curl.exe", "wget", "wget.exe", "nc", "ncat", "netcat", "whoami", "whoami.exe", "nltest", "nltest.exe", "ipconfig", "ipconfig.exe", "ss", "netstat", "netstat.exe", "arp", "arp.exe", "az", "aws", "kubectl", "jq", "rg", "playwright"]);
+  let AgentCliRx = @"(?i)(@anthropic-ai[/\\]claude-code|@qwen-code[/\\]|@openai[/\\]codex|kimi[-_]cli|opencode-ai|\b(claude|codex|qwen|kimi|opencode|hermes)(\.exe|\.cmd|\.js)?\b|--provider\s+cairn|artex-[0-9]{3,6}\b|hexstrike|pentagi)";
+  let NoiseProfileFlagRx = @"(?i)(--max-rate\s+(2|5|20)\b|-rate-limit\s+(2|5|20)\b|\s-rl\s+(2|5|20)\b|--delay=0?\.5\b|--max-retries\s+[12]\b)";
+  let ArtexHostArtifactRx = @"(?i)(artex-pace|artex-exec-|__artex-exec-drop|127\.0\.0\.1:8788|localhost:8788|mitmproxy-ca-cert\.pem|artex-selfupdate|artex-enrich/|norma/[0-9])";
+  let SleepLoopRx = @"(?i)(^|[;&|\s])(sleep\s+[0-9]+|start-sleep\s+(-s|-seconds)?\s*[0-9]+|timeout\s+/t\s+[0-9]+)";
+  let ImdsCredRx = @"(?i)(169\.254\.169\.254|/metadata/identity/oauth2/token|/latest/meta-data/iam/security-credentials|\.aws[/\\]credentials|\.azure[/\\]msal_token_cache|\.kube[/\\]config)";
+  let LlmHostsAll = dynamic([
+      "api.anthropic.com", "api.openai.com", "generativelanguage.googleapis.com", "api.mistral.ai", "api.x.ai",
+      "api.deepseek.com", "dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com", "dashscope-us.aliyuncs.com",
+      "open.bigmodel.cn", "api.z.ai", "api.moonshot.cn", "api.moonshot.ai", "api.kimi.com", "code.kimi.com", "api.kimi.ai",
+      "api.minimax.io", "api.minimax.cn", "api.minimaxi.com", "ark.cn-beijing.volces.com", "api.siliconflow.cn", "api.siliconflow.com",
+      "openrouter.ai", "api.novita.ai", "api.together.xyz", "api.groq.com"
+  ]);
+  //
+  // ExposureGraph enrichment (XDR-only: internet-facing devices)
+  let ExposedDevices = ExposureGraphNodes
+  | where NodeLabel == "device"
+  | mv-expand eid = EntityIds
+  | extend DeviceId = tolower(tostring(eid.id))
+  | where isnotempty(DeviceId)
+  | extend IsExposed = tobool(NodeProperties.rawData.exposedToInternet) or tobool(NodeProperties.rawData.isInternetFacing)
+  | summarize IsExposed = max(toint(IsExposed)) > 0 by DeviceId;
+  //
+  // Measured coverage: which of the three sources returned rows in the window.
+  let ExpectedSources = dynamic(["DeviceProcessEvents", "DeviceNetworkEvents", "ExposureGraphNodes"]);
+  let Observed = toscalar(union isfuzzy=true
+      (DeviceProcessEvents | where Timestamp >= ago(Lookback) | take 1 | project Src = "DeviceProcessEvents"),
+      (DeviceNetworkEvents | where Timestamp >= ago(Lookback) | take 1 | project Src = "DeviceNetworkEvents"),
+      (ExposureGraphNodes | where NodeLabel == "device" | take 1 | project Src = "ExposureGraphNodes")
+      | summarize make_set(Src));
+  let Missing = set_difference(ExpectedSources, Observed);
+  let Coverage = iff(array_length(Missing) == 0, "Complete", strcat("Partial; missing=", strcat_array(Missing, ",")));
+  //
+  // 1) Metronomic & Bimodal Host Command Cadence with Anti-Cron Entropy Filter (DistinctObjs >= 3)
+  let HostProcs = DeviceProcessEvents
+  | where Timestamp >= ago(Lookback)
+  | extend DeviceId = tolower(DeviceId), Host = tolower(DeviceName), Account = tolower(AccountName), Proc = tolower(FileName), Cmd = tostring(ProcessCommandLine), ParentCmd = tostring(InitiatingProcessCommandLine)
+  | project Timestamp, DeviceId, Host, Account, Proc, Cmd, ParentProc = tolower(InitiatingProcessFileName), ParentCmd
+  | summarize by Timestamp, DeviceId, Host, Account, Proc, Cmd, ParentProc, ParentCmd;
+  //
+  let MetronomicHost = HostProcs
+  | where Proc in (ReconOffTools) or Cmd matches regex SleepLoopRx or Cmd matches regex NoiseProfileFlagRx or Cmd matches regex ArtexHostArtifactRx
+  | extend Obj = strcat(Proc, "|", substring(Cmd, 0, 80))
+  | sort by DeviceId asc, Account asc, Timestamp asc
+  | extend GapSec = iff(DeviceId == prev(DeviceId) and Account == prev(Account), datetime_diff("second", Timestamp, prev(Timestamp)), long(null))
+  | where isnull(GapSec) or GapSec between (0 .. 900)
+  | extend SessionId = row_window_session(Timestamp, 60m, 15m, DeviceId != prev(DeviceId) or Account != prev(Account))
+  | summarize
+      Events = count(),
+      GapCount = countif(isnotnull(GapSec)),
+      DistinctObjs = dcount(Obj),
+      MedGap = round(percentile(GapSec, 50), 2),
+      P25Gap = round(percentile(GapSec, 25), 2),
+      P75Gap = round(percentile(GapSec, 75), 2),
+      AvgGap = round(avg(GapSec), 2),
+      StdGap = round(coalesce(stdev(GapSec), 0.0), 2),
+      FastGaps = countif(isnotnull(GapSec) and GapSec <= 2),
+      ThinkPauses = countif(isnotnull(GapSec) and GapSec between (8 .. 90)),
+      Host = take_any(Host),
+      FirstSeen = min(Timestamp),
+      LastSeen = max(Timestamp)
+      by DeviceId, Account, SessionId
+  | where DistinctObjs >= 3 and GapCount >= 5
+  | extend
+      CvGap = round(StdGap / max_of(AvgGap, 1.0), 3),
+      IqrRatio = round((P75Gap - P25Gap) / max_of(MedGap, 1.0), 3)
+  | extend ClockBand = case(
+      Events >= 12 and MedGap <= 2.0 and IqrRatio <= 0.50, "BandA_SubSec_TokenBucket",
+      Events >= 6 and CvGap <= 0.25 and IqrRatio <= 0.30 and (MedGap between (11.0 .. 19.0) or MedGap between (23.0 .. 37.0) or MedGap between (48.0 .. 75.0) or MedGap between (240.0 .. 360.0) or MedGap between (510.0 .. 690.0)), "BandB_Metronomic_15s_30s_60s_600s",
+      FastGaps >= 8 and ThinkPauses >= 3, "BandC_Bimodal_LLM_ThinkBurst",
+      "")
+  | where isnotempty(ClockBand)
+  | summarize LastSeen = max(LastSeen), FirstCadence = min(FirstSeen), Host = take_any(Host), MetronomicBand = take_any(ClockBand), MedGap = min(MedGap), MinCv = min(CvGap), MaxObjs = max(DistinctObjs) by DeviceId, Account;
+  //
+  // 2) Host Offensive Tool Bursts, Noise Profile Flags, Agent CLI, Host Artifacts & IMDS/Cred Touch
+  // Burst and P1 are decided inside one 15-minute window (flag and tool count together); that window is the evidence.
+  let HostWindows = HostProcs
+  | extend Win15 = bin(Timestamp, 15m)
+  | summarize
+      WToolsN = dcountif(Proc, Proc in (ReconOffTools)),
+      WTools = make_set_if(Proc, Proc in (ReconOffTools), 12),
+      WAgentCli = countif(Cmd matches regex AgentCliRx or ParentCmd matches regex AgentCliRx) > 0,
+      WNoiseFlags = countif(Cmd matches regex NoiseProfileFlagRx and Proc in (ReconOffTools)) > 0,
+      WHostArtifact = countif(Cmd matches regex ArtexHostArtifactRx) > 0,
+      WSleepLoops = countif(Cmd matches regex SleepLoopRx),
+      WSampleCmd = take_anyif(substring(Cmd, 0, 140), Proc in (ReconOffTools) or Cmd matches regex ArtexHostArtifactRx or Cmd matches regex NoiseProfileFlagRx)
+      by DeviceId, Account, Win15
+  | extend WindowExec = WHostArtifact or WNoiseFlags or (WAgentCli and WToolsN >= 2) or WToolsN >= 4 or (WSleepLoops >= 2 and WToolsN >= 2),
+      WindowP1 = WHostArtifact or (WAgentCli and WToolsN >= 2);
+  //
+  let HostBurst = HostWindows
+  | where WindowExec
+  | sort by DeviceId asc, Account asc, WindowP1 desc, WToolsN desc, Win15 desc
+  | where DeviceId != prev(DeviceId, 1, "") or Account != prev(Account, 1, "");
+  //
+  let HostSignals = HostProcs
+  | extend IsExec = Proc in (ReconOffTools) or Cmd matches regex ArtexHostArtifactRx or Cmd matches regex AgentCliRx
+  | summarize
+      SignalAt = maxif(Timestamp, IsExec or Cmd matches regex ImdsCredRx or Cmd matches regex NoiseProfileFlagRx),
+      CredAt = minif(Timestamp, Cmd matches regex ImdsCredRx),
+      ExecAt = maxif(Timestamp, IsExec),
+      Host = take_any(Host),
+      ToolsN = dcountif(Proc, Proc in (ReconOffTools)),
+      Tools = make_set_if(Proc, Proc in (ReconOffTools), 12),
+      HasAgentCli = countif(Cmd matches regex AgentCliRx or ParentCmd matches regex AgentCliRx) > 0,
+      HasNoiseFlags = countif(Cmd matches regex NoiseProfileFlagRx and Proc in (ReconOffTools)) > 0,
+      HasHostArtifact = countif(Cmd matches regex ArtexHostArtifactRx) > 0,
+      HasCredImds = countif(Cmd matches regex ImdsCredRx) > 0,
+      SleepLoops = countif(Cmd matches regex SleepLoopRx),
+      SampleCmd = take_anyif(substring(Cmd, 0, 140), Proc in (ReconOffTools) or Cmd matches regex ArtexHostArtifactRx or Cmd matches regex NoiseProfileFlagRx)
+      by DeviceId, Account;
+  //
+  // 3) Multi-LLM API Egress & Failover (llmpool/pool.go)
+  let LlmSignals = DeviceNetworkEvents
+  | where Timestamp >= ago(Lookback)
+  | extend DeviceId = tolower(DeviceId), DestHost = tolower(coalesce(RemoteUrl, RemoteIP))
+  | where DestHost has_any (LlmHostsAll) or RemotePort == 11434
+  | extend ProviderHost = coalesce(extract(@"([a-z0-9.-]+\.(com|ai|cn|io|xyz))", 1, DestHost), iff(RemotePort == 11434, "ollama:11434", DestHost))
+  | summarize LastLlm = max(Timestamp), LlmEvents = count(), LlmProvidersN = dcount(ProviderHost), LlmProviders = make_set(ProviderHost, 8) by DeviceId;
+  //
+  // 4) Unified Attack Path Score per Device + ExposureGraph context
+  let Combined = HostSignals
+  | join kind=leftouter MetronomicHost on DeviceId, Account
+  | join kind=leftouter LlmSignals on DeviceId
+  | join kind=leftouter ExposedDevices on DeviceId
+  | join kind=leftouter HostBurst on DeviceId, Account
+  | extend WindowP1 = coalesce(WindowP1, false)
+  | extend
+      S1_Recon = toint(isnotempty(MetronomicBand)),
+      S3_Cred = toint(HasCredImds),
+      S4_Exec = toint(coalesce(WindowExec, false)),
+      S_LlmFailover = toint(coalesce(LlmProvidersN, 0) >= 2 and ToolsN >= 2),
+      S_LlmWithExec = toint(coalesce(LlmEvents, 0) >= 10 and ToolsN >= 3)
+  // One LLM signal counts once; a chain needs recon, then credential access, then execution by the same account, in that order.
+  | extend StageScore = S1_Recon + S3_Cred + S4_Exec + toint(S_LlmFailover == 1 or S_LlmWithExec == 1),
+      AttackChain = S1_Recon == 1 and S3_Cred == 1 and S4_Exec == 1 and coalesce(FirstCadence <= CredAt and CredAt <= ExecAt, false)
+  | where StageScore >= 1
+  | extend
+      Priority = iff(AttackChain or WindowP1 or S_LlmFailover == 1, "P1", "P2"),
+      // Process and network telemetry show attempts; they do not show that an action succeeded.
+      StageConfirmed = iff(AttackChain or S4_Exec == 1, "Attempt", "Probing"),
+      ExposureContext = case(isnull(IsExposed), "Unknown", IsExposed, "Exposed", "NotExposed")
+  // A host P1 shows the tools and flags of the window that sustained it.
+  | extend
+      ToolsN = iff(WindowP1, WToolsN, ToolsN),
+      Tools = iff(WindowP1, WTools, Tools),
+      HasAgentCli = iff(WindowP1, WAgentCli, HasAgentCli),
+      HasNoiseFlags = iff(WindowP1, WNoiseFlags, HasNoiseFlags),
+      HasHostArtifact = iff(WindowP1, WHostArtifact, HasHostArtifact),
+      SampleCmd = iff(WindowP1, WSampleCmd, SampleCmd)
+  | project
+      DetectionTimeUtc = coalesce(SignalAt, LastSeen, LastLlm),
+      Priority,
+      HuntId = "H16-XDR-AGENTIC-ATTACKPATH",
+      StageConfirmed,
+      PrimaryEntity = strcat("Device:", Host, " (", DeviceId, ")"),
+      SecondaryEntities = pack("Account", Account, "Tools", Tools, "LlmProviders", coalesce(LlmProviders, dynamic([]))),
+      SummaryNaturalEN = strcat("Agentic behavior on ", Host, " (Account=", Account, ", Score=", StageScore, ", Chain=", AttackChain, ", Band=", coalesce(MetronomicBand, "none"), ", Tools=", ToolsN, ", LLM_Providers=", coalesce(LlmProvidersN, 0), ", Exposed=", ExposureContext, ")."),
+      TechnicalEvidence = pack(
+          "AttackChain", AttackChain,
+          "MetronomicBand", coalesce(MetronomicBand, "none"),
+          "MedGapSec", MedGap,
+          "MinCv", MinCv,
+          "MaxObjs", MaxObjs,
+          "ToolsCount", ToolsN,
+          "HasAgentCli", HasAgentCli,
+          "HasNoiseFlags", HasNoiseFlags,
+          "HasHostArtifact", HasHostArtifact,
+          "HasCredImds", HasCredImds,
+          "LlmProvidersCount", coalesce(LlmProvidersN, 0),
+          "LlmEvents", coalesce(LlmEvents, 0),
+          "SampleCmd", SampleCmd,
+          "WindowStartUtc", iff(WindowP1, Win15, datetime(null))),
+      ObservedSources = Observed,
+      CoverageStatus = Coverage,
+      ExposureContext;
+  //
+  let CoverageRow = print _p = 1
+  | extend C = toscalar(Combined | count)
+  | where C == 0
+  | project
+      DetectionTimeUtc = now(),
+      Priority = "Coverage",
+      HuntId = "H16-XDR-AGENTIC-ATTACKPATH",
+      StageConfirmed = "Control",
+      PrimaryEntity = "DefenderXDR",
+      SecondaryEntities = dynamic({}),
+      SummaryNaturalEN = "Hunt 16 XDR finished with no findings of metronomic cadence, multi-LLM failover or Attack Path in the window.",
+      TechnicalEvidence = pack("LookbackHours", 24),
+      ObservedSources = Observed,
+      CoverageStatus = Coverage,
+      ExposureContext = "Unknown";
+  //
+  union Combined, CoverageRow
+  | project DetectionTimeUtc, Priority, HuntId, StageConfirmed = case(StageConfirmed == "Effect confirmed", "Effect confirmed", StageConfirmed == "Attempt", "Attempt", StageConfirmed == "Control", "Control", StageConfirmed == "Hypothesis", "Hypothesis", StageConfirmed), PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext
+  | order by case(Priority == "P1", 1, Priority == "P2", 2, 3) asc, DetectionTimeUtc desc
+  | take 100

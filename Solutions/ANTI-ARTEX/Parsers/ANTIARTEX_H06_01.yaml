@@ -1,0 +1,221 @@
+id: ae72b9be-2b8e-552d-b502-8e65956db1e4
+Function:
+  Title: 'ANTI-ARTEX H06-01: CI/CD pipeline changes and AWS SSM pivot'
+  Version: '3.5.0'
+  LastUpdated: '2026-12-28'
+Category: Microsoft Sentinel Parser
+FunctionName: ANTIARTEX_H06_01
+FunctionAlias: ANTIARTEX_H06_01
+FunctionQuery: |-
+  // HuntId: H06-01 (Variant B - Microsoft Sentinel / Log Analytics)
+  // Scope: CI/CD (GitHub V2/V3 + Azure DevOps) Tampering + Deletion, OIDC -> Entra/ARM Privilege Change,
+  //        and AWS Secret/Parameter -> SSM SendCommand (event-level pairing before aggregation, SendMinute <= 5 min).
+  // Pure ASCII per Constitution L13. Uses occurrence clock (TimeGenerated).
+  // R2 fixes: empty typed datatables on every isfuzzy branch, ResultType in ("0","Success"),
+  //           distinct-event ADO pairing, event-level AWS pairing + AwsEventId dedup + SendCommand vs StartSession,
+  //           active AzureActivity ARM branch + GitHub audit probe (GitHubAuditLogsV2_CL CCF, GitHubAuditLogsV3_CL Azure
+  //           Storage, legacy GitHubAuditLogPolling_CL: alternative connectors; MissingSources names each one without rows).
+  //
+  let LookbackWindow = 24h;
+  let SendMinuteThreshold = 5;
+  let ApprovedFederatedCredIds = dynamic([]);
+  let ExpectedSourcesList = dynamic(["GitHubAuditLogsV2_CL", "GitHubAuditLogsV3_CL", "GitHubAuditLogPolling_CL", "AzureDevOpsAuditing", "AWSCloudTrail", "AADServicePrincipalSignInLogs", "AuditLogs", "AzureActivity"]);
+  //
+  let ResolvedSources =
+      union isfuzzy=true
+      (datatable(Src:string)[]),
+      (GitHubAuditLogsV2_CL | where TimeGenerated >= ago(LookbackWindow) | take 1 | project Src = "GitHubAuditLogsV2_CL"),
+      (GitHubAuditLogsV3_CL | where TimeGenerated >= ago(LookbackWindow) | take 1 | project Src = "GitHubAuditLogsV3_CL"),
+      (GitHubAuditLogPolling_CL | where TimeGenerated >= ago(LookbackWindow) | take 1 | project Src = "GitHubAuditLogPolling_CL"),
+      (AzureDevOpsAuditing | where TimeGenerated >= ago(LookbackWindow) | take 1 | project Src = "AzureDevOpsAuditing"),
+      (AWSCloudTrail | where TimeGenerated >= ago(LookbackWindow) | take 1 | project Src = "AWSCloudTrail"),
+      (AADServicePrincipalSignInLogs | where TimeGenerated >= ago(LookbackWindow) | take 1 | project Src = "AADServicePrincipalSignInLogs"),
+      (AuditLogs | where TimeGenerated >= ago(LookbackWindow) | take 1 | project Src = "AuditLogs"),
+      (AzureActivity | where TimeGenerated >= ago(LookbackWindow) | take 1 | project Src = "AzureActivity")
+      | summarize Observed = make_set(Src);
+  let ObservedList = coalesce(toscalar(ResolvedSources | project Observed), dynamic([]));
+  let MissingList = set_difference(ExpectedSourcesList, ObservedList);
+  let BaseCoverage = iff(array_length(ObservedList) == 0, "Blind", "Partial");
+  //
+  // Branch 1: Azure DevOps distinct-event pairing (control change followed by separate deletion within 30m by same actor)
+  let AdoEvents =
+      union isfuzzy=true
+      (datatable(TimeGenerated:datetime, Id:string, OperationName:string, ActorUPN:string, ActorUserId:string, IpAddress:string, ProjectName:string)[]),
+      (AzureDevOpsAuditing | where TimeGenerated >= ago(LookbackWindow) | project TimeGenerated, Id = tostring(Id), OperationName, ActorUPN, ActorUserId, IpAddress, ProjectName);
+  //
+  let AdoChanges =
+      AdoEvents
+      | where OperationName has_any ("Library.Secret", "ServiceEndpoint", "Policy.PolicyConfig", "Pipelines.VariableGroup", "Security.ModifyPermission", "AgentPool")
+        and not(OperationName has_any ("Delete", "Remove", "Destroy", "Revoke"))
+      | project ChangeId = Id, ChangeTime = TimeGenerated, ChangeOp = OperationName, ActorKey = coalesce(ActorUserId, ActorUPN), ActorUPN, IpAddress, ProjectName;
+  //
+  let AdoDeletes =
+      AdoEvents
+      | where OperationName has_any ("Delete", "Remove", "Destroy", "Revoke")
+      | project DeleteId = Id, DeleteTime = TimeGenerated, DeleteOp = OperationName, ActorKey = coalesce(ActorUserId, ActorUPN), ProjectName;
+  //
+  let BranchAdoTamper =
+      AdoChanges
+      | join kind=inner AdoDeletes on ActorKey, ProjectName
+      | where ChangeId != DeleteId
+      | extend SpanMinutes = datetime_diff("minute", DeleteTime, ChangeTime)
+      | where SpanMinutes between (0 .. 30)
+      | summarize
+          DetectionTimeUtc = max(DeleteTime),
+          MinSpanMinutes = min(SpanMinutes),
+          PairedOps = count(),
+          ChangeOps = make_set(ChangeOp, 5),
+          DeleteOps = make_set(DeleteOp, 5),
+          SourceIps = make_set(IpAddress, 5),
+          ActorUPN = any(ActorUPN)
+        by ActorKey, ProjectName
+      | extend
+          Priority = "P1",
+          HuntId = "H06-01-ADO-CICD-TAMPER",
+          StageConfirmed = "Impact/Persistence",
+          PrimaryEntity = ActorKey,
+          SecondaryEntities = pack("ActorUPN", ActorUPN, "ProjectName", ProjectName, "SourceIps", SourceIps),
+          SummaryNaturalEN = strcat("A change followed by a separate delete in Azure DevOps (", ProjectName, ") by ", ActorUPN, " within ", MinSpanMinutes, " min."),
+          TechnicalEvidence = pack(
+              "SpanMinutes", MinSpanMinutes,
+              "PairedOps", PairedOps,
+              "ChangeOps", ChangeOps,
+              "DeleteOps", DeleteOps,
+              "ExpectedSources", ExpectedSourcesList,
+              "MissingSources", MissingList),
+          ObservedSources = ObservedList,
+          CoverageStatus = BaseCoverage,
+          ExposureContext = "GraphUnavailable"
+      | project DetectionTimeUtc, Priority, HuntId, StageConfirmed, PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext;
+  //
+  // Branch 2: OIDC Federated SPN Sign-In (normalizing Success/0) -> Privileged Change in AuditLogs or AzureActivity (event-level pairing)
+  let OidcSignIns =
+      union isfuzzy=true
+      (datatable(TimeGenerated:datetime, ResultType:string, ServicePrincipalId:string, AppId:string, FederatedCredentialId:string, IPAddress:string, ResourceDisplayName:string)[]),
+      (AADServicePrincipalSignInLogs | where TimeGenerated >= ago(LookbackWindow) | project TimeGenerated, ResultType = tostring(ResultType), ServicePrincipalId, AppId, FederatedCredentialId, IPAddress, ResourceDisplayName)
+      | where ResultType in~ ("0", "Success") and isnotempty(ServicePrincipalId) and isnotempty(FederatedCredentialId)
+      | where array_length(ApprovedFederatedCredIds) == 0 or not(FederatedCredentialId in (ApprovedFederatedCredIds))
+      | project OidcTime = TimeGenerated, ServicePrincipalId, AppId, FederatedCredentialId, SourceIp = IPAddress, ResourceDisplayName;
+  //
+  let EntraAndArmChanges =
+      union isfuzzy=true
+      (datatable(ChangeTime:datetime, ServicePrincipalId:string, ChangeOp:string, TargetRes:string)[]),
+      (AuditLogs
+       | where TimeGenerated >= ago(LookbackWindow) and Result =~ "success"
+       | where OperationName has_any ("federated identity", "Certificates and secrets", "Add app role assignment", "Add member to role")
+       | extend ActorSpId = tostring(InitiatedBy.app.servicePrincipalId)
+       | where isnotempty(ActorSpId)
+       | project ChangeTime = TimeGenerated, ServicePrincipalId = ActorSpId, ChangeOp = OperationName, TargetRes = tostring(TargetResources[0].id)),
+      (AzureActivity
+       | where TimeGenerated >= ago(LookbackWindow) and ActivityStatusValue =~ "Success"
+       | where OperationNameValue has_any ("roleAssignments/write", "federatedIdentityCredentials/write", "listKeys/action")
+       | extend ActorSpId = tostring(parse_json(Claims)["http://schemas.microsoft.com/identity/claims/objectidentifier"])
+       | where isnotempty(ActorSpId)
+       | project ChangeTime = TimeGenerated, ServicePrincipalId = ActorSpId, ChangeOp = OperationNameValue, TargetRes = _ResourceId);
+  //
+  let BranchOidcToPriv =
+      OidcSignIns
+      | join kind=inner EntraAndArmChanges on ServicePrincipalId
+      | extend MinutesToChange = datetime_diff("minute", ChangeTime, OidcTime)
+      | where MinutesToChange between (0 .. 1440)
+      | summarize
+          DetectionTimeUtc = max(ChangeTime),
+          MinMinutesToChange = min(MinutesToChange),
+          ChangeOps = make_set(ChangeOp, 10),
+          FedCredIds = make_set(FederatedCredentialId, 5),
+          SourceIps = make_set(SourceIp, 5),
+          TargetResources = make_set(TargetRes, 5),
+          AppId = any(AppId)
+        by ServicePrincipalId
+      | extend
+          Priority = iff(MinMinutesToChange <= 60, "P1", "P2"),
+          HuntId = "H06-01-OIDC-TO-PRIVILEGE",
+          StageConfirmed = "Impact/Persistence",
+          PrimaryEntity = ServicePrincipalId,
+          SecondaryEntities = pack("AppId", AppId, "FedCredIds", FedCredIds, "SourceIps", SourceIps, "TargetResources", TargetResources),
+          SummaryNaturalEN = strcat("OIDC federated identity ", ServicePrincipalId, " made a privileged change (Entra/ARM) ", MinMinutesToChange, " min after signing in."),
+          TechnicalEvidence = pack(
+              "MinutesToChange", MinMinutesToChange,
+              "ChangeOps", ChangeOps,
+              "ExpectedSources", ExpectedSourcesList,
+              "MissingSources", MissingList),
+          ObservedSources = ObservedList,
+          CoverageStatus = BaseCoverage,
+          ExposureContext = "GraphUnavailable"
+      | project DetectionTimeUtc, Priority, HuntId, StageConfirmed, PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext;
+  //
+  // Branch 3: AWS Secret/Parameter -> SSM SendCommand (event-level pairing before aggregation + AwsEventId dedup)
+  let AwsClean =
+      union isfuzzy=true
+      (datatable(TimeGenerated:datetime, AwsEventId:string, EventName:string, ErrorCode:string, UserIdentityArn:string, AWSRegion:string, SourceIpAddress:string)[]),
+      (AWSCloudTrail | where TimeGenerated >= ago(LookbackWindow) | project TimeGenerated, AwsEventId, EventName, ErrorCode, UserIdentityArn, AWSRegion, SourceIpAddress)
+      | where isempty(ErrorCode) and isnotempty(UserIdentityArn)
+      | summarize arg_min(TimeGenerated, *) by AwsEventId;
+  //
+  let AwsSecretEvents =
+      AwsClean
+      | where EventName in ("GetParameter", "GetParameters", "GetParametersByPath", "GetSecretValue")
+      | project SecretTime = TimeGenerated, UserIdentityArn, AWSRegion, SecretIp = SourceIpAddress, SecretOp = EventName;
+  //
+  let AwsSsmEvents =
+      AwsClean
+      | where EventName == "SendCommand"
+      | project CmdTime = TimeGenerated, UserIdentityArn, AWSRegion, CmdIp = SourceIpAddress, CmdOp = EventName;
+  //
+  let BranchAwsSendMinute =
+      AwsSecretEvents
+      | join kind=inner AwsSsmEvents on UserIdentityArn, AWSRegion
+      | extend SendMinute = datetime_diff("minute", CmdTime, SecretTime)
+      | where SendMinute between (0 .. 60)
+      | summarize
+          DetectionTimeUtc = max(CmdTime),
+          MinSendMinute = min(SendMinute),
+          PairedSequences = count(),
+          SecretIps = make_set(SecretIp, 5),
+          CmdIps = make_set(CmdIp, 5)
+        by UserIdentityArn, AWSRegion
+      | extend
+          Priority = iff(MinSendMinute <= SendMinuteThreshold, "P1", "P2"),
+          HuntId = "H06-01-AWS-SECRET-TO-SSM",
+          StageConfirmed = "Effect confirmed",
+          PrimaryEntity = UserIdentityArn,
+          SecondaryEntities = pack("AWSRegion", AWSRegion, "SecretIps", SecretIps, "CmdIps", CmdIps),
+          SummaryNaturalEN = strcat("AWS identity ", UserIdentityArn, " read a secret and issued SSM SendCommand within ", MinSendMinute, " min (confirm execution on the endpoint)."),
+          TechnicalEvidence = pack(
+              "SendMinute", MinSendMinute,
+              "PairedSequences", PairedSequences,
+              "EndpointConfirmationRequired", true,
+              "ExpectedSources", ExpectedSourcesList,
+              "MissingSources", MissingList),
+          ObservedSources = ObservedList,
+          CoverageStatus = BaseCoverage,
+          ExposureContext = "GraphUnavailable"
+      | project DetectionTimeUtc, Priority, HuntId, StageConfirmed, PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext;
+  //
+  let Findings = union BranchAdoTamper, BranchOidcToPriv, BranchAwsSendMinute;
+  //
+  let CoverageRow =
+      print Placeholder = 1
+      | extend FindingCount = toscalar(Findings | count)
+      | where FindingCount == 0
+      | extend
+          DetectionTimeUtc = now(),
+          Priority = "Coverage",
+          HuntId = "H06-01-COVERAGE",
+          StageConfirmed = "Control",
+          PrimaryEntity = "Sentinel-Workspace",
+          SecondaryEntities = dynamic({}),
+          SummaryNaturalEN = strcat("H06-01 (Sentinel) with no findings in the ", toint(LookbackWindow / 1h), " h window. Check the missing sources in MissingSources."),
+          TechnicalEvidence = pack(
+              "FindingsCount", FindingCount,
+              "LookbackWindow", tostring(LookbackWindow),
+              "ExpectedSources", ExpectedSourcesList,
+              "MissingSources", MissingList),
+          ObservedSources = ObservedList,
+          CoverageStatus = BaseCoverage,
+          ExposureContext = "GraphUnavailable"
+      | project DetectionTimeUtc, Priority, HuntId, StageConfirmed, PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext;
+  //
+  union Findings, CoverageRow
+  | project DetectionTimeUtc, Priority, HuntId, StageConfirmed = case(StageConfirmed == "Effect confirmed", "Effect confirmed", StageConfirmed == "Attempt", "Attempt", StageConfirmed == "Control", "Control", StageConfirmed == "Hypothesis", "Hypothesis", StageConfirmed), PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext
+  | order by Priority asc, DetectionTimeUtc desc

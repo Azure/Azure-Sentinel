@@ -1,0 +1,190 @@
+id: ef6222d5-ed3c-52d1-9b9a-655eb287d5d8
+Function:
+  Title: 'ANTI-ARTEX H08-02: Cross-domain machine speed, recurrence and decoys'
+  Version: '3.5.0'
+  LastUpdated: '2026-12-28'
+Category: Microsoft Sentinel Parser
+FunctionName: ANTIARTEX_H08_02
+FunctionAlias: ANTIARTEX_H08_02
+FunctionQuery: |-
+  // HuntId: H08-02 (Variant B - Microsoft Sentinel / Log Analytics)
+  // Scope: (A) Cross-Domain Machine-Speed Meta-Hunt (split/mv-expand Tactics, typed entities, <= 30 min),
+  //        (B) Post-Containment Recurrence (explicit ContainmentCutoffUtc -> P1; without cutoff -> Hypothesis P2),
+  //        (C) Defensive Decoys / Tarpits Touch (exact match, Tentativa on failed auth).
+  // Pure ASCII per Constitution L13. ExposureContext = "GraphUnavailable".
+  // R2 fixes: split+mv-expand Tactics (no serialized list inflation), typed EntityKey, ContainmentCutoffUtc,
+  //           exact decoy matching + empty typed datatables, dynamic ObservedSources/MissingSources.
+  //
+  let ShortWindow = 24h;
+  let RecurrenceWindow = 30d;
+  let SilenceGapDays = 7;
+  let ContainmentCutoffUtc = datetime(null);
+  let ExpectedSourcesList = dynamic(["SecurityAlert", "SigninLogs", "DeviceNetworkEvents"]);
+  let SentinelBlindCapabilities = dynamic(["ExposureGraphNodes (XDR-only)", "ExposureGraphEdges (XDR-only)"]);
+  //
+  let DecoyAccounts = dynamic(["svc-decoy-artex-01@contoso.invalid", "admin-honeypot-lab@contoso.invalid"]);
+  let DecoyIpsOrHosts = dynamic(["198.51.100.250", "decoy-iis-tarpit.internal.invalid"]);
+  //
+  let SourceProbe =
+      union isfuzzy=true
+      (datatable(Src:string)[]),
+      (SecurityAlert | where TimeGenerated >= ago(ShortWindow) | take 1 | project Src = "SecurityAlert"),
+      (SigninLogs | where TimeGenerated >= ago(ShortWindow) | take 1 | project Src = "SigninLogs"),
+      (DeviceNetworkEvents | where Timestamp >= ago(ShortWindow) | take 1 | project Src = "DeviceNetworkEvents")
+      | summarize Observed = make_set(Src);
+  let ObservedList = coalesce(toscalar(SourceProbe | project Observed), dynamic([]));
+  // Recurrence needs alerts before the window; without them, silence is not measured.
+  let BaselineRecOk = toscalar(union isfuzzy=true (datatable(x:long)[]), (SecurityAlert | where TimeGenerated between (ago(ShortWindow + RecurrenceWindow) .. ago(ShortWindow)) | take 1 | project x = 1) | count) > 0;
+  let MissingList = array_concat(set_difference(ExpectedSourcesList, ObservedList), SentinelBlindCapabilities, iff(BaselineRecOk, dynamic([]), dynamic(["Baseline: no alerts before the analysed window; recurrence not measured"])));
+  let BaseCoverage = iff(array_length(ObservedList) == 0, "Blind", "Partial");
+  //
+  // Branch A: Expand serialized Tactics CSV properly and use typed stable entity keys
+  let AlertEntities =
+      union isfuzzy=true (datatable(TimeGenerated:datetime, SystemAlertId:string, Tactics:string, AlertName:string, Entities:string)[]),
+      (SecurityAlert | where TimeGenerated >= ago(ShortWindow) | project TimeGenerated, SystemAlertId, Tactics, AlertName, Entities)
+      | summarize arg_max(TimeGenerated, *) by SystemAlertId
+      | mv-expand Entity = parse_json(Entities)
+      | extend TypedEntity = case(
+          isnotempty(tostring(Entity.AadUserId)), strcat("Account:", tostring(Entity.AadUserId)),
+          isnotempty(tostring(Entity.HostName)), strcat("Host:", tolower(tostring(Entity.HostName))),
+          "")
+      | where isnotempty(TypedEntity)
+      | mv-expand RawTactic = split(Tactics, ",")
+      | extend TacticNorm = trim(" ", tostring(RawTactic))
+      | where isnotempty(TacticNorm)
+      | distinct SystemAlertId, AlertTime = TimeGenerated, TacticNorm, AlertName, TypedEntity;
+  //
+  let BranchMachineSpeed =
+      AlertEntities
+      | sort by TypedEntity asc, AlertTime asc
+      | extend SessionId = row_window_session(AlertTime, 30m, 15m, TypedEntity != prev(TypedEntity))
+      | summarize
+          FirstAlert = min(AlertTime),
+          LastAlert = max(AlertTime),
+          DistinctAlerts = dcount(SystemAlertId),
+          DistinctTactics = dcount(TacticNorm),
+          TacticList = make_set(TacticNorm, 10),
+          AlertNames = make_set(AlertName, 10)
+        by TypedEntity, SessionId
+      | extend SpanMinutes = datetime_diff("minute", LastAlert, FirstAlert)
+      | where SpanMinutes <= 30 and DistinctAlerts >= 3 and DistinctTactics >= 3
+      | extend
+          DetectionTimeUtc = LastAlert,
+          Priority = "P1",
+          HuntId = "H08-02-METAHUNT-MACHINESPEED",
+          StageConfirmed = "Impact/Persistence",
+          PrimaryEntity = TypedEntity,
+          SecondaryEntities = pack("TacticList", TacticList, "AlertNames", AlertNames),
+          SummaryNaturalEN = strcat("Machine Speed Meta-Hunt (Sentinel): ", DistinctAlerts, " independent alerts across ", DistinctTactics, " normalized tactics reached ", TypedEntity, " within ", SpanMinutes, " min."),
+          TechnicalEvidence = pack(
+              "SpanMinutes", SpanMinutes,
+              "DistinctAlerts", DistinctAlerts,
+              "DistinctTactics", DistinctTactics,
+              "ExpectedSources", ExpectedSourcesList,
+              "MissingSources", MissingList),
+          ObservedSources = ObservedList,
+          CoverageStatus = BaseCoverage,
+          ExposureContext = "GraphUnavailable"
+      | project DetectionTimeUtc, Priority, HuntId, StageConfirmed, PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext;
+  //
+  // Branch B: Recurrence with explicit ContainmentCutoffUtc guard
+  let BranchRecurrence =
+      union isfuzzy=true (datatable(TimeGenerated:datetime, SystemAlertId:string, Entities:string)[]),
+      (SecurityAlert | where TimeGenerated >= ago(ShortWindow + RecurrenceWindow) | project TimeGenerated, SystemAlertId, Entities)
+      | summarize arg_max(TimeGenerated, *) by SystemAlertId
+      | mv-expand Entity = parse_json(Entities)
+      | extend TypedEntity = case(
+          isnotempty(tostring(Entity.AadUserId)), strcat("Account:", tostring(Entity.AadUserId)),
+          isnotempty(tostring(Entity.HostName)), strcat("Host:", tolower(tostring(Entity.HostName))),
+          "")
+      | where isnotempty(TypedEntity)
+      | distinct SystemAlertId, AlertTime = TimeGenerated, TypedEntity
+      | sort by TypedEntity asc, AlertTime asc
+      | extend PrevTime = prev(AlertTime), PrevEntity = prev(TypedEntity)
+      | where TypedEntity == PrevEntity
+      | extend GapDays = datetime_diff("day", AlertTime, PrevTime)
+      | where GapDays >= SilenceGapDays and AlertTime >= ago(ShortWindow)
+      | extend ConfirmedAfterCutoff = isnotnull(ContainmentCutoffUtc) and AlertTime > ContainmentCutoffUtc and PrevTime <= ContainmentCutoffUtc
+      | summarize
+          DetectionTimeUtc = max(AlertTime),
+          MaxGapDays = max(GapDays),
+          ReturnAlerts = dcount(SystemAlertId),
+          ConfirmedPostContainment = max(toint(ConfirmedAfterCutoff)) > 0
+        by TypedEntity
+      | extend
+          Priority = iff(ConfirmedPostContainment, "P1", "P2"),
+          HuntId = "H08-02-RECURRENCE-POST-CONTAINMENT",
+          StageConfirmed = iff(ConfirmedPostContainment, "Impact/Persistence", "Hypothesis"),
+          PrimaryEntity = TypedEntity,
+          SecondaryEntities = pack("MaxGapDays", MaxGapDays),
+          SummaryNaturalEN = strcat("Recurrence (Sentinel): ", TypedEntity, " reappeared after ", MaxGapDays, " day(s) of silence (containment milestone provided=", tostring(ConfirmedPostContainment), ")."),
+          TechnicalEvidence = pack(
+              "MaxGapDays", MaxGapDays,
+              "ReturnAlerts", ReturnAlerts,
+              "ContainmentCutoffProvided", isnotnull(ContainmentCutoffUtc),
+              "ExpectedSources", ExpectedSourcesList,
+              "MissingSources", MissingList),
+          ObservedSources = ObservedList,
+          CoverageStatus = BaseCoverage,
+          ExposureContext = "GraphUnavailable"
+      | project DetectionTimeUtc, Priority, HuntId, StageConfirmed, PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext;
+  //
+  // Branch C: Exact Decoy / Tarpit Touch with empty datatable guard
+  let BranchDecoyTouch =
+      union isfuzzy=true
+      (datatable(EvtTime:datetime, Actor:string, Decoy:string, Src:string, WasSuccess:bool)[]),
+      (SigninLogs | where TimeGenerated >= ago(ShortWindow) and tolower(UserPrincipalName) in~ (DecoyAccounts) | project EvtTime = TimeGenerated, Actor = coalesce(IPAddress, UserId), Decoy = UserPrincipalName, Src = "SigninLogs", WasSuccess = (ResultType == "0")),
+      (DeviceNetworkEvents | where Timestamp >= ago(ShortWindow) and (RemoteIP in (DecoyIpsOrHosts) or tolower(RemoteUrl) in~ (DecoyIpsOrHosts)) | project EvtTime = Timestamp, Actor = DeviceId, Decoy = coalesce(RemoteUrl, RemoteIP), Src = "DeviceNetworkEvents", WasSuccess = (ActionType == "ConnectionSuccess"))
+      | summarize
+          DetectionTimeUtc = max(EvtTime),
+          TouchCount = count(),
+          AnySuccess = countif(WasSuccess) > 0,
+          DecoysTouched = make_set(Decoy, 5),
+          Sources = make_set(Src, 5)
+        by Actor
+      | extend
+          Priority = "P1",
+          HuntId = "H08-02-DECOY-TARPIT-TOUCH",
+          StageConfirmed = iff(AnySuccess, "Effect confirmed", "Attempt"),
+          PrimaryEntity = Actor,
+          SecondaryEntities = pack("DecoysTouched", DecoysTouched),
+          SummaryNaturalEN = strcat("Exact touch of a defensive decoy (Decoy/Tarpit) by ", Actor, " (success=", tostring(AnySuccess), ")."),
+          TechnicalEvidence = pack(
+              "TouchCount", TouchCount,
+              "AnySuccess", AnySuccess,
+              "DecoysTouched", DecoysTouched,
+              "ExpectedSources", ExpectedSourcesList,
+              "MissingSources", MissingList),
+          ObservedSources = ObservedList,
+          CoverageStatus = BaseCoverage,
+          ExposureContext = "GraphUnavailable"
+      | project DetectionTimeUtc, Priority, HuntId, StageConfirmed, PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext;
+  //
+  let Findings = union BranchMachineSpeed, BranchRecurrence, BranchDecoyTouch;
+  //
+  let CoverageRow =
+      print Placeholder = 1
+      | extend FindingCount = toscalar(Findings | count)
+      | where FindingCount == 0
+      | extend
+          DetectionTimeUtc = now(),
+          Priority = "Coverage",
+          HuntId = "H08-02-COVERAGE",
+          StageConfirmed = "Control",
+          PrimaryEntity = "Sentinel-Workspace",
+          SecondaryEntities = dynamic({}),
+          SummaryNaturalEN = "H08-02 (Sentinel) with no findings in the window. ExposureGraph is XDR-only (GraphUnavailable in Sentinel).",
+          TechnicalEvidence = pack(
+              "FindingsCount", FindingCount,
+              "ShortWindow", tostring(ShortWindow),
+              "RecurrenceWindow", tostring(RecurrenceWindow),
+              "ExpectedSources", ExpectedSourcesList,
+              "MissingSources", MissingList),
+          ObservedSources = ObservedList,
+          CoverageStatus = BaseCoverage,
+          ExposureContext = "GraphUnavailable"
+      | project DetectionTimeUtc, Priority, HuntId, StageConfirmed, PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext;
+  //
+  union Findings, CoverageRow
+  | project DetectionTimeUtc, Priority, HuntId, StageConfirmed = case(StageConfirmed == "Effect confirmed", "Effect confirmed", StageConfirmed == "Attempt", "Attempt", StageConfirmed == "Control", "Control", StageConfirmed == "Hypothesis", "Hypothesis", StageConfirmed), PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext
+  | order by Priority asc, DetectionTimeUtc desc

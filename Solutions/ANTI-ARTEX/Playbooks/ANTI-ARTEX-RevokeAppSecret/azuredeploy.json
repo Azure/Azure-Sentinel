@@ -1,0 +1,640 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "title": "ANTI-ARTEX: Revoke application secret",
+    "description": "Logic App that an analyst runs on an incident of the rules for new credentials (new credential, or new credential used from a new network): it removes exactly the client secrets named in the incident alerts (Microsoft Graph removePassword) with its managed identity and comments the result on the incident. It never deletes an application, does not remove certificates and has no automation rule: the analyst's run is the approval. Created disabled and without any permission. Access tokens already issued stay valid for 60 to 90 minutes by default.",
+    "prerequisites": [
+      "Microsoft Sentinel with the ANTI-ARTEX rule for new secrets or certificates on applications enabled.",
+      "Microsoft Sentinel Responder for the Logic App managed identity on the workspace resource group, assigned by you.",
+      "The Microsoft Graph application permission Application.ReadWrite.OwnedBy (with the identity added as owner of each app) or Application.ReadWrite.All, granted by a Privileged Role Administrator."
+    ],
+    "postDeployment": [
+      "1. Installing the solution only stores this template; create a playbook from it: the Logic App is created disabled and with no role.",
+      "2. Give its managed identity Microsoft Sentinel Responder on the workspace resource group, so it can comment on incidents.",
+      "3. Grant the Microsoft Graph application permission: Application.ReadWrite.OwnedBy and add the identity as owner of the applications it may act on, or Application.ReadWrite.All for every application (https://learn.microsoft.com/en-us/graph/permissions-reference#applicationreadwriteownedby).",
+      "4. Allow Microsoft Sentinel to run playbooks of this resource group (Settings > Playbook permissions gives its service account Microsoft Sentinel Automation Contributor). The analyst needs Microsoft Sentinel Responder and Microsoft Sentinel Playbook Operator.",
+      "5. Enable the Logic App and run it from the incident (Run playbook), after checking that the secret is not the one a legitimate rotation just created."
+    ],
+    "lastUpdateTime": "2026-12-28T00:00:00.000Z",
+    "tags": [
+      "Remediation"
+    ],
+    "support": {
+      "tier": "community"
+    },
+    "author": {
+      "name": "Anti-ARTEX community"
+    },
+    "releaseNotes": [
+      {
+        "version": "3.5.0",
+        "title": "ANTI-ARTEX: Revoke application secret",
+        "notes": [
+          "Packaged in the ANTI-ARTEX solution."
+        ]
+      }
+    ]
+  },
+  "parameters": {
+    "PlaybookName": {
+      "type": "string",
+      "defaultValue": "ANTI-ARTEX-RevokeAppSecret",
+      "metadata": {
+        "description": "Name of the Logic App (Consumption) to create."
+      }
+    },
+    "WorkspaceResourceId": {
+      "type": "string",
+      "metadata": {
+        "description": "Full resource ID of the Microsoft Sentinel Log Analytics workspace. The playbook acts only on incidents of this workspace."
+      }
+    },
+    "CredentialRuleIds": {
+      "type": "array",
+      "defaultValue": [
+        "f7708f2c-d215-5b83-b3ac-ffac1822e555",
+        "76d6e5be-6495-5026-a02c-811426743bf5"
+      ],
+      "metadata": {
+        "description": "IDs of the credential rules whose alerts may be acted on: new credential and new credential used from a new network. The default is the rules enabled by the solution; add the ID of a rule you created from their templates."
+      }
+    },
+    "EnableAfterDeploy": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "false (default): the Logic App is created disabled, so it cannot run before its permissions are reviewed."
+      }
+    }
+  },
+  "variables": {
+    "sentinelConnectionName": "[concat('azuresentinel-', parameters('PlaybookName'))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Web/connections",
+      "apiVersion": "2016-06-01",
+      "name": "[variables('sentinelConnectionName')]",
+      "location": "[resourceGroup().location]",
+      "kind": "V1",
+      "properties": {
+        "displayName": "[variables('sentinelConnectionName')]",
+        "customParameterValues": {},
+        "parameterValueType": "Alternative",
+        "api": {
+          "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/azuresentinel')]"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Logic/workflows",
+      "apiVersion": "2017-07-01",
+      "name": "[parameters('PlaybookName')]",
+      "location": "[resourceGroup().location]",
+      "tags": {
+        "hidden-SentinelTemplateName": "ANTI-ARTEX-RevokeAppSecret",
+        "hidden-SentinelTemplateVersion": "3.5.0"
+      },
+      "identity": {
+        "type": "SystemAssigned"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/connections', variables('sentinelConnectionName'))]"
+      ],
+      "properties": {
+        "state": "[if(parameters('EnableAfterDeploy'), 'Enabled', 'Disabled')]",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "type": "Object",
+              "defaultValue": {}
+            },
+            "WorkspaceResourceId": {
+              "type": "String"
+            },
+            "CredentialRuleIds": {
+              "type": "Array"
+            }
+          },
+          "triggers": {
+            "Microsoft_Sentinel_incident": {
+              "type": "ApiConnectionWebhook",
+              "inputs": {
+                "body": {
+                  "callback_url": "@{listCallbackUrl()}"
+                },
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                  }
+                },
+                "path": "/incident-creation"
+              }
+            }
+          },
+          "actions": {
+            "Initialize_results": {
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "Results",
+                    "type": "array",
+                    "value": []
+                  }
+                ]
+              },
+              "runAfter": {}
+            },
+            "Own_workspace": {
+              "type": "Compose",
+              "inputs": "@startsWith(toLower(coalesce(triggerBody()?['object']?['id'], '')), toLower(concat(parameters('WorkspaceResourceId'), '/providers/Microsoft.SecurityInsights/Incidents/')))",
+              "runAfter": {
+                "Initialize_results": [
+                  "Succeeded"
+                ]
+              }
+            },
+            "Check_schema": {
+              "type": "ParseJson",
+              "inputs": {
+                "content": "@triggerBody()",
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "object"
+                  ],
+                  "properties": {
+                    "object": {
+                      "type": "object",
+                      "required": [
+                        "properties"
+                      ],
+                      "properties": {
+                        "properties": {
+                          "type": "object",
+                          "required": [
+                            "Alerts"
+                          ],
+                          "properties": {
+                            "Alerts": {
+                              "type": "array",
+                              "items": {
+                                "type": "object"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "runAfter": {
+                "Own_workspace": [
+                  "Succeeded"
+                ]
+              }
+            },
+            "Payload_problem": {
+              "type": "Compose",
+              "inputs": "@{if(not(outputs('Own_workspace')), 'the incident does not belong to the Microsoft Sentinel workspace of this playbook', if(equals(actions('Check_schema')?['status'], 'Succeeded'), '', 'the incident payload has no Alerts list (unexpected trigger format)'))}",
+              "runAfter": {
+                "Check_schema": [
+                  "Succeeded",
+                  "Failed"
+                ]
+              }
+            },
+            "Check_payload": {
+              "type": "If",
+              "expression": {
+                "and": [
+                  {
+                    "equals": [
+                      "@outputs('Payload_problem')",
+                      ""
+                    ]
+                  }
+                ]
+              },
+              "runAfter": {
+                "Payload_problem": [
+                  "Succeeded"
+                ]
+              },
+              "actions": {
+                "For_each_alert": {
+                  "type": "Foreach",
+                  "foreach": "@triggerBody()?['object']?['properties']?['Alerts']",
+                  "runtimeConfiguration": {
+                    "concurrency": {
+                      "repetitions": 1
+                    }
+                  },
+                  "runAfter": {},
+                  "actions": {
+                    "Rule_match": {
+                      "type": "Query",
+                      "inputs": {
+                        "from": "@parameters('CredentialRuleIds')",
+                        "where": "@contains(toLower(string(coalesce(items('For_each_alert')?['properties']?['additionalData']?['Analytic Rule Ids'], ''))), toLower(concat('\"', item(), '\"')))"
+                      },
+                      "runAfter": {}
+                    },
+                    "Is_credential_alert": {
+                      "type": "If",
+                      "expression": {
+                        "and": [
+                          {
+                            "greater": [
+                              "@length(body('Rule_match'))",
+                              0
+                            ]
+                          }
+                        ]
+                      },
+                      "runAfter": {
+                        "Rule_match": [
+                          "Succeeded"
+                        ]
+                      },
+                      "actions": {
+                        "Details": {
+                          "type": "Compose",
+                          "inputs": "@json(coalesce(items('For_each_alert')?['properties']?['additionalData']?['Custom Details'], '{}'))",
+                          "runAfter": {}
+                        },
+                        "Record_unreadable": {
+                          "type": "AppendToArrayVariable",
+                          "inputs": {
+                            "name": "Results",
+                            "value": "@{concat('Not changed: the custom details of this alert could not be read: alert ', coalesce(items('For_each_alert')?['properties']?['systemAlertId'], items('For_each_alert')?['name'], 'unknown'))}"
+                          },
+                          "runAfter": {
+                            "Details": [
+                              "Failed"
+                            ]
+                          }
+                        },
+                        "Credential": {
+                          "type": "Compose",
+                          "inputs": {
+                            "alert": "@{coalesce(items('For_each_alert')?['properties']?['systemAlertId'], items('For_each_alert')?['name'], 'unknown')}",
+                            "objectId": "@{toLower(string(first(coalesce(outputs('Details')?['RevokeObjectId'], createArray('')))))}",
+                            "objectType": "@{string(first(coalesce(outputs('Details')?['RevokeObjectType'], createArray(''))))}",
+                            "keyId": "@{toLower(string(first(coalesce(outputs('Details')?['RevokeKeyId'], createArray('')))))}",
+                            "keyType": "@{string(first(coalesce(outputs('Details')?['RevokeKeyType'], createArray(''))))}"
+                          },
+                          "runAfter": {
+                            "Details": [
+                              "Succeeded"
+                            ]
+                          }
+                        },
+                        "Is_a_secret": {
+                          "type": "If",
+                          "expression": {
+                            "and": [
+                              {
+                                "equals": [
+                                  "@length(coalesce(outputs('Details')?['RevokeObjectId'], json('[]')))",
+                                  1
+                                ]
+                              },
+                              {
+                                "equals": [
+                                  "@length(coalesce(outputs('Details')?['RevokeObjectType'], json('[]')))",
+                                  1
+                                ]
+                              },
+                              {
+                                "equals": [
+                                  "@length(coalesce(outputs('Details')?['RevokeKeyId'], json('[]')))",
+                                  1
+                                ]
+                              },
+                              {
+                                "equals": [
+                                  "@length(coalesce(outputs('Details')?['RevokeKeyType'], json('[]')))",
+                                  1
+                                ]
+                              },
+                              {
+                                "equals": [
+                                  "@toLower(outputs('Credential')?['keyType'])",
+                                  "password"
+                                ]
+                              },
+                              {
+                                "contains": [
+                                  "@createArray('application', 'serviceprincipal')",
+                                  "@toLower(outputs('Credential')?['objectType'])"
+                                ]
+                              },
+                              {
+                                "equals": [
+                                  "@length(outputs('Credential')?['objectId'])",
+                                  36
+                                ]
+                              },
+                              {
+                                "equals": [
+                                  "@join(createArray(length(split(concat(outputs('Credential')?['objectId'], '----'), '-')[0]), length(split(concat(outputs('Credential')?['objectId'], '----'), '-')[1]), length(split(concat(outputs('Credential')?['objectId'], '----'), '-')[2]), length(split(concat(outputs('Credential')?['objectId'], '----'), '-')[3]), length(split(concat(outputs('Credential')?['objectId'], '----'), '-')[4])), ',')",
+                                  "8,4,4,4,12"
+                                ]
+                              },
+                              {
+                                "equals": [
+                                  "@replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(outputs('Credential')?['objectId'], '-', ''), '0', ''), '1', ''), '2', ''), '3', ''), '4', ''), '5', ''), '6', ''), '7', ''), '8', ''), '9', ''), 'a', ''), 'b', ''), 'c', ''), 'd', ''), 'e', ''), 'f', '')",
+                                  ""
+                                ]
+                              },
+                              {
+                                "equals": [
+                                  "@length(outputs('Credential')?['keyId'])",
+                                  36
+                                ]
+                              },
+                              {
+                                "equals": [
+                                  "@join(createArray(length(split(concat(outputs('Credential')?['keyId'], '----'), '-')[0]), length(split(concat(outputs('Credential')?['keyId'], '----'), '-')[1]), length(split(concat(outputs('Credential')?['keyId'], '----'), '-')[2]), length(split(concat(outputs('Credential')?['keyId'], '----'), '-')[3]), length(split(concat(outputs('Credential')?['keyId'], '----'), '-')[4])), ',')",
+                                  "8,4,4,4,12"
+                                ]
+                              },
+                              {
+                                "equals": [
+                                  "@replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(outputs('Credential')?['keyId'], '-', ''), '0', ''), '1', ''), '2', ''), '3', ''), '4', ''), '5', ''), '6', ''), '7', ''), '8', ''), '9', ''), 'a', ''), 'b', ''), 'c', ''), 'd', ''), 'e', ''), 'f', '')",
+                                  ""
+                                ]
+                              }
+                            ]
+                          },
+                          "runAfter": {},
+                          "actions": {
+                            "Get_object": {
+                              "type": "Http",
+                              "inputs": {
+                                "method": "GET",
+                                "uri": "https://graph.microsoft.com/v1.0/@{if(equals(toLower(outputs('Credential')?['objectType']), 'application'), 'applications', 'servicePrincipals')}/@{outputs('Credential')?['objectId']}",
+                                "queries": {
+                                  "$select": "passwordCredentials"
+                                },
+                                "authentication": {
+                                  "type": "ManagedServiceIdentity",
+                                  "audience": "https://graph.microsoft.com"
+                                }
+                              },
+                              "runAfter": {}
+                            },
+                            "Find_key": {
+                              "type": "Query",
+                              "inputs": {
+                                "from": "@coalesce(body('Get_object')?['passwordCredentials'], json('[]'))",
+                                "where": "@equals(toLower(item()?['keyId']), outputs('Credential')?['keyId'])"
+                              },
+                              "runAfter": {
+                                "Get_object": [
+                                  "Succeeded"
+                                ]
+                              }
+                            },
+                            "Record_read_failed": {
+                              "type": "AppendToArrayVariable",
+                              "inputs": {
+                                "name": "Results",
+                                "value": "@{concat('Not changed: could not read the object (HTTP ', string(coalesce(outputs('Get_object')?['statusCode'], 'no response')), ' ', coalesce(body('Get_object')?['error']?['message'], ''), '): ', outputs('Credential')?['objectType'], ' ', outputs('Credential')?['objectId'], ', key id ', outputs('Credential')?['keyId'])}"
+                              },
+                              "runAfter": {
+                                "Get_object": [
+                                  "Failed",
+                                  "TimedOut"
+                                ]
+                              }
+                            },
+                            "Key_exists": {
+                              "type": "If",
+                              "expression": {
+                                "and": [
+                                  {
+                                    "greater": [
+                                      "@length(body('Find_key'))",
+                                      0
+                                    ]
+                                  }
+                                ]
+                              },
+                              "runAfter": {
+                                "Find_key": [
+                                  "Succeeded"
+                                ]
+                              },
+                              "actions": {
+                                "Remove_secret": {
+                                  "type": "Http",
+                                  "inputs": {
+                                    "method": "POST",
+                                    "uri": "https://graph.microsoft.com/v1.0/@{if(equals(toLower(outputs('Credential')?['objectType']), 'application'), 'applications', 'servicePrincipals')}/@{outputs('Credential')?['objectId']}/removePassword",
+                                    "headers": {
+                                      "Content-Type": "application/json"
+                                    },
+                                    "body": {
+                                      "keyId": "@{outputs('Credential')?['keyId']}"
+                                    },
+                                    "authentication": {
+                                      "type": "ManagedServiceIdentity",
+                                      "audience": "https://graph.microsoft.com"
+                                    }
+                                  },
+                                  "runAfter": {}
+                                },
+                                "Record_result": {
+                                  "type": "AppendToArrayVariable",
+                                  "inputs": {
+                                    "name": "Results",
+                                    "value": "@{concat(if(equals(outputs('Remove_secret')?['statusCode'], 204), 'Secret removed', concat('Secret NOT removed (HTTP ', string(coalesce(outputs('Remove_secret')?['statusCode'], 'no response')), ' ', coalesce(body('Remove_secret')?['error']?['message'], ''), ')')), ': ', outputs('Credential')?['objectType'], ' ', outputs('Credential')?['objectId'], ', key id ', outputs('Credential')?['keyId'])}"
+                                  },
+                                  "runAfter": {
+                                    "Remove_secret": [
+                                      "Succeeded",
+                                      "Failed",
+                                      "TimedOut"
+                                    ]
+                                  }
+                                }
+                              },
+                              "else": {
+                                "actions": {
+                                  "Record_missing_key": {
+                                    "type": "AppendToArrayVariable",
+                                    "inputs": {
+                                      "name": "Results",
+                                      "value": "@{concat('Not changed: this key id is not among the secrets of the object (already removed?): ', outputs('Credential')?['objectType'], ' ', outputs('Credential')?['objectId'], ', key id ', outputs('Credential')?['keyId'])}"
+                                    },
+                                    "runAfter": {}
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "else": {
+                            "actions": {
+                              "Record_not_secret": {
+                                "type": "AppendToArrayVariable",
+                                "inputs": {
+                                  "name": "Results",
+                                  "value": "@{concat('Not changed (not a readable client secret with valid ids; remove certificates and keys by hand): alert ', outputs('Credential')?['alert'], ', key type ', replace(outputs('Credential')?['keyType'], '<', ''))}"
+                                },
+                                "runAfter": {}
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "else": {
+                        "actions": {
+                          "Record_other_alert": {
+                            "type": "AppendToArrayVariable",
+                            "inputs": {
+                              "name": "Results",
+                              "value": "@{concat('Skipped, not an alert of a credential rule: alert ', coalesce(items('For_each_alert')?['properties']?['systemAlertId'], items('For_each_alert')?['name'], 'unknown'))}"
+                            },
+                            "runAfter": {}
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "else": {
+                "actions": {
+                  "Record_rejected": {
+                    "type": "AppendToArrayVariable",
+                    "inputs": {
+                      "name": "Results",
+                      "value": "@{concat('Nothing was changed: ', outputs('Payload_problem'), '.')}"
+                    },
+                    "runAfter": {}
+                  }
+                }
+              }
+            },
+            "Comment_own_workspace": {
+              "type": "If",
+              "expression": {
+                "and": [
+                  {
+                    "equals": [
+                      "@outputs('Own_workspace')",
+                      true
+                    ]
+                  }
+                ]
+              },
+              "runAfter": {
+                "Check_payload": [
+                  "Succeeded",
+                  "Failed",
+                  "TimedOut"
+                ]
+              },
+              "actions": {
+                "Add_comment": {
+                  "type": "ApiConnection",
+                  "inputs": {
+                    "host": {
+                      "connection": {
+                        "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                      }
+                    },
+                    "method": "post",
+                    "path": "/Incidents/Comment",
+                    "body": {
+                      "incidentArmId": "@triggerBody()?['object']?['id']",
+                      "message": "@{if(empty(variables('Results')), '<p>ANTI-ARTEX revoke secret: this incident has no alerts (empty list). Nothing was changed.</p>', concat('<p>ANTI-ARTEX revoke secret:</p><ul><li>', join(variables('Results'), '</li><li>'), '</li></ul><p>The application was not deleted. Access tokens already issued stay valid for 60 to 90 minutes by default.</p>'))}"
+                    }
+                  },
+                  "runAfter": {}
+                }
+              },
+              "else": {
+                "actions": {}
+              }
+            },
+            "Stop_if_rejected": {
+              "type": "If",
+              "expression": {
+                "and": [
+                  {
+                    "not": {
+                      "equals": [
+                        "@outputs('Payload_problem')",
+                        ""
+                      ]
+                    }
+                  }
+                ]
+              },
+              "runAfter": {
+                "Comment_own_workspace": [
+                  "Succeeded",
+                  "Failed",
+                  "TimedOut"
+                ]
+              },
+              "actions": {
+                "Fail_run": {
+                  "type": "Terminate",
+                  "inputs": {
+                    "runStatus": "Failed",
+                    "runError": {
+                      "code": "Rejected",
+                      "message": "@{outputs('Payload_problem')}"
+                    }
+                  },
+                  "runAfter": {}
+                }
+              },
+              "else": {
+                "actions": {}
+              }
+            }
+          },
+          "outputs": {}
+        },
+        "parameters": {
+          "WorkspaceResourceId": {
+            "value": "[parameters('WorkspaceResourceId')]"
+          },
+          "CredentialRuleIds": {
+            "value": "[parameters('CredentialRuleIds')]"
+          },
+          "$connections": {
+            "value": {
+              "azuresentinel": {
+                "connectionId": "[resourceId('Microsoft.Web/connections', variables('sentinelConnectionName'))]",
+                "connectionName": "[variables('sentinelConnectionName')]",
+                "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/azuresentinel')]",
+                "connectionProperties": {
+                  "authentication": {
+                    "type": "ManagedServiceIdentity"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "principalId": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Logic/workflows', parameters('PlaybookName')), '2017-07-01', 'full').identity.principalId]"
+    }
+  }
+}

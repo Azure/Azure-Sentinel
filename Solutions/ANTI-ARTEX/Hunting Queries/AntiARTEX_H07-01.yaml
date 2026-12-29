@@ -1,0 +1,40 @@
+id: '61bb2077-b82c-5bc7-9827-7847beeadd40'
+name: 'ANTI-ARTEX H07-01: Shadow AI agents and MCP server credential access'
+description: Identifies AI agents outside the approved list and coding agents that read cloud keys.
+description-detailed: 'AI agents outside ApprovedAgentIds (no list: privileged writers and a count) and coding agents reading keys.'
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - AuditLogs
+      - MicrosoftGraphActivityLogs
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceNetworkEvents
+      - DeviceProcessEvents
+tactics:
+  - Execution
+  - CredentialAccess
+relevantTechniques:
+  - T1059
+  - T1552.001
+query: |-
+  // HuntId: H07-01 (Variant B - Microsoft Sentinel / Log Analytics)
+  // Scope: Shadow AI Discovery (AgentsInfo -> MicrosoftGraphActivityLogs/AuditLogs by EntraAgentID)
+  //        + MCP Server Abuse grouped strictly by parent instance + outbound network corroboration.
+  // Pure ASCII per Constitution L13. Sanitizes command evidence (L12). No ExposureGraph* in Sentinel.
+  // R2 fixes: empty typed datatables, arg_max before filter, active Graph/AuditLogs correlation for AgentsInfo,
+  //           strict parent instance grouping + egress corroboration for MCP P1, dynamic ObservedSources.
+  //
+  // The logic is in the function ANTIARTEX_H07_01, installed by this solution (Parsers/ANTIARTEX_H07_01.yaml), with its sources and comments.
+  ANTIARTEX_H07_01
+  | extend IpAddr = iff(PrimaryEntity !contains "/" and (isnotnull(parse_ipv4(PrimaryEntity)) or isnotempty(parse_ipv6(PrimaryEntity))), PrimaryEntity, ""), AccountName = extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, PrimaryEntity)
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+version: '3.5.0'

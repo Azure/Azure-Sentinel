@@ -1,0 +1,49 @@
+id: bf0bd2e2-d5bb-5c8d-b2c8-74fa4d0daa8c
+name: 'ANTI-ARTEX H02-02: ViewState machineKey and IIS module persistence'
+description: Identifies persistence on a patched web server through stolen machine keys or hidden IIS modules.
+description-detailed: Persistence on a patched web server through stolen machine keys or hidden IIS modules.
+requiredDataConnectors:
+  - connectorId: AzureMonitor(IIS)
+    dataTypes:
+      - W3CIISLog
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceFileEvents
+      - DeviceImageLoadEvents
+      - DeviceProcessEvents
+  - connectorId: SecurityEvents
+    dataTypes:
+      - SecurityEvent
+  - connectorId: WindowsSecurityEvents
+    dataTypes:
+      - SecurityEvent
+tactics:
+  - Persistence
+  - CredentialAccess
+relevantTechniques:
+  - T1505.004
+  - T1505.003
+  - T1552.001
+query: |-
+  // H02-02 (Variant B - Sentinel / Log Analytics): post-containment ASP.NET (ViewState/machineKey hypothesis) and IIS persistence T1505.004.
+  // Device* nativo no Sentinel: Timestamp e o relogio de OCORRENCIA.
+  // Branch A (Hypothesis, Partial): requires ContainmentCutoffUtc; empty -> explicit row CoverageStatus = Blind, no default mark.
+  //   Requirements: POST .aspx (W3CIISLog, NO PID and NO body -> temporal correlation) + effect in the same w3wp.exe PID
+  //   (compile/load/child) after the mark; Application events 1316/4009 are OPTIONAL helpers.
+  //   Limits: __VIEWSTATE goes in the POST body; MDE does not record the read of web.config/AutoGenKeyV4.
+  // Branch B (Effect confirmed): change of applicationHost.config/web.config (includes 4663 with SACL, even without appcmd)
+  //   + carga rara de modulo/DLL contra lista aprovada e baseline.
+  // Without ExposureGraph*: ExposureContext = "GraphUnavailable". Validate in the tenant: union isfuzzy=true with no resolved tables.
+  // The logic is in the function ANTIARTEX_H02_02, installed by this solution (Parsers/ANTIARTEX_H02_02.yaml), with its sources and comments.
+  ANTIARTEX_H02_02
+  | extend IpAddr = iff(PrimaryEntity !contains "/" and (isnotnull(parse_ipv4(PrimaryEntity)) or isnotempty(parse_ipv6(PrimaryEntity))), PrimaryEntity, ""), AccountName = extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, PrimaryEntity)
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+version: '3.5.0'

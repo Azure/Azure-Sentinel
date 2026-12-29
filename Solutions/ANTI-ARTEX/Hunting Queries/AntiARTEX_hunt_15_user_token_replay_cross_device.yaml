@@ -1,0 +1,62 @@
+id: c65c7431-f4fc-5187-9ce5-32a0988dc2c2
+name: 'ANTI-ARTEX hunt 15: User token theft and replay across devices'
+description: 'Identifies user token replay across devices, with guards for shared egress and same device use, and lists preventive posture gaps.'
+description-detailed: 'User token replay across devices, with anti-false-positive guards for egress and same device.'
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - AADNonInteractiveUserSignInLogs
+      - AADUserRiskEvents
+      - MicrosoftGraphActivityLogs
+      - SigninLogs
+  - connectorId: AzureActivity
+    dataTypes:
+      - AzureActivity
+  - connectorId: Office365
+    dataTypes:
+      - OfficeActivity
+tactics:
+  - CredentialAccess
+  - DefenseEvasion
+  - LateralMovement
+relevantTechniques:
+  - T1528
+  - T1550.001
+  - T1550.004
+query: |-
+  // ARTEX v8.0 - Hunt 15: User Token Theft and Replay Across Devices (4 behavioral branches + preventive posture)
+  // Branch A UTI_CrossOrigin_Replay (P1): same token id (uti) used from 2+ distinct external IPs AND (ASN, country or DeviceId divergence, a browser IP distinct from a programmatic-client IP, or a managed sign-in IP distinct from an unmanaged sign-in IP).
+  // Branch B SessionId_CrossDevice_Hijack (P1/P2): same SessionId seen with managed device -> unmanaged/empty device on a distinct IP, different DeviceId, or OS change.
+  // Branch C Entra_AnomalousToken_Corroborated (P1 even without correlated activity): Entra ID Protection anomalousToken / tokenIssuerAnomaly (latest state per risk Id; resolved RequestId/CorrelationId removed from sign-ins)
+  // with Graph/Azure activity of the same user observed in the window (activity is NOT proven to follow the risk event).
+  // Branch D TokenProtection_Posture (Info): bound vs unbound sessions from TokenProtectionStatusDetails. Never an attack alert on its own.
+  // Anti-FP guardrails: IPs from watchlist EgressIPs / 0.0.0.0 and private/loopback IPs are ignored; On-Behalf-Of and confidential-client calls are excluded
+  // (ClientAuthMethod != 0 in Graph, ClientCredentialType other than none in sign-ins); IPs are compared in canonical form (parse_ipv6); an IP change that keeps the SAME non-empty DeviceId,
+  // the SAME OS, the same country and the same client class never fires.
+  // Residual limits (transparency): (1) a single replay in MicrosoftGraphActivityLogs that keeps the stolen token DeviceId and an identical User-Agent, from the same country and without a second sign-in or risk event,
+  // is NOT detectable by these branches; it depends on Branch C (anomalousToken), Continuous Access Evaluation and Token Protection (bound sessions).
+  // (2) OfficeActivity.ClientIP can be the IP of an intermediary application instead of the user device, so Office rows are weaker evidence.
+  // Schema notes (Microsoft Learn): DeviceDetail, LocationDetails and TokenProtectionStatusDetails are string in AADNonInteractiveUserSignInLogs and dynamic in SigninLogs,
+  // hence todynamic(tostring(...)) in an extend BEFORE the union of the two tables. In MicrosoftGraphActivityLogs SignInActivityId joins with UniqueTokenIdentifier of the sign-in logs (UniqueTokenId is the fallback).
+  // Public references:
+  // - Linkable identifiers in Microsoft Graph activity logs: https://learn.microsoft.com/en-us/entra/identity/authentication/how-to-authentication-track-linkable-identifiers
+  // - Token theft playbook: https://learn.microsoft.com/en-us/security/operations/token-theft-playbook
+  // - Entra ID Protection risk detections (anomalousToken, tokenIssuerAnomaly): https://learn.microsoft.com/en-us/entra/id-protection/concept-identity-protection-risks
+  // - Token protection (bound vs unbound): https://learn.microsoft.com/en-us/entra/identity/conditional-access/concept-token-protection
+  // - Continuous Access Evaluation: https://learn.microsoft.com/en-us/entra/identity/conditional-access/concept-continuous-access-evaluation
+  // - Office audit log detailed properties (ClientIP): https://learn.microsoft.com/en-us/purview/audit-log-detailed-properties
+  // - parse_ipv6: https://learn.microsoft.com/en-us/kusto/query/parse-ipv6-function
+  // - SigninLogs schema: https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/signinlogs
+  // - AADNonInteractiveUserSignInLogs schema: https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/aadnoninteractiveusersigninlogs
+  // - MicrosoftGraphActivityLogs schema: https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs
+  // - MITRE ATT&CK T1528: https://attack.mitre.org/techniques/T1528/  T1550.001: https://attack.mitre.org/techniques/T1550/001/  T1550.004: https://attack.mitre.org/techniques/T1550/004/
+  //
+  // The logic is in the function ANTIARTEX_hunt_15_user_token_replay_cross_device, installed by this solution (Parsers/ANTIARTEX_hunt_15_user_token_replay_cross_device.yaml), with its sources and comments.
+  ANTIARTEX_hunt_15_user_token_replay_cross_device
+  | extend AccountName = coalesce(extract(@"^(?:User|Account): ([^\s,;|/]+)$", 1, Affected), extract(@"^[A-Za-z][A-Za-z ]*: ([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, Affected))
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+version: '3.5.0'

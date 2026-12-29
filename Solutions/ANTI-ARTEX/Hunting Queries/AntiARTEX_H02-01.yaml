@@ -1,0 +1,52 @@
+id: '6dfa63f6-b789-50c1-8156-d941880e8d7c'
+name: 'ANTI-ARTEX H02-01: NemesIIS (CVE-2026-142748) with and without child process'
+description: 'Identifies ASP.NET and IIS exploitation, including in-memory execution without PowerShell or cmd.exe.'
+description-detailed: 'ASP.NET/IIS exploitation, including in-memory execution without PowerShell or cmd.exe.'
+requiredDataConnectors:
+  - connectorId: AzureActivity
+    dataTypes:
+      - AzureActivity
+  - connectorId: AzureMonitor(IIS)
+    dataTypes:
+      - W3CIISLog
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceFileEvents
+      - DeviceImageLoadEvents
+      - DeviceNetworkEvents
+      - DeviceProcessEvents
+  - connectorId: SecurityEvents
+    dataTypes:
+      - SecurityEvent
+  - connectorId: WindowsSecurityEvents
+    dataTypes:
+      - SecurityEvent
+tactics:
+  - InitialAccess
+  - Execution
+  - Persistence
+relevantTechniques:
+  - T1190
+  - T1059
+  - T1505.003
+query: |-
+  // H02-01 (Variant B - Microsoft Sentinel / Log Analytics): NemesIIS CVE-2026-142748 with and without child process.
+  // Device* nativo no Sentinel: Timestamp e o relogio de OCORRENCIA (TimeGenerated e auxiliar).
+  // Anchoring: DeviceId + PID + ProcessCreationTime of w3wp.exe. W3CIISLog has NO PID: the link is TEMPORAL CORRELATION per host.
+  // Deployments (AzureActivity) are CONTEXT/SCORING, never a hard exclusion. CoverageStatus = "Partial" explicit (IIS/.NET Framework).
+  // TVM/patch: DeviceTvm* is not ingested by the XDR connector -> Blind (PatchState = "Blind").
+  // Without ExposureGraph*: ExposureContext = "GraphUnavailable" (or "Exposed" through the optional ExposedHosts list below).
+  // Missing sources: union isfuzzy=true + typed datatable. Validate in the tenant the behavior when no table resolves.
+  // The logic is in the function ANTIARTEX_H02_01, installed by this solution (Parsers/ANTIARTEX_H02_01.yaml), with its sources and comments.
+  ANTIARTEX_H02_01
+  | extend IpAddr = iff(PrimaryEntity !contains "/" and (isnotnull(parse_ipv4(PrimaryEntity)) or isnotempty(parse_ipv6(PrimaryEntity))), PrimaryEntity, ""), AccountName = extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, PrimaryEntity)
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+version: '3.5.0'

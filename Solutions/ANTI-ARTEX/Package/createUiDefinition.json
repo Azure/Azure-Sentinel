@@ -1,0 +1,1351 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/0.1.2-preview/CreateUIDefinition.MultiVm.json#",
+  "handler": "Microsoft.Azure.CreateUIDef",
+  "version": "0.1.2-preview",
+  "parameters": {
+    "config": {
+      "isWizard": false,
+      "basics": {
+        "description": "<img src=\"https://raw.githubusercontent.com/Azure/Azure-Sentinel/master/Logos/Anti-ARTEX.svg\" width=\"75px\" height=\"75px\">\n\n**Note:** Please refer to the following before installing the solution: \n\n• Review the solution [Release Notes](https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/ANTI-ARTEX/ReleaseNotes.md)\n\n • There may be [known issues](https://aka.ms/sentinelsolutionsknownissues) pertaining to this Solution, please refer to them before installing.\n\nThe [ANTI-ARTEX](https://www.microsoft.com/en-us/security/blog/2026/11/25/what-defenders-need-to-know-artex-agentic-ai-framework-threat-actors-abuse/) community solution helps hunt attacks driven by AI agent frameworks such as ARTEX: analytics rules, hunting queries, workbooks, optional watchlists and two playbook templates (Teams digest and app secret revocation). It has no data connector: install the solutions for the sources you have.\n\n**Underlying Microsoft Technologies used:**\n\nSome of these may be in Preview or add ingestion or operational costs:\n\na. [Microsoft Sentinel](https://learn.microsoft.com/azure/sentinel/overview)\n\nb. [Microsoft Defender XDR](https://learn.microsoft.com/defender-xdr/microsoft-365-defender)\n\nc. [Defender EASM](https://learn.microsoft.com/azure/external-attack-surface-management/overview)\n\nd. [Azure Logic Apps](https://learn.microsoft.com/azure/logic-apps/logic-apps-overview)\n\n**Parsers:** 44, **Workbooks:** 4, **Analytic Rules:** 15, **Hunting Queries:** 56, **Watchlists:** 4, **Playbooks:** 2\n\n[Learn more about Microsoft Sentinel](https://aka.ms/azuresentinel) | [Learn more about Solutions](https://aka.ms/azuresentinelsolutionsdoc)",
+        "subscription": {
+          "resourceProviders": [
+            "Microsoft.OperationsManagement/solutions",
+            "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+            "Microsoft.Insights/workbooks",
+            "Microsoft.Logic/workflows"
+          ]
+        },
+        "location": {
+          "metadata": {
+            "hidden": "Hiding location, we get it from the log analytics workspace"
+          },
+          "visible": false
+        },
+        "resourceGroup": {
+          "allowExisting": true
+        }
+      }
+    },
+    "basics": [
+      {
+        "name": "getLAWorkspace",
+        "type": "Microsoft.Solutions.ArmApiControl",
+        "toolTip": "This filters by workspaces that exist in the Resource Group selected",
+        "condition": "[greater(length(resourceGroup().name),0)]",
+        "request": {
+          "method": "GET",
+          "path": "[concat(subscription().id,'/providers/Microsoft.OperationalInsights/workspaces?api-version=2020-08-01')]"
+        }
+      },
+      {
+        "name": "workspace",
+        "type": "Microsoft.Common.DropDown",
+        "label": "Workspace",
+        "placeholder": "Select a workspace",
+        "toolTip": "This dropdown will list only workspace that exists in the Resource Group selected",
+        "constraints": {
+          "allowedValues": "[map(filter(basics('getLAWorkspace').value, (filter) => contains(toLower(filter.id), toLower(resourceGroup().name))), (item) => parse(concat('{\"label\":\"', item.name, '\",\"value\":\"', item.name, '\"}')))]",
+          "required": true
+        },
+        "visible": true
+      }
+    ],
+    "steps": [
+      {
+        "name": "contentSelection",
+        "label": "Content selection",
+        "elements": [
+          {
+            "name": "DeployAnalyticsRule",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "DeployAnalyticsRule",
+            "defaultValue": true,
+            "toolTip": "Deploy the Microsoft Sentinel analytic rules carried by this solution (ContentKind AnalyticsRule and its AnalyticsRuleTemplate registration face)."
+          },
+          {
+            "name": "DeployPlaybook",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "DeployPlaybook",
+            "defaultValue": true,
+            "toolTip": "Deploy the playbooks carried by this solution and the automation assets they depend on (PlaybookTemplate, AzureFunction, LogicAppsCustomConnector). These are never shipped independently of the playbook they serve."
+          },
+          {
+            "name": "DeployWorkbook",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "DeployWorkbook",
+            "defaultValue": true,
+            "toolTip": "Deploy the Microsoft Sentinel workbook content and its Content Hub registration carried by this solution (ContentKind Workbook and WorkbookTemplate)."
+          },
+          {
+            "name": "DeployHuntingQuery",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "DeployHuntingQuery",
+            "defaultValue": true,
+            "toolTip": "Deploy the Microsoft Sentinel hunting queries carried by this solution."
+          },
+          {
+            "name": "DeployParser",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "DeployParser",
+            "defaultValue": true,
+            "toolTip": "Deploy the parsers and their registrations carried by this solution."
+          },
+          {
+            "name": "DeployWatchlist",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "DeployWatchlist",
+            "defaultValue": true,
+            "toolTip": "Deploy the watchlists and their registrations carried by this solution."
+          }
+        ]
+      },
+      {
+        "name": "workbooks",
+        "label": "Workbooks",
+        "subLabel": {
+          "preValidation": "Configure the workbooks",
+          "postValidation": "Done"
+        },
+        "bladeTitle": "Workbooks",
+        "elements": [
+          {
+            "name": "workbooks-text",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "text": "This solution installs workbook(s) to help you gain insights into the telemetry collected in Microsoft Sentinel. After installing the solution, start using the workbook in Manage solution view."
+            }
+          },
+          {
+            "name": "workbooks-link",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "link": {
+                "label": "Learn more",
+                "uri": "https://docs.microsoft.com/azure/sentinel/tutorial-monitor-your-data"
+              }
+            }
+          },
+          {
+            "name": "workbook1",
+            "type": "Microsoft.Common.Section",
+            "label": "Anti-ARTEX: Agentic Offensive Frameworks Defense v8.0",
+            "elements": [
+              {
+                "name": "workbook1-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Conclusion, triage, hunting, timeline, web, identity, cloud, endpoint, intelligence, posture, response and validation views for attacks driven by AI agent frameworks."
+                }
+              }
+            ]
+          },
+          {
+            "name": "workbook2",
+            "type": "Microsoft.Common.Section",
+            "label": "Anti-ARTEX Hunting Suite - 16 Dual Queries v8.0",
+            "elements": [
+              {
+                "name": "workbook2-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "The 16 dual behavioral hunts (Microsoft Sentinel variant) by domain, plus the informational execution recurrence hunt."
+                }
+              }
+            ]
+          },
+          {
+            "name": "workbook3",
+            "type": "Microsoft.Common.Section",
+            "label": "Anti-ARTEX SOC Wallboard - Live Alerting v8.0",
+            "elements": [
+              {
+                "name": "workbook3-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Live wallboard for the SOC: alarm strip, KPIs, activity pulse, live queue and data source health."
+                }
+              }
+            ]
+          },
+          {
+            "name": "workbook4",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX: Where the attacker aims EASM",
+            "elements": [
+              {
+                "name": "workbook4-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "External exposure from Defender EASM that an attacker can hit (exploited CVEs, risky open ports, high findings), attempts seen and what to close first."
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "analytics",
+        "label": "Analytics",
+        "subLabel": {
+          "preValidation": "Configure the analytics",
+          "postValidation": "Done"
+        },
+        "bladeTitle": "Analytics",
+        "elements": [
+          {
+            "name": "analytics-text",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "text": "This solution installs the following analytic rule templates. After installing the solution, create and enable analytic rules in Manage solution view."
+            }
+          },
+          {
+            "name": "analytics-link",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "link": {
+                "label": "Learn more",
+                "uri": "https://docs.microsoft.com/azure/sentinel/tutorial-detect-threats-custom?WT.mc_id=Portal-Microsoft_Azure_CreateUIDef"
+              }
+            }
+          },
+          {
+            "name": "analytic1",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX: NemesIIS, Autohunt and IIS module persistence",
+            "elements": [
+              {
+                "name": "analytic1-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies execution from w3wp.exe after dynamic compilation (NemesIIS, CVE-2026-142748), Autohunt worm signals and IIS module changes (T1505.004). Review each result before action."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic2",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX: agentic framework cadence, tool burst and bulk secret reads",
+            "elements": [
+              {
+                "name": "analytic2-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies web request cadence that moves from errors to success, ARTEX markers, offensive tool bursts, service principal bursts and bulk secret reads. Confirm that the activity is not an approved red team exercise."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic3",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX: SSRF to the metadata service and Managed Identity from a new IPAddress",
+            "elements": [
+              {
+                "name": "analytic3-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies access to the cloud metadata service (169.254.169.254) and Managed Identity sign-ins from an IPAddress not seen in the previous 14 days."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic4",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX: GitHub control tampering, Entra federated credentials and AWS web identity",
+            "elements": [
+              {
+                "name": "analytic4-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies GitHub control changes by one actor combined with a workflow run removal or cancellation, branch deletion or pull request close (or three or more control changes), new or changed Entra ID federated credentials and AWS web identity role assumption from a new IPAddress. The GitHub part needs audit log ingestion; a missing GitHub table is not alerted by itself."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic5",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX: Azure and AWS control plane persistence and log tampering",
+            "elements": [
+              {
+                "name": "analytic5-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies Azure control plane persistence and log tampering (role assignments, VM RunCommand, storage keys, publishing profiles, privileged AKS pods, diagnostic settings deletion), AWS persistence in CloudTrail and High GuardDuty findings."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic6",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX: Decoy touch",
+            "elements": [
+              {
+                "name": "analytic6-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies sign-in, audit, web or process events that touch an entry of the ARTEX_Decoys watchlist. Nobody legitimate touches a decoy, so a touch is P1. A decoy route seen only in a command line is a P2 lead. With an empty watchlist no decoy is monitored."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic7",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX: Entra ID post-containment use, CredentialPlusRole <= 60m and Device Code",
+            "elements": [
+              {
+                "name": "analytic7-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies confirmed identity activity after containment or revocation, a credential added and a privileged role granted on the same object within 60 minutes, and Device Code sign-ins (P1 only with a risk signal)."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic8",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX: Linux memfd/persistence and SQL Server shell or xp_cmdshell execution",
+            "elements": [
+              {
+                "name": "analytic8-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies Linux memfd or /dev/shm execution correlated with systemd or cron persistence or external connections, and SQL Server starting shells or running xp_cmdshell or a linked server pivot."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic9",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX: User token theft and replay across devices (uti, SessionId, anomalousToken)",
+            "elements": [
+              {
+                "name": "analytic9-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies user token replay across devices: the same token identifier or session from divergent IPAddress, network, client or device, and Entra ID Protection anomalous token or token issuer anomaly risks."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic10",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX: Metronomic cadence, multi-LLM failover and agentic attack path",
+            "elements": [
+              {
+                "name": "analytic10-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies metronomic request cadence, ARTEX host artifacts, failover between several LLM APIs correlated with tool execution on the host, and directed multi-stage attack paths."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic11",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX: New external exposure the attacker can hit (Defender EASM)",
+            "elements": [
+              {
+                "name": "analytic11-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies new external exposure in Defender EASM compared with the previous export: a high severity finding, a newly open administration or database port or a web component CVE listed by CISA as exploited. It needs an EASM data connection; the first export is the baseline."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic12",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX: Burst of denied Microsoft Graph requests (401/403) by one identity",
+            "elements": [
+              {
+                "name": "analytic12-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies one identity that receives 100 or more 401 or 403 answers from Microsoft Graph in 15 minutes, as when a stolen secret or token probes what it can reach. It needs Microsoft Graph activity logs."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic13",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX: New secret or certificate on an application or service principal",
+            "elements": [
+              {
+                "name": "analytic13-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies each new secret or certificate that the audit event describes, with the object id and key id a playbook needs to revoke the secret. A change it cannot read raises a separate alert without a key id. It raises one alert per credential."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic14",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX: Application reads far more sensitive Microsoft Graph data than usual",
+            "elements": [
+              {
+                "name": "analytic14-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies an application that reads sensitive Microsoft Graph data far more than in its own previous 12 days. Applications seen on fewer than 7 days are not evaluated. It needs Microsoft Graph activity logs."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic15",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX: New application credential used from a new network",
+            "elements": [
+              {
+                "name": "analytic15-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies a secret or certificate added in the last 7 days and used by the service principal from a network it did not use before. High when the country is new too. It needs AuditLogs and service principal sign-in logs."
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "huntingqueries",
+        "label": "Hunting Queries",
+        "bladeTitle": "Hunting Queries",
+        "elements": [
+          {
+            "name": "huntingqueries-text",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "text": "This solution installs the following hunting queries. After installing the solution, run these hunting queries to hunt for threats in Manage solution view. "
+            }
+          },
+          {
+            "name": "huntingqueries-link",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "link": {
+                "label": "Learn more",
+                "uri": "https://docs.microsoft.com/azure/sentinel/hunting"
+              }
+            }
+          },
+          {
+            "name": "huntingquery1",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX hunt 01: NemesIIS, Autohunt worm and IIS module persistence",
+            "elements": [
+              {
+                "name": "huntingquery1-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies IIS post-exploitation tied to NemesIIS (CVE-2026-142748), IIS path equivalence, the Autohunt worm and IIS module persistence. Review every result before action. This hunting query depends on MicrosoftThreatProtection data connector (DeviceFileEvents DeviceImageLoadEvents DeviceNetworkEvents DeviceProcessEvents Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery2",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX hunt 02: SSRF to the instance metadata service and credential reuse",
+            "elements": [
+              {
+                "name": "huntingquery2-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Searches for server-side request forgery to the cloud metadata service and reuse of its credentials from outside. Review every result before action. This hunting query depends on AzureActiveDirectory AzureMonitor(IIS) CEF CefAma MicrosoftThreatProtection WAF data connector (AADManagedIdentitySignInLogs W3CIISLog CommonSecurityLog CommonSecurityLog DeviceNetworkEvents AGWAccessLogs Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery3",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX hunt 03: GitHub audit tampering, mass downloads and OIDC federation abuse",
+            "elements": [
+              {
+                "name": "huntingquery3-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies GitHub control tampering, mass archive downloads and abuse of OIDC federation from CI/CD pipelines to cloud identities. This hunting query depends on AWS AWSS3 AzureActiveDirectory GitHubAuditBlobConnector GitHubAuditDefinitionV2 GitHubEcAuditLogPolling data connector (AWSCloudTrail AWSCloudTrail AuditLogs GitHubAuditLogsV3_CL GitHubAuditLogsV2_CL GitHubAuditLogPolling_CL Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery4",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX hunt 04: Direct-to-origin requests that bypass Azure Front Door",
+            "elements": [
+              {
+                "name": "huntingquery4-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies requests that reach the web origin without the expected X-Azure-FDID header, which bypasses Azure Front Door and its web application firewall. This hunting query depends on AzureMonitor(IIS) data connector (W3CIISLog Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery5",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX hunt 05: Hijacked trusted updater and collector URL path",
+            "elements": [
+              {
+                "name": "huntingquery5-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Searches for a hijacked trusted software updater and requests to the confirmed collector URL path, a supply chain pattern. This hunting query depends on CEF CefAma MicrosoftThreatProtection data connector (CommonSecurityLog CommonSecurityLog DeviceNetworkEvents DeviceProcessEvents DeviceRegistryEvents UrlClickEvents Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery6",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX hunt 06: Microsoft Sentinel detection health and silent data sources",
+            "elements": [
+              {
+                "name": "huntingquery6-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Finds analytics rule and connector health problems and silent data sources, so that gaps are not read as safety. "
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery7",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX hunt 07: Cross-product alert correlation",
+            "elements": [
+              {
+                "name": "huntingquery7-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies entities with alerts from several products: Defender XDR, Microsoft 365, Entra ID Protection and Defender for Cloud. This hunting query depends on MicrosoftThreatProtection data connector (SecurityAlert Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery8",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX hunt 08: Agentic cadence, offensive tool bursts and bulk secret reads",
+            "elements": [
+              {
+                "name": "huntingquery8-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies request cadence typical of AI agent frameworks, bursts of offensive tools and bulk secret reads. Exclude approved red team activity. This hunting query depends on AWS AWSS3 AzureActiveDirectory AzureKeyVault AzureMonitor(IIS) AzureStorageAccount MicrosoftThreatProtection WAF data connector (AWSCloudTrail AWSCloudTrail AADManagedIdentitySignInLogs AADServicePrincipalSignInLogs MicrosoftServicePrincipalSignInLogs KeyVaultData W3CIISLog StorageBlobLogs DeviceProcessEvents AGWAccessLogs AzureDiagnostics Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery9",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX hunt 09: ASP.NET machineKey harvesting and third-party EDR events",
+            "elements": [
+              {
+                "name": "huntingquery9-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Searches for ASP.NET machineKey harvesting and normalizes third-party endpoint detection events for the same behavior. This hunting query depends on AzureSql MicrosoftThreatProtection data connector (SQLSecurityAuditEvents DeviceFileEvents DeviceNetworkEvents DeviceProcessEvents Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery10",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX hunt 10: Password spray, risky sign-ins and privilege persistence",
+            "elements": [
+              {
+                "name": "huntingquery10-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies Entra ID password spraying, risky sign-ins, privilege persistence and evidence that credentials were rotated. This hunting query depends on AzureActiveDirectory AzureActivity AzureKeyVault data connector (AADNonInteractiveUserSignInLogs AADServicePrincipalRiskEvents AADServicePrincipalSignInLogs AADUserRiskEvents AuditLogs SigninLogs AzureActivity KeyVaultData Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery11",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX hunt 11: Deep hunt of Azure resources and AWS activity",
+            "elements": [
+              {
+                "name": "huntingquery11-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Searches Azure control plane, storage, App Service, VM, AKS and EASM data, plus AWS CloudTrail, GuardDuty and SSM activity, for signs of intrusion. This hunting query depends on AWS AWSS3 AzureActivity AzureKubernetes AzureStorageAccount data connector (AWSCloudTrail AWSCloudTrail AWSGuardDuty AzureActivity AKSAuditAdmin StorageBlobLogs Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery12",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX hunt 12: Watchlist indicator sweep, decoy touches and attack chain",
+            "elements": [
+              {
+                "name": "huntingquery12-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Searches for watchlist indicators (never P1 alone), decoy touches and multi-stage attack chains on the same entity. This hunting query depends on AWS AWSS3 AzureActiveDirectory AzureActivity AzureKeyVault AzureMonitor(IIS) AzureStorageAccount CEF CefAma MicrosoftThreatProtection WAF data connector (AWSCloudTrail AWSCloudTrail AADServicePrincipalSignInLogs AuditLogs MicrosoftGraphActivityLogs SigninLogs AzureActivity KeyVaultData W3CIISLog StorageBlobLogs CommonSecurityLog CommonSecurityLog DeviceFileEvents DeviceImageLoadEvents DeviceNetworkEvents DeviceProcessEvents AGWAccessLogs Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery13",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX hunt 13: Microsoft Graph enumeration and coding agent startup hooks",
+            "elements": [
+              {
+                "name": "huntingquery13-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies fast enumeration through Microsoft Graph API and startup hooks added to coding agents. This hunting query depends on AzureActiveDirectory MicrosoftThreatProtection data connector (MicrosoftGraphActivityLogs DeviceProcessEvents Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery14",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX hunt 14: Fallback with Windows events, vulnerability exposure and incidents",
+            "elements": [
+              {
+                "name": "huntingquery14-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Searches Windows security events when Defender for Endpoint is absent, and lists vulnerability exposure and active incidents. This hunting query depends on SecurityEvents WindowsSecurityEvents data connector (SecurityEvent SecurityEvent Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery15",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX hunt 14: Identity behavior at machine speed against its own baseline",
+            "elements": [
+              {
+                "name": "huntingquery15-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Calculates a 14-day baseline for each identity and finds activity at machine speed that does not match it. This hunting query depends on AzureActiveDirectory AzureActivity MicrosoftThreatProtection data connector (MicrosoftGraphActivityLogs AzureActivity CloudAppEvents DeviceProcessEvents Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery16",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX hunt 15: User token theft and replay across devices",
+            "elements": [
+              {
+                "name": "huntingquery16-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies user token replay across devices, with guards for shared egress and same device use, and lists preventive posture gaps. This hunting query depends on AzureActiveDirectory AzureActivity Office365 data connector (AADNonInteractiveUserSignInLogs AADUserRiskEvents MicrosoftGraphActivityLogs SigninLogs AzureActivity OfficeActivity Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery17",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX hunt 16: Metronomic cadence, tool bursts, LLM failover and attack path",
+            "elements": [
+              {
+                "name": "huntingquery17-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies metronomic cadence, tool bursts on hosts, failover between LLM APIs and a directed five-stage attack path. This hunting query depends on AzureActiveDirectory AzureActivity AzureKeyVault AzureMonitor(IIS) CEF CefAma MicrosoftThreatProtection SecurityEvents WAF WindowsSecurityEvents data connector (SigninLogs AzureActivity KeyVaultData W3CIISLog CommonSecurityLog CommonSecurityLog DeviceNetworkEvents DeviceProcessEvents SecurityAlert SecurityEvent AGWAccessLogs SecurityEvent Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery18",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX hunt 17: Execution recurrence, informational",
+            "elements": [
+              {
+                "name": "huntingquery18-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Calculates how regularly a parent process starts a child process. It is informational, not a verdict. This hunting query depends on MicrosoftThreatProtection SecurityEvents WindowsSecurityEvents data connector (DeviceProcessEvents SecurityEvent SecurityEvent Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery19",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX hunt 18: External exposure from Defender EASM and attempts seen",
+            "elements": [
+              {
+                "name": "huntingquery19-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Finds exposed assets with an exploited CVE, a risky open port or a high severity EASM finding, and attempts seen against them. This hunting query depends on CEF CefAma WAF data connector (CommonSecurityLog CommonSecurityLog AGWFirewallLogs AzureDiagnostics Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery20",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX hunt 19: Microsoft Graph use by application",
+            "elements": [
+              {
+                "name": "huntingquery20-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Calculates Microsoft Graph requests, errors, sensitive endpoints and IP addresses per application over the last 7 days. This hunting query depends on AzureActiveDirectory data connector (MicrosoftGraphActivityLogs Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery21",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX H01-01: Workload identities from new origins",
+            "elements": [
+              {
+                "name": "huntingquery21-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies service principals and managed identities that sign in from new origins and then probe or change permissions. This hunting query depends on AzureActiveDirectory AzureActivity data connector (AADManagedIdentitySignInLogs AADServicePrincipalSignInLogs AuditLogs MicrosoftGraphActivityLogs AzureActivity Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery22",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX H01-02: Password spray, device code, Conditional Access and PIM abuse",
+            "elements": [
+              {
+                "name": "huntingquery22-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies password spraying at machine speed, stolen device code sessions and Conditional Access or PIM changes. This hunting query depends on AzureActiveDirectory Office365 data connector (AADNonInteractiveUserSignInLogs AuditLogs MicrosoftGraphActivityLogs SigninLogs OfficeActivity Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery23",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX H01-03: Hybrid Active Directory, old key reuse and Azure Lighthouse",
+            "elements": [
+              {
+                "name": "huntingquery23-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies directory reconnaissance followed by abuse, old keys that work after rotation and new cross-tenant delegations. This hunting query depends on AzureActiveDirectory AzureActivity MicrosoftThreatProtection data connector (AADServicePrincipalSignInLogs AuditLogs AzureActivity IdentityDirectoryEvents IdentityLogonEvents IdentityQueryEvents Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery24",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX H02-01: NemesIIS (CVE-2026-142748) with and without child process",
+            "elements": [
+              {
+                "name": "huntingquery24-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies ASP.NET and IIS exploitation, including in-memory execution without PowerShell or cmd.exe. This hunting query depends on AzureActivity AzureMonitor(IIS) MicrosoftThreatProtection SecurityEvents WindowsSecurityEvents data connector (AzureActivity W3CIISLog DeviceFileEvents DeviceImageLoadEvents DeviceNetworkEvents DeviceProcessEvents SecurityEvent SecurityEvent Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery25",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX H02-02: ViewState machineKey and IIS module persistence",
+            "elements": [
+              {
+                "name": "huntingquery25-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies persistence on a patched web server through stolen machine keys or hidden IIS modules. This hunting query depends on AzureMonitor(IIS) MicrosoftThreatProtection SecurityEvents WindowsSecurityEvents data connector (W3CIISLog DeviceFileEvents DeviceImageLoadEvents DeviceProcessEvents SecurityEvent SecurityEvent Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery26",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX H02-03: Autohunt worm, IIS path equivalence and direct-to-origin",
+            "elements": [
+              {
+                "name": "huntingquery26-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies self-spreading IIS malware: antivirus turned off, internet scanning or web application firewall bypass. This hunting query depends on AzureMonitor(IIS) MicrosoftThreatProtection WAF data connector (W3CIISLog DeviceFileEvents DeviceNetworkEvents DeviceProcessEvents DeviceRegistryEvents AGWAccessLogs AGWFirewallLogs AzureDiagnostics Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery27",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX H02-04: Linux and non-IIS web server compromise",
+            "elements": [
+              {
+                "name": "huntingquery27-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies non-IIS web servers with shell bursts, web shells, cron jobs or reverse shells. This hunting query depends on MicrosoftThreatProtection Syslog SyslogAma data connector (DeviceFileEvents DeviceInfo DeviceNetworkEvents DeviceProcessEvents Syslog Syslog Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery28",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX H03-01: Key Vault, storage and database pivot to data plane",
+            "elements": [
+              {
+                "name": "huntingquery28-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies self-granted access or storage key listing followed by reads of secrets, blobs or sensitive databases. This hunting query depends on AzureActivity AzureKeyVault AzureSql AzureStorageAccount WAF data connector (AzureActivity KeyVaultData SQLSecurityAuditEvents StorageBlobLogs AzureDiagnostics Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery29",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX H03-02: Remote execution by Azure management and metadata token theft",
+            "elements": [
+              {
+                "name": "huntingquery29-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies remote execution through Azure management (Kudu, RunCommand, Arc) and theft of metadata service tokens. This hunting query depends on AzureActiveDirectory AzureActivity AzureKeyVault AzureLogicApps_CCP MicrosoftThreatProtection data connector (AADManagedIdentitySignInLogs AzureActivity KeyVaultData LogicAppWorkflowRuntime DeviceNetworkEvents Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery30",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX H03-03: AKS, containers, registry and DNS tunneling",
+            "elements": [
+              {
+                "name": "huntingquery30-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies privileged containers, Kubernetes secret access, unusual registry pulls and DNS exfiltration. This hunting query depends on AzureActivity AzureKubernetes data connector (AzureActivity AKSAudit AKSAuditAdmin Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery31",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX H04-01: Hijacked signed updaters, supply chain and ClickFix",
+            "elements": [
+              {
+                "name": "huntingquery31-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies malicious trusted updaters, commands pasted by users (ClickFix) and attempts to weaken Microsoft Defender. This hunting query depends on MicrosoftThreatProtection data connector (DeviceEvents DeviceFileCertificateInfo DeviceFileEvents DeviceNetworkEvents DeviceProcessEvents DeviceRegistryEvents Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery32",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX H05-01: Credential hunting in mail and SharePoint",
+            "elements": [
+              {
+                "name": "huntingquery32-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies searches for secrets in mail and SharePoint, mass downloads and hidden forwarding rules. This hunting query depends on AzureActiveDirectory MicrosoftThreatProtection Office365 data connector (MicrosoftGraphActivityLogs SigninLogs UrlClickEvents OfficeActivity Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery33",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX H06-01: CI/CD pipeline changes and AWS SSM pivot",
+            "elements": [
+              {
+                "name": "huntingquery33-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies CI/CD federation or Azure DevOps changes followed by abuse, and AWS pivots through Systems Manager. This hunting query depends on AWS AWSS3 AzureActiveDirectory AzureActivity AzureDevOpsAuditLogs GitHubAuditBlobConnector GitHubAuditDefinitionV2 GitHubEcAuditLogPolling data connector (AWSCloudTrail AWSCloudTrail AADServicePrincipalSignInLogs AuditLogs AzureActivity AzureDevOpsAuditing GitHubAuditLogsV3_CL GitHubAuditLogsV2_CL GitHubAuditLogPolling_CL Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery34",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX H07-01: Shadow AI agents and MCP server credential access",
+            "elements": [
+              {
+                "name": "huntingquery34-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies AI agents outside the approved list and coding agents that read cloud keys. This hunting query depends on AzureActiveDirectory MicrosoftThreatProtection data connector (AuditLogs MicrosoftGraphActivityLogs DeviceNetworkEvents DeviceProcessEvents Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery35",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX H08-01: Telemetry health, ingestion lag and blind spots",
+            "elements": [
+              {
+                "name": "huntingquery35-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Calculates freshness and health of critical security tables. A silent table is not evidence of safety. This hunting query depends on AzureActiveDirectory AzureActivity AzureMonitor(IIS) MicrosoftThreatProtection SecurityEvents WindowsSecurityEvents data connector (AADManagedIdentitySignInLogs AADServicePrincipalSignInLogs AuditLogs MicrosoftGraphActivityLogs SigninLogs AzureActivity W3CIISLog DeviceInfo DeviceProcessEvents SecurityEvent SecurityEvent Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery36",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX H08-02: Cross-domain machine speed, recurrence and decoys",
+            "elements": [
+              {
+                "name": "huntingquery36-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies three or more tactics on one entity within 30 minutes, returning attackers and decoy account touches. This hunting query depends on AzureActiveDirectory MicrosoftThreatProtection data connector (SigninLogs DeviceNetworkEvents SecurityAlert Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery37",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX XDR H01-01: Workload identities from new origins",
+            "elements": [
+              {
+                "name": "huntingquery37-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies service principals and managed identities that sign in from new origins and then probe or change permissions. Runs only in Defender XDR advanced hunting, with the workspace connected to the Defender portal. "
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery38",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX XDR H01-02: Password spray, device code, Conditional Access and PIM abuse",
+            "elements": [
+              {
+                "name": "huntingquery38-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies password spraying at machine speed, stolen device code sessions and Conditional Access or PIM changes. Runs only in Defender XDR advanced hunting, with the workspace connected to the Defender portal. This hunting query depends on MicrosoftThreatProtection data connector (CloudAppEvents Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery39",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX XDR H01-03: Hybrid Active Directory, old key reuse and Azure Lighthouse",
+            "elements": [
+              {
+                "name": "huntingquery39-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies directory reconnaissance followed by abuse, old keys that work after rotation and new cross-tenant delegations. Runs only in Defender XDR advanced hunting, with the workspace connected to the Defender portal. This hunting query depends on MicrosoftThreatProtection data connector (CloudAppEvents IdentityDirectoryEvents IdentityLogonEvents IdentityQueryEvents Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery40",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX XDR H02-01: NemesIIS (CVE-2026-142748) with and without child process",
+            "elements": [
+              {
+                "name": "huntingquery40-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies ASP.NET and IIS exploitation, including in-memory execution without PowerShell or cmd.exe. Runs only in Defender XDR advanced hunting, with the workspace connected to the Defender portal. This hunting query depends on MicrosoftThreatProtection data connector (DeviceFileEvents DeviceImageLoadEvents DeviceNetworkEvents DeviceProcessEvents Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery41",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX XDR H02-02: ViewState machineKey and IIS module persistence",
+            "elements": [
+              {
+                "name": "huntingquery41-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies persistence on a patched web server through stolen machine keys or hidden IIS modules. Runs only in Defender XDR advanced hunting, with the workspace connected to the Defender portal. This hunting query depends on MicrosoftThreatProtection data connector (DeviceFileEvents DeviceImageLoadEvents DeviceProcessEvents Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery42",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX XDR H02-03: Autohunt worm, IIS path equivalence and direct-to-origin",
+            "elements": [
+              {
+                "name": "huntingquery42-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies self-spreading IIS malware: antivirus turned off, internet scanning or web application firewall bypass. Runs only in Defender XDR advanced hunting, with the workspace connected to the Defender portal. This hunting query depends on MicrosoftThreatProtection data connector (DeviceFileEvents DeviceNetworkEvents DeviceProcessEvents DeviceRegistryEvents Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery43",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX XDR H02-04: Linux and non-IIS web server compromise",
+            "elements": [
+              {
+                "name": "huntingquery43-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies non-IIS web servers with shell bursts, web shells, cron jobs or reverse shells. Runs only in Defender XDR advanced hunting, with the workspace connected to the Defender portal. This hunting query depends on MicrosoftThreatProtection data connector (DeviceFileEvents DeviceInfo DeviceNetworkEvents DeviceProcessEvents Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery44",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX XDR H03-01: Key Vault, storage and database pivot to data plane",
+            "elements": [
+              {
+                "name": "huntingquery44-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies self-granted access or storage key listing followed by reads of secrets, blobs or sensitive databases. Runs only in Defender XDR advanced hunting, with the workspace connected to the Defender portal. "
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery45",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX XDR H03-02: Remote execution by Azure management and metadata token theft",
+            "elements": [
+              {
+                "name": "huntingquery45-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies remote execution through Azure management (Kudu, RunCommand, Arc) and theft of metadata service tokens. Runs only in Defender XDR advanced hunting, with the workspace connected to the Defender portal. This hunting query depends on MicrosoftThreatProtection data connector (DeviceNetworkEvents Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery46",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX XDR H03-03: AKS, containers, registry and DNS tunneling",
+            "elements": [
+              {
+                "name": "huntingquery46-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies privileged containers, Kubernetes secret access, unusual registry pulls and DNS exfiltration. Runs only in Defender XDR advanced hunting, with the workspace connected to the Defender portal. "
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery47",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX XDR H04-01: Hijacked signed updaters, supply chain and ClickFix",
+            "elements": [
+              {
+                "name": "huntingquery47-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies malicious trusted updaters, commands pasted by users (ClickFix) and attempts to weaken Microsoft Defender. Runs only in Defender XDR advanced hunting, with the workspace connected to the Defender portal. This hunting query depends on MicrosoftThreatProtection data connector (DeviceEvents DeviceFileCertificateInfo DeviceFileEvents DeviceNetworkEvents DeviceProcessEvents DeviceRegistryEvents Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery48",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX XDR H05-01: Credential hunting in mail and SharePoint",
+            "elements": [
+              {
+                "name": "huntingquery48-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies searches for secrets in mail and SharePoint, mass downloads and hidden forwarding rules. Runs only in Defender XDR advanced hunting, with the workspace connected to the Defender portal. This hunting query depends on MicrosoftThreatProtection data connector (CloudAppEvents UrlClickEvents Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery49",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX XDR H06-01: CI/CD pipeline changes and AWS SSM pivot",
+            "elements": [
+              {
+                "name": "huntingquery49-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies CI/CD federation or Azure DevOps changes followed by abuse, and AWS pivots through Systems Manager. Runs only in Defender XDR advanced hunting, with the workspace connected to the Defender portal. This hunting query depends on MicrosoftThreatProtection data connector (DeviceProcessEvents Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery50",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX XDR H07-01: Shadow AI agents and MCP server credential access",
+            "elements": [
+              {
+                "name": "huntingquery50-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies AI agents outside the approved list and coding agents that read cloud keys. Runs only in Defender XDR advanced hunting, with the workspace connected to the Defender portal. This hunting query depends on MicrosoftThreatProtection data connector (DeviceNetworkEvents DeviceProcessEvents Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery51",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX XDR H08-01: Telemetry health, ingestion lag and blind spots",
+            "elements": [
+              {
+                "name": "huntingquery51-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Calculates freshness and health of critical security tables. A silent table is not evidence of safety. Runs only in Defender XDR advanced hunting, with the workspace connected to the Defender portal. This hunting query depends on MicrosoftThreatProtection data connector (AlertEvidence AlertInfo DeviceInfo DeviceProcessEvents Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery52",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX XDR H08-02: Cross-domain machine speed, recurrence and decoys",
+            "elements": [
+              {
+                "name": "huntingquery52-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies three or more tactics on one entity within 30 minutes, returning attackers and decoy account touches. Runs only in Defender XDR advanced hunting, with the workspace connected to the Defender portal. This hunting query depends on MicrosoftThreatProtection data connector (AlertEvidence AlertInfo DeviceNetworkEvents Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery53",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX XDR hunt 16: Metronomic cadence, tool bursts, LLM failover and attack path",
+            "elements": [
+              {
+                "name": "huntingquery53-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies metronomic cadence, tool bursts on hosts, failover between LLM APIs and a directed five-stage attack path. Runs only in Defender XDR advanced hunting, with the workspace connected to the Defender portal. This hunting query depends on MicrosoftThreatProtection data connector (DeviceNetworkEvents DeviceProcessEvents Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery54",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX XDR hunt 18: External exposure from Defender EASM and attempts seen",
+            "elements": [
+              {
+                "name": "huntingquery54-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Finds exposed assets with an exploited CVE, a risky open port or a high severity EASM finding, and attempts seen against them. Runs only in Defender XDR advanced hunting, with the workspace connected to the Defender portal. This hunting query depends on MicrosoftThreatProtection data connector (DeviceInfo Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery55",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX XDR D01: w3wp.exe compiled or loaded code, then ran shell commands",
+            "elements": [
+              {
+                "name": "huntingquery55-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies w3wp.exe that compiled or loaded an ASP.NET assembly and then ran shell commands within 60 minutes (NemesIIS). Runs only in Defender XDR advanced hunting, with the workspace connected to the Defender portal. This hunting query depends on MicrosoftThreatProtection data connector (DeviceImageLoadEvents DeviceProcessEvents Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery56",
+            "type": "Microsoft.Common.Section",
+            "label": "ANTI-ARTEX XDR D02: Command then protection change on the same device",
+            "elements": [
+              {
+                "name": "huntingquery56-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Identifies a command that weakens Defender or removes shadow copies, followed by a protection change. Runs only in Defender XDR advanced hunting, with the workspace connected to the Defender portal. This hunting query depends on MicrosoftThreatProtection data connector (DeviceEvents DeviceProcessEvents DeviceRegistryEvents Parser or Table)"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "watchlists",
+        "label": "Watchlists",
+        "subLabel": {
+          "preValidation": "Configure the watchlists",
+          "postValidation": "Done"
+        },
+        "bladeTitle": "Watchlists",
+        "elements": [
+          {
+            "name": "watchlists-text",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "text": "Microsoft Sentinel watchlists enable the collection of data from external data sources for correlation with the events in your Microsoft Sentinel environment. Once created, you can use watchlists in your search, detection rules, threat hunting, and response playbooks. Watchlists are stored in your Microsoft Sentinel workspace as name-value pairs and are cached for optimal query performance and low latency. Once deployment is successful, the installed watchlists will be available in the Watchlists blade under 'My Watchlists'.",
+              "link": {
+                "label": "Learn more",
+                "uri": "https://aka.ms/sentinelwatchlists"
+              }
+            }
+          },
+          {
+            "name": "watchlist1",
+            "type": "Microsoft.Common.Section",
+            "label": "ARTEX_IOCs",
+            "elements": [
+              {
+                "name": "watchlist1-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Curated public IOCs from verified primary sources (with Source, Published, ValidUntil, ReviewBy). Retro hunting and enrichment only; never P1 without independent behavioral corroboration."
+                }
+              }
+            ]
+          },
+          {
+            "name": "watchlist2",
+            "type": "Microsoft.Common.Section",
+            "label": "ARTEX_Decoys",
+            "elements": [
+              {
+                "name": "watchlist2-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Organization decoy accounts, hosts, URLs and secrets (itemsSearchKey = DecoyValue, exposed as SearchKey in KQL). Populate via Sentinel Watchlists after creation; keep deploy flags false on upgrades. Add a Kind column: account, host or path. Without it, a value matches account names, web path segments and command lines; a value starting with / is a route."
+                }
+              }
+            ]
+          },
+          {
+            "name": "watchlist3",
+            "type": "Microsoft.Common.Section",
+            "label": "EgressIPs",
+            "elements": [
+              {
+                "name": "watchlist3-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Organization known egress IP addresses or CIDR ranges (itemsSearchKey = EgressIp, exposed as SearchKey in KQL). Populate via Sentinel Watchlists after creation; keep deploy flags false on upgrades."
+                }
+              }
+            ]
+          },
+          {
+            "name": "watchlist4",
+            "type": "Microsoft.Common.Section",
+            "label": "ARTEX_AnalystWorkstations",
+            "elements": [
+              {
+                "name": "watchlist4-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Opt-in malware analysis workstations (CSV columns: DeviceKey,KeyType,DeviceName,Owner,Reason,AddedOn,ReviewBy; itemsSearchKey = DeviceKey). KeyType must be DefenderDeviceId or ThirdPartyFqdn. Only valid, non-expired entries can demote sample-handling candidates from P1 to P2."
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "playbooks",
+        "label": "Playbooks",
+        "subLabel": {
+          "preValidation": "Configure the playbooks",
+          "postValidation": "Done"
+        },
+        "bladeTitle": "Playbooks",
+        "elements": [
+          {
+            "name": "playbooks-text",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "text": "This solution installs the Playbook templates to help implement your Security Orchestration, Automation and Response (SOAR) operations. After installing the solution, these will be deployed under Playbook Templates in the Automation blade in Microsoft Sentinel. They can be configured and managed from the Manage solution view in Content Hub."
+            }
+          },
+          {
+            "name": "playbooks-link",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "link": {
+                "label": "Learn more",
+                "uri": "https://docs.microsoft.com/azure/sentinel/tutorial-respond-threats-playbook?WT.mc_id=Portal-Microsoft_Azure_CreateUIDef"
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "outputs": {
+      "workspace-location": "[first(map(filter(basics('getLAWorkspace').value, (filter) => and(contains(toLower(filter.id), toLower(resourceGroup().name)),equals(filter.name,basics('workspace')))), (item) => item.location))]",
+      "location": "[location()]",
+      "workspace": "[basics('workspace')]",
+      "DeployAnalyticsRule": "[steps('contentSelection').DeployAnalyticsRule]",
+      "DeployPlaybook": "[steps('contentSelection').DeployPlaybook]",
+      "DeployWorkbook": "[steps('contentSelection').DeployWorkbook]",
+      "DeployHuntingQuery": "[steps('contentSelection').DeployHuntingQuery]",
+      "DeployParser": "[steps('contentSelection').DeployParser]",
+      "DeployWatchlist": "[steps('contentSelection').DeployWatchlist]"
+    }
+  }
+}

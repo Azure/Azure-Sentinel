@@ -1,0 +1,178 @@
+id: 5c1f00cd-4c23-536d-b6be-8b23bee2ecaa
+Function:
+  Title: 'ANTI-ARTEX hunt 03: GitHub audit tampering, mass downloads and OIDC federation abuse'
+  Version: '3.5.0'
+  LastUpdated: '2026-12-28'
+Category: Microsoft Sentinel Parser
+FunctionName: ANTIARTEX_hunt_03_cicd_github_oidc_pat
+FunctionAlias: ANTIARTEX_hunt_03_cicd_github_oidc_pat
+FunctionQuery: |-
+  // ARTEX v8.0 - Hunt 03: CI/CD Supply Chain, GitHub Audit Control Tampering, Mass Archive Download, and OIDC Cloud Federation Abuse
+  // Primary sources:
+  // - The GitHub Blog (10 Dec 2026): https://blog.github.com/security/update-on-the-may-2026-github-security-incident/
+  // - CSA Research Note wfx/Miasma (12 Nov 2026): https://labs.cloudsecurityalliance.org/wp-content/uploads/2026/11/CSA_research_note_wfx_github_ci_secret_stealer_20261112-csa-styled.md
+  // - HashiCorp Status HCSEC-2026-64 (09 Dec 2026): https://status.hashicorp.com/incidents/01M9DS6RZCX399J3JDHHHVJ65W
+  // - StepSecurity wfx-phantom (12 Nov 2026, rev. 30 Nov 2026): https://www.stepsecurity.io/blog/wfx-phantom-the-github-actions-secret-stealer
+  // - Wiz Gheist (25 Oct 2026): https://www.wiz.io/blog/gheist-attempted-scaled-abuse-of-stolen-github-tokens-stumbles
+  // - GitHub Docs OIDC in Azure: https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-azure
+  // - GitHub Docs OIDC in AWS: https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-aws
+  //
+  let Lookback = 24h;
+  //
+  // 1) GitHub Audit: control/secret/runner modification + run cancellation or removal, mass private archive/clone burst, or
+  // wfx-docs/wfx-loot patterns
+  // Reads the table set in TblGitHubAudit (default: the deprecated GitHubAuditLogPolling_CL; a custom table replaces it) and the
+  // connector tables GitHubAuditLogsV2_CL (CCF) and GitHubAuditLogsV3_CL (Azure Storage); TblGitHubAudit naming V2 or V3 does
+  // not read them twice: https://learn.microsoft.com/en-us/azure/sentinel/sentinel-tables-connectors-reference
+  // Rows with the same native event ID (DocumentId in V2 and V3, _document_id elsewhere) are one event. Rows without an ID are
+  // never merged, so each source is counted on its own, the rows with an ID form one more count across sources, and per actor
+  // and action the largest count wins: copies that cannot be matched never add up (a lower bound of distinct events).
+  // The window is the event time (created_at; TimeGenerated when absent): late-ingested older events do not count.
+  let DelOps = dynamic(["workflows.delete_workflow_run", "workflows.cancel_workflow_run", "git.delete", "pull_request.close"]);
+  let GhRaw = union isfuzzy=true
+      (datatable(TimeGenerated:datetime, Src:string, R:dynamic)[]),
+      (GitHubAuditLogPolling_CL | where TimeGenerated >= ago(Lookback) and "GitHubAuditLogPolling_CL" !in ("GitHubAuditLogsV2_CL", "GitHubAuditLogsV3_CL") | project TimeGenerated, Src = "GitHubAuditLogPolling_CL", R = pack_all(true)),
+      (GitHubAuditLogsV2_CL | where TimeGenerated >= ago(Lookback) | project TimeGenerated, Src = "GitHubAuditLogsV2_CL", R = pack_all(true)),
+      (GitHubAuditLogsV3_CL | where TimeGenerated >= ago(Lookback) | project TimeGenerated, Src = "GitHubAuditLogsV3_CL", R = pack_all(true));
+  //
+  let GhRows = materialize(GhRaw
+  | project Src,
+            At = coalesce(unixtime_milliseconds_todatetime(tolong(R.created_at_d)), unixtime_milliseconds_todatetime(tolong(R.CreatedAt)), TimeGenerated),
+            Id = coalesce(tostring(R.DocumentId), tostring(R._document_id_s), tostring(R._document_id)),
+            Actor = coalesce(tostring(R.actor_s), tostring(R.actor), tostring(R.Actor)),
+            Action = coalesce(tostring(R.action_s), tostring(R.action), tostring(R.Action)),
+            Repo = coalesce(tostring(R.repo_s), tostring(R.repo), tostring(R.Repo), tostring(R.repository_s), tostring(R.Repository)),
+            Wfx = toint(tostring(R) has_any ("wfx-docs", "wfx-loot-", "wfx-audit.md"))
+  | where At >= ago(Lookback));
+  //
+  // View = source; View "" = rows with an ID, deduplicated across sources.
+  let GhViews = union
+      (GhRows | extend View = Src),
+      (GhRows | where isnotempty(Id) | extend View = "");
+  let GhEvents = union
+      (GhViews | where isnotempty(Id) | summarize At = min(At), Actor = max(Actor), Action = max(Action), Wfx = max(Wfx) by View, Id),
+      (GhViews | where isempty(Id));
+  //
+  // Distinct repositories are not inflated by copies, so they are counted over all rows.
+  let GhSets = GhRows
+  | summarize ArchiveBurstRepos = dcountif(Repo, Action has_any ("repo.download_zip", "git.clone", "git.fetch") and isnotempty(Repo)), Repos = make_set(Repo, 5) by Actor;
+  //
+  let C_GitHub_TamperDelete = GhEvents
+  | where isnotempty(Actor)
+  | summarize N = count(), W = countif(Wfx == 1), Last = max(At) by Actor, Action, View
+  | summarize N = max(N), W = max(W), Last = max(Last) by Actor, Action
+  | summarize
+      LastSeen = max(Last),
+      Events = sum(N),
+      ControlChanges = sumif(N, Action has_any ("protected_branch.destroy", "protected_branch.update", "workflows.update", "repo.add_member", "org.add_member", "actions.create_secret", "actions.update_secret", "environment.update_protection_rule", "self_hosted_runner")),
+      Deletes = sumif(N, Action has_any (DelOps)),
+      WfxHits = sum(W),
+      Actions = make_set(Action, 10),
+      Removals = make_set_if(Action, Action has_any (DelOps), 4)
+      by Actor
+  | join kind=inner GhSets on Actor
+  | where (ControlChanges > 0 and (Deletes > 0 or ControlChanges >= 3)) or ArchiveBurstRepos >= 20 or WfxHits > 0
+  | project
+      Priority = iff(Deletes > 0 or ArchiveBurstRepos >= 50 or WfxHits > 0, "P1", "P2"),
+      Affected = strcat("GitHubActor: ", Actor),
+      Finding = iff(WfxHits > 0, "Public wfx-docs/wfx-loot CI/CD campaign pattern observed in GitHub audit logs",
+              iff(ArchiveBurstRepos >= 20, strcat("Mass GitHub repository archive/clone burst (", ArchiveBurstRepos, " distinct repos - stolen CLI OAuth token pattern)"),
+                  iff(Deletes > 0, strcat("GitHub control or workflow change and ", strcat_array(Removals, ", "), " in the same window"), "Multiple sensitive GitHub control or secret modifications"))),
+      Action = "Revoke PATs/OAuth tokens (including gh CLI) and bot credentials, audit cancelled or deleted workflow runs, review OIDC trust policies (AWS/Azure/HCP Terraform) and rotate secrets",
+      Evidence = strcat("ArchiveBurstRepos=", ArchiveBurstRepos, "; WfxHits=", WfxHits, "; Control=", ControlChanges, "; CancelOrRemove=", Deletes, "; Repos=", tostring(Repos), "; Actions=", tostring(Actions)),
+      LastSeen,
+      Events,
+      Area = "Identity and CI/CD",
+      WhereToLook = "Hunt by area > Identity and CI/CD (GitHub audit)";
+  //
+  // Diagnosis of each GitHub table in the window (Info only, never P1/P2): usable rows (actor and action), rows with an
+  // unusable schema, or no rows (table absent or empty; the fuzzy union above would otherwise hide it).
+  let C_GitHub_Coverage = GhRows
+  | summarize Usable = countif(isnotempty(Actor) and isnotempty(Action)) by Src
+  | summarize Seen = make_set(Src), Unusable = make_set_if(Src, Usable == 0)
+  | extend Present = set_difference(Seen, Unusable),
+           Missing = set_difference(dynamic(["GitHubAuditLogPolling_CL", "GitHubAuditLogsV2_CL", "GitHubAuditLogsV3_CL"]), Seen)
+  | where array_length(Unusable) > 0 or array_length(Missing) > 0 or "GitHubAuditLogPolling_CL" != "GitHubAuditLogPolling_CL"
+  | project
+      Priority = "Info",
+      Affected = "GitHub audit sources",
+      Finding = iff(array_length(Present) == 0,
+          "Blind spot: no usable GitHub audit table in the window (an empty result does not prove there was no tampering)",
+          "GitHub audit table coverage in the window"),
+      Action = "Check the connector in use (V2/CCF, V3/Azure Storage or legacy); an unusable schema means rows without a recognizable actor and action",
+      Evidence = strcat("Present=", tostring(Present), "; UnusableSchema=", tostring(Unusable), "; NoRows=", tostring(Missing), iff("GitHubAuditLogPolling_CL" != "GitHubAuditLogPolling_CL", "; TblGitHubAudit=GitHubAuditLogPolling_CL replaces GitHubAuditLogPolling_CL", "")),
+      LastSeen = now(),
+      Events = 0,
+      Area = "Identity and CI/CD",
+      WhereToLook = "Identity and CI/CD (GitHub audit sources)";
+  //
+  // 2) Entra ID Federated Credential / OIDC trust added or modified on Applications/Service Principals
+  let C_Entra_FedCred = union isfuzzy=true
+      (datatable(TimeGenerated:datetime, OperationName:string, InitiatedBy:dynamic, TargetResources:dynamic, Result:string)[]),
+      (AuditLogs
+       | where TimeGenerated >= ago(Lookback)
+       | where Result =~ "success"
+       | where OperationName has_any ("Add federated identity credential", "Update federated identity credential", "Update application - Certificates and secrets management")
+       | project TimeGenerated, OperationName, InitiatedBy, TargetResources, Result)
+  | extend Actor = coalesce(tostring(InitiatedBy.user.userPrincipalName), tostring(InitiatedBy.app.displayName), "unknown"),
+           Target = tostring(TargetResources[0].displayName)
+  | summarize LastSeen = max(TimeGenerated), Events = count(), Ops = make_set(OperationName, 5), Actors = make_set(Actor, 5) by Target
+  | project
+      Priority = "P1",
+      Affected = strcat("App: ", Target),
+      Finding = "Federated identity credential (OIDC) or app secret added or updated in Entra ID",
+      Action = "Confirm approved issuer, repository and branch/ref in OIDC subject claim; if unapproved, remove credential and revoke app sessions",
+      Evidence = strcat("Actors=", tostring(Actors), "; Operations=", tostring(Ops)),
+      LastSeen,
+      Events,
+      Area = "Identity and CI/CD",
+      WhereToLook = "Hunt by area > Identity and CI/CD (AuditLogs OIDC / Federated Credentials)";
+  //
+  // 3) AWS STS AssumeRoleWithWebIdentity from unseen role/subject/IP
+  let AwsOidc = union isfuzzy=true
+      (datatable(TimeGenerated:datetime, EventName:string, SourceIpAddress:string, RequestParameters:string, ErrorCode:string)[]),
+      (AWSCloudTrail
+       | where TimeGenerated >= ago(Lookback)
+       | where EventName == "AssumeRoleWithWebIdentity" and isempty(ErrorCode)
+       | project TimeGenerated, EventName, SourceIpAddress, RequestParameters = tostring(RequestParameters), ErrorCode);
+  //
+  let AwsOidcBase = union isfuzzy=true
+      (datatable(RoleArn:string, SourceIpAddress:string)[]),
+      (AWSCloudTrail
+       | where TimeGenerated between (ago(Lookback + 14d) .. ago(Lookback))
+       | where EventName == "AssumeRoleWithWebIdentity" and isempty(ErrorCode)
+       | extend RoleArn = tostring(parse_json(RequestParameters).roleArn)
+       | distinct RoleArn, SourceIpAddress);
+  let BaselineAwsOk = toscalar(union isfuzzy=true (datatable(x:long)[]), (AWSCloudTrail | where TimeGenerated between (ago(Lookback + 14d) .. ago(Lookback)) | take 1 | project x = 1) | count) > 0;
+  //
+  let C_Aws_OidcNew = AwsOidc
+  | extend RoleArn = tostring(parse_json(RequestParameters).roleArn)
+  | where BaselineAwsOk and isnotempty(RoleArn)
+  | join kind=leftanti AwsOidcBase on RoleArn, SourceIpAddress
+  | summarize LastSeen = max(TimeGenerated), Events = count(), Ips = make_set(SourceIpAddress, 5) by RoleArn
+  | project
+      Priority = "P2",
+      Affected = strcat("AwsRole: ", RoleArn),
+      Finding = "AWS AssumeRoleWithWebIdentity (OIDC) from an IP unseen in the 14 days before the period",
+      Action = "Verify subject/branch in IAM trust policy and inspect subsequent CloudTrail calls (SSM, Secrets Manager, IAM)",
+      Evidence = strcat("NewIPs=", tostring(Ips)),
+      LastSeen,
+      Events,
+      Area = "Identity and CI/CD",
+      WhereToLook = "Hunt by area > Identity and CI/CD (AWSCloudTrail OIDC)";
+  //
+  let C_Aws_Baseline = print Probe = 1
+  | where not(BaselineAwsOk) and toscalar(AwsOidc | count) > 0
+  | project
+      Priority = "Info",
+      Affected = "AWS OIDC baseline",
+      Finding = "Baseline unavailable: no CloudTrail before the period; unseen OIDC IPs were not measured",
+      Action = "Check CloudTrail retention and connector, or use a shorter period",
+      Evidence = "Baseline=14d before period",
+      LastSeen = now(),
+      Events = 0,
+      Area = "Identity and CI/CD",
+      WhereToLook = "Identity and CI/CD (AWSCloudTrail OIDC)";
+  //
+  union isfuzzy=true C_GitHub_TamperDelete, C_Entra_FedCred, C_Aws_OidcNew, C_Aws_Baseline, C_GitHub_Coverage
+  | order by Priority asc, LastSeen desc

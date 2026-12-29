@@ -1,0 +1,44 @@
+id: b6fc60d9-f299-5c69-bd1b-5b15f15a05ef
+name: 'ANTI-ARTEX H08-02: Cross-domain machine speed, recurrence and decoys'
+description: 'Identifies three or more tactics on one entity within 30 minutes, returning attackers and decoy account touches.'
+description-detailed: '3+ tactics on one entity in 30 min, returning attackers and honey account or tarpit touches.'
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - SigninLogs
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceNetworkEvents
+      - SecurityAlert
+tactics:
+  - InitialAccess
+  - Execution
+  - CredentialAccess
+  - Discovery
+relevantTechniques:
+  - T1078
+  - T1059
+  - T1552
+  - T1087
+query: |-
+  // HuntId: H08-02 (Variant B - Microsoft Sentinel / Log Analytics)
+  // Scope: (A) Cross-Domain Machine-Speed Meta-Hunt (split/mv-expand Tactics, typed entities, <= 30 min),
+  //        (B) Post-Containment Recurrence (explicit ContainmentCutoffUtc -> P1; without cutoff -> Hypothesis P2),
+  //        (C) Defensive Decoys / Tarpits Touch (exact match, Tentativa on failed auth).
+  // Pure ASCII per Constitution L13. ExposureContext = "GraphUnavailable".
+  // R2 fixes: split+mv-expand Tactics (no serialized list inflation), typed EntityKey, ContainmentCutoffUtc,
+  //           exact decoy matching + empty typed datatables, dynamic ObservedSources/MissingSources.
+  //
+  // The logic is in the function ANTIARTEX_H08_02, installed by this solution (Parsers/ANTIARTEX_H08_02.yaml), with its sources and comments.
+  ANTIARTEX_H08_02
+  | extend IpAddr = iff(PrimaryEntity !contains "/" and (isnotnull(parse_ipv4(PrimaryEntity)) or isnotempty(parse_ipv6(PrimaryEntity))), PrimaryEntity, ""), AccountName = extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, PrimaryEntity)
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+version: '3.5.0'

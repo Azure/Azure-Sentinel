@@ -1,0 +1,108 @@
+id: '6d7216e5-8325-5121-bca7-fd522ece1e4d'
+name: 'ANTI-ARTEX: Entra ID post-containment use, CredentialPlusRole <= 60m and Device Code'
+description: 'Identifies confirmed identity activity after containment or revocation, a credential added and a privileged role granted on the same object within 60 minutes, and Device Code sign-ins (P1 only with a risk signal).'
+severity: High
+status: Available
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - AuditLogs
+      - SigninLogs
+  - connectorId: AzureActivity
+    dataTypes:
+      - AzureActivity
+  - connectorId: AzureKeyVault
+    dataTypes:
+      - KeyVaultData
+queryFrequency: '15m'
+queryPeriod: '3h'
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - InitialAccess
+  - Persistence
+  - PrivilegeEscalation
+  - CredentialAccess
+relevantTechniques:
+  - T1078
+  - T1098
+  - T1528
+query: |-
+  let Lookback = 3h;
+  let RevokeEvents = union isfuzzy=true
+    (datatable(RevokeTime:datetime, TargetUpn:string, RevokeOp:string, RevokeIng:datetime)[]),
+    (AuditLogs | where TimeGenerated >= ago(Lookback) and Result =~ "success" and OperationName has_any ("Revoke sign-in sessions", "Reset user password", "Disable account", "Remove service principal credentials") | project RevokeTime = TimeGenerated, TargetUpn = tolower(coalesce(tostring(TargetResources[0].userPrincipalName), tostring(TargetResources[0].displayName), "")), RevokeOp = OperationName, RevokeIng = ingestion_time())
+  | where isnotempty(TargetUpn)
+  | summarize RevokeIng = min(RevokeIng) by RevokeTime, TargetUpn, RevokeOp;
+  let SecretReads = union isfuzzy=true
+    (datatable(TargetUpn:string, SecretReads:long)[]),
+    (AzureDiagnostics | where TimeGenerated >= ago(Lookback) and ResourceProvider == "MICROSOFT.KEYVAULT" and OperationName in~ ("SecretGet", "KeyGet", "CertificateGet") and toint(column_ifexists("httpStatusCode_d", 0)) between (200 .. 299) | summarize SecretReads = count() by TargetUpn = tolower(tostring(column_ifexists("identity_claim_upn_s", ""))) | where isnotempty(TargetUpn));
+  let C_PostContainment = union isfuzzy=true
+    (datatable(UseTime:datetime, TargetUpn:string, Ip:string, Detail:string, Ing:datetime)[]),
+    (SigninLogs | where TimeGenerated >= ago(Lookback) and ResultType == "0" | project UseTime = TimeGenerated, TargetUpn = tolower(UserPrincipalName), Ip = IPAddress, Detail = strcat("SigninLogs ", AppDisplayName), Ing = ingestion_time()),
+    (AzureActivity | where TimeGenerated >= ago(Lookback) and ActivityStatusValue in~ ("Success", "Succeeded") | project UseTime = TimeGenerated, TargetUpn = tolower(Caller), Ip = CallerIpAddress, Detail = strcat("AzureActivity ", OperationNameValue), Ing = ingestion_time())
+  | summarize Ing = min(Ing) by UseTime, TargetUpn, Ip, Detail
+  | join kind=inner RevokeEvents on TargetUpn
+  | where UseTime > (RevokeTime + 2m)
+  | summarize LastSeen = max(UseTime), FirstPostRevoke = min(UseTime), RevokeAt = min(RevokeTime), Events = count(), Ips = make_set(Ip, 5), Ops = make_set(RevokeOp, 3), Ing = max(max_of(Ing, RevokeIng)) by TargetUpn
+  | join kind=leftouter SecretReads on TargetUpn
+  | extend MinutesAfter = datetime_diff('minute', FirstPostRevoke, RevokeAt), SecretReads = coalesce(SecretReads, 0)
+  | project Ing, Priority = "P1", AccountName = TargetUpn, IpAddr = tostring(Ips[0]), Finding = strcat("Confirmed identity activity after containment/revocation (+", MinutesAfter, " min; KeyVaultReads=", SecretReads, ")"), Action = "Verify remaining keys, secrets or tokens not revoked and complete end-to-end containment", Evidence = strcat("RevokeOps=", tostring(Ops), "; IPs=", tostring(Ips)), LastSeen, Events, Area = "Identity (Entra ID)", WhereToLook = "Identity & CI/CD (Post-Containment)";
+  let HrChanges = materialize(union isfuzzy=true
+    (datatable(TimeGenerated:datetime, OperationName:string, InitiatedBy:dynamic, TargetResources:dynamic, Result:string, Ing:datetime)[]),
+    (AuditLogs | where TimeGenerated >= ago(Lookback) and OperationName has_any ("Add service principal credentials", "Certificates and secrets management", "Add owner to", "Add app role assignment", "Consent to application", "Add member to role", "Add eligible member to role") | project TimeGenerated, OperationName, InitiatedBy, TargetResources, Result = tostring(Result), Ing = ingestion_time())
+  | extend Actor = coalesce(tostring(InitiatedBy.user.userPrincipalName), tostring(InitiatedBy.app.servicePrincipalId), tostring(InitiatedBy.app.displayName), "Unknown"), Stage = iff(OperationName has_any ("credentials", "Certificates"), "Credential", "RoleOrPermission"), Succeeded = Result =~ "success"
+  // Key = the stable object id; a display name is used only for an object without an id.
+  | mv-expand T = TargetResources
+  | extend Key = iff(isnotempty(tostring(T.id)), tolower(tostring(T.id)), strcat("name:", tolower(tostring(T.displayName))))
+  | summarize Ing = min(Ing) by TimeGenerated, OperationName, Actor, Stage, Succeeded, Key);
+  let C_CredPlusRole = HrChanges | where Stage == "Credential" and Succeeded | project Actor, CredKey = Key, CredAt = TimeGenerated, CredIng = Ing
+  | join kind=inner (HrChanges | where Stage == "RoleOrPermission" and Succeeded | project Actor, RoleKey = Key, RoleAt = TimeGenerated, RoleIng = Ing) on Actor
+  | where abs(datetime_diff('minute', RoleAt, CredAt)) <= 60
+  // Linked: same object id (a name match is only a lead), credential first, then role or permission.
+  | extend Linked = isnotempty(CredKey) and CredKey !startswith "name:" and CredKey == RoleKey and RoleAt >= CredAt
+  | summarize LastSeen = max(max_of(CredAt, RoleAt)), FirstSeen = min(min_of(CredAt, RoleAt)), Events = dcount(strcat(CredAt, '|', RoleAt)), Ing = max(max_of(CredIng, RoleIng)) by Actor, Linked
+  | extend SpanMinutes = datetime_diff('minute', LastSeen, FirstSeen)
+  | project Ing, Priority = iff(Linked, "P1", "P2"), AccountName = Actor, IpAddr = "", Finding = iff(Linked, strcat("High-risk Entra ID pair: credential then role on the same object within ", SpanMinutes, " min"), strcat("Credential and role changes by one actor without a proven link within ", SpanMinutes, " min")), Action = iff(Linked, "Revoke actor sessions and remove unapproved credentials and roles immediately", "Review both changes; no shared object or order was proven"), Evidence = strcat("CredentialPlusRole=", Linked, "; SpanMinutes=", SpanMinutes), LastSeen, Events, Area = "Identity (Entra ID)", WhereToLook = "Identity & CI/CD (CredentialPlusRole <= 60m)";
+  let C_DeviceCode = union isfuzzy=true
+    (datatable(TimeGenerated:datetime, UserPrincipalName:string, IPAddress:string, Risky:bool, Ing:datetime)[]),
+    (SigninLogs | where TimeGenerated >= ago(Lookback) and column_ifexists("AuthenticationProtocol", "") == "deviceCode" and ResultType == "0" | project TimeGenerated, UserPrincipalName, IPAddress, Risky = tostring(column_ifexists("RiskLevelDuringSignIn", "")) in~ ("medium", "high") or tostring(column_ifexists("RiskState", "")) in~ ("atRisk", "confirmedCompromised"), Ing = ingestion_time())
+  | summarize Ing = min(Ing) by TimeGenerated, UserPrincipalName, IPAddress, Risky
+  // Risky and risk-free sign-ins are separate findings, so old risk never hides a new lead.
+  | summarize Ing = max(Ing), LastSeen = max(TimeGenerated), Events = count(), Ips = make_set(IPAddress, 5) by UserPrincipalName, Risky
+  | project Ing, Priority = iff(Risky, "P1", "P2"), AccountName = UserPrincipalName, IpAddr = tostring(Ips[0]), Finding = iff(Risky, "Risky Entra ID Device Code Flow sign-in", "Successful Entra ID Device Code Flow sign-in (no risk signal)"), Action = "Confirm legitimacy with user, revoke sessions and block Device Code via Conditional Access if unneeded", Evidence = strcat("IPs=", tostring(Ips), "; RiskySignIns=", iff(Risky, Events, 0)), LastSeen, Events, Area = "Identity (Entra ID)", WhereToLook = "Identity & CI/CD (Device Code)";
+  union isfuzzy=true C_PostContainment, C_CredPlusRole, C_DeviceCode
+  | where isnull(Ing) or (Ing > ago(15m) and Ing <= now())
+  | extend SeverityCol = iff(Priority == "P1", "High", "Medium")
+  | order by Priority asc, LastSeen desc
+  | extend TimeGenerated = LastSeen
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountName
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+customDetails:
+  ArtexArea: Area
+  ArtexEvents: Events
+  ArtexWhereToLook: WhereToLook
+alertDetailsOverride:
+  alertDisplayNameFormat: 'ANTI-ARTEX: {{Finding}}'
+  alertDescriptionFormat: '{{Action}}. Evidence: {{Evidence}}'
+  alertSeverityColumnName: SeverityCol
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: false
+    reopenClosedIncident: false
+    lookbackDuration: PT5H
+    matchingMethod: AllEntities
+suppressionEnabled: false
+suppressionDuration: '2h'
+version: '3.5.0'
+kind: Scheduled

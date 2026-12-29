@@ -1,0 +1,281 @@
+id: b9c01713-0ad6-5a45-87de-3e6827f728cc
+Function:
+  Title: 'ANTI-ARTEX H02-03: Autohunt worm, IIS path equivalence and direct-to-origin'
+  Version: '3.5.0'
+  LastUpdated: '2026-12-28'
+Category: Microsoft Sentinel Parser
+FunctionName: ANTIARTEX_H02_03
+FunctionAlias: ANTIARTEX_H02_03
+FunctionQuery: |-
+  // H02-03 | Variante B (Microsoft Sentinel / Log Analytics) | Lote 2
+  // Autohunt worm, CVE-2026-105519 (path equivalence: probing P2 vs corroborated effect P1), CVE-2026-145705 (iis2bleed, strictly
+  // Probing/hypothesis P2, NEVER confirmed RCE), WAF/Front Door origin bypass (requires edge health) and self-correction in APIs/APIM
+  // (prev + row_window_session).
+  // Contrato Dual de 12 campos. Valores de enum em ASCII (ex.: "Impact/Persistence", "Hypothesis").
+  // Each table is read through union isfuzzy=true with an empty datatable of the same schema: a missing table does not break the query
+  // and appears in MissingSources. Native Device* tables use Timestamp as the occurrence clock.
+  // No graph in Sentinel: ExposureContext = GraphUnavailable. Optional parameter: EdgeIpRanges (edge CIDRs).
+  let Lookback = 24h;
+  let AutohuntWindow = 30m;
+  let EffectWindow = 30m;
+  let EdgeIpRanges = dynamic([]);
+  let Bs = unicode_codepoints_to_string(92);
+  let ExpectedSources = dynamic(["W3CIISLog", "AppServiceHTTPLogs", "ApiManagementGatewayLogs", "EdgeWafLogs", "DeviceProcessEvents", "DeviceFileEvents", "DeviceNetworkEvents", "DeviceRegistryEvents"]);
+  let ExpectedTbl = datatable(Source:string)["W3CIISLog", "AppServiceHTTPLogs", "ApiManagementGatewayLogs", "EdgeWafLogs", "DeviceProcessEvents", "DeviceFileEvents", "DeviceNetworkEvents", "DeviceRegistryEvents"];
+  let W3C = union isfuzzy=true
+      (W3CIISLog
+          | where TimeGenerated > ago(Lookback)
+          | project Time = TimeGenerated, Caller = tostring(cIP), Method = toupper(tostring(csMethod)), Stem = tostring(csUriStem),
+                    Query = tostring(csUriQuery), Code = toint(scStatus), Host = tostring(Computer), Src = "W3CIISLog"),
+      (datatable(Time:datetime, Caller:string, Method:string, Stem:string, Query:string, Code:int, Host:string, Src:string)[]);
+  let AppSvc = union isfuzzy=true
+      (AppServiceHTTPLogs
+          | where TimeGenerated > ago(Lookback)
+          | project Time = TimeGenerated, Caller = tostring(CIp), Method = toupper(tostring(CsMethod)), Stem = tostring(CsUriStem),
+                    Query = tostring(CsUriQuery), Code = toint(ScStatus), Host = tostring(column_ifexists("_ResourceId", "")), Src = "AppServiceHTTPLogs"),
+      (datatable(Time:datetime, Caller:string, Method:string, Stem:string, Query:string, Code:int, Host:string, Src:string)[]);
+  let Apim = union isfuzzy=true
+      (ApiManagementGatewayLogs
+          | where TimeGenerated > ago(Lookback)
+          | project Time = TimeGenerated, Caller = tostring(CallerIpAddress), Method = toupper(tostring(Method)), Stem = tostring(parse_url(tostring(Url)).Path),
+                    Query = "", Code = toint(ResponseCode), Host = tostring(column_ifexists("_ResourceId", "")), Src = "ApiManagementGatewayLogs"),
+      (datatable(Time:datetime, Caller:string, Method:string, Stem:string, Query:string, Code:int, Host:string, Src:string)[]);
+  let EdgeAccess = union isfuzzy=true
+      (AGWAccessLogs | where TimeGenerated > ago(Lookback) | project Time = TimeGenerated, Ip = tostring(column_ifexists("ClientIp", "")), Src = "AGWAccessLogs"),
+      (AzureDiagnostics | where TimeGenerated > ago(Lookback) and Category == "FrontDoorAccessLog" | project Time = TimeGenerated, Ip = tostring(column_ifexists("clientIp_s", "")), Src = "FrontDoorAccessLog"),
+      (datatable(Time:datetime, Ip:string, Src:string)[]);
+  let EdgeBlocks = union isfuzzy=true
+      (AGWFirewallLogs
+          | where TimeGenerated > ago(Lookback) and tostring(Action) in~ ("Blocked", "Block")
+          | project Time = TimeGenerated, Ip = tostring(ClientIp), Rule = tostring(RuleId)),
+      (AzureDiagnostics
+          | where TimeGenerated > ago(Lookback) and Category == "FrontDoorWebApplicationFirewallLog"
+          | extend Act = tostring(column_ifexists("action_s", ""))
+          | where Act =~ "Block"
+          | project Time = TimeGenerated, Ip = tostring(column_ifexists("clientIP_s", "")), Rule = tostring(column_ifexists("ruleName_s", ""))),
+      (datatable(Time:datetime, Ip:string, Rule:string)[]);
+  let DevProc = union isfuzzy=true
+      (DeviceProcessEvents
+          | where Timestamp > ago(Lookback + 14d)
+          | project Time = Timestamp, DeviceId = tostring(DeviceId), DeviceName = tostring(DeviceName), FileName = tostring(FileName), Cmd = tostring(ProcessCommandLine),
+                    InitFile = tostring(InitiatingProcessFileName), InitParent = tostring(InitiatingProcessParentFileName)),
+      (datatable(Time:datetime, DeviceId:string, DeviceName:string, FileName:string, Cmd:string, InitFile:string, InitParent:string)[]);
+  let DevReg = union isfuzzy=true
+      (DeviceRegistryEvents
+          | where Timestamp > ago(Lookback)
+          | project Time = Timestamp, DeviceId = tostring(DeviceId), DeviceName = tostring(DeviceName), ActionType = tostring(ActionType), RegKey = tostring(RegistryKey),
+                    RegName = tostring(RegistryValueName), InitFile = tostring(InitiatingProcessFileName), InitParent = tostring(InitiatingProcessParentFileName)),
+      (datatable(Time:datetime, DeviceId:string, DeviceName:string, ActionType:string, RegKey:string, RegName:string, InitFile:string, InitParent:string)[]);
+  let DevNet = union isfuzzy=true
+      (DeviceNetworkEvents
+          | where Timestamp > ago(Lookback)
+          | project Time = Timestamp, DeviceId = tostring(DeviceId), DeviceName = tostring(DeviceName), ActionType = tostring(ActionType), RemoteIP = tostring(RemoteIP),
+                    RemotePort = toint(RemotePort), RemoteIPType = tostring(RemoteIPType), Proc = tostring(InitiatingProcessFileName), ProcPath = tostring(InitiatingProcessFolderPath)),
+      (datatable(Time:datetime, DeviceId:string, DeviceName:string, ActionType:string, RemoteIP:string, RemotePort:int, RemoteIPType:string, Proc:string, ProcPath:string)[]);
+  let DevFile = union isfuzzy=true
+      (DeviceFileEvents
+          | where Timestamp > ago(Lookback)
+          | project Time = Timestamp, DeviceId = tostring(DeviceId), DeviceName = tostring(DeviceName), ActionType = tostring(ActionType), FileName = tostring(FileName),
+                    FolderPath = tostring(FolderPath), InitFile = tostring(InitiatingProcessFileName)),
+      (datatable(Time:datetime, DeviceId:string, DeviceName:string, ActionType:string, FileName:string, FolderPath:string, InitFile:string)[]);
+  let EdgeHealthy = toscalar(EdgeAccess | where Time > ago(1h) and isnotempty(Ip) | count) > 0;
+  let Observed = union
+      (W3C | summarize N = count() | extend Source = "W3CIISLog"),
+      (AppSvc | summarize N = count() | extend Source = "AppServiceHTTPLogs"),
+      (Apim | summarize N = count() | extend Source = "ApiManagementGatewayLogs"),
+      (EdgeAccess | summarize N = count() | extend Source = "EdgeWafLogs"),
+      (DevProc | where Time > ago(Lookback) | summarize N = count() | extend Source = "DeviceProcessEvents"),
+      (DevFile | summarize N = count() | extend Source = "DeviceFileEvents"),
+      (DevNet | summarize N = count() | extend Source = "DeviceNetworkEvents"),
+      (DevReg | summarize N = count() | extend Source = "DeviceRegistryEvents");
+  let Cov = ExpectedTbl
+      | join kind=leftouter Observed on Source
+      | summarize Obs = make_set_if(Source, N > 0), Miss = make_set_if(Source, isnull(N) or N == 0);
+  let ObsList = toscalar(Cov | project Obs);
+  let MissList = array_concat(toscalar(Cov | project Miss),
+                              iff(EdgeHealthy, dynamic([]), dynamic(["EdgeWafHealth"])),
+                              iff(array_length(EdgeIpRanges) == 0, dynamic(["EdgeIpRanges"]), dynamic([])));
+  let CovStatus = iff(array_length(ObsList) == 0, "Blind", iff(array_length(MissList) == 0, "Complete", "Partial"));
+  let IisHosts = DevProc | where FileName =~ "w3wp.exe" or InitFile =~ "w3wp.exe" | summarize by DeviceId;
+  // ---------- R1: Autohunt (>= 2 eixos em <= 30 min por host IIS; row_window_session) ----------
+  let AxisTask = DevProc
+      | where Time > ago(Lookback) and DeviceId in (IisHosts)
+      | where (FileName =~ "schtasks.exe" and Cmd contains "/create" and Cmd has_any ("SYSTEM", "SISTEMA", "S-1-5-18", "LocalSystem")) or (Cmd has "Register-ScheduledTask" and Cmd has_any ("SYSTEM", "SISTEMA", "S-1-5-18", "LocalSystem"))
+      | project Time, DeviceId, DeviceName, Kind = "ScheduledTaskSystem", Detail = "schtasks / Register-ScheduledTask (SYSTEM)", FromW3wp = (InitFile =~ "w3wp.exe" or InitParent =~ "w3wp.exe");
+  let AxisAvCmd = DevProc
+      | where Time > ago(Lookback) and DeviceId in (IisHosts)
+      | where Cmd has_any ("Add-MpPreference", "Set-MpPreference") and Cmd has_any ("ExclusionPath", "ExclusionExtension", "ExclusionProcess", "DisableRealtimeMonitoring", "DisableIOAVProtection")
+      | project Time, DeviceId, DeviceName, Kind = "AvTamper",
+                Detail = strcat("Defender via cmdline: ", case(Cmd has "ExclusionPath", "ExclusionPath", Cmd has "ExclusionExtension", "ExclusionExtension", Cmd has "ExclusionProcess", "ExclusionProcess", "DisableProtection")),
+                FromW3wp = (InitFile =~ "w3wp.exe" or InitParent =~ "w3wp.exe");
+  let AxisAvReg = DevReg
+      | where DeviceId in (IisHosts) and ActionType == "RegistryValueSet" and RegKey has "Defender" and RegKey has "Exclusions"
+      | project Time, DeviceId, DeviceName, Kind = "AvTamper", Detail = substring(strcat(RegKey, " ", RegName), 0, 200), FromW3wp = (InitFile =~ "w3wp.exe" or InitParent =~ "w3wp.exe");
+  // Outbound scan: many distinct public IPs on the same port in a fixed 5 min bucket, on any port. Excluded
+  // are 25, 53 and 587 (normal e-mail and DNS egress) and 465 (SMTP submission with TLS, RFC 8314). Web ports 80, 443, 8080
+  // and 8443 are still added. dllhost.exe from System32/SysWOW64 and sihost.exe from System32 (Windows or WinNT) do not count; the
+  // extended prefixes are removed first (\\?\ is dropped, \\?\UNC\ becomes \\).
+  let AxisScan = DevNet
+      | where DeviceId in (IisHosts) and ActionType in ("ConnectionSuccess", "ConnectionAttempt", "ConnectionFailed")
+      | where RemoteIPType == "Public" and RemotePort !in (25, 53, 465, 587)
+      | extend ImgDir = replace_regex(ProcPath, @"(?i)^\\\\\?\\(UNC(\\))?", @"\2\2")
+      | where not((Proc =~ "dllhost.exe" and ImgDir matches regex @"(?i)^\w:\\win(dows|nt)\\sys(tem32|wow64)(\\|$)") or (Proc =~ "sihost.exe" and ImgDir matches regex @"(?i)^\w:\\win(dows|nt)\\system32(\\|$)"))
+      | summarize Targets = dcount(RemoteIP), Procs = make_set(Proc, 5) by DeviceId, DeviceName, Port = iff(RemotePort in (80, 443, 8080, 8443), "web", tostring(RemotePort)), Bin = bin(Time, 5m)
+      | where Targets >= 40
+      | project Time = Bin, DeviceId, DeviceName, Kind = "OutboundScan", Detail = strcat("DistinctPublicTargets=", tostring(Targets), " Port=", Port, " Procs=", tostring(Procs)), FromW3wp = false;
+  let AutohuntSessions = union AxisTask, AxisAvCmd, AxisAvReg, AxisScan
+      | sort by DeviceId asc, Time asc
+      | extend SessionKey = row_window_session(Time, AutohuntWindow, AutohuntWindow, DeviceId != prev(DeviceId))
+      | summarize StartT = min(Time), EndT = max(Time), Kinds = make_set(Kind), Details = make_set(Detail, 6), AnyW3wp = max(toint(FromW3wp)), DeviceName = take_any(DeviceName) by DeviceId, SessionKey
+      | where array_length(Kinds) >= 2
+      | extend SpanMinutes = datetime_diff("minute", EndT, StartT);
+  let F_Autohunt = AutohuntSessions
+      | project Time = EndT, Prio = iff(set_has_element(Kinds, "OutboundScan") or AnyW3wp == 1, "P1", "P2"), Branch = "R1",
+                Stage = iff(set_has_element(Kinds, "OutboundScan") or AnyW3wp == 1, "Impact/Persistence", "Attempt"),
+                Primary = DeviceId,
+                Secondary = bag_pack("DeviceName", DeviceName, "Details", Details),
+                Summary = "IIS host combined at least two axes of the Autohunt pattern (SYSTEM task, AV exclusion/tampering, outbound scan) within 30 min.",
+                SummaryEN = "IIS host combined at least two axes of the Autohunt pattern (SYSTEM task, AV exclusion/tampering, outbound scan) within 30 min.",
+                Ev = bag_pack("Kinds", Kinds, "SpanMinutes", SpanMinutes, "AnyFromW3wp", AnyW3wp == 1);
+  // ---------- R2: CVE-2026-105519 path equivalence (probing P2 vs corroborated effect P1) ----------
+  let IisReq = W3C
+      | extend Dec = tolower(url_decode(Stem))
+      | extend Norm = replace_regex(replace_regex(replace_string(Dec, Bs, "/"), @";[^/]*", ""), @"/+", "/")
+      | extend Variant = Stem has_any ("%2e", "%5c", "%2f", "%00", "..;") or Stem contains "//" or Stem contains ";" or Stem contains "::$" or Stem contains Bs
+      | extend Protected = Norm has_any ("/admin", "/api", "/management", "/bin", "/app_data", "/web.config", "/_vti_bin");
+  let HostKey = (h:string) { tolower(tostring(split(h, ".")[0])) };
+  let Probes = IisReq
+      | where Variant
+      | summarize Variants = count(), DistinctNorm = dcount(Norm), OkCount = countif(Code between (200 .. 299)), Sample = make_set(Stem, 5), FirstT = min(Time), LastT = max(Time) by Caller, Host, Bin = bin(Time, 10m)
+      | where Variants >= 5;
+  let F_Probe = Probes
+      | project Time = LastT, Prio = "P2", Branch = "R2-PROBING", Stage = "Probing",
+                Primary = Caller,
+                Secondary = bag_pack("Host", Host, "Sample", Sample),
+                Summary = "Burst of path variants (encoding, semicolon, slashes) against IIS; path-equivalence probing with no corroborated effect.",
+                SummaryEN = "Burst of path variants (encoding, semicolon, slashes) against IIS; path-equivalence probing with no corroborated effect.",
+                Ev = bag_pack("Variants", Variants, "DistinctNormalizedPaths", DistinctNorm, "SuccessResponses", OkCount, "SpanMinutes", datetime_diff("minute", LastT, FirstT));
+  let CanonDenied = IisReq
+      | where not(Variant) and Protected and Code in (401, 403)
+      | project CTime = Time, CCaller = Caller, CNorm = Norm, CHost = Host;
+  let Divergence = IisReq
+      | where Variant and Protected and Code between (200 .. 299)
+      | join kind=inner CanonDenied on $left.Caller == $right.CCaller and $left.Norm == $right.CNorm
+      | where Time between (CTime .. CTime + 10m)
+      | summarize DivTime = min(Time), Hits = count(), DeniedAt = min(CTime), Sample = make_set(Stem, 3) by Caller, Host, Norm;
+  let HostEffects = union
+      (DevProc | where InitFile =~ "w3wp.exe" and FileName in~ ("cmd.exe", "powershell.exe", "pwsh.exe", "whoami.exe", "net.exe", "net1.exe", "certutil.exe", "bitsadmin.exe", "nltest.exe", "curl.exe")
+          | project EffTime = Time, EffHost = HostKey(DeviceName), EffKind = "W3wpChildProcess", EffDetail = strcat("w3wp child: ", FileName)),
+      (DevFile | where InitFile =~ "w3wp.exe" and ActionType == "FileCreated" and FolderPath !has "Temporary ASP.NET Files"
+          | where FileName endswith ".aspx" or FileName endswith ".ashx" or FileName endswith ".asmx" or FileName endswith ".exe" or FileName endswith ".ps1" or FileName endswith ".bat"
+          | project EffTime = Time, EffHost = HostKey(DeviceName), EffKind = "W3wpFileDrop", EffDetail = substring(strcat(FolderPath, " ", FileName), 0, 160));
+  let VariantOk = IisReq
+      | where Variant and Protected and Code between (200 .. 299)
+      | summarize DivTime = min(Time), Hits = count(), Sample = make_set(Stem, 3) by Caller, Host, Norm;
+  // Corroborated effect does not require a previous canonical denial (401/403): a protected variant with success + effect in w3wp.exe of the same host is enough.
+  let DivWithEffect = VariantOk
+      | extend DivHost = HostKey(Host)
+      | join kind=inner HostEffects on $left.DivHost == $right.EffHost
+      | where EffTime between (DivTime .. DivTime + EffectWindow)
+      | summarize EffTime = min(EffTime), EffKinds = make_set(EffKind), EffDetails = make_set(EffDetail, 4) by Caller, Host, Norm, DivTime, Hits;
+  let F_Effect = DivWithEffect
+      | join kind=leftouter (Divergence | project DCaller = Caller, DHost = Host, DNorm = Norm, DenialSeen = true) on $left.Caller == $right.DCaller and $left.Host == $right.DHost and $left.Norm == $right.DNorm
+      | project Time = EffTime, Prio = "P1", Branch = "R2-EFEITO", Stage = "Effect confirmed",
+                Primary = Caller,
+                Secondary = bag_pack("Host", Host, "NormalizedPath", Norm, "EffectDetails", EffDetails),
+                Summary = "A path variant succeeded on a protected route and the same host showed an effect in w3wp.exe within 30 min.",
+                SummaryEN = "A path variant succeeded on a protected route and the same host showed an effect in w3wp.exe within 30 min.",
+                Ev = bag_pack("MinutesToEffect", datetime_diff("minute", EffTime, DivTime), "EffectKinds", EffKinds, "VariantSuccessHits", Hits, "CanonicalDeniedFirst", coalesce(DenialSeen, false), "CveAttribution", "Hypothesis: 105519 or 142748");
+  let F_Divergence = Divergence
+      | join kind=leftanti (DivWithEffect | project Caller, Host, Norm) on Caller, Host, Norm
+      | project Time = DivTime, Prio = "P2", Branch = "R2-DIVERGENCIA", Stage = "Attempt",
+                Primary = Caller,
+                Secondary = bag_pack("Host", Host, "NormalizedPath", Norm, "Sample", Sample),
+                Summary = "A path variant succeeded after the canonical form was denied, with no corroborated effect on the host; HTTP success alone does not prove execution.",
+                SummaryEN = "A path variant succeeded after the canonical form was denied, with no corroborated effect on the host; HTTP success alone does not prove execution.",
+                Ev = bag_pack("MinutesDenyToSuccess", datetime_diff("minute", DivTime, DeniedAt), "DivergenceHits", Hits);
+  // ---------- R3: iis2bleed CVE-2026-145705 (probing hypothesis only; RCE NOT confirmed) ----------
+  let F_Bleed = W3C
+      | where Method in ("GET", "HEAD", "OPTIONS") and (Stem matches regex @"~\d" or Query matches regex @"~\d") and Code in (206, 400, 404, 416, 500)
+      | summarize Hits = count(), Codes = make_set(Code, 6), Sample = make_set(Stem, 3), FirstT = min(Time), LastT = max(Time) by Caller, Host, Bin = bin(Time, 1h)
+      | where Hits >= 3
+      | project Time = LastT, Prio = "P2", Branch = "R3-HIPOTESE", Stage = "Probing",
+                Primary = Caller,
+                Secondary = bag_pack("Host", Host, "Sample", Sample),
+                Summary = "Pattern consistent with 8.3 name probing / partial responses (iis2bleed); memory disclosure hypothesis, no proof of leak or execution.",
+                SummaryEN = "Pattern consistent with 8.3 name probing / partial responses (iis2bleed); memory disclosure hypothesis, no proof of leak or execution.",
+                Ev = bag_pack("Hits", Hits, "StatusCodes", Codes, "RceConfirmed", false, "Classification", "Hypothesis: HTTP.sys probing, does not confirm RCE");
+  // ---------- R4: WAF/Front Door origin bypass (requires edge health) ----------
+  let BlockedAtEdge = EdgeBlocks
+      | summarize FirstBlock = min(Time), Blocks = count(), Rules = make_set(Rule, 5) by BIp = Ip;
+  let EdgeKeys = EdgeAccess
+      | where isnotempty(Ip)
+      | mv-expand Off = dynamic([-1, 0, 1]) to typeof(int)
+      | extend Slot = bin(Time, 2m) + Off * 2m
+      | distinct Ip, Slot;
+  // Origin without a pair at the edge (+-2 min): a request that did not go through the recorded WAF/Front Door.
+  let OriginNoEdge = W3C
+      | where isnotempty(Caller) and coalesce(ipv4_is_private(Caller), false) == false
+      | where not(ipv4_is_in_any_range(Caller, dynamic(["127.0.0.0/8", "169.254.0.0/16"]))) and Caller !startswith "fe80" and Caller != "::1"
+      | extend Slot = bin(Time, 2m)
+      | join kind=leftanti EdgeKeys on $left.Caller == $right.Ip and $left.Slot == $right.Slot;
+  let OriginHits = OriginNoEdge
+      | summarize Reqs = count(), Ok = countif(Code between (200 .. 399)), FirstT = min(Time), LastT = max(Time), Hosts = make_set(Host, 3) by Caller;
+  let F_Bypass = OriginHits
+      | where EdgeHealthy
+      | join kind=inner BlockedAtEdge on $left.Caller == $right.BIp
+      | where LastT > FirstBlock
+      | project Time = LastT, Prio = "P1", Branch = "R4-BYPASS", Stage = "Effect confirmed",
+                Primary = Caller,
+                Secondary = bag_pack("Hosts", Hosts, "Rules", Rules),
+                Summary = "An IP blocked at the edge (WAF) shows up directly in the IIS origin log: the traffic bypassed WAF/Front Door.",
+                SummaryEN = "An IP blocked at the edge (WAF) shows up directly in the IIS origin log: the traffic bypassed WAF/Front Door.",
+                Ev = bag_pack("EdgeBlocks", Blocks, "OriginRequests", Reqs, "OriginSuccess", Ok, "MinutesBlockToOrigin", datetime_diff("minute", LastT, FirstBlock), "EdgeHealthy", EdgeHealthy);
+  let F_OriginDirect = OriginHits
+      | where EdgeHealthy and array_length(EdgeIpRanges) > 0 and Reqs >= 5
+      | where not(ipv4_is_in_any_range(Caller, EdgeIpRanges))
+      | join kind=leftanti BlockedAtEdge on $left.Caller == $right.BIp
+      | project Time = LastT, Prio = "P2", Branch = "R4-ORIGIN", Stage = "Attempt",
+                Primary = Caller,
+                Secondary = bag_pack("Hosts", Hosts),
+                Summary = "A public IP outside the edge ranges reaches the IIS origin directly while the edge is healthy; check origin exposure.",
+                SummaryEN = "A public IP outside the edge ranges reaches the IIS origin directly while the edge is healthy; check origin exposure.",
+                Ev = bag_pack("OriginRequests", Reqs, "OriginSuccess", Ok, "EdgeHealthy", EdgeHealthy);
+  // ---------- R5: autocorrecao em APIs (prev + row_window_session) ----------
+  let ApiEvents = union W3C, AppSvc, Apim
+      | where isnotempty(Caller)
+      | extend Key = strcat(Caller, "|", Host)
+      | extend Class = replace_regex(tolower(Stem), @"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d+", "<id>")
+      | sort by Key asc, Time asc
+      | extend PrevCode = prev(Code), PrevClass = prev(Class), PrevKey = prev(Key), DeltaSec = datetime_diff("second", Time, prev(Time))
+      | extend IsErr = Code between (400 .. 499),
+               IsFix = Key == PrevKey and PrevCode between (400 .. 499) and Code between (200 .. 299) and Class != PrevClass and DeltaSec <= 5
+      | extend SessionKey = row_window_session(Time, 5m, 30s, Key != prev(Key));
+  let F_Autocorrect = ApiEvents
+      | summarize Reqs = count(), Errs = countif(IsErr), Fixes = countif(IsFix), Writes = countif(IsFix and Method in ("POST", "PUT", "PATCH", "DELETE")),
+                  Classes = dcount(Class), MedianDeltaSec = percentile(DeltaSec, 50), StartT = min(Time), EndT = max(Time) by Key, SessionKey
+      | where Fixes >= 3 and Errs >= 3
+      | project Time = EndT, Prio = "P2", Branch = "R5-AUTOCORRECAO", Stage = "Attempt",
+                Primary = tostring(split(Key, "|")[0]),
+                Secondary = bag_pack("Host", tostring(split(Key, "|")[1])),
+                Summary = "Short session with 4xx errors followed by a new route/operation succeeding within 5 s, repeated 3+ times; consistent with adaptive probing, but SDKs and authorized tests produce the same pattern.",
+                SummaryEN = "Short session with 4xx errors followed by a new route/operation succeeding within 5 s, repeated 3+ times; consistent with adaptive probing, but SDKs and authorized tests produce the same pattern.",
+                Ev = bag_pack("Requests", Reqs, "Errors4xx", Errs, "CorrectedRetries", Fixes, "CorrectedWrites", Writes, "DistinctRouteClasses", Classes, "MedianDeltaSec", MedianDeltaSec, "SpanMinutes", datetime_diff("minute", EndT, StartT));
+  // ---------- Consolidation and control row ----------
+  let Findings = union F_Autohunt, F_Probe, F_Effect, F_Divergence, F_Bleed, F_Bypass, F_OriginDirect, F_Autocorrect;
+  let FindingCount = toscalar(Findings | count);
+  let Output = Findings
+      | project DetectionTimeUtc = Time, Priority = Prio, HuntId = strcat("H02-03-", Branch), StageConfirmed = Stage,
+                PrimaryEntity = Primary, SecondaryEntities = Secondary, SummaryNaturalEN = SummaryEN,
+                TechnicalEvidence = bag_merge(Ev, bag_pack("ExpectedSources", ExpectedSources, "MissingSources", MissList, "LookbackHours", toint(Lookback / 1h))),
+                ObservedSources = ObsList, CoverageStatus = CovStatus, ExposureContext = "GraphUnavailable";
+  let CoverageRow = print DetectionTimeUtc = now()
+      | where FindingCount == 0 or CovStatus != "Complete"
+      | project DetectionTimeUtc, Priority = "Coverage", HuntId = "H02-03-CTRL", StageConfirmed = "Control",
+                PrimaryEntity = "H02-03", SecondaryEntities = dynamic([]),
+                SummaryNaturalEN = iff(FindingCount == 0, "No findings in the window; missing sources or edge health are listed in MissingSources. No findings with a missing source is not absence of attack.", "Findings present, but expected sources or edge health are missing."),
+                TechnicalEvidence = bag_pack("ExpectedSources", ExpectedSources, "MissingSources", MissList, "LookbackHours", toint(Lookback / 1h), "FindingCount", FindingCount, "EdgeHealthy", EdgeHealthy),
+                ObservedSources = ObsList, CoverageStatus = CovStatus, ExposureContext = "GraphUnavailable";
+  union Output, CoverageRow
+  | project DetectionTimeUtc, Priority, HuntId, StageConfirmed = case(StageConfirmed == "Effect confirmed", "Effect confirmed", StageConfirmed == "Attempt", "Attempt", StageConfirmed == "Control", "Control", StageConfirmed == "Hypothesis", "Hypothesis", StageConfirmed), PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext
+  | sort by DetectionTimeUtc desc

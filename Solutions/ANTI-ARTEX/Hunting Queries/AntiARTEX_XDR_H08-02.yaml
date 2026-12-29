@@ -1,0 +1,53 @@
+id: '23b201e3-75b0-5229-88a2-735f53c27278'
+name: 'ANTI-ARTEX XDR H08-02: Cross-domain machine speed, recurrence and decoys'
+description: 'Identifies three or more tactics on one entity within 30 minutes, returning attackers and decoy account touches. Runs only in Defender XDR advanced hunting, with the workspace connected to the Defender portal.'
+description-detailed: |-
+  Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  Tables: AlertEvidence, AlertInfo, DeviceNetworkEvents, EntraIdSignInEvents, ExposureGraphEdges, ExposureGraphNodes
+  Licenses by table: AlertEvidence: per Defender product; AlertInfo: per Defender product; DeviceNetworkEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); EntraIdSignInEvents: Entra ID P2; ExposureGraphEdges: Microsoft Security Exposure Management; ExposureGraphNodes: Microsoft Security Exposure Management
+  Needs the tables and licenses above.
+  Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - AlertEvidence
+      - AlertInfo
+      - DeviceNetworkEvents
+tactics:
+  - InitialAccess
+  - Execution
+  - CredentialAccess
+  - Discovery
+relevantTechniques:
+  - T1078
+  - T1059
+  - T1552
+  - T1087
+query: |-
+  // Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  // Tables: AlertEvidence, AlertInfo, DeviceNetworkEvents, EntraIdSignInEvents, ExposureGraphEdges, ExposureGraphNodes
+  // Licenses by table: AlertEvidence: per Defender product; AlertInfo: per Defender product; DeviceNetworkEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); EntraIdSignInEvents: Entra ID P2; ExposureGraphEdges: Microsoft Security Exposure Management; ExposureGraphNodes: Microsoft Security Exposure Management
+  // Needs the tables and licenses above.
+  // Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+  // ---
+  // HuntId: H08-02 (Variant A - Microsoft Defender XDR / ISOC Advanced Hunting)
+  // Scope: (A) Cross-Domain Machine-Speed Meta-Hunt (ATT&CK techniques expanded, typed entities, P2->P1 BlastRadius elevation),
+  //        (B) Post-Containment Recurrence (explicit ContainmentCutoffUtc -> confirmed; without cutoff -> Hypothesis P2),
+  //        (C) Defensive Decoys / Tarpits Touch (exact match, Tentativa on failed auth, P1 high fidelity).
+  // Pure ASCII per Constitution L13. Uses occurrence clock (Timestamp).
+  // R2 fixes: preserves ALL (DeviceId, NodeId) pairs before the hop distance step (no any(NodeId)), implements real P2->P1
+  //           blast elevation, expands AttackTechniques, typed EntityKey, exact decoy matching, dynamic ObservedSources.
+  //
+  // The logic is in the function ANTIARTEX_XDR_H08_02, installed by this solution (Parsers/ANTIARTEX_XDR_H08_02.yaml), with its sources and comments.
+  ANTIARTEX_XDR_H08_02
+  | extend IpAddr = iff(PrimaryEntity !contains "/" and (isnotnull(parse_ipv4(PrimaryEntity)) or isnotempty(parse_ipv6(PrimaryEntity))), PrimaryEntity, ""), AccountName = extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, PrimaryEntity)
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+version: '3.5.0'

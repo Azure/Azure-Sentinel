@@ -1,0 +1,144 @@
+id: '6e80857f-e382-5cfd-b394-bf3eade40230'
+name: 'ANTI-ARTEX hunt 02: SSRF to the instance metadata service and credential reuse'
+description: Searches for server-side request forgery to the cloud metadata service and reuse of its credentials from outside. Review every result before action.
+description-detailed: SSRF to the cloud metadata service and external reuse of its credentials. Manual review.
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - AADManagedIdentitySignInLogs
+  - connectorId: AzureMonitor(IIS)
+    dataTypes:
+      - W3CIISLog
+  - connectorId: CEF
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: CefAma
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceNetworkEvents
+  - connectorId: WAF
+    dataTypes:
+      - AGWAccessLogs
+tactics:
+  - InitialAccess
+  - CredentialAccess
+relevantTechniques:
+  - T1190
+  - T1552.005
+  - T1078.004
+query: |-
+  // ARTEX v8.0 - Hunt 02: SSRF/XXE targeting Cloud Instance Metadata Service (IMDS) and external credential reuse
+  // Primary sources:
+  // - Microsoft ARTEX Blog (25 Nov 2026): https://www.microsoft.com/en-us/security/blog/2026/11/25/what-defenders-need-to-know-artex-agentic-ai-framework-threat-actors-abuse/
+  // - Wiz Cloud AI Attack Anatomy (19 Oct 2026): https://www.wiz.io/blog/anatomy-of-ai-driven-cloud-attacks
+  // - Azure IMDS Reference: https://learn.microsoft.com/en-us/azure/virtual-machines/instance-metadata-service
+  //
+  let Lookback = 24h;
+  let ImdsRx = @"(?i)(169\.254\.169\.254|2852039166|0xa9fea9fe|0251\.0376\.0251\.0376|/metadata/identity/oauth2/token|/latest/meta-data/iam/security-credentials)";
+  //
+  let ImdsWeb = union isfuzzy=true
+      (datatable(TimeGenerated:datetime, SourceIp:string, Target:string, Detail:string, TableName:string)[]),
+      (W3CIISLog
+       | where TimeGenerated >= ago(Lookback)
+       | where strcat(csUriStem, "?", csUriQuery) matches regex ImdsRx
+       | project TimeGenerated, SourceIp = cIP, Target = sSiteName, Detail = substring(strcat(csMethod, " ", csUriStem, "?", csUriQuery), 0, 180), TableName = "W3CIISLog"),
+      (AppServiceHTTPLogs
+       | where TimeGenerated >= ago(Lookback)
+       | where strcat(CsUriStem, "?", CsUriQuery) matches regex ImdsRx
+       | project TimeGenerated, SourceIp = CIp, Target = CsHost, Detail = substring(strcat(CsMethod, " ", CsUriStem, "?", CsUriQuery), 0, 180), TableName = "AppServiceHTTPLogs"),
+      (AGWAccessLogs
+       | where TimeGenerated >= ago(Lookback)
+       | where strcat(RequestUri, "?", OriginalRequestUriWithArgs) matches regex ImdsRx
+       | project TimeGenerated, SourceIp = ClientIp, Target = Host, Detail = substring(strcat(HttpMethod, " ", RequestUri), 0, 180), TableName = "AGWAccessLogs"),
+      (CommonSecurityLog
+       | where TimeGenerated >= ago(Lookback)
+       | where RequestURL matches regex ImdsRx or DestinationIP == "169.254.169.254"
+       | project TimeGenerated, SourceIp = SourceIP, Target = coalesce(DestinationHostName, DestinationIP), Detail = substring(coalesce(RequestURL, AdditionalExtensions), 0, 180), TableName = "CommonSecurityLog");
+  //
+  let ImdsHost = union isfuzzy=true
+      (datatable(TimeGenerated:datetime, DeviceName:string, Detail:string)[]),
+      (DeviceNetworkEvents
+       | where TimeGenerated >= ago(Lookback)
+       | where RemoteIP == "169.254.169.254"
+       | where tolower(InitiatingProcessFileName) in ("w3wp.exe", "node.exe", "python.exe", "python3", "java.exe", "php-cgi.exe", "curl.exe", "curl", "wget", "powershell.exe", "pwsh.exe", "cmd.exe")
+       | project TimeGenerated, DeviceName, Detail = strcat(InitiatingProcessFileName, " -> ", RemoteIP, ":", RemotePort));
+  //
+  let ManagedIdSignIn = union isfuzzy=true
+      (datatable(TimeGenerated:datetime, ServicePrincipalName:string, IPAddress:string, Location:string, ResourceDisplayName:string)[]),
+      (AADManagedIdentitySignInLogs
+       | where TimeGenerated >= ago(Lookback)
+       | where ResultType == "0"
+       | project TimeGenerated, ServicePrincipalName, IPAddress, Location = tostring(parse_json(tostring(LocationDetails)).countryOrRegion), ResourceDisplayName);
+  //
+  // Correlate IMDS access with anomalous external/new IP usage of Managed Identity (or flag IMDS probe/host fetch as P2).
+  // The history is the 14 days before the period; without it no IP is called unseen.
+  let BaselineIps = union isfuzzy=true
+      (datatable(ServicePrincipalName:string, IPAddress:string)[]),
+      (AADManagedIdentitySignInLogs
+       | where TimeGenerated between (ago(Lookback + 14d) .. ago(Lookback))
+       | where ResultType == "0"
+       | distinct ServicePrincipalName, IPAddress);
+  let BaselineMiOk = toscalar(union isfuzzy=true (datatable(x:long)[]), (AADManagedIdentitySignInLogs | where TimeGenerated between (ago(Lookback + 14d) .. ago(Lookback)) | take 1 | project x = 1) | count) > 0;
+  //
+  let ImdsIps = coalesce(toscalar(ImdsWeb | where isnotempty(SourceIp) | summarize make_set(tolower(SourceIp), 2000)), dynamic([]));
+  let NewMiIp = ManagedIdSignIn
+  | where BaselineMiOk
+  | join kind=leftanti BaselineIps on ServicePrincipalName, IPAddress
+  | extend SameIpImds = set_has_element(ImdsIps, tolower(IPAddress))
+  | summarize LastSeen = max(TimeGenerated), Events = count(), Ips = make_set(IPAddress, 5), Resources = make_set(ResourceDisplayName, 5), MatchedImdsIp = countif(SameIpImds) > 0 by ServicePrincipalName;
+  //
+  let C_Imds_MiReuse = NewMiIp
+  | project
+      Priority = iff(MatchedImdsIp, "P1", "P2"),
+      Affected = strcat("ManagedIdentity: ", ServicePrincipalName),
+      Finding = iff(MatchedImdsIp, "Managed Identity used from unseen IP correlated with IMDS probe from the same IP", "Managed Identity used from an IP unseen in the 14 days before the period"),
+      Action = "Confirm whether the IP belongs to the cloud workload; if external, revoke identity roles/sessions, isolate the SSRF-exposed app and rotate accessed secrets",
+      Evidence = strcat("NewIPs=", tostring(Ips), "; Resources=", tostring(Resources), "; MatchedImdsIp=", tostring(MatchedImdsIp)),
+      LastSeen,
+      Events,
+      Area = "Cloud and Secrets",
+      WhereToLook = "Azure & AWS (SSRF / IMDS + AADManagedIdentitySignInLogs)";
+  //
+  let C_Imds_Attempt = union isfuzzy=true
+      (ImdsWeb | summarize LastSeen = max(TimeGenerated), Events = count(), Targets = make_set(Target, 5), Samples = make_set(Detail, 3) by Entity = strcat("IP: ", SourceIp)),
+      (ImdsHost | summarize LastSeen = max(TimeGenerated), Events = count(), Targets = make_set(DeviceName, 5), Samples = make_set(Detail, 3) by Entity = strcat("Server: ", DeviceName))
+  | project
+      Priority = "P2",
+      Affected = Entity,
+      Finding = "Cloud Instance Metadata Service (IMDS 169.254.169.254) access or SSRF probe",
+      Action = "Verify whether access is from an authorized agent; block SSRF in WAF/app and enforce IMDSv2 (AWS) or Metadata:true header",
+      Evidence = strcat("Targets=", tostring(Targets), "; Samples=", tostring(Samples)),
+      LastSeen,
+      Events,
+      Area = "Cloud and Secrets",
+      WhereToLook = "Hunt by area > Cloud (SSRF / IMDS)";
+  //
+  // No history before the period: say so instead of staying silent about new IPs.
+  let C_Imds_Baseline = print Probe = 1
+  | where not(BaselineMiOk) and toscalar(ManagedIdSignIn | count) > 0
+  | project
+      Priority = "Info",
+      Affected = "ManagedIdentity baseline",
+      Finding = "Baseline unavailable: no managed identity sign-ins before the period; unseen IPs were not measured",
+      Action = "Check AADManagedIdentitySignInLogs retention and connector, or use a shorter period",
+      Evidence = "Baseline=14d before period",
+      LastSeen = now(),
+      Events = 0,
+      Area = "Cloud and Secrets",
+      WhereToLook = "Azure (AADManagedIdentitySignInLogs)";
+  //
+  union isfuzzy=true C_Imds_MiReuse, C_Imds_Attempt, C_Imds_Baseline
+  | order by Priority asc, LastSeen desc
+  | extend IpAddr = iff(Affected startswith_cs "IP: " and Affected !contains "/" and (isnotnull(parse_ipv4(substring(Affected, 4))) or isnotempty(parse_ipv6(substring(Affected, 4)))), substring(Affected, 4), ""), AccountName = coalesce(extract(@"^(?:User|Account): ([^\s,;|/]+)$", 1, Affected), extract(@"^[A-Za-z][A-Za-z ]*: ([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, Affected))
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+version: '3.5.0'

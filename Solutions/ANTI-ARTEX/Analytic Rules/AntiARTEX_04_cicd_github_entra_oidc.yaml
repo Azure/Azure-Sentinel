@@ -1,0 +1,191 @@
+id: ec138e0d-b27e-5371-ad7d-e7ed7ccd33a5
+name: 'ANTI-ARTEX: GitHub control tampering, Entra federated credentials and AWS web identity'
+description: 'Identifies GitHub control changes by one actor combined with a workflow run removal or cancellation, branch deletion or pull request close (or three or more control changes), new or changed Entra ID federated credentials and AWS web identity role assumption from a new IPAddress. The GitHub part needs audit log ingestion; a missing GitHub table is not alerted by itself.'
+severity: High
+status: Available
+requiredDataConnectors:
+  - connectorId: AWS
+    dataTypes:
+      - AWSCloudTrail
+  - connectorId: AWSS3
+    dataTypes:
+      - AWSCloudTrail
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - AuditLogs
+  - connectorId: GitHubAuditBlobConnector
+    dataTypes:
+      - GitHubAuditLogsV3_CL
+  - connectorId: GitHubAuditDefinitionV2
+    dataTypes:
+      - GitHubAuditLogsV2_CL
+  - connectorId: GitHubEcAuditLogPolling
+    dataTypes:
+      - GitHubAuditLogPolling_CL
+queryFrequency: '1h'
+queryPeriod: '14d'
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Persistence
+  - CredentialAccess
+  - DefenseEvasion
+relevantTechniques:
+  - T1098
+  - T1078
+query: |-
+  let Lookback = 3h;
+  let MaxLate = 24h;
+  let CtlOps = dynamic(["protected_branch.destroy", "protected_branch.update", "workflows.update", "repo.add_member", "org.add_member", "actions.create_secret", "actions.update_secret", "environment.update_protection_rule", "self_hosted_runner"]);
+  let DelOps = dynamic(["workflows.delete_workflow_run", "workflows.cancel_workflow_run", "git.delete", "pull_request.close"]);
+  let GhRaw = union isfuzzy=true
+  (datatable(TimeGenerated:datetime, Src:string, Ing:datetime, R:dynamic)[]),
+  (GitHubAuditLogPolling_CL | where TimeGenerated >= ago(Lookback + MaxLate) | project TimeGenerated, Src = "GitHubAuditLogPolling_CL", Ing = ingestion_time(), R = pack_all(true)),
+  (GitHubAuditLogsV2_CL | where TimeGenerated >= ago(Lookback + MaxLate) | project TimeGenerated, Src = "GitHubAuditLogsV2_CL", Ing = ingestion_time(), R = pack_all(true)),
+  (GitHubAuditLogsV3_CL | where TimeGenerated >= ago(Lookback + MaxLate) | project TimeGenerated, Src = "GitHubAuditLogsV3_CL", Ing = ingestion_time(), R = pack_all(true));
+  let GhRows = materialize(GhRaw
+  | project Src, At = coalesce(unixtime_milliseconds_todatetime(tolong(R.created_at_d)), unixtime_milliseconds_todatetime(tolong(R.CreatedAt)), TimeGenerated),
+  Id = coalesce(tostring(R.DocumentId), tostring(R._document_id_s), tostring(R._document_id)),
+  Actor = coalesce(tostring(R.actor_s), tostring(R.actor), tostring(R.Actor)),
+  Action = coalesce(tostring(R.action_s), tostring(R.action), tostring(R.Action)),
+  Repo = coalesce(tostring(R.repo_s), tostring(R.repo), tostring(R.Repo), tostring(R.repository_s), tostring(R.Repository)),
+  Ing
+  // New = arrived since the last run; without ingestion time, only events of the last hour count as new.
+  | extend New = iff(coalesce(Ing, At) > ago(1h) and coalesce(Ing, At) <= now(), 1, 0)
+  | where At >= ago(Lookback + MaxLate));
+  let GhSeen = toscalar(GhRows
+  | where New == 1
+  | summarize Usable = countif(isnotempty(Actor) and isnotempty(Action)) by Src
+  | summarize Seen = make_set(Src), Unusable = make_set_if(Src, Usable == 0)
+  | project T = strcat("Present=", tostring(set_difference(Seen, Unusable)), " UnusableSchema=", tostring(Unusable), " NoRows=", tostring(set_difference(dynamic(["GitHubAuditLogPolling_CL", "GitHubAuditLogsV2_CL", "GitHubAuditLogsV3_CL"]), Seen))));
+  // View = source; View "" = rows with an ID across sources, new only when every copy is new.
+  let GhViews = union
+  (GhRows | extend View = Src, Fresh = iff(isnotempty(Id), 0, New)),
+  (GhRows | where isnotempty(Id) | extend View = "", Fresh = New);
+  let GhEvents = union
+  (GhViews | where isnotempty(Id) | summarize At = min(At), Fresh = min(Fresh), Actor = max(Actor), Action = max(Action), Repo = max(Repo) by View, Id),
+  (GhViews | where isempty(Id));
+  // Event-time windows of 3 h 30 min every 30 min: events up to 3 h apart share one; none is more than 3 h 30 min apart.
+  let GhWin = GhEvents
+  | where isnotempty(Actor)
+  | mv-expand K = range(0, 6)
+  | extend Win = bin(At, 30m) - tolong(K) * 30m;
+  // Per actor and action the largest view counts, so copies that cannot be matched never add up.
+  let C_GitHub_TamperDelete = GhWin
+  | summarize N = count(), Fresh = max(Fresh), Last = max(At) by Actor, Win, Action, View
+  | summarize N = max(N), Fresh = max(Fresh), Last = max(Last) by Actor, Win, Action
+  | summarize
+  LastSeen = max(Last),
+  Events = sum(N),
+  ControlChanges = sumif(N, Action has_any (CtlOps)),
+  Deletes = sumif(N, Action has_any (DelOps)),
+  NewOps = countif(Fresh == 1 and (Action has_any (CtlOps) or Action has_any (DelOps))),
+  Actions = make_set(Action, 10),
+  Removals = make_set_if(Action, Action has_any (DelOps), 4)
+  by Actor, Win
+  | where ControlChanges > 0 and (Deletes > 0 or ControlChanges >= 3) and NewOps > 0
+  | join kind=inner (GhWin | summarize Repos = make_set(Repo, 5) by Actor, Win) on Actor, Win
+  | sort by Actor asc, Deletes desc, LastSeen desc
+  | where Actor != prev(Actor, 1, "")
+  | project
+  Priority = iff(Deletes > 0, "P1", "P2"),
+  Affected = strcat("GitHubActor: ", Actor),
+  Finding = iff(Deletes > 0, strcat("GitHub control or workflow change and ", strcat_array(Removals, ", "), " in the same window"), "Multiple sensitive GitHub control or secret modifications"),
+  Action = "Revoke actor PATs/tokens in GitHub, audit modified commits/workflows and rotate Actions secrets and OIDC trust credentials",
+  Evidence = strcat("Repos=", tostring(Repos), "; Actions=", tostring(Actions), "; GitHubSources=", GhSeen),
+  LastSeen,
+  Events,
+  Area = "Identity and CI/CD",
+  WhereToLook = "Hunt by area > Identity and CI/CD (GitHub audit)";
+  let C_Entra_FedCred = union isfuzzy=true
+  (datatable(TimeGenerated:datetime, OperationName:string, InitiatedBy:dynamic, TargetResources:dynamic, Result:string, Ing:datetime)[]),
+  (AuditLogs
+  | where TimeGenerated >= ago(Lookback)
+  | where Result =~ "success"
+  | where OperationName has_any ("Add federated identity credential", "Update federated identity credential", "Update application - Certificates and secrets management")
+  | project TimeGenerated, OperationName, InitiatedBy, TargetResources, Result, Ing = ingestion_time())
+  | extend Actor = coalesce(tostring(InitiatedBy.user.userPrincipalName), tostring(InitiatedBy.app.displayName), "unknown"),
+  Target = tostring(TargetResources[0].displayName)
+  | summarize Ing = min(Ing) by TimeGenerated, OperationName, Actor, Target
+  | summarize LastSeen = max(TimeGenerated), Events = count(), Ops = make_set(OperationName, 5), Actors = make_set(Actor, 5), Ing = max(Ing) by Target
+  | where isnull(Ing) or (Ing > ago(1h) and Ing <= now())
+  | project
+  Priority = "P1",
+  Affected = strcat("App: ", Target),
+  Finding = "Federated identity credential (OIDC) or app secret added or updated in Entra ID",
+  Action = "Confirm approved issuer, repository and branch/ref in OIDC subject claim; if unapproved, remove credential and revoke app sessions",
+  Evidence = strcat("Actors=", tostring(Actors), "; Operations=", tostring(Ops), "; GitHubSources=", GhSeen),
+  LastSeen,
+  Events,
+  Area = "Identity and CI/CD",
+  WhereToLook = "Hunt by area > Identity and CI/CD (AuditLogs OIDC / Federated Credentials)";
+  let AwsOidc = union isfuzzy=true
+  (datatable(TimeGenerated:datetime, EventName:string, SourceIpAddress:string, RequestParameters:string, ErrorCode:string, Ing:datetime)[]),
+  (AWSCloudTrail
+  | where TimeGenerated >= ago(Lookback)
+  | where EventName == "AssumeRoleWithWebIdentity" and isempty(ErrorCode)
+  | project TimeGenerated, EventName, SourceIpAddress, RequestParameters = tostring(RequestParameters), ErrorCode, Ing = ingestion_time())
+  | summarize Ing = min(Ing) by TimeGenerated, EventName, SourceIpAddress, RequestParameters, ErrorCode;
+  let AwsOidcBase = union isfuzzy=true
+  (datatable(RoleArn:string, SourceIpAddress:string)[]),
+  (AWSCloudTrail
+  | where TimeGenerated between (ago(14d) .. ago(Lookback))
+  | where EventName == "AssumeRoleWithWebIdentity" and isempty(ErrorCode)
+  | extend RoleArn = tostring(parse_json(RequestParameters).roleArn)
+  | distinct RoleArn, SourceIpAddress);
+  let C_Aws_OidcNew = AwsOidc
+  | extend RoleArn = tostring(parse_json(RequestParameters).roleArn)
+  | where isnotempty(RoleArn)
+  | join kind=leftanti AwsOidcBase on RoleArn, SourceIpAddress
+  | summarize LastSeen = max(TimeGenerated), Events = count(), Ips = make_set(SourceIpAddress, 5), Ing = max(Ing) by RoleArn
+  | where isnull(Ing) or (Ing > ago(1h) and Ing <= now())
+  | project
+  Priority = "P2",
+  Affected = strcat("AwsRole: ", RoleArn),
+  Finding = "AWS AssumeRoleWithWebIdentity (OIDC) from an IP unseen in the last 14 days",
+  Action = "Verify subject/branch in IAM trust policy and inspect subsequent CloudTrail calls (SSM, Secrets Manager, IAM)",
+  Evidence = strcat("NewIPs=", tostring(Ips), "; GitHubSources=", GhSeen),
+  LastSeen,
+  Events,
+  Area = "Identity and CI/CD",
+  WhereToLook = "Hunt by area > Identity and CI/CD (AWSCloudTrail OIDC)";
+  union isfuzzy=true C_GitHub_TamperDelete, C_Entra_FedCred, C_Aws_OidcNew
+  | order by Priority asc, LastSeen desc
+  | where Priority in ("P1", "P2")
+  | extend EntityValue = trim(" ", extract(@"^[^:]+:\s*(.*)$", 1, Affected)), EntityKind = extract(@"^([^:]+):", 1, Affected)
+  | extend HostName = iff(EntityKind in ("Host", "Server", "EDR Host"), EntityValue, ""), IpAddr = iff(EntityKind == "IP", EntityValue, ""), AccountName = iff(EntityKind has_any ("Actor", "ServicePrincipal", "ManagedIdentity", "Decoy"), EntityValue, ""), SeverityCol = iff(Priority == "P1", "High", "Medium")
+  | extend TimeGenerated = LastSeen
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: HostName
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountName
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+customDetails:
+  ArtexArea: Area
+  ArtexEvents: Events
+  ArtexWhereToLook: WhereToLook
+alertDetailsOverride:
+  alertDisplayNameFormat: 'ANTI-ARTEX: {{Finding}}'
+  alertDescriptionFormat: '{{Action}}. Evidence: {{Evidence}}'
+  alertSeverityColumnName: SeverityCol
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: false
+    reopenClosedIncident: false
+    lookbackDuration: PT5H
+    matchingMethod: AllEntities
+suppressionEnabled: false
+suppressionDuration: '5h'
+version: '3.5.0'
+kind: Scheduled

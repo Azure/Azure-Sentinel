@@ -1,0 +1,52 @@
+id: ca3748c7-f8ac-5bb4-abb3-47b31b4aca65
+name: 'ANTI-ARTEX XDR H02-01: NemesIIS (CVE-2026-142748) with and without child process'
+description: 'Identifies ASP.NET and IIS exploitation, including in-memory execution without PowerShell or cmd.exe. Runs only in Defender XDR advanced hunting, with the workspace connected to the Defender portal.'
+description-detailed: |-
+  Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  Tables: CloudAuditEvents, DeviceFileEvents, DeviceImageLoadEvents, DeviceNetworkEvents, DeviceProcessEvents, DeviceTvmSoftwareVulnerabilities, ExposureGraphNodes
+  Licenses by table: CloudAuditEvents: Defender for Cloud; DeviceFileEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceImageLoadEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceNetworkEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceProcessEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceTvmSoftwareVulnerabilities: per Defender product; ExposureGraphNodes: Microsoft Security Exposure Management
+  Needs the tables and licenses above.
+  Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+  TVM tables are not streamed to Microsoft Sentinel.
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceFileEvents
+      - DeviceImageLoadEvents
+      - DeviceNetworkEvents
+      - DeviceProcessEvents
+tactics:
+  - InitialAccess
+  - Execution
+  - Persistence
+relevantTechniques:
+  - T1190
+  - T1059
+  - T1505.003
+query: |-
+  // Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  // Tables: CloudAuditEvents, DeviceFileEvents, DeviceImageLoadEvents, DeviceNetworkEvents, DeviceProcessEvents, DeviceTvmSoftwareVulnerabilities, ExposureGraphNodes
+  // Licenses by table: CloudAuditEvents: Defender for Cloud; DeviceFileEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceImageLoadEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceNetworkEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceProcessEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceTvmSoftwareVulnerabilities: per Defender product; ExposureGraphNodes: Microsoft Security Exposure Management
+  // Needs the tables and licenses above.
+  // Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+  // TVM tables are not streamed to Microsoft Sentinel.
+  // ---
+  // H02-01 (Variant A - Defender XDR): NemesIIS CVE-2026-142748 with and without child process.
+  // Anchoring: DeviceId + PID + ProcessCreationTime of w3wp.exe (the whole worker lifetime, not only 2 min).
+  // Branch A (with child): compiler (vbc/csc/VBCSCompiler) and/or App_Web_*.dll + shell/discovery child.
+  // Branch B (without child, Wiz finding of 15/12): write directory DERIVED from DeviceFileEvents (no fixed folder),
+  //   load of the same assembly by the same worker and new egress. Deployments (CloudAuditEvents) are CONTEXT/SCORING, never a hard exclusion.
+  // CoverageStatus = "Partial" explicit (IIS/.NET Framework scope; Linux/Kestrel out). Lab hypotheses: validate in the tenant.
+  // The logic is in the function ANTIARTEX_XDR_H02_01, installed by this solution (Parsers/ANTIARTEX_XDR_H02_01.yaml), with its sources and comments.
+  ANTIARTEX_XDR_H02_01
+  | extend IpAddr = iff(PrimaryEntity !contains "/" and (isnotnull(parse_ipv4(PrimaryEntity)) or isnotempty(parse_ipv6(PrimaryEntity))), PrimaryEntity, ""), AccountName = extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, PrimaryEntity)
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+version: '3.5.0'

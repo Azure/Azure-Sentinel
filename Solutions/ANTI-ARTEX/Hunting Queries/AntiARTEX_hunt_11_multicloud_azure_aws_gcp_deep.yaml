@@ -1,0 +1,53 @@
+id: '5d8d57be-ec60-57e9-95d7-052b0a2658f9'
+name: 'ANTI-ARTEX hunt 11: Deep hunt of Azure resources and AWS activity'
+description: 'Searches Azure control plane, storage, App Service, VM, AKS and EASM data, plus AWS CloudTrail, GuardDuty and SSM activity, for signs of intrusion.'
+description-detailed: 'Deep Azure resource hunt plus evidence-backed AWS detections (CloudTrail, GuardDuty, SSM).'
+requiredDataConnectors:
+  - connectorId: AWS
+    dataTypes:
+      - AWSCloudTrail
+  - connectorId: AWSS3
+    dataTypes:
+      - AWSCloudTrail
+      - AWSGuardDuty
+  - connectorId: AzureActivity
+    dataTypes:
+      - AzureActivity
+  - connectorId: AzureKubernetes
+    dataTypes:
+      - AKSAuditAdmin
+  - connectorId: AzureStorageAccount
+    dataTypes:
+      - StorageBlobLogs
+tactics:
+  - Persistence
+  - Execution
+  - DefenseEvasion
+  - CredentialAccess
+relevantTechniques:
+  - T1098
+  - T1651
+  - T1562.008
+  - T1555.006
+  - T1530
+query: |-
+  // ARTEX v8.0 - Hunt 11: Azure Devices & Resources Deep Hunt (Control Plane, Storage, App Service, VM, AKS, EASM)
+  // + Evidence-Backed AWS Detections (CloudTrail, GuardDuty, SSM - preserved from v5 & primary public sources; GCP removed)
+  // Primary sources:
+  // - Microsoft ARTEX Blog (25 Nov 2026): https://www.microsoft.com/en-us/security/blog/2026/11/25/what-defenders-need-to-know-artex-agentic-ai-framework-threat-actors-abuse/
+  // - Wiz Cloud AI Attacks (19 Oct & 23 Nov 2026): https://www.wiz.io/blog/anatomy-of-ai-driven-cloud-attacks
+  // - Elastic AWS CloudTrail AI Intrusion (13 Nov 2026): https://www.elastic.co/security-labs/threat-command/cyberstrikeai-aws-cloudtrail-intrusion
+  //
+  // The logic is in the function ANTIARTEX_hunt_11_multicloud_azure_aws_gcp_deep, installed by this solution (Parsers/ANTIARTEX_hunt_11_multicloud_azure_aws_gcp_deep.yaml), with its sources and comments.
+  ANTIARTEX_hunt_11_multicloud_azure_aws_gcp_deep
+  | extend IpAddr = iff(Affected startswith_cs "IP: " and Affected !contains "/" and (isnotnull(parse_ipv4(substring(Affected, 4))) or isnotempty(parse_ipv6(substring(Affected, 4)))), substring(Affected, 4), ""), AccountName = coalesce(extract(@"^(?:User|Account): ([^\s,;|/]+)$", 1, Affected), extract(@"^[A-Za-z][A-Za-z ]*: ([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, Affected))
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+version: '3.5.0'

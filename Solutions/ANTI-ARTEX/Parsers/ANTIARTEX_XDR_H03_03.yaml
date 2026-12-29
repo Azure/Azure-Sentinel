@@ -1,0 +1,271 @@
+id: 802edcb7-820c-5c0b-b100-4f4845c21be2
+Function:
+  Title: 'ANTI-ARTEX XDR H03-03: AKS, containers, registry and DNS tunneling'
+  Version: '3.5.0'
+  LastUpdated: '2026-12-28'
+Category: Microsoft Sentinel Parser
+FunctionName: ANTIARTEX_XDR_H03_03
+FunctionAlias: ANTIARTEX_XDR_H03_03
+FunctionQuery: |-
+  // Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  // Tables: CloudAuditEvents, CloudDnsEvents, CloudProcessEvents
+  // Licenses by table: CloudAuditEvents: Defender for Cloud; CloudDnsEvents: per Defender product; CloudProcessEvents: Defender for Containers
+  // Needs the tables and licenses above.
+  // Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+  // ---
+  // H03-03 Variante A (Microsoft Defender XDR / ISOC Advanced Hunting) - AKS, containers e DNS exfiltration/tunneling
+  // Occurrence time: Timestamp. Tables: CloudAuditEvents (Kubernetes audit through Defender for Containers),
+  // CloudProcessEvents, CloudDnsEvents, all in preview and wrapped in union isfuzzy=true with an empty datatable.
+  // ACR (ContainerRegistry*Events) does not exist in XDR: branch R4 is Blind here.
+  // HONEST LIMITS: get/list coverage of secrets in CloudAuditEvents depends on the audit policy of
+  // Defender for Containers and is not guaranteed; AKSAuditAdmin omits get/list. So branch R1 is always Partial.
+  // L12: no raw command line is projected; only sanitized boolean CommandFlags.
+  // Cloud* column names (preview) must be validated in the tenant (documentation check, not operational).
+  let LookbackH = 24h;
+  let BaselineD = 14d;
+  let CorrWindow = 15m;
+  let ApprovedUsers = dynamic([]);
+  let AllowedParents = dynamic(["windows.net", "azure.com", "microsoft.com", "azmk8s.io", "azurecr.io", "amazonaws.com", "akamaiedge.net", "cloudfront.net", "trafficmanager.net"]);
+  let CompoundSld = dynamic(["com", "gov", "co", "org", "net", "edu", "ac", "gob", "go", "or", "ne", "mil"]);
+  let ExpectedArr = dynamic(["CloudAuditEvents", "CloudProcessEvents", "CloudDnsEvents", "AKSAudit(Sentinel-only)", "ContainerRegistryRepositoryEvents(Sentinel-only)", "ContainerRegistryLoginEvents(Sentinel-only)"]);
+  let ClusterRegex = @"(/subscriptions/[^/]+/resourcegroups/[^/]+/providers/microsoft\.containerservice/managedclusters/[^/]+)";
+  let K8sAudit = union isfuzzy=true
+      (datatable(Timestamp:datetime, ClusterKey:string, User:string, SrcIp:string, Verb:string, Resource:string, Ns:string, ObjName:string, Code:int, ReqObj:string)[]),
+      (CloudAuditEvents
+       | where Timestamp > ago(LookbackH + BaselineD)
+       | extend Resource = tostring(RawEventData.objectRef.resource)
+       | where isnotempty(Resource)
+       | project Timestamp,
+                 ClusterKey = tolower(extract(ClusterRegex, 1, tolower(coalesce(tostring(column_ifexists("AzureResourceId", "")), tostring(column_ifexists("ResourceId", "")))))),
+                 User = tostring(RawEventData.user.username), SrcIp = tostring(RawEventData.sourceIPs[0]),
+                 Verb = tolower(tostring(RawEventData.verb)), Resource, Ns = tostring(RawEventData.objectRef.namespace),
+                 ObjName = tostring(RawEventData.objectRef.name), Code = toint(RawEventData.responseStatus.code),
+                 ReqObj = tostring(RawEventData.requestObject));
+  let Proc = union isfuzzy=true
+      (datatable(Timestamp:datetime, ClusterKey:string, Ns:string, Pod:string, Image:string, FileName:string, Cmd:string)[]),
+      (CloudProcessEvents
+       | where Timestamp > ago(LookbackH + BaselineD)
+       | project Timestamp,
+                 ClusterKey = tolower(extract(ClusterRegex, 1, tolower(tostring(column_ifexists("AzureResourceId", ""))))),
+                 Ns = tostring(column_ifexists("KubernetesNamespace", "")), Pod = tostring(column_ifexists("KubernetesPodName", "")),
+                 Image = tolower(tostring(column_ifexists("ContainerImageName", ""))), FileName = tolower(tostring(column_ifexists("FileName", ""))),
+                 Cmd = tostring(column_ifexists("ProcessCommandLine", "")));
+  let DnsQ = union isfuzzy=true
+      (datatable(Timestamp:datetime, Client:string, QName:string, QType:string)[]),
+      (CloudDnsEvents
+       | where Timestamp > ago(LookbackH + BaselineD)
+       | project Timestamp, Client = tolower(tostring(column_ifexists("AzureResourceId", ""))),
+                 QName = tolower(trim_end(@"\.", tostring(column_ifexists("DnsQuery", "")))), QType = toupper(tostring(column_ifexists("DnsQueryTypeName", ""))));
+  // Presence measured on the BASE tables (take 1), without an attack filter.
+  let PresenceArr = toscalar(
+      union isfuzzy=true
+          (datatable(Src:string, Events:long)[]),
+          (CloudAuditEvents | where Timestamp > ago(LookbackH) | take 1 | summarize Events = count() | extend Src = "CloudAuditEvents"),
+          (CloudProcessEvents | where Timestamp > ago(LookbackH) | take 1 | summarize Events = count() | extend Src = "CloudProcessEvents"),
+          (CloudDnsEvents | where Timestamp > ago(LookbackH) | take 1 | summarize Events = count() | extend Src = "CloudDnsEvents")
+      | where Events > 0
+      | summarize make_set(Src));
+  let ObservedArr = coalesce(PresenceArr, dynamic([]));
+  // Baseline per source: without data before the window, nothing is called never-seen or out of profile.
+  let BaselineAuditOk = toscalar(K8sAudit | where Timestamp <= ago(LookbackH) | take 1 | count) > 0;
+  let BaselineImgOk = toscalar(Proc | where Timestamp <= ago(LookbackH) | take 1 | count) > 0;
+  let BaselineDnsOk = toscalar(DnsQ | where Timestamp <= ago(LookbackH) | take 1 | count) > 0;
+  let MissingArr = array_concat(set_union(
+      set_difference(dynamic(["CloudAuditEvents", "CloudProcessEvents", "CloudDnsEvents"]), ObservedArr),
+      dynamic(["AKSAudit(Sentinel-only)", "ContainerRegistryRepositoryEvents(Sentinel-only)", "ContainerRegistryLoginEvents(Sentinel-only)"])),
+      iff(set_has_element(ObservedArr, "CloudAuditEvents") and not(BaselineAuditOk), dynamic(["Baseline: CloudAuditEvents"]), dynamic([])),
+      iff(set_has_element(ObservedArr, "CloudProcessEvents") and not(BaselineImgOk), dynamic(["Baseline: CloudProcessEvents"]), dynamic([])),
+      iff(set_has_element(ObservedArr, "CloudDnsEvents") and not(BaselineDnsOk), dynamic(["Baseline: CloudDnsEvents"]), dynamic([])));
+  let CovAll = iff(array_length(ObservedArr) == 0, "Blind", "Partial");
+  // ---------- R1: secret reads (get/list coverage not guaranteed) ----------
+  let SecretKnown = K8sAudit
+      | where Timestamp <= ago(LookbackH) and Resource == "secrets" and Verb in ("get", "list")
+      | summarize by User, SrcIp
+      | extend Known = true;
+  // kubectl get secrets -n <ns> produces a list with Ns filled: ListOps counts any successful list.
+  let SecretBurst = K8sAudit
+      | where Timestamp > ago(LookbackH) and Resource == "secrets" and Verb in ("get", "list")
+      | where User !startswith "system:kube-" and User !startswith "system:node:" and User !startswith "system:apiserver" and User !in~ (ApprovedUsers)
+      | summarize Reads = count(), OkReads = countif(Code between (200 .. 299)), DistinctSecrets = dcount(ObjName), DistinctNs = dcount(Ns),
+                  ListOps = countif(Verb == "list" and Code between (200 .. 299)),
+                  ListClusterScope = countif(Verb == "list" and isempty(Ns)) > 0,
+                  FirstRead = min(Timestamp), LastRead = max(Timestamp), Namespaces = make_set(Ns, 6)
+                  by User, SrcIp, ClusterKey, Win = bin(Timestamp, CorrWindow)
+      | lookup kind=leftouter SecretKnown on User, SrcIp
+      | extend NewOrigin = BaselineAuditOk and isnull(Known)
+      | where Reads >= 10 or DistinctSecrets >= 5 or ListClusterScope or DistinctNs >= 2 or (ListOps >= 1 and NewOrigin);
+  // ---------- R2: pod privilegiado / hostPath ----------
+  let PrivCreate = K8sAudit
+      | where Timestamp > ago(LookbackH) and Verb in ("create", "update", "patch")
+      | where Resource in ("pods", "deployments", "daemonsets", "statefulsets", "jobs", "cronjobs")
+      | where User !in~ (ApprovedUsers) and User !startswith "system:kube-" and User !startswith "system:node:"
+      | where ReqObj matches regex @"privileged.{0,3}true" or ReqObj has "hostPath" or ReqObj matches regex @"host(PID|Network|IPC).{0,3}true"
+      | extend Flag = case(ReqObj has "hostPath", "hostPath", ReqObj matches regex @"privileged.{0,3}true", "privileged", "hostNamespace");
+  // ---------- R3: process outside the image profile ----------
+  let ImgKnown = Proc
+      | where Timestamp <= ago(LookbackH)
+      | summarize by Image, FileName
+      | extend Known = true;
+  let RuntimeOut = Proc
+      | where Timestamp > ago(LookbackH)
+      | where FileName in ("sh", "bash", "ash", "dash", "curl", "wget", "nc", "ncat", "python", "python3", "perl", "kubectl", "base64", "nsenter", "chroot", "mount")
+      | lookup kind=leftouter ImgKnown on Image, FileName
+      | where BaselineImgOk and isnull(Known)
+      | extend FRemote = Cmd has_any ("http://", "https://", "ftp://"),
+               FPipeShell = Cmd matches regex @"\|\s*(sh|bash)\b",
+               FBase64 = Cmd has "base64",
+               FDevTcp = Cmd has_any ("/dev/tcp", "/dev/udp"),
+               FInline = Cmd matches regex @"(^|\s)-(c|e)\s"
+      | summarize Procs = make_set(FileName, 8), FirstProc = min(Timestamp), Events = count(),
+                  RemoteFetch = countif(FRemote) > 0, PipeToShell = countif(FPipeShell) > 0, Base64Use = countif(FBase64) > 0,
+                  DevTcp = countif(FDevTcp) > 0, InlineExec = countif(FInline) > 0
+                  by ClusterKey, Ns, Pod, Image
+      | extend CommandFlags = bag_pack("RemoteFetch", RemoteFetch, "PipeToShell", PipeToShell, "Base64Use", Base64Use, "DevTcp", DevTcp, "InlineExec", InlineExec);
+  let AksEvents = union
+      (SecretBurst | where OkReads > 0 | project EvTime = FirstRead, ClusterKey, Ev = "SecretRead", Actor = User),
+      (PrivCreate | project EvTime = Timestamp, ClusterKey, Ev = "PrivilegedWorkload", Actor = User);
+  let RuntimeCorrJoin = RuntimeOut
+      | join kind=inner AksEvents on ClusterKey
+      | where FirstProc between (EvTime .. (EvTime + CorrWindow))
+      | extend SpanMinutes = datetime_diff("minute", FirstProc, EvTime);
+  let RuntimeCorrelated = RuntimeCorrJoin
+      | project DetectionTimeUtc = FirstProc,
+          Priority = "P1",
+          HuntId = "H03-03-R3",
+          StageConfirmed = "Effect confirmed",
+          PrimaryEntity = ClusterKey,
+          SecondaryEntities = bag_pack("Namespace", Ns, "Pod", Pod, "Image", Image, "Actor", Actor),
+          SummaryNaturalEN = strcat(Ev, " in the cluster followed within ", tostring(SpanMinutes), " min by a binary outside the image profile running in pod ", Pod, ": ", tostring(Procs), "."),
+          TechnicalEvidence = bag_pack("ExpectedSources", ExpectedArr, "MissingSources", MissingArr, "SpanMinutes", SpanMinutes, "AksEvent", Ev, "Processes", Procs, "CommandFlags", CommandFlags, "IsSynthetic", false),
+          ObservedSources = ObservedArr,
+          CoverageStatus = "Partial",
+          ExposureContext = "Unknown";
+  let RuntimeAlone = RuntimeOut
+      | join kind=leftanti (RuntimeCorrJoin | project ClusterKey, Ns, Pod) on ClusterKey, Ns, Pod
+      | project DetectionTimeUtc = FirstProc,
+          Priority = "P2",
+          HuntId = "H03-03-R3",
+          StageConfirmed = "Effect confirmed",
+          PrimaryEntity = ClusterKey,
+          SecondaryEntities = bag_pack("Namespace", Ns, "Pod", Pod, "Image", Image),
+          SummaryNaturalEN = strcat("Binary outside the historical image profile ran in pod ", Pod, ": ", tostring(Procs), ". No related AKS event in the window."),
+          TechnicalEvidence = bag_pack("ExpectedSources", ExpectedArr, "MissingSources", MissingArr, "SpanMinutes", long(null), "Processes", Procs, "CommandFlags", CommandFlags, "IsSynthetic", false),
+          ObservedSources = ObservedArr,
+          CoverageStatus = "Partial",
+          ExposureContext = "Unknown";
+  let SecretPrivJoin = SecretBurst
+      | where OkReads > 0
+      | join kind=inner (PrivCreate | project PrivTime = Timestamp, PrivUser = User, ClusterKey, Flag) on ClusterKey
+      | where abs(datetime_diff("minute", FirstRead, PrivTime)) <= 15
+      | extend SpanMinutes = abs(datetime_diff("minute", FirstRead, PrivTime));
+  let SecretPriv = SecretPrivJoin
+      | project DetectionTimeUtc = FirstRead,
+          Priority = "P1",
+          HuntId = "H03-03-R1",
+          StageConfirmed = "Effect confirmed",
+          PrimaryEntity = ClusterKey,
+          SecondaryEntities = bag_pack("User", User, "SrcIp", SrcIp, "PrivilegedBy", PrivUser, "Flag", Flag),
+          SummaryNaturalEN = strcat("Secret reads (", tostring(Reads), " reads, ", tostring(DistinctSecrets), " distinct) and creation of a workload with ", Flag, " in the same cluster within 15 min. New origin: ", tostring(NewOrigin), "."),
+          TechnicalEvidence = bag_pack("ExpectedSources", ExpectedArr, "MissingSources", MissingArr, "SpanMinutes", SpanMinutes, "Reads", Reads, "ListOps", ListOps, "Namespaces", Namespaces, "NewOrigin", NewOrigin, "IsSynthetic", false),
+          ObservedSources = ObservedArr,
+          CoverageStatus = "Partial",
+          ExposureContext = "Unknown";
+  let SecretAlone = SecretBurst
+      | where OkReads > 0 and NewOrigin
+      | join kind=leftanti (SecretPrivJoin | project ClusterKey, User, SrcIp, Win) on ClusterKey, User, SrcIp, Win
+      | project DetectionTimeUtc = FirstRead,
+          Priority = "P2",
+          HuntId = "H03-03-R1",
+          StageConfirmed = "Effect confirmed",
+          PrimaryEntity = ClusterKey,
+          SecondaryEntities = bag_pack("User", User, "SrcIp", SrcIp),
+          SummaryNaturalEN = strcat("Kubernetes secret reads by a user/origin with no history in the 14 days before the window (", tostring(Reads), " reads, ", tostring(DistinctSecrets), " distinct secrets, ", tostring(DistinctNs), " namespaces)."),
+          TechnicalEvidence = bag_pack("ExpectedSources", ExpectedArr, "MissingSources", MissingArr, "SpanMinutes", datetime_diff("minute", LastRead, FirstRead), "Reads", Reads, "ListOps", ListOps, "Namespaces", Namespaces, "IsSynthetic", false),
+          ObservedSources = ObservedArr,
+          CoverageStatus = "Partial",
+          ExposureContext = "Unknown";
+  let PrivAlone = PrivCreate
+      | where Code between (200 .. 299)
+      | join kind=leftanti (SecretPrivJoin | project ClusterKey, User = PrivUser, Timestamp = PrivTime) on ClusterKey, User, Timestamp
+      | project DetectionTimeUtc = Timestamp,
+          Priority = "P2",
+          HuntId = "H03-03-R2",
+          StageConfirmed = "Effect confirmed",
+          PrimaryEntity = ClusterKey,
+          SecondaryEntities = bag_pack("User", User, "SrcIp", SrcIp, "Namespace", Ns, "Object", ObjName),
+          SummaryNaturalEN = strcat("Workload with ", Flag, " created or changed in AKS by ", User, ". The request body depends on the audit level; a missing field does not prove a missing privilege."),
+          TechnicalEvidence = bag_pack("ExpectedSources", ExpectedArr, "MissingSources", MissingArr, "SpanMinutes", long(null), "Flag", Flag, "Resource", Resource, "Verb", Verb, "IsSynthetic", false),
+          ObservedSources = ObservedArr,
+          CoverageStatus = "Partial",
+          ExposureContext = "Unknown";
+  // ---------- R4: ACR has no table in XDR: the branch cannot run here (Blind), recorded only in MissingSources ----------
+  // ---------- R5: DNS exfiltration / tunneling (janelas de 15 min e 24 h) ----------
+  let DnsNorm = DnsQ
+      | where isnotempty(QName)
+      | extend Labels = split(QName, ".")
+      | extend N = array_length(Labels), Tld = tostring(Labels[-1]), Sld = tostring(Labels[-2])
+      | extend Compound = strlen(Tld) == 2 and Sld in (CompoundSld)
+      | where (Compound and N >= 4) or (not(Compound) and N >= 3)
+      | extend Parent = iff(Compound, strcat(tostring(Labels[-3]), ".", Sld, ".", Tld), strcat(Sld, ".", Tld)), Lbl = tostring(Labels[0])
+      | where Parent !in~ (AllowedParents);
+  let DnsKnownParents = DnsNorm | where Timestamp <= ago(LookbackH) | summarize by Parent;
+  let Dns15 = DnsNorm
+      | where Timestamp > ago(LookbackH)
+      | summarize Q = count(), DistinctSub = dcount(QName), AvgLbl = avg(strlen(Lbl)), TxtNull = countif(QType in ("TXT", "NULL")), First = min(Timestamp), Last = max(Timestamp) by Client, Parent, Win = bin(Timestamp, 15m)
+      | where DistinctSub >= 100 and AvgLbl >= 20
+      | extend Window = "15m";
+  let Dns24 = DnsNorm
+      | where Timestamp > ago(LookbackH)
+      | summarize Q = count(), DistinctSub = dcount(QName), AvgLbl = avg(strlen(Lbl)), TxtNull = countif(QType in ("TXT", "NULL")), First = min(Timestamp), Last = max(Timestamp) by Client, Parent
+      | where BaselineDnsOk and DistinctSub >= 1000 and Q >= 2000
+      | join kind=leftanti DnsKnownParents on Parent
+      | extend Window = "24h";
+  let DnsAll = union Dns15, Dns24
+      | extend ClusterKey = tolower(extract(ClusterRegex, 1, Client));
+  let DnsCorrRaw = DnsAll
+      | where isnotempty(ClusterKey)
+      | join kind=inner (union (AksEvents | project EvTime, ClusterKey, Ev), (RuntimeOut | project EvTime = FirstProc, ClusterKey, Ev = "RuntimeOutOfImage")) on ClusterKey
+      | where abs(datetime_diff("minute", First, EvTime)) <= 60
+      | summarize SpanMinutes = min(abs(datetime_diff("minute", First, EvTime))), Evs = make_set(Ev, 4) by DetectionTimeUtc = First, ClusterKey, Client, Parent, Window, Q, DistinctSub, AvgLbl;
+  let DnsCorrelated = DnsCorrRaw
+      | project DetectionTimeUtc,
+          Priority = "P1",
+          HuntId = "H03-03-R5",
+          StageConfirmed = "Effect confirmed",
+          PrimaryEntity = ClusterKey,
+          SecondaryEntities = bag_pack("Client", Client, "ParentDomain", Parent),
+          SummaryNaturalEN = strcat("DNS tunneling/exfiltration pattern to ", Parent, " (", tostring(DistinctSub), " subdomains, window ", Window, ") within 60 min of a related AKS/container event."),
+          TechnicalEvidence = bag_pack("ExpectedSources", ExpectedArr, "MissingSources", MissingArr, "SpanMinutes", SpanMinutes, "Window", Window, "Queries", Q, "DistinctSubdomains", DistinctSub, "AvgLabelLength", AvgLbl, "CorrelatedEvents", Evs, "IsSynthetic", false),
+          ObservedSources = ObservedArr,
+          CoverageStatus = "Partial",
+          ExposureContext = "Unknown";
+  let DnsAlone = DnsAll
+      | join kind=leftanti (DnsCorrRaw | project Client, Parent, Window) on Client, Parent, Window
+      | project DetectionTimeUtc = First,
+          Priority = "P2",
+          HuntId = "H03-03-R5",
+          StageConfirmed = "Hypothesis",
+          PrimaryEntity = iff(isnotempty(ClusterKey), ClusterKey, Client),
+          SecondaryEntities = bag_pack("Client", Client, "ParentDomain", Parent),
+          SummaryNaturalEN = strcat("DNS subdomain volume and entropy consistent with tunneling/exfiltration to ", Parent, " (", tostring(DistinctSub), " distinct subdomains, average label of ", tostring(round(AvgLbl, 1)), " characters, window ", Window, "). CDNs and legitimate telemetry can produce the same pattern; tune AllowedParents."),
+          TechnicalEvidence = bag_pack("ExpectedSources", ExpectedArr, "MissingSources", MissingArr, "SpanMinutes", datetime_diff("minute", Last, First), "Window", Window, "Queries", Q, "DistinctSubdomains", DistinctSub, "AvgLabelLength", AvgLbl, "TxtNullQueries", TxtNull, "IsSynthetic", false),
+          ObservedSources = ObservedArr,
+          CoverageStatus = "Partial",
+          ExposureContext = "Unknown";
+  let Findings = union SecretPriv, SecretAlone, PrivAlone, RuntimeCorrelated, RuntimeAlone, DnsCorrelated, DnsAlone;
+  let FindingCount = toscalar(Findings | count);
+  let Control = print Probe = 1
+      | project DetectionTimeUtc = now(),
+          Priority = "Coverage",
+          HuntId = "H03-03-CTRL",
+          StageConfirmed = "Control",
+          PrimaryEntity = "H03-03",
+          SecondaryEntities = bag_pack("Scope", "CoverageControl"),
+          SummaryNaturalEN = strcat(iff(FindingCount == 0, "No findings in the XDR sources that answered. ", "Findings present with partial coverage. "), "Sources missing or Sentinel-only: ", tostring(MissingArr), ". XDR has no ACR; AKSAuditAdmin omits secret get/list; no finding is not proof of safety."),
+          TechnicalEvidence = bag_pack("ExpectedSources", ExpectedArr, "MissingSources", MissingArr, "SpanMinutes", long(null), "FindingCount", FindingCount, "IsSynthetic", false),
+          ObservedSources = ObservedArr,
+          CoverageStatus = CovAll,
+          ExposureContext = "Unknown";
+  union Findings, Control
+  | project DetectionTimeUtc, Priority, HuntId, StageConfirmed = case(StageConfirmed == "Effect confirmed", "Effect confirmed", StageConfirmed == "Attempt", "Attempt", StageConfirmed == "Control", "Control", StageConfirmed == "Hypothesis", "Hypothesis", StageConfirmed), PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext
+  | sort by DetectionTimeUtc desc
