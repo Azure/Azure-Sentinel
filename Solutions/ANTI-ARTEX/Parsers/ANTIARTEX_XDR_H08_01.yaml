@@ -132,7 +132,7 @@ FunctionQuery: |-
       | where isnotempty(DeviceId)
       | extend IsFacing = tolower(tostring(NodeProperties.rawData.IsInternetFacing)), ExposedVm = tolower(tostring(NodeProperties.rawData.exposedToInternet))
       | extend ExposureRank = case(IsFacing == "true" or ExposedVm == "true", 2, IsFacing == "false" or ExposedVm == "false", 1, 0)
-      | summarize NodeId = take_any(NodeId), NodeLabel = take_any(NodeLabel), ExposureRank = max(ExposureRank) by DeviceId;
+      | summarize NodeLabel = take_any(NodeLabel), ExposureRank = max(ExposureRank) by DeviceId, NodeId;
   let AlertedDevices = AlertEv
       | where isnotempty(DeviceId)
       | summarize AlertCount = dcount(AlertId), LastEvidence = max(Timestamp) by DeviceId
@@ -149,15 +149,6 @@ FunctionQuery: |-
       | graph-match (s)-[e*1..3]->(t)
           where s.NodeId in (SourceIds)
           project SrcNode = tostring(s.NodeId), DstNode = tostring(t.NodeId), Hops = tolong(array_length(e));
-  // Hops = 0: the alerted node is already critical.
-  let DirectCritical = DeviceNodes
-      | join kind=inner CriticalNodes on $left.NodeId == $right.CritNodeId
-      | project SrcNode = NodeId, MinHopsToCritical = long(0), CriticalReachable = long(1);
-  let MinHops = union DirectCritical,
-      (GraphPaths
-       | join kind=inner CriticalNodes on $left.DstNode == $right.CritNodeId
-       | summarize MinHopsToCritical = tolong(min(Hops)), CriticalReachable = tolong(dcount(DstNode)) by SrcNode)
-      | summarize MinHopsToCritical = min(MinHopsToCritical), CriticalReachable = max(CriticalReachable) by SrcNode;
   // Real sources of the module (probes tables through union isfuzzy; empty = missing).
   let ExpExpected = dynamic(["ExposureGraphNodes", "ExposureGraphEdges", "AlertEvidence"]);
   let ExpObsRaw = toscalar(union
@@ -168,9 +159,19 @@ FunctionQuery: |-
       | summarize make_set(Src));
   let ExpObserved = iff(isnull(ExpObsRaw), dynamic([]), ExpObsRaw);
   let ExpMissing = set_difference(ExpExpected, ExpObserved);
+  // A device can have several graph nodes: every pair is traversed, then paths are taken per device (the nearest
+  // critical target and the number of distinct critical targets). Hops = 0: the device node is itself critical.
+  let DeviceTargets = union
+      (DeviceNodes | join kind=inner CriticalNodes on $left.NodeId == $right.CritNodeId | project DeviceId, DstNode = NodeId, Hops = long(0)),
+      (DeviceNodes
+       | join kind=inner (GraphPaths | join kind=inner CriticalNodes on $left.DstNode == $right.CritNodeId | project SrcNode, DstNode, Hops) on $left.NodeId == $right.SrcNode
+       | project DeviceId, DstNode, Hops)
+      | summarize MinHopsToCritical = min(Hops), CriticalReachable = tolong(dcount(DstNode)) by DeviceId;
+  let DeviceHops = DeviceNodes
+      | summarize take_any(NodeId, NodeLabel), ExposureRank = max(ExposureRank) by DeviceId
+      | join kind=leftouter DeviceTargets on DeviceId;
   let ExposureRows = AlertedDevices
-      | join kind=leftouter DeviceNodes on DeviceId
-      | join kind=leftouter MinHops on $left.NodeId == $right.SrcNode
+      | join kind=leftouter DeviceHops on DeviceId
       | extend ExposureContext = case(isempty(NodeId), "Unknown", ExposureRank == 2, "Exposed", ExposureRank == 1, "NotExposed", "Unknown")
       | extend MappingStatus = iff(isempty(NodeId), "Unmapped", "Mapped")
       | project

@@ -74,9 +74,8 @@ query: |-
   (WP|project T,EK=strcat('IP:',Ip),Pl='Web',Obj=strcat(Tgt,'|',tostring(split(Path,'?')[0])),I);
   let CTop=CS|summarize C=count(),ON=dcount(Obj) by EK,Pl|where C>=6 and ON>=3|top 250 by C desc|project EK,Pl;
   let P1=CS|join kind=inner CTop on EK,Pl|sort by EK asc,Pl asc,T asc
-  |extend Gap=iff(EK==prev(EK) and Pl==prev(Pl),datetime_diff('second',T,prev(T)),long(null))
-  |where isnull(Gap) or Gap between(0..900)
   |extend Sid=row_window_session(T,60m,15m,EK!=prev(EK) or Pl!=prev(Pl))
+  |extend Gap=iff(EK==prev(EK) and Pl==prev(Pl) and Sid==prev(Sid),datetime_diff('second',T,prev(T)),long(null))
   |summarize Ev=count(),GC=countif(isnotnull(Gap)),ON=dcount(Obj),Med=round(percentile(Gap,50),2),P25=percentile(Gap,25),P75=percentile(Gap,75),Avg=avg(Gap),Std=coalesce(stdev(Gap),0.0),FG=countif(Gap<=2),TP=countif(Gap between(8..90)),F=min(T),LastSeen=max(T),I=max(I) by EK,Pl,Sid
   |where ON>=3 and GC>=5
   |extend Cv=round(Std/max_of(Avg,1.0),3),IqrR=round((P75-P25)/max_of(Med,1.0),3)

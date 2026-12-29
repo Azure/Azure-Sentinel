@@ -15,6 +15,7 @@ FunctionQuery: |-
   //
   let LookbackWindow = 24h;
   let RapidRedeliveryWindowMin = 120;
+  let RapidRedeliveryWindow = RapidRedeliveryWindowMin * 1m;
   let CorrelWindowMin = 15;
   let ExpectedSourcesList = dynamic(["DeviceProcessEvents", "DeviceFileEvents", "DeviceNetworkEvents", "DeviceRegistryEvents", "DeviceEvents", "DeviceFileCertificateInfo"]);
   let SentinelBlindCapabilities = dynamic(["DeviceTvmBrowserExtensions (not ingested via XDR connector - Blind)", "ExposureGraphNodes (XDR-only)"]);
@@ -52,6 +53,17 @@ FunctionQuery: |-
            or FileLower endswith ".ps1" or FileLower endswith ".bat" or FileLower endswith ".cmd" or FileLower endswith ".hta"
            or FileLower endswith ".dll" or FileLower endswith ".exe"
       | join kind=leftouter SignedBinaries on DeviceId, $left.InitiatingProcessSHA1 == $right.SHA1
+      // Rapid redelivery: a drop counts when it sits in a window of the same updater process with three drops, or two of
+      // different content; an early or late drop outside every such window does not hide the burst.
+      | extend Proc = strcat(DeviceId, "|", InitiatingProcessId, "|", InitiatingProcessCreationTime)
+      | sort by Proc asc, Timestamp asc, SHA256 asc
+      | extend Three = Proc == prev(Proc, 2) and Timestamp - prev(Timestamp, 2) <= RapidRedeliveryWindow,
+               Pair = Proc == prev(Proc) and Timestamp - prev(Timestamp) <= RapidRedeliveryWindow and SHA256 != prev(SHA256)
+      | sort by Proc asc, Timestamp desc, SHA256 desc
+      | extend InWindow = Three or Pair or (Proc == prev(Proc) and (prev(Three) or prev(Pair))) or (Proc == prev(Proc, 2) and prev(Three, 2))
+      | where InWindow
+      | sort by Proc asc, Timestamp asc
+      | extend Episode = row_window_session(Timestamp, 2d, RapidRedeliveryWindow + 1s, Proc != prev(Proc))
       | summarize
           DropCount = count(),
           DistinctHashes = dcount(SHA256),
@@ -60,9 +72,8 @@ FunctionQuery: |-
           DroppedFiles = make_set(FileName, 10),
           Signer = any(Signer),
           InitiatorProc = any(InitiatingProcessFileName)
-        by DeviceId, DeviceName, InitiatingProcessId, InitiatingProcessCreationTime
-      | extend SpanMinutes = datetime_diff("minute", LastDrop, FirstDrop)
-      | where (DropCount >= 3 and SpanMinutes <= RapidRedeliveryWindowMin) or (DropCount >= 2 and DistinctHashes >= 2 and SpanMinutes <= RapidRedeliveryWindowMin);
+        by DeviceId, DeviceName, InitiatingProcessId, InitiatingProcessCreationTime, Episode
+      | extend SpanMinutes = datetime_diff("minute", LastDrop, FirstDrop);
   //
   let OrderedChildExec =
       union isfuzzy=true (datatable(Timestamp:datetime, DeviceId:string, ProcessId:long, ProcessCreationTime:datetime, FileName:string, InitiatingProcessFileName:string, InitiatingProcessId:long, InitiatingProcessCreationTime:datetime)[]),
@@ -81,7 +92,8 @@ FunctionQuery: |-
       | join kind=leftouter OrderedChildExec on DeviceId, $left.InitiatingProcessId == $right.ParentPid, $left.InitiatingProcessCreationTime == $right.ParentStart
       | join kind=leftouter ChildLinkedNet on DeviceId, ChildPid, ChildStart
       // Children and egress outside the window are flagged, not filtered, so they never remove the updater finding.
-      | extend ChildOk = isnotempty(ChildTime) and datetime_diff("minute", ChildTime, FirstDrop) between (0 .. CorrelWindowMin)
+      // A child counts from the first drop of the episode until CorrelWindowMin after its last drop.
+      | extend ChildOk = isnotempty(ChildTime) and datetime_diff("minute", ChildTime, FirstDrop) >= 0 and datetime_diff("minute", ChildTime, LastDrop) <= CorrelWindowMin
       | extend NetOk = ChildOk and isnotempty(NetTime) and datetime_diff("minute", NetTime, ChildTime) between (0 .. CorrelWindowMin)
       | summarize
           DetectionTimeUtc = max(case(NetOk, NetTime, ChildOk, ChildTime, LastDrop)),

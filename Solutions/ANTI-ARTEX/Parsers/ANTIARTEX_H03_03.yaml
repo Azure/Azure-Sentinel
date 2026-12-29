@@ -61,12 +61,14 @@ FunctionQuery: |-
                  Image = tolower(tostring(column_ifexists("ContainerImageName", ""))), FileName = tolower(tostring(column_ifexists("FileName", ""))),
                  Cmd = tostring(column_ifexists("ProcessCommandLine", "")));
   let AcrRepo = union isfuzzy=true
-      (datatable(Time:datetime, RegKey:string, Identity:string, Ip:string, Op:string, Repo:string)[]),
+      (datatable(Time:datetime, RegKey:string, Identity:string, Ip:string, Op:string, Repo:string, Ok:bool)[]),
       (ContainerRegistryRepositoryEvents
        | where TimeGenerated > ago(LookbackH + BaselineD)
        | project Time = TimeGenerated, RegKey = tolower(extract(RegistryRegex, 1, tolower(column_ifexists("_ResourceId", "")))),
                  Identity = tostring(column_ifexists("Identity", "")), Ip = tostring(column_ifexists("CallerIpAddress", "")),
-                 Op = tostring(column_ifexists("OperationName", "")), Repo = tostring(column_ifexists("Repository", "")));
+                 Op = tostring(column_ifexists("OperationName", "")), Repo = tostring(column_ifexists("Repository", "")),
+                 // A refused operation moved no image: it shows the source is collected, but it is not a use.
+                 Ok = tostring(column_ifexists("ResultType", "")) matches regex @"(?i)^(2[0-9][0-9]|success|succeeded)?$");
   let AcrLogin = union isfuzzy=true
       (datatable(Time:datetime, RegKey:string, Identity:string, Ip:string)[]),
       (ContainerRegistryLoginEvents
@@ -243,12 +245,12 @@ FunctionQuery: |-
           ExposureContext = "GraphUnavailable";
   // ---------- R4: ACR (credentials/admin -> push/pull/login from a never-seen origin within 30 min) ----------
   let AcrKnown = union
-      (AcrRepo | where Time <= ago(LookbackH) | project RegKey, Identity, Ip),
+      (AcrRepo | where Time <= ago(LookbackH) and Ok | project RegKey, Identity, Ip),
       (AcrLogin | where Time <= ago(LookbackH) | project RegKey, Identity, Ip)
       | summarize by RegKey, Identity, Ip
       | extend Known = true;
   let AcrNew = union
-      (AcrRepo | where Time > ago(LookbackH) and Op in~ ("Push", "Pull") | summarize Ops = count(), DistinctRepos = dcount(Repo), FirstSeen = min(Time), OpSet = make_set(Op, 4) by RegKey, Identity, Ip),
+      (AcrRepo | where Time > ago(LookbackH) and Ok and Op in~ ("Push", "Pull") | summarize Ops = count(), DistinctRepos = dcount(Repo), FirstSeen = min(Time), OpSet = make_set(Op, 4) by RegKey, Identity, Ip),
       (AcrLogin | where Time > ago(LookbackH) | summarize Ops = count(), DistinctRepos = long(0), FirstSeen = min(Time), OpSet = make_set("Login", 1) by RegKey, Identity, Ip)
       | lookup kind=leftouter AcrKnown on RegKey, Identity, Ip
       | where BaselineAcrOk and isnull(Known);

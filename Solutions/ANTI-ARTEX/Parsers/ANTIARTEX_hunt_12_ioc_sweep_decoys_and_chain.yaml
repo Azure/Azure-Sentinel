@@ -70,9 +70,12 @@ FunctionQuery: |-
   //
   let ActiveIps = coalesce(toscalar(IocValid | where Type == "ip" | summarize make_set(SearchKey, 500)), dynamic([]));
   let ActiveHashes = coalesce(toscalar(IocValid | where Type == "sha256" | summarize make_set(SearchKey, 500)), dynamic([]));
+  let ActiveDomains = coalesce(toscalar(IocValid | where Type == "domain" | summarize make_set(SearchKey, 500)), dynamic([]));
   //
   let IocHits = union isfuzzy=true
       (datatable(TimeGenerated:datetime, Indicator:string, Kind:string, Source:string, Detail:string)[]),
+      (DeviceNetworkEvents | where TimeGenerated >= ago(Lookback) and array_length(ActiveDomains) > 0 and isnotempty(RemoteUrl) | extend Dom = tolower(extract(@"^(?:[a-zA-Z][a-zA-Z0-9+.-]*://)?([^/:?#]+)", 1, RemoteUrl)) | where Dom in (ActiveDomains) | project TimeGenerated, Indicator = Dom, Kind = "domain", Source = "DeviceNetworkEvents", Detail = strcat(DeviceName, " ", RemoteUrl)),
+      (CommonSecurityLog | where TimeGenerated >= ago(Lookback) and array_length(ActiveDomains) > 0 | extend DomHost = tolower(tostring(DestinationHostName)), DomUrl = tolower(extract(@"^[a-zA-Z][a-zA-Z0-9+.-]*://([^/:?#]+)", 1, RequestURL)) | mv-expand Dom = pack_array(DomHost, iff(DomUrl == DomHost, "", DomUrl)) to typeof(string) | where isnotempty(Dom) and Dom in (ActiveDomains) | project TimeGenerated, Indicator = Dom, Kind = "domain", Source = "CommonSecurityLog", Detail = strcat(SourceIP, "->", Dom)),
       (SigninLogs | where TimeGenerated >= ago(Lookback) and array_length(ActiveIps) > 0 and tolower(IPAddress) in (ActiveIps) | project TimeGenerated, Indicator = tolower(IPAddress), Kind = "ip", Source = "SigninLogs", Detail = strcat(UserPrincipalName, " res=", ResultType)),
       (W3CIISLog | where TimeGenerated >= ago(Lookback) and array_length(ActiveIps) > 0 and tolower(cIP) in (ActiveIps) | project TimeGenerated, Indicator = tolower(cIP), Kind = "ip", Source = "W3CIISLog", Detail = strcat(csMethod, " ", csUriStem, " ", scStatus)),
       (AppServiceHTTPLogs | where TimeGenerated >= ago(Lookback) and array_length(ActiveIps) > 0 and tolower(CIp) in (ActiveIps) | project TimeGenerated, Indicator = tolower(CIp), Kind = "ip", Source = "AppServiceHTTPLogs", Detail = strcat(CsMethod, " ", CsUriStem, " ", ScStatus)),
@@ -89,8 +92,8 @@ FunctionQuery: |-
   | summarize LastSeen = max(TimeGenerated), Events = count(), Sources = make_set(Source, 6), Samples = make_set(substring(Detail, 0, 120), 3) by Indicator, Kind
   | project
       Priority = "P2", // Policy R1-02/T5: IOC match alone NEVER produces P1 without independent behavioral corroboration
-      Affected = strcat(iff(Kind == "sha256", "SHA256: ", "IP: "), Indicator),
-      Finding = iff(Kind == "sha256", "Match against public SHA-256 hash in ARTEX_IOCs watchlist (confirm execution)", "Match against valid public IP in ARTEX_IOCs watchlist (enrichment, requires corroboration)"),
+      Affected = strcat(case(Kind == "sha256", "SHA256: ", Kind == "domain", "Domain: ", "IP: "), Indicator),
+      Finding = case(Kind == "sha256", "Match against public SHA-256 hash in ARTEX_IOCs watchlist (confirm execution)", Kind == "domain", "Match against valid public domain in ARTEX_IOCs watchlist (enrichment, requires corroboration)", "Match against valid public IP in ARTEX_IOCs watchlist (enrichment, requires corroboration)"),
       Action = "Correlate indicator with behavioral signals in Investigate > Timeline before escalating to P1 or permanently blocking",
       Evidence = strcat("Sources=", tostring(Sources), "; Samples=", tostring(Samples)),
       LastSeen,
