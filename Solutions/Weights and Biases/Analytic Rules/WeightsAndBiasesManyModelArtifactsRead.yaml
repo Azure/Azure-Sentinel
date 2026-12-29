@@ -1,0 +1,38 @@
+id: 22f6c952-2882-5400-8f77-d8c8cffe34f1
+name: 'Weights and Biases - Many model artifacts read'
+description: |
+  One account read at least 100 different artifacts in one hour, such as models and datasets. This can be the theft of models or training data.
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: WeightsAndBiasesCCF
+    dataTypes:
+      - WeightsAndBiases_Audit_CL
+queryFrequency: 1h
+queryPeriod: 2h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Collection
+  - Exfiltration
+relevantTechniques:
+  - T1213
+  - T1567
+query: |
+  WeightsAndBiasesAuditEvent
+  | where IngestedAt > ago(1h)
+  | where Action == "artifact:read" and EventResult == "Success"
+  | summarize Artifacts = dcount(ArtifactAsset), Projects = make_set(ProjectName, 50), Addresses = make_set(SrcIpAddr, 20), StartTime = min(TimeGenerated), EndTime = max(TimeGenerated) by ActorUsername
+  | where Artifacts >= 100
+  | extend SrcIpAddr = tostring(Addresses[0])
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: ActorUsername
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: SrcIpAddr
+version: 1.0.0
+kind: Scheduled
