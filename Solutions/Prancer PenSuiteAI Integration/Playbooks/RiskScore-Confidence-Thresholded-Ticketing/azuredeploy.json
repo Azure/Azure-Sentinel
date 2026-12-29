@@ -41,6 +41,13 @@
       "metadata": {
         "description": "PLACEHOLDER API key/token for the ticketing system, supplied at deployment time. Never hardcode this value in source control."
       }
+    },
+    "WorkspaceId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Log Analytics workspace GUID used to query alert custom details"
+      }
     }
   },
   "variables": {
@@ -120,6 +127,21 @@
             }
           },
           "actions": {
+            "Query_alert_custom_details": {
+              "type": "Http",
+              "inputs": {
+                "method": "POST",
+                "uri": "@{concat('https://api.loganalytics.io/v1/workspaces/', parameters('WorkspaceId'), '/query')}",
+                "authentication": {
+                  "type": "ManagedServiceIdentity",
+                  "audience": "https://api.loganalytics.io"
+                },
+                "body": {
+                  "query": "@{concat('SecurityAlert | where SystemAlertId in (\"', join(select(triggerBody()?['object']?['properties']?['alerts'], item()?['properties']?['systemAlertId']), '\",\"'), '\") | extend cd = tostring(parse_json(ExtendedProperties)[\"Custom Details\"]) | where isnotempty(cd) | project cd | take 1')}"
+                }
+              },
+              "runAfter": {}
+            },
             "Parse_custom_details": {
               "type": "ParseJson",
               "inputs": {
@@ -178,7 +200,11 @@
                   }
                 }
               },
-              "runAfter": {}
+              "runAfter": {
+                "Query_alert_custom_details": [
+                  "Succeeded"
+                ]
+              }
             },
             "Initialize_RiskScore": {
               "type": "InitializeVariable",
