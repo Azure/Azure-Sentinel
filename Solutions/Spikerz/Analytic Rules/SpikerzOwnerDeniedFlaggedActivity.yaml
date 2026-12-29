@@ -1,0 +1,162 @@
+id: 36053b41-cd95-4296-94ae-435f17ffe59e
+name: Spikerz - Account owner denied activity flagged by Spikerz
+description: |
+  Identifies cases where the owner of a protected social media account told Spikerz that flagged activity, such as a new login or a change to a recovery email, phone number or two-factor method, was not theirs.
+  The denial is joined to the original Spikerz alerts from the last 24 hours to show the device, location and source IP address the owner rejected.
+  The alert is high severity when a denied alert was high severity, and medium otherwise. The source IP address of the denied alert is mapped as an entity, while the responder's own IP address is kept only as a custom detail because it belongs to the owner, not to the attacker.
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: SpikerzPush
+    dataTypes:
+      - Spikerz_ActivityLogs_CL
+      - Spikerz_Alerts_CL
+queryFrequency: 10m
+queryPeriod: 1d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - InitialAccess
+  - Persistence
+  - CredentialAccess
+relevantTechniques:
+  - T1078.004
+  - T1098
+  - T1556.006
+query: |
+  let RunInterval = 10m;
+  let IngestionDelay = 30m;
+  let OriginalLookback = 1d;
+  let Denials = materialize(Spikerz_ActivityLogs_CL
+    | where TimeGenerated > ago(RunInterval + IngestionDelay)
+    | where ingestion_time() > ago(RunInterval)
+    | where EventAction == "alert_denied_by_user"
+    | where coalesce(column_ifexists("IsTest", false), false) == false
+    | where not(AccountId startswith "test_account_") and not(WorkspaceName startswith "test_workspace")
+    | extend
+        ResponseChannel = tostring(Metadata.source),
+        ResponderEmail = tolower(coalesce(InitiatedByEmail, tostring(Metadata.responderEmail))),
+        ResponderName = coalesce(InitiatedByName, tostring(Metadata.responderName)),
+        ResponderIp = SourceIp,
+        Originals = iff(array_length(Metadata.originalAlerts) > 0, Metadata.originalAlerts, dynamic([{}]))
+    | mv-expand Original = Originals
+    | extend OriginalAlertId = tostring(Original.id), DeniedTypeInEvent = tostring(Original.typeOrAction));
+  let DeniedIds = Denials
+    | where isnotempty(OriginalAlertId)
+    | distinct OriginalAlertId;
+  let OriginalAlerts = Spikerz_Alerts_CL
+    | where TimeGenerated > ago(OriginalLookback)
+    | where AlertId in (DeniedIds)
+    | where coalesce(IsTest, false) == false
+    | summarize arg_max(TimeGenerated, AlertType, Severity, Platform, AccountId, AssetUsername, EmployeeEmail, SourceIp, Device, Location) by AlertId
+    | project
+        OriginalAlertId = AlertId,
+        OriginalType = AlertType,
+        OriginalSeverity = Severity,
+        OriginalPlatform = Platform,
+        OriginalAccountId = AccountId,
+        OriginalAssetUsername = AssetUsername,
+        OriginalEmployeeEmail = EmployeeEmail,
+        OriginalSourceIp = SourceIp,
+        OriginalDevice = Device,
+        OriginalLocation = Location;
+  Denials
+  | join kind=leftouter OriginalAlerts on OriginalAlertId
+  | extend DeniedType = coalesce(DeniedTypeInEvent, OriginalType)
+  | summarize
+      DeniedTypes = make_set_if(DeniedType, isnotempty(DeniedType), 10),
+      OriginalAlertIds = make_set_if(OriginalAlertId, isnotempty(OriginalAlertId), 10),
+      DeniedDevices = make_set_if(OriginalDevice, isnotempty(OriginalDevice), 5),
+      DeniedLocations = make_set_if(OriginalLocation, isnotempty(OriginalLocation), 5),
+      DeniedIps = make_set_if(OriginalSourceIp, isnotempty(OriginalSourceIp), 5),
+      DeniedIp = take_anyif(OriginalSourceIp, isnotempty(OriginalSourceIp)),
+      HighSeverityDenied = countif(OriginalSeverity == "High"),
+      OriginalPlatform = take_anyif(OriginalPlatform, isnotempty(OriginalPlatform)),
+      OriginalAccountId = take_anyif(OriginalAccountId, isnotempty(OriginalAccountId)),
+      OriginalAssetUsername = take_anyif(OriginalAssetUsername, isnotempty(OriginalAssetUsername)),
+      OriginalEmployeeEmail = take_anyif(OriginalEmployeeEmail, isnotempty(OriginalEmployeeEmail)),
+      arg_max(TimeGenerated, EventTime, Platform, AccountId, AssetUsername, AssetFullName, WorkspaceName, EmployeeEmail, ResponderEmail, ResponderName, ResponderIp, ResponseChannel)
+      by EventId
+  | extend
+      Platform = coalesce(Platform, OriginalPlatform),
+      AccountId = coalesce(AccountId, OriginalAccountId),
+      AssetUsername = coalesce(AssetUsername, OriginalAssetUsername),
+      EmployeeEmail = tolower(coalesce(EmployeeEmail, OriginalEmployeeEmail))
+  | extend
+      AssetName = coalesce(AssetUsername, AccountId),
+      AssetKey = iff(isnotempty(AccountId), strcat(Platform, ":", AccountId), strcat("event:", EventId)),
+      ResponderUpnName = tostring(split(ResponderEmail, "@")[0]),
+      ResponderUpnSuffix = tostring(split(ResponderEmail, "@")[1]),
+      EmployeeUpnName = tostring(split(EmployeeEmail, "@")[0]),
+      EmployeeUpnSuffix = tostring(split(EmployeeEmail, "@")[1]),
+      Severity = iff(HighSeverityDenied > 0, "High", "Medium")
+  | extend Target = iff(isnotempty(AssetName), strcat(Platform, " account ", AssetName), strcat("Spikerz workspace ", WorkspaceName))
+  | extend DenialSummary = strcat(
+      coalesce(ResponderName, ResponderEmail, "The account owner"), " told Spikerz that activity on the ", Target, " was not theirs.",
+      iff(array_length(DeniedTypes) > 0, strcat(" Denied alert types: ", strcat_array(DeniedTypes, ", "), "."), ""),
+      iff(array_length(DeniedDevices) > 0, strcat(" Devices in the denied alerts: ", strcat_array(DeniedDevices, ", "), "."), ""),
+      iff(array_length(DeniedLocations) > 0, strcat(" Locations in the denied alerts: ", strcat_array(DeniedLocations, ", "), "."), ""),
+      iff(array_length(DeniedIps) > 0, strcat(" Source IP addresses in the denied alerts: ", strcat_array(DeniedIps, ", "), "."), ""),
+      iff(isnotempty(ResponseChannel), strcat(" Answered through: ", ResponseChannel, "."), ""))
+  | project TimeGenerated, EventTime, EventId, Severity, Platform, AccountId, AssetName, AssetFullName, AssetKey, WorkspaceName, ResponderEmail, ResponderUpnName, ResponderUpnSuffix, ResponderName, ResponderIp, ResponseChannel, EmployeeEmail, EmployeeUpnName, EmployeeUpnSuffix, DeniedIp, DeniedIps, DeniedTypes, OriginalAlertIds, DeniedDevices, DeniedLocations, Target, DenialSummary
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AssetName
+      - identifier: DisplayName
+        columnName: AssetFullName
+      - identifier: CloudAppAccountId
+        columnName: AccountId
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: ResponderEmail
+      - identifier: Name
+        columnName: ResponderUpnName
+      - identifier: UPNSuffix
+        columnName: ResponderUpnSuffix
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: EmployeeEmail
+      - identifier: Name
+        columnName: EmployeeUpnName
+      - identifier: UPNSuffix
+        columnName: EmployeeUpnSuffix
+  - entityType: CloudApplication
+    fieldMappings:
+      - identifier: Name
+        columnName: Platform
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: DeniedIp
+customDetails:
+  SpikerzEventId: EventId
+  DeniedTypes: DeniedTypes
+  OriginalAlertIds: OriginalAlertIds
+  DeniedDevices: DeniedDevices
+  DeniedLocations: DeniedLocations
+  DeniedIps: DeniedIps
+  ResponseChannel: ResponseChannel
+  ResponderIp: ResponderIp
+  AssetKey: AssetKey
+  SpikerzWorkspace: WorkspaceName
+alertDetailsOverride:
+  alertDisplayNameFormat: Spikerz - Owner denied flagged activity on {{Target}}
+  alertDescriptionFormat: '{{DenialSummary}}'
+  alertSeverityColumnName: Severity
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: PT6H
+    matchingMethod: Selected
+    groupByCustomDetails:
+      - AssetKey
+version: 1.0.0
+kind: Scheduled

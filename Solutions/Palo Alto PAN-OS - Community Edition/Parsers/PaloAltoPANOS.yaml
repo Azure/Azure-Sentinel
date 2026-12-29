@@ -1,0 +1,245 @@
+id: ca7bb2d0-a7ac-4b59-9ad9-c0548935f51d
+Function:
+  Title: Parser for Palo Alto PAN-OS native Syslog (Syslog via AMA)
+  Version: '1.1.2'
+  LastUpdated: '2026-12-23'
+Category: Microsoft Sentinel Parser
+FunctionName: PaloAltoPANOS
+FunctionAlias: PaloAltoPANOS
+FunctionQuery: |
+    // Palo Alto PAN-OS - Community Edition
+    // Parses the default PAN-OS syslog (CSV) format received in the Syslog table (Syslog via AMA).
+    // Output columns mirror the CommonSecurityLog (CEF) names used by the official PaloAlto-PAN-OS content,
+    // plus readable aliases (RuleName, SourceZone, ThreatName ...).
+    // Full field mapping: TRAFFIC, THREAT, SYSTEM, CONFIG, GLOBALPROTECT, AUDIT.
+    // Core fields (user, IP, vsys, device): AUTHENTICATION, USERID, HIPMATCH, DECRYPTION.
+    // Any other type returns the common header. The raw field array is always kept in PanOSFields.
+    let PanOSLogTypes = dynamic(["TRAFFIC", "THREAT", "SYSTEM", "CONFIG", "GLOBALPROTECT", "USERID", "HIPMATCH",
+        "AUTHENTICATION", "DECRYPTION", "SCTP", "IPTAG", "CORRELATION", "GTP", "AUDIT"]);
+    Syslog
+    | where SyslogMessage has_any (PanOSLogTypes)
+    // The syslog daemon can cut the start of the CSV record into ProcessName ("1,2026/11/01") and leave the rest
+    // in SyslogMessage. Re-join them and locate the start of the record.
+    | extend _PanRaw = extract(@"(?s)([^\s,]+,\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2},.*)", 1,
+        strcat(ProcessName, " ", trim_start(@"\s+", SyslogMessage)))
+    | where isnotempty(_PanRaw)
+    | extend PanOSFields = parse_csv(_PanRaw)
+    // AUDIT records have no leading FUTURE_USE field, so every position is shifted by one
+    | extend _IsAudit = tostring(PanOSFields[2]) =~ "audit"
+    | extend Activity = iff(_IsAudit, "AUDIT", toupper(tostring(PanOSFields[3])))
+    | where Activity in (PanOSLogTypes)
+    | extend _IsSession = Activity in ("TRAFFIC", "THREAT", "DECRYPTION")
+    // CONFIG: before/after-change-detail exist only when a custom log format is used. In the default format the
+    // sequence number and action flags (0x...) follow the configuration path directly.
+    | extend _ConfigDefault = Activity == "CONFIG"
+        and tostring(PanOSFields[14]) matches regex @"^\d+$" and tostring(PanOSFields[15]) startswith "0x"
+    // ---- Header fields
+    | extend
+        DeviceVendor = "Palo Alto Networks",
+        DeviceProduct = "PAN-OS",
+        ReceiptTime = tostring(PanOSFields[1]),
+        DeviceExternalID = iff(_IsAudit, tostring(PanOSFields[0]), tostring(PanOSFields[2])),
+        DeviceEventClassID = tostring(PanOSFields[4]),
+        _PanTime = replace_string(replace_string(iff(_IsAudit, tostring(PanOSFields[1]), tostring(PanOSFields[6])), "/", "-"), " ", "T"),
+        // PAN-OS writes times in the firewall's local time zone. The UTC offset is only present in the
+        // high-resolution timestamp (PAN-OS 10.1 and later), so take it from there to convert to UTC.
+        _PanOffset = extract(@"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+([+-]\d{2}:\d{2})", 1, _PanRaw)
+    | extend
+        EventTime = coalesce(todatetime(strcat(_PanTime, _PanOffset)), todatetime(_PanTime))
+    // ---- Fields shared by several log types
+    | extend
+        SourceIP = case(
+            _IsSession, tostring(PanOSFields[7]),
+            Activity == "CONFIG", tostring(PanOSFields[7]),
+            Activity == "GLOBALPROTECT", tostring(PanOSFields[15]),
+            Activity in ("AUTHENTICATION", "USERID"), tostring(PanOSFields[8]),
+            Activity == "HIPMATCH", tostring(PanOSFields[11]),
+            ""),
+        DestinationIP = iff(_IsSession, tostring(PanOSFields[8]), ""),
+        SourceTranslatedAddress = iff(_IsSession, tostring(PanOSFields[9]), ""),
+        DestinationTranslatedAddress = iff(_IsSession, tostring(PanOSFields[10]), ""),
+        DeviceCustomString1 = iff(_IsSession, tostring(PanOSFields[11]), ""),
+        SourceUserName = case(
+            _IsSession, tostring(PanOSFields[12]),
+            Activity == "CONFIG", tostring(PanOSFields[10]),
+            Activity == "GLOBALPROTECT", tostring(PanOSFields[12]),
+            Activity in ("AUTHENTICATION", "USERID"), tostring(PanOSFields[9]),
+            Activity == "HIPMATCH", tostring(PanOSFields[7]),
+            Activity == "AUDIT", tostring(PanOSFields[5]),
+            ""),
+        DestinationUserName = iff(_IsSession, tostring(PanOSFields[13]), ""),
+        ApplicationProtocol = iff(_IsSession, tostring(PanOSFields[14]), ""),
+        DeviceCustomString3 = case(
+            _IsSession, tostring(PanOSFields[15]),
+            Activity in ("SYSTEM", "GLOBALPROTECT", "AUTHENTICATION", "USERID"), tostring(PanOSFields[7]),
+            Activity in ("CONFIG", "HIPMATCH"), tostring(PanOSFields[8]),
+            ""),
+        DeviceCustomString4 = iff(_IsSession, tostring(PanOSFields[16]), ""),
+        DeviceCustomString5 = iff(_IsSession, tostring(PanOSFields[17]), ""),
+        DeviceInboundInterface = iff(_IsSession, tostring(PanOSFields[18]), ""),
+        DeviceOutboundInterface = iff(_IsSession, tostring(PanOSFields[19]), ""),
+        DeviceCustomString6 = iff(_IsSession, tostring(PanOSFields[20]), ""),
+        DeviceCustomNumber1 = iff(_IsSession, tolong(tostring(PanOSFields[22])), long(null)),
+        EventCount = case(
+            _IsSession, toint(tostring(PanOSFields[23])),
+            Activity == "GLOBALPROTECT", toint(tostring(PanOSFields[24])),
+            int(null)),
+        SourcePort = iff(_IsSession, toint(tostring(PanOSFields[24])), int(null)),
+        DestinationPort = iff(_IsSession, toint(tostring(PanOSFields[25])), int(null)),
+        SourceTranslatedPort = iff(_IsSession, toint(tostring(PanOSFields[26])), int(null)),
+        DestinationTranslatedPort = iff(_IsSession, toint(tostring(PanOSFields[27])), int(null)),
+        FlexString1 = iff(_IsSession, tostring(PanOSFields[28]), ""),
+        Protocol = iff(_IsSession, tostring(PanOSFields[29]), ""),
+        DeviceAction = iff(_IsSession, tostring(PanOSFields[30]), "")
+    // ---- TRAFFIC-only fields
+    | extend
+        FlexNumber1 = iff(Activity == "TRAFFIC", tolong(tostring(PanOSFields[31])), long(null)),
+        SentBytes = iff(Activity == "TRAFFIC", tolong(tostring(PanOSFields[32])), long(null)),
+        ReceivedBytes = iff(Activity == "TRAFFIC", tolong(tostring(PanOSFields[33])), long(null)),
+        DeviceCustomNumber2 = iff(Activity == "TRAFFIC", tolong(tostring(PanOSFields[34])), long(null)),
+        StartTime = iff(Activity == "TRAFFIC",
+            todatetime(strcat(replace_string(replace_string(tostring(PanOSFields[35]), "/", "-"), " ", "T"), _PanOffset)), datetime(null)),
+        DeviceCustomNumber3 = iff(Activity == "TRAFFIC", tolong(tostring(PanOSFields[36])), long(null)),
+        PacketsSent = iff(Activity == "TRAFFIC", tolong(tostring(PanOSFields[44])), long(null)),
+        PacketsReceived = iff(Activity == "TRAFFIC", tolong(tostring(PanOSFields[45])), long(null))
+    // ---- THREAT-only fields
+    | extend
+        RequestURL = iff(Activity == "THREAT", tostring(PanOSFields[31]), ""),
+        DeviceEventCategory = iff(Activity == "THREAT", tostring(PanOSFields[32]), ""),
+        FlexString2 = iff(Activity == "THREAT", tostring(PanOSFields[35]), ""),
+        FileHash = iff(Activity == "THREAT", tostring(PanOSFields[43]), ""),
+        RequestClientApplication = iff(Activity == "THREAT", tostring(PanOSFields[46]), ""),
+        FileType = iff(Activity == "THREAT", tostring(PanOSFields[47]), ""),
+        PanOSXForwardedFor = iff(Activity == "THREAT", tostring(PanOSFields[48]), ""),
+        PanOSReferer = iff(Activity == "THREAT", tostring(PanOSFields[49]), ""),
+        PanOSSender = iff(Activity == "THREAT", tostring(PanOSFields[50]), ""),
+        PanOSSubject = iff(Activity == "THREAT", tostring(PanOSFields[51]), ""),
+        PanOSRecipient = iff(Activity == "THREAT", tostring(PanOSFields[52]), ""),
+        RequestMethod = iff(Activity == "THREAT", tostring(PanOSFields[63]), ""),
+        PanOSThreatCategory = iff(Activity == "THREAT", tostring(PanOSFields[69]), "")
+    // ---- Fields whose position differs per log type
+    | extend
+        DeviceCustomString2 = case(
+            Activity == "TRAFFIC", tostring(PanOSFields[37]),
+            Activity == "THREAT", tostring(PanOSFields[33]),
+            ""),
+        ExtID = case(
+            Activity == "TRAFFIC", tostring(PanOSFields[39]),
+            Activity == "THREAT", tostring(PanOSFields[36]),
+            Activity == "SYSTEM", tostring(PanOSFields[15]),
+            _ConfigDefault, tostring(PanOSFields[14]),
+            Activity == "CONFIG", tostring(PanOSFields[16]),
+            Activity == "GLOBALPROTECT", tostring(PanOSFields[34]),
+            Activity == "DECRYPTION", tostring(PanOSFields[89]),
+            ""),
+        SourceLocation = case(
+            Activity == "TRAFFIC", tostring(PanOSFields[41]),
+            Activity == "THREAT", tostring(PanOSFields[38]),
+            Activity == "GLOBALPROTECT", tostring(PanOSFields[13]),
+            ""),
+        DestinationLocation = case(
+            Activity == "TRAFFIC", tostring(PanOSFields[42]),
+            Activity == "THREAT", tostring(PanOSFields[39]),
+            ""),
+        Reason = case(
+            Activity == "TRAFFIC", tostring(PanOSFields[46]),
+            Activity == "GLOBALPROTECT", tostring(PanOSFields[25]),
+            ""),
+        LogSeverity = case(
+            Activity == "THREAT", tostring(PanOSFields[34]),
+            Activity == "SYSTEM", tostring(PanOSFields[13]),
+            Activity in ("TRAFFIC", "CONFIG", "AUDIT"), "informational",
+            ""),
+        Message = case(
+            Activity == "SYSTEM", tostring(PanOSFields[14]),
+            Activity == "GLOBALPROTECT", tostring(PanOSFields[27]),
+            Activity == "CONFIG", tostring(PanOSFields[9]),
+            Activity == "AUDIT", tostring(PanOSFields[6]),
+            ""),
+        _PanDeviceName = case(
+            Activity == "TRAFFIC", tostring(PanOSFields[52]),
+            Activity == "THREAT", tostring(PanOSFields[59]),
+            Activity == "SYSTEM", tostring(PanOSFields[22]),
+            _ConfigDefault, tostring(PanOSFields[21]),
+            Activity == "CONFIG", tostring(PanOSFields[23]),
+            Activity == "GLOBALPROTECT", tostring(PanOSFields[47]),
+            Activity == "AUTHENTICATION", tostring(PanOSFields[29]),
+            Activity == "USERID", tostring(PanOSFields[25]),
+            Activity == "HIPMATCH", tostring(PanOSFields[24]),
+            Activity == "DECRYPTION", tostring(PanOSFields[96]),
+            "")
+    // ---- SYSTEM, CONFIG, AUDIT and GLOBALPROTECT fields
+    | extend
+        EventID = iff(Activity in ("SYSTEM", "GLOBALPROTECT"), tostring(PanOSFields[8]), ""),
+        SystemObject = iff(Activity == "SYSTEM", tostring(PanOSFields[9]), ""),
+        SystemModule = iff(Activity == "SYSTEM", tostring(PanOSFields[12]), ""),
+        ConfigCommand = iff(Activity == "CONFIG", tostring(PanOSFields[9]), ""),
+        ConfigClient = iff(Activity == "CONFIG", tostring(PanOSFields[11]), ""),
+        ConfigResult = iff(Activity == "CONFIG", tostring(PanOSFields[12]), ""),
+        ConfigPath = iff(Activity == "CONFIG", tostring(PanOSFields[13]), ""),
+        ConfigBeforeChange = iff(Activity == "CONFIG" and not(_ConfigDefault), tostring(PanOSFields[14]), ""),
+        ConfigAfterChange = iff(Activity == "CONFIG" and not(_ConfigDefault), tostring(PanOSFields[15]), ""),
+        ConfigAuditComment = case(
+            _ConfigDefault, tostring(PanOSFields[23]),
+            Activity == "CONFIG", tostring(PanOSFields[25]),
+            ""),
+        AuditSource = iff(_IsAudit, tostring(PanOSFields[4]), ""),
+        AuditCommand = iff(_IsAudit, tostring(PanOSFields[6]), ""),
+        AuditResult = iff(_IsAudit, tostring(PanOSFields[7]), ""),
+        GPStage = iff(Activity == "GLOBALPROTECT", tostring(PanOSFields[9]), ""),
+        GPAuthMethod = iff(Activity == "GLOBALPROTECT", tostring(PanOSFields[10]), ""),
+        GPTunnelType = iff(Activity == "GLOBALPROTECT", tostring(PanOSFields[11]), ""),
+        GPMachineName = iff(Activity == "GLOBALPROTECT", tostring(PanOSFields[14]), ""),
+        GPPrivateIP = iff(Activity == "GLOBALPROTECT", tostring(PanOSFields[17]), ""),
+        GPHostID = iff(Activity == "GLOBALPROTECT", tostring(PanOSFields[19]), ""),
+        GPClientVersion = iff(Activity == "GLOBALPROTECT", tostring(PanOSFields[21]), ""),
+        GPClientOS = iff(Activity == "GLOBALPROTECT", tostring(PanOSFields[22]), ""),
+        GPClientOSVersion = iff(Activity == "GLOBALPROTECT", tostring(PanOSFields[23]), ""),
+        GPError = iff(Activity == "GLOBALPROTECT", tostring(PanOSFields[26]), ""),
+        GPStatus = iff(Activity == "GLOBALPROTECT", tostring(PanOSFields[28]), ""),
+        GPLocation = iff(Activity == "GLOBALPROTECT", tostring(PanOSFields[29]), ""),
+        GPLoginDuration = iff(Activity == "GLOBALPROTECT", tolong(tostring(PanOSFields[30])), long(null)),
+        GPConnectMethod = iff(Activity == "GLOBALPROTECT", tostring(PanOSFields[31]), ""),
+        GPErrorCode = iff(Activity == "GLOBALPROTECT", tostring(PanOSFields[32]), ""),
+        GPPortal = iff(Activity == "GLOBALPROTECT", tostring(PanOSFields[33]), ""),
+        GPGateway = iff(Activity == "GLOBALPROTECT", tostring(PanOSFields[41]), "")
+    // ---- CEF compatibility columns used by the official PaloAlto-PAN-OS analytics, hunting and workbooks
+    | extend
+        DeviceName = iff(isnotempty(_PanDeviceName), _PanDeviceName, Computer),
+        SourceUserID = SourceUserName,
+        DestinationUserID = DestinationUserName,
+        SimplifiedDeviceAction = DeviceAction,
+        DeviceCustomString1Label = iff(_IsSession, "Rule", ""),
+        DeviceCustomString2Label = case(
+            Activity == "THREAT" and DeviceEventClassID == "wildfire", "WildFire Verdict",
+            Activity in ("TRAFFIC", "THREAT"), "URL Category",
+            ""),
+        DeviceCustomString3Label = iff(isnotempty(DeviceCustomString3), "Virtual System", ""),
+        DeviceCustomString4Label = iff(_IsSession, "Source Zone", ""),
+        DeviceCustomString5Label = iff(_IsSession, "Destination Zone", ""),
+        DeviceCustomString6Label = iff(_IsSession, "Log Profile", ""),
+        // Only non-empty keys are written: the official content uses patterns such as reason=(.+?)(;|$),
+        // which would run into the next key if a value were empty.
+        AdditionalExtensions = strcat(
+            iff(isnotempty(DeviceEventCategory), strcat(";cat=", DeviceEventCategory), ""),
+            iff(isnotempty(Reason), strcat(";reason=", Reason), ""),
+            iff(isnotempty(PanOSReferer), strcat(";PanOSReferer=", PanOSReferer), ""),
+            iff(isnotempty(PanOSThreatCategory), strcat(";PanOSThreatCategory=", PanOSThreatCategory), ""),
+            ";")
+    // ---- Readable aliases
+    | extend
+        RuleName = DeviceCustomString1,
+        VirtualSystem = DeviceCustomString3,
+        SourceZone = DeviceCustomString4,
+        DestinationZone = DeviceCustomString5,
+        URLCategory = iff(DeviceEventClassID != "wildfire", DeviceCustomString2, ""),
+        WildFireVerdict = iff(DeviceEventClassID == "wildfire", DeviceCustomString2, ""),
+        SessionID = DeviceCustomNumber1,
+        TotalBytes = FlexNumber1,
+        TotalPackets = DeviceCustomNumber2,
+        ElapsedTimeSeconds = DeviceCustomNumber3,
+        SessionEndReason = iff(Activity == "TRAFFIC", Reason, ""),
+        ThreatName = iff(Activity == "THREAT", trim_end(@"\s*\(\d+\)", DeviceEventCategory), ""),
+        ThreatID = iff(Activity == "THREAT", extract(@"\((\d+)\)\s*$", 1, DeviceEventCategory), ""),
+        Direction = FlexString2
+    | project-away _PanRaw, _PanTime, _PanOffset, _IsSession, _IsAudit, _ConfigDefault, _PanDeviceName

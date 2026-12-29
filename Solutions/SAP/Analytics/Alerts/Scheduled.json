@@ -1649,5 +1649,181 @@
         "Type": "Microsoft.SecurityInsights/alertRules",
         "Etag": "\"3a0085ef-0000-0d00-0000-60900c0a0000\"",
         "Kind": "Scheduled"
+    },
+    {
+        "AlertRuleTemplateName": null,
+        "DisplayName": "(Preview) SAP - Medium - Potential audit log gaps per client",
+        "Description": "Identifies completed hours with agentless SAP connection heartbeats but no audit events for the corresponding SAP systems and clients, including intervals older than the documented seven-day automatic recovery limit.\nEmpty hours indicate potential ingestion gaps or impaired logging, not confirmed missing records or malicious activity.\nValidate the original intervals against SAP source records, expected activity, maintenance and collection logs before approving a backfill.\nExpected clients are discovered from the SAP Heartbeat records in SentinelHealth; verify that the ClientId each connection reports there is the intended client.\nPeriods without heartbeats are monitored separately by the agentless connection heartbeat missing rule.",
+        "Enabled": true,
+        "Query": "// Keep Lookback below queryPeriod to allow for bucket alignment and ingestion grace.\r\nlet Lookback = 13d;\r\nlet BinSize = 1h;\r\nlet IngestionGrace = 30m;\r\nlet AutomaticRecoveryLimit = 7d;\r\nlet EndUtc = bin(now() - IngestionGrace, BinSize);\r\nlet StartUtc = EndUtc - Lookback;\r\n// Evaluate only completed hours in which a connection reported its configured client.\r\nlet ExpectedClients =\r\n    SentinelHealth\r\n    | where TimeGenerated >= StartUtc and TimeGenerated < EndUtc\r\n    | where OperationName == \"SAP Heartbeat\"\r\n    | extend EP = parse_json(tostring(ExtendedProperties))\r\n    | extend SystemId = tostring(EP.SystemId), ClientId = tostring(EP.ClientId),\r\n             RfcDestinationName = coalesce(tostring(EP.RfcDestinationName), SentinelResourceName)\r\n    | where isnotempty(SystemId) and isnotempty(ClientId) and isnotempty(RfcDestinationName)\r\n    | summarize by SystemId, ClientId, RfcDestinationName, StartTimeUTC = bin(TimeGenerated, BinSize);\r\nlet EventCounts =\r\n    ABAPAuditLog\r\n    | where TimeGenerated >= StartUtc and TimeGenerated < EndUtc\r\n    | summarize Events = count()\r\n        by SystemId, ClientId, StartTimeUTC = bin(TimeGenerated, BinSize);\r\nExpectedClients\r\n| join kind=leftouter EventCounts on SystemId, ClientId, StartTimeUTC\r\n| extend Events = coalesce(Events, tolong(0))\r\n| where Events == 0\r\n| extend EndTimeUTC = StartTimeUTC + BinSize\r\n| extend RecoveryCategory = iff(EndTimeUTC <= now() - AutomaticRecoveryLimit,\r\n    \"Older than seven days\", \"Within seven days\")\r\n| summarize PotentialGapHours = count(), FirstGapStartUtc = min(StartTimeUTC),\r\n            LastGapEndUtc = max(EndTimeUTC)\r\n    by SystemId, ClientId, RfcDestinationName, RecoveryCategory\r\n| extend ClientKey = strcat(SystemId, \"/\", ClientId, \" [\", RfcDestinationName, \"]\"),\r\n         CloudApp = \"SAP ERP\", TimeGenerated = now()\r\n| project TimeGenerated, SystemId, ClientId, RfcDestinationName,\r\n          ClientKey, RecoveryCategory, PotentialGapHours, FirstGapStartUtc, LastGapEndUtc, CloudApp",
+        "QueryFrequency": {
+            "Ticks": 864000000000,
+            "Days": 1,
+            "Hours": 0,
+            "Milliseconds": 0,
+            "Minutes": 0,
+            "Seconds": 0,
+            "TotalDays": 1,
+            "TotalHours": 24,
+            "TotalMilliseconds": 86400000,
+            "TotalMinutes": 1440,
+            "TotalSeconds": 86400
+        },
+        "QueryPeriod": {
+            "Ticks": 12096000000000,
+            "Days": 14,
+            "Hours": 0,
+            "Milliseconds": 0,
+            "Minutes": 0,
+            "Seconds": 0,
+            "TotalDays": 14,
+            "TotalHours": 336,
+            "TotalMilliseconds": 1209600000,
+            "TotalMinutes": 20160,
+            "TotalSeconds": 1209600
+        },
+        "Severity": "Medium",
+        "SuppressionDuration": {
+            "Ticks": 36000000000,
+            "Days": 0,
+            "Hours": 1,
+            "Milliseconds": 0,
+            "Minutes": 0,
+            "Seconds": 0,
+            "TotalDays": 0.041666666666666664,
+            "TotalHours": 1,
+            "TotalMilliseconds": 3600000,
+            "TotalMinutes": 60,
+            "TotalSeconds": 3600
+        },
+        "SuppressionEnabled": false,
+        "TriggerOperator": 0,
+        "TriggerThreshold": 0,
+        "Tactics": [
+            "DefenseEvasion"
+        ],
+        "Techniques": [
+            "T1562.008"
+        ],
+        "EventGroupingSettings": {
+            "AggregationKind": "AlertPerResult"
+        },
+        "EntityMappings": [
+            {
+                "EntityType": "CloudApplication",
+                "FieldMappings": [
+                    {
+                        "Identifier": "Name",
+                        "ColumnName": "CloudApp"
+                    },
+                    {
+                        "Identifier": "InstanceName",
+                        "ColumnName": "ClientKey"
+                    }
+                ]
+            }
+        ],
+        "AlertDetailsOverride": {
+            "AlertDisplayNameFormat": "SAP: Potential audit log gaps for {{ClientKey}} - {{RecoveryCategory}}",
+            "AlertDescriptionFormat": "SAP client {{ClientKey}} has {{PotentialGapHours}} completed hours without audit events ({{RecoveryCategory}}).\nValidate the original windows against SAP source records and CPI collection logs.\nFirstGapStartUtc and LastGapEndUtc bound the findings but may include nonempty hours between separate gaps; do not backfill that entire range without checking exact missing windows."
+        },
+        "CustomDetails": {
+            "SystemId": "SystemId",
+            "ClientId": "ClientId",
+            "RfcDestinationName": "RfcDestinationName",
+            "RecoveryCategory": "RecoveryCategory",
+            "PotentialGapHours": "PotentialGapHours",
+            "FirstGapStartUtc": "FirstGapStartUtc",
+            "LastGapEndUtc": "LastGapEndUtc"
+        },
+        "TemplateVersion": "1.0.0",
+        "Name": "8007937d-5c01-4dd0-a34c-f75cd5a3fcf2",
+        "Type": "Microsoft.SecurityInsights/alertRules",
+        "Kind": "Scheduled"
+    },
+    {
+        "AlertRuleTemplateName": null,
+        "DisplayName": "(Preview) SAP - Medium - Agentless connection heartbeat missing",
+        "Description": "Identifies agentless SAP connections (SAP Integration Suite) that stopped sending their heartbeat. Each agentless connection sends a heartbeat every 10 minutes; this rule alerts when an RFC destination that sent heartbeats during the last two days has not sent one for at least 30 minutes.\nA missing heartbeat means the connection is no longer running, for example because the iFlow was stopped or undeployed, credentials expired, or the connection was removed or moved to another SAP Integration Suite tenant.\nA heartbeat confirms that a connection is running, not that the expected SAP client data arrives; use it together with the rule '(Preview) SAP - Medium - Potential audit log gaps per client'.\nExpect alerts for up to two days after a connection is retired on purpose.",
+        "Enabled": true,
+        "Query": "// Heartbeats older than the lookback are not evaluated. Keep the lookback within the rule's query period.\nlet Lookback = 2d;\n// Agentless connections send a heartbeat every 10 minutes; 30 minutes = 3 missed heartbeats.\nlet MissingAfter = 30m;\nSentinelHealth\n| where TimeGenerated > ago(Lookback)\n| where OperationName == \"SAP Heartbeat\"\n| extend EP = parse_json(tostring(ExtendedProperties))\n| extend RfcDestinationName = coalesce(tostring(EP.RfcDestinationName), SentinelResourceName)\n| where isnotempty(RfcDestinationName)\n| summarize arg_max(TimeGenerated, EP) by RfcDestinationName\n| where TimeGenerated < ago(MissingAfter)\n| extend\n    SystemId = tostring(EP.SystemId),\n    ClientId = tostring(EP.ClientId),\n    SystemRole = tostring(EP.ClientCategory),\n    IntegrationSuiteEndpoint = tostring(EP.AgentlessId),\n    AgentlessVersion = tostring(EP.AgentlessVersion)\n| extend\n    LastHeartbeat = TimeGenerated,\n    MinutesSinceLastHeartbeat = datetime_diff('minute', now(), TimeGenerated),\n    CloudApp = strcat(\"SAP-\", SystemId, \"-\", ClientId)\n| project LastHeartbeat, MinutesSinceLastHeartbeat, RfcDestinationName, SystemId, ClientId, SystemRole,\n    IntegrationSuiteEndpoint, AgentlessVersion, CloudApp",
+        "QueryFrequency": {
+            "Ticks": 36000000000,
+            "Days": 0,
+            "Hours": 1,
+            "Milliseconds": 0,
+            "Minutes": 0,
+            "Seconds": 0,
+            "TotalDays": 0.041666666666666664,
+            "TotalHours": 1,
+            "TotalMilliseconds": 3600000,
+            "TotalMinutes": 60,
+            "TotalSeconds": 3600
+        },
+        "QueryPeriod": {
+            "Ticks": 1728000000000,
+            "Days": 2,
+            "Hours": 0,
+            "Milliseconds": 0,
+            "Minutes": 0,
+            "Seconds": 0,
+            "TotalDays": 2.0,
+            "TotalHours": 48,
+            "TotalMilliseconds": 172800000,
+            "TotalMinutes": 2880,
+            "TotalSeconds": 172800
+        },
+        "Severity": "Medium",
+        "SuppressionDuration": {
+            "Ticks": 36000000000,
+            "Days": 0,
+            "Hours": 1,
+            "Milliseconds": 0,
+            "Minutes": 0,
+            "Seconds": 0,
+            "TotalDays": 0.041666666666666664,
+            "TotalHours": 1,
+            "TotalMilliseconds": 3600000,
+            "TotalMinutes": 60,
+            "TotalSeconds": 3600
+        },
+        "SuppressionEnabled": false,
+        "TriggerOperator": 0,
+        "TriggerThreshold": 0,
+        "Tactics": [
+            "DefenseEvasion"
+        ],
+        "Techniques": [
+            "T1562.008"
+        ],
+        "EventGroupingSettings": {
+            "AggregationKind": "AlertPerResult"
+        },
+        "EntityMappings": [
+            {
+                "EntityType": "CloudApplication",
+                "FieldMappings": [
+                    {
+                        "Identifier": "Name",
+                        "ColumnName": "CloudApp"
+                    }
+                ]
+            }
+        ],
+        "AlertDetailsOverride": {
+            "AlertDisplayNameFormat": "SAP - Agentless connection {{RfcDestinationName}} stopped sending heartbeats",
+            "AlertDescriptionFormat": "The agentless connection {{RfcDestinationName}} has not sent a heartbeat for {{MinutesSinceLastHeartbeat}} minutes. Check the iFlow and its message processing logs in SAP Integration Suite, the connection's credentials, and the data connector configuration in Microsoft Sentinel."
+        },
+        "CustomDetails": {
+            "RfcDestinationName": "RfcDestinationName",
+            "SystemId": "SystemId",
+            "ClientId": "ClientId",
+            "LastHeartbeat": "LastHeartbeat",
+            "AgentlessVersion": "AgentlessVersion"
+        },
+        "TemplateVersion": "1.0.0",
+        "Name": "2d4ec47d-faf6-46d4-aa69-927aeebc8bf6",
+        "Type": "Microsoft.SecurityInsights/alertRules",
+        "Kind": "Scheduled"
     }
 ]

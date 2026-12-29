@@ -407,6 +407,21 @@ class DefenderWorkbookPackagingTests(unittest.TestCase):
             with self.subTest(query=query):
                 self.assertEqual(sorted(workbook.opaque_functions(query)), sorted(aliases))
 
+    def test_graph_patterns_are_not_calls_but_match_and_paths_functions_are(self) -> None:
+        result = subprocess.run([
+            "pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+            "$ErrorActionPreference='Stop'; "
+            f". {literal(COMMON)}; "
+            "$rows = @(foreach ($op in 'graph-match', 'graph-shortest-paths') { "
+            "  ,@(Get-DefenderWorkbookImplicitFunctions -Value ([pscustomobject]@{"
+            "    query=\"DeviceEvents | $op (a)-[e]->(b) project x=HiddenParser()\""
+            "  })) }; ,@(Get-DefenderWorkbookImplicitFunctions -Value ([pscustomobject]@{"
+            "    query='DeviceEvents | extend x=match(), y=paths()'"
+            "  }) | Sort-Object)); ConvertTo-Json -InputObject $rows -Compress",
+        ], capture_output=True, text=True, check=True)
+        self.assertEqual([["HiddenParser"], ["HiddenParser"], ["match", "paths"]],
+                         json.loads(result.stdout))
+
     def test_reviewed_literal_range_dropdowns_package_without_dependencies(self) -> None:
         from sentinel_xdr_migration import workbook_dependencies, workbooks
         from test_workbook_dependencies import decisions, review
@@ -897,6 +912,28 @@ class DefenderWorkbookPackagingTests(unittest.TestCase):
         ).hexdigest()
         self.write()
         self.assertEqual(1, self.invoke()["count"])
+
+    def test_optional_workspace_scope_packaging(self) -> None:
+        from solution_manager.migration._workbook_core import workspace_scope
+
+        self.notebook["items"].append(workspace_scope.selector())
+        panel = self.notebook["items"][0]["content"]
+        panel["queryType"] = "advancedHunting"
+        provenance = self.notebook["contentProvenance"]
+        provenance["requiredWorkloads"] = [{"workload": "sentinel", "dataTypes": ["AzureActivity"]}]
+        provenance["requiredDataConnectors"] = [{"connectorId": "AzureActivity", "dataTypes": ["AzureActivity"]}]
+        record = provenance["conversion"]["queries"][0]
+        for query, valid in [
+            (workspace_scope.wrap("AzureActivity | take 1"), True),
+            (workspace_scope.wrap("DeviceEvents | take 1"), False),
+            (workspace_scope.wrap("AzureActivity | take 1").replace("{Workspace}", "fixed-id"), False),
+        ]:
+            panel["query"] = query
+            record["targetSha256"] = hashlib.sha256(query.encode()).hexdigest()
+            self.write()
+            result = self.invoke(success=valid, unchanged=not valid)
+            if valid:
+                self.assertIn(query, str(result["template"]))
 
     def test_ordinary_workbooks_allow_absent_or_empty_functions_and_ignore_literals(self) -> None:
         for functions in (None, []):

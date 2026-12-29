@@ -1,0 +1,83 @@
+id: 709853c6-16c3-4e28-90ba-2a3569e5a311
+name: Spikerz - Profile links in threat intelligence
+description: |
+  Finds website or pin links added to protected social media accounts whose domain matches an active domain indicator in your threat intelligence. A malicious link on a brand account often follows a takeover.
+requiredDataConnectors:
+  - connectorId: SpikerzPush
+    dataTypes:
+      - Spikerz_Alerts_CL
+  - connectorId: ThreatIntelligence
+    dataTypes:
+      - ThreatIntelIndicators
+  - connectorId: ThreatIntelligenceTaxii
+    dataTypes:
+      - ThreatIntelIndicators
+  - connectorId: MicrosoftDefenderThreatIntelligence
+    dataTypes:
+      - ThreatIntelIndicators
+tactics:
+  - ResourceDevelopment
+  - InitialAccess
+relevantTechniques:
+  - T1583.001
+  - T1608.005
+  - T1566.003
+query: |
+  let starttime = todatetime('{{StartTimeISO}}');
+  let endtime = todatetime('{{EndTimeISO}}');
+  let IndicatorLookback = 14d;
+  let DomainIndicators = ThreatIntelIndicators
+    | where TimeGenerated >= ago(IndicatorLookback)
+    | summarize arg_max(TimeGenerated, IsActive, ValidUntil, ObservableKey, Confidence, ThreatType, SourceSystem) by Id, ObservableValue
+    | where IsActive and (ValidUntil > now() or isempty(ValidUntil))
+    | extend IndicatorType = replace(@"\[|\]|\""", "", tostring(split(ObservableKey, ":", 0)))
+    | where IndicatorType == "domain-name"
+    | extend IndicatorDomain = trim_start(@"www\.", tolower(ObservableValue))
+    | project IndicatorDomain, IndicatorId = Id, IndicatorConfidence = Confidence, IndicatorThreatType = ThreatType, IndicatorSource = SourceSystem;
+  Spikerz_Alerts_CL
+  | where TimeGenerated between (starttime .. endtime)
+  | where AlertType in ("websiteAdded", "pinLinkChanged")
+  | where coalesce(IsTest, false) == false
+  | where not(AccountId startswith "test_account_") and not(WorkspaceName startswith "test_workspace")
+  | extend RawLink = iff(AlertType == "websiteAdded", tostring(Metadata.website), tostring(Metadata.current))
+  | where isnotempty(RawLink)
+  | extend LinkUrl = iff(RawLink matches regex @"(?i)^https?://", RawLink, strcat("https://", RawLink))
+  | extend LinkDomain = trim_start(@"www\.", tolower(tostring(parse_url(LinkUrl).Host)))
+  | where isnotempty(LinkDomain)
+  | join kind=inner DomainIndicators on $left.LinkDomain == $right.IndicatorDomain
+  | extend AlertTime = coalesce(AlertTime, TimeGenerated)
+  | summarize
+      StartTime = min(AlertTime),
+      EndTime = max(AlertTime),
+      SpikerzAlertIds = make_set_if(AlertId, isnotempty(AlertId), 10),
+      AlertTypes = make_set(AlertType, 2),
+      Severity = take_any(Severity),
+      AssetUsername = take_anyif(AssetUsername, isnotempty(AssetUsername)),
+      AssetFullName = take_anyif(AssetFullName, isnotempty(AssetFullName)),
+      WorkspaceName = take_anyif(WorkspaceName, isnotempty(WorkspaceName)),
+      IndicatorIds = make_set(IndicatorId, 10),
+      IndicatorConfidence = max(IndicatorConfidence),
+      IndicatorThreatTypes = make_set_if(IndicatorThreatType, isnotempty(IndicatorThreatType), 10),
+      IndicatorSources = make_set_if(IndicatorSource, isnotempty(IndicatorSource), 10)
+      by Platform, AccountId, LinkUrl, LinkDomain
+  | extend AssetName = coalesce(AssetUsername, AccountId)
+  | project StartTime, EndTime, Platform, AccountId, AssetName, AssetFullName, WorkspaceName, LinkUrl, LinkDomain, AlertTypes, SpikerzAlertIds, Severity, IndicatorIds, IndicatorConfidence, IndicatorThreatTypes, IndicatorSources
+  | order by EndTime desc
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AssetName
+      - identifier: DisplayName
+        columnName: AssetFullName
+      - identifier: CloudAppAccountId
+        columnName: AccountId
+  - entityType: URL
+    fieldMappings:
+      - identifier: Url
+        columnName: LinkUrl
+  - entityType: DNS
+    fieldMappings:
+      - identifier: DomainName
+        columnName: LinkDomain
+version: 1.0.0

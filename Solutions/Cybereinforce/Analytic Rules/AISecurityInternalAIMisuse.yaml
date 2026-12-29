@@ -1,0 +1,71 @@
+id: 7d3a2bcd-cfb0-417d-9312-56b8085cb365
+name: CTE - AI Security - Internal AI misuse
+description: |
+  Cybereinforce AI Security detected an AI tool on an endpoint (a coding agent, an MCP-enabled assistant, a local LLM runner) running an attack sequence - used that way, or steered by indirect prompt injection in content it read. The incident severity follows the detection severity (a critical detection raises a High incident). Review what the agent read just before the first command, the AI tools and MCP servers on the device, and rotate the keys those tools can reach.
+severity: Medium
+requiredDataConnectors:
+  - connectorId: cybereinforce_cte
+    dataTypes:
+      - CybereinforceCTE_CL
+queryFrequency: 5m
+queryPeriod: 5m
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Execution
+  - Discovery
+  - CredentialAccess
+relevantTechniques:
+  - T1059
+  - T1204
+  - T1083
+  - T1552.001
+query: |
+  CybereinforceCTE_CL
+  | where Product == "AgenticSecurity"
+  | where EventType == "cas.incident.internal_ai_misuse"
+  | extend d = parse_json(Details)
+  | extend
+      IncidentId = tostring(d.incidentId),
+      Title = tostring(d['title']),
+      HostName = iff(isnotempty(tostring(d.hostname)), tostring(d.hostname), tostring(d.deviceId)),
+      DeviceId = tostring(d.deviceId),
+      AccountName = extract(@"([^\\]+)$", 1, tostring(d.user)),
+      AccountDomain = extract(@"^([^\\]+)\\", 1, tostring(d.user)),
+      DetectionSeverity = tostring(d.severity),
+      Score = toint(d.score),
+      Pace = tostring(d.pace),
+      DecoyUsed = tobool(d.decoyUsed),
+      CanaryFollowed = tobool(d.canaryFollowed),
+      OriginReason = tostring(d.originReason),
+      ProcessChain = tostring(d.processChain),
+      Techniques = tostring(strcat_array(todynamic(d.techniques), ", ")),
+      ResponseTaken = tostring(d.response),
+      Summary = tostring(d.summary)
+  | extend AlertSeverity = case(DetectionSeverity == "critical", "High", DetectionSeverity == "high", "High", DetectionSeverity == "medium", "Medium", "Low")
+  | project TimeGenerated, TenantId, IncidentId, Title, HostName, DeviceId, AccountName, AccountDomain, DetectionSeverity, AlertSeverity, Score, Pace, DecoyUsed, CanaryFollowed, OriginReason, ProcessChain, Techniques, ResponseTaken, Summary, Severity, Category, Source
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: HostName
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountName
+      - identifier: NTDomain
+        columnName: AccountDomain
+alertDetailsOverride:
+  alertDisplayNameFormat: '{{Title}}'
+  alertDescriptionFormat: 'Cybereinforce AI Security detected internal AI misuse. Why internal: {{OriginReason}} Process chain: {{ProcessChain}}. {{Summary}}'
+  alertSeverityColumnName: AlertSeverity
+customDetails:
+  IncidentId: IncidentId
+  DetectionSeverity: DetectionSeverity
+  Score: Score
+  Pace: Pace
+  DecoyUsed: DecoyUsed
+  CanaryFollowed: CanaryFollowed
+  Response: ResponseTaken
+version: 1.0.0
+kind: Scheduled
