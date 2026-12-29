@@ -1,7 +1,8 @@
-"""Checkpoint of the last ingested risk event, stored in an Azure Storage Table."""
+"""Checkpoint of the risk event collection, stored in an Azure Storage Table."""
 import datetime
 import hashlib
-from typing import Optional, Tuple
+from dataclasses import dataclass
+from typing import Optional
 
 from azure.core.exceptions import ResourceNotFoundError
 from azure.data.tables import TableServiceClient, UpdateMode
@@ -21,8 +22,26 @@ def checkpoint_key(*parts: str) -> str:
     return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:32]
 
 
+@dataclass
+class Checkpoint:
+    """Where the collection continues.
+
+    inserted_at and event_id: the position to start a new read from (inserted_after_time and
+    inserted_after_event_id). It is the last ingested event, the start time, or a time near the end of the last
+    finished read. event_id is empty when the position is a time only.
+    page_token: the next_page_token of a read that is not finished yet, or empty. The API returns one page per
+    time window, so a read over a long period needs more than one run; the token lets the next run continue it.
+    token_inserted_at and token_event_id: the inserted_after_time and inserted_after_event_id of that read.
+    """
+    inserted_at: str
+    event_id: str = ""
+    page_token: str = ""
+    token_inserted_at: str = ""
+    token_event_id: str = ""
+
+
 class CheckpointManager:
-    """Reads and writes the (inserted_at, event_id) checkpoint."""
+    """Reads and writes the checkpoint."""
 
     def __init__(self, connection_string: str, table_name: str):
         """Create the table client, creating the table when needed."""
@@ -35,24 +54,29 @@ class CheckpointManager:
                             f"{table_name}: {err}")
             raise CensysException(f"Error accessing checkpoint table {table_name}: {err}")
 
-    def get(self, row_key: str) -> Optional[Tuple[str, str]]:
-        """Return (inserted_at, event_id) or None when no checkpoint exists."""
+    def get(self, row_key: str) -> Optional[Checkpoint]:
+        """Return the checkpoint or None when no checkpoint exists. A row of an older version has no page token."""
         try:
             entity = self.table.get_entity(partition_key=CHECKPOINT_PARTITION_KEY, row_key=row_key)
-            return entity.get("InsertedAt"), entity.get("EventId")
+            return Checkpoint(entity.get("InsertedAt") or "", entity.get("EventId") or "",
+                              entity.get("PageToken") or "", entity.get("TokenInsertedAt") or "",
+                              entity.get("TokenEventId") or "")
         except ResourceNotFoundError:
             return None
         except Exception as err:
             applogger.error(f"{LOG_PREFIX} CheckpointManager.get: error reading checkpoint: {err}")
             raise CensysException(f"Error reading checkpoint: {err}")
 
-    def set(self, row_key: str, inserted_at: str, event_id: str) -> None:
-        """Store the inserted_at and id of the last event that was ingested."""
+    def set(self, row_key: str, checkpoint: Checkpoint) -> None:
+        """Store the checkpoint."""
         entity = {
             "PartitionKey": CHECKPOINT_PARTITION_KEY,
             "RowKey": row_key,
-            "InsertedAt": inserted_at,
-            "EventId": event_id,
+            "InsertedAt": checkpoint.inserted_at,
+            "EventId": checkpoint.event_id,
+            "PageToken": checkpoint.page_token,
+            "TokenInsertedAt": checkpoint.token_inserted_at,
+            "TokenEventId": checkpoint.token_event_id,
             "UpdatedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         }
         try:

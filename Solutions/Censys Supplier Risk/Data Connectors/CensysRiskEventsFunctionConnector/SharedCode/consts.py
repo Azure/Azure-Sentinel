@@ -22,7 +22,6 @@ MAX_RISK_TYPE_IDS = 100
 PAGE_SIZE = 1000
 REQUEST_TIMEOUT = 60
 MAX_RETRIES = 5
-DEFAULT_START_TIME = "1970-01-01T00:00:00Z"
 RETENTION_DAYS = 29
 # No Censys API call starts after MAX_RUN_SECONDS, and no call may run past HARD_LIMIT_SECONDS, so the run always
 # ends before the 10 minute function timeout. Progress is checkpointed after every page.

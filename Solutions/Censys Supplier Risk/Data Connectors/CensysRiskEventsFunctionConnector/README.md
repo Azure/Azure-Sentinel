@@ -108,7 +108,7 @@ User Inputs  | Default Value
 Censys SR Function Name  | CensysSR (name prefix, up to 10 characters)
 Censys Api Key  | None
 Censys Organization Id  | None
-Censys Start Date Time  | Empty (all events Censys still retains)
+Censys Start Date Time  | Empty (time of the first execution)
 Censys Supplier Names  | Empty (all suppliers)
 Censys Risk Names  | Empty (all risks)
 Censys Change Types  | Empty (opened, resolved and reopened)
@@ -126,7 +126,7 @@ Censys Supplier and Risk List Refresh Schedule  | 0 */30 * * * *
 AppInsightsWorkspaceResourceID  | None
 Censys SR Function Log Level  | INFO
 
-* **Censys Start Date Time:** UTC time to start collecting from, for example `2026-10-01T00:00:00Z`. It must not be in the future.
+* **Censys Start Date Time:** optional. UTC time to start collecting from, for example `2026-10-01T00:00:00Z`. It must not be in the future. Leave it empty to use the time of the first execution as the start time, so no earlier events are collected. To collect earlier events, enter a start time within the Censys retention window. The start time is only used by the first run; later runs continue from the saved position. A change of Censys Change Types, Censys Severity or Censys Rapid Response starts collecting again from the start time, or from the time of the next run when it is empty.
 * **Censys Supplier Names / Censys Risk Names:** names separated by an asterisk (*), for example `OpenAI*Harvey*Acme, Inc.` or `Log4Shell*Exposed Redis`. Pick the names from the Censys Supplier Risk UI. Names are not case-sensitive and the maximum is 500 characters. A name that is not found is skipped with a warning in the log. If none of the names of a setting is found, nothing is collected in that run and the next run tries again.
 * **Censys Change Types:** comma-separated `opened`, `resolved`, `reopened`. **Censys Severity:** comma-separated `CRITICAL`, `HIGH`, `MEDIUM`, `LOW`. **Censys Rapid Response:** `true` for rapid response findings only, `false` to exclude them.
 * A wrong value in an input stops the run with an error that names the input, and nothing is sent. A change of a filter applies from the next run and continues from the current position, so avoid changing the filters often.

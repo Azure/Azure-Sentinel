@@ -83,10 +83,14 @@ def _items(raw: str, separator: str = ",") -> List[str]:
 
 
 def parse_start_time(raw: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
-    """Return (start time in UTC as yyyy-MM-ddTHH:mm:ssZ, error). Empty means all events Censys still retains."""
+    """Return (start time in UTC as yyyy-MM-ddTHH:mm:ssZ, error). Empty means the current time (no history).
+
+    The start time is only used by the first run, which saves it as the checkpoint, so an empty value means the
+    time of the first execution and is not moved forward by later runs.
+    """
     value = _value(raw, "InitialStartTime")
     if not value:
-        return consts.DEFAULT_START_TIME, None
+        return datetime.datetime.now(datetime.timezone.utc).strftime(_TIME_FORMAT), None
     match = _RFC3339.match(value)
     if not match:
         return None, (f"must be a UTC time with date and time, for example {_START_TIME_EXAMPLE}, "
