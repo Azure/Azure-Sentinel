@@ -1,5 +1,6 @@
 | **Version** | **Date Modified (DD-MM-YYYY)** | **Change History** |
 |-------------|--------------------------------|--------------------|
+| 3.2.24 | 24-11-2026 | Added the **Recorded Future (via Codeless Connector Framework)** data connector for Playbook Alerts. Disable the `RecordedFuture-Playbook-Alert-Importer` Logic App before connecting it. |
 | 3.2.23 | 14-09-2026 | Added `OwnerOrganisationDetails`/`owner_organisation_details` columns with ownership info for Classic and Playbook alerts. **Action required:** redeploy the Data Connectors template to add the new columns (see README). |
 | 3.2.22 | 11-09-2026 | Implemented a modernized data connector architecture by introducing shared infrastructure templates for DCE, DCR, table, and connector deployment, enabling MSI-authenticated data ingestion through the Logs Ingestion API, and updating workbooks, analytics, and documentation to align with the new _V2_CL schema. |
 | 3.2.21 | 16-08-2026 | Hardened Enterprise Sandbox API key handling and protected sensitive Logic Apps action data. |

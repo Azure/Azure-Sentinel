@@ -31,7 +31,7 @@ Retrieves Alerts and stores them in the **RecordedFutureClassicAlerts_V2_CL** cu
 ## RecordedFuture-Playbook-Alert-Importer
 Type: **Alerting**\
 Included in Recorded Future Intelligence Solution: **Yes**\
-Requires **/recordedfuturev2** API keys as described in the [Connector authorization](#connector-authorization) section. \
+Requires **/recordedfuturev2** API keys as described in the [Connector authorization](../readme.md#connector-authorization) section. \
 Connectors used: ***recordedfuturev2*** see [Connector authorization](../readme.md#connector-authorization) for guidance.
 
 <a href="https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2FAzure%2FAzure-Sentinel%2Fmaster%2FSolutions%2FRecorded%2520Future%2FPlaybooks%2FAlerts%2FRecordedFuture-Playbook-Alert-Importer%2Fazuredeploy.json" target="_blank">![Deploy to Azure](https://aka.ms/deploytoazurebutton)</a>
@@ -41,11 +41,14 @@ Retrieves Playbook Alerts and stores them in the **RecordedFuturePlaybookAlerts_
 
 > **Note:** The `create_incident` parameter is removed. Use Analytics Rules to create incidents from the `RecordedFuturePlaybookAlerts_V2_CL` table. See [Incident Creation](../readme.md#incident-creation) for more information.
 
+> **Note:** Instead of using this Logic App, we recommend ingesting Playbook Alerts with the **Recorded Future (via Codeless Connector Framework)** data connector.
+> <br/>It is cheaper (no Logic App runs) and polls more often (every 5 minutes instead of every hour).
+> <br/>See [Recorded Future (via Codeless Connector Framework)](../readme.md#recorded-future-via-codeless-connector-framework) for more information.
 
 ### Limiting Playbook Alert categories
-If you want to import only specific Playbook Alert categories, you can edit the `Search Playbook Alerts` step within the logic app and specify `Categories`:
+If you want to import only specific Playbook Alert categories, you can edit the `Search Playbook Alerts` step within the Logic App and specify `Categories`:
 
-![Playbook Alert categories within logic app](./pba_categories.png)
+![Playbook Alert categories within Logic App](./pba_categories.png)
 
 The currently supported Playbook Alert categories are:
 - `code_repo_leakage`

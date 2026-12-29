@@ -1,0 +1,320 @@
+{
+    "_comment": "Keep in sync with the dataConnectorDefinitions resource in azuredeploy.json. See ../README.md.",
+    "name": "RecordedFutureCCF",
+    "apiVersion": "2022-09-01-preview",
+    "type": "Microsoft.SecurityInsights/dataConnectorDefinitions",
+    "location": "{{location}}",
+    "kind": "Customizable",
+    "properties": {
+        "connectorUiConfig": {
+            "id": "RecordedFutureCCF",
+            "title": "Recorded Future (via Codeless Connector Framework)",
+            "publisher": "Recorded Future",
+            "descriptionMarkdown": "Imports [Recorded Future](https://www.recordedfuture.com/) data into Microsoft Sentinel using the Codeless Connector Framework (CCF). Pick the data types to import when adding a connection.\n\n**Playbook Alerts**: imports [Recorded Future Playbook Alerts](https://support.recordedfuture.com/hc/en-us/articles/13152506878739-Playbook-Alerting-Rules) every 5 minutes into the `RecordedFuturePlaybookAlerts_V2_CL` table, optionally filtered by category, priority and status.",
+            "graphQueriesTableName": "RecordedFuturePlaybookAlerts_V2_CL",
+            "graphQueries": [
+                {
+                    "metricName": "Total playbook alerts received",
+                    "legend": "RecordedFuturePlaybookAlerts_V2_CL",
+                    "baseQuery": "{{graphQueriesTableName}}"
+                }
+            ],
+            "sampleQueries": [
+                {
+                    "description": "Recent playbook alerts",
+                    "query": "RecordedFuturePlaybookAlerts_V2_CL\n| sort by TimeGenerated desc\n| take 100"
+                },
+                {
+                    "description": "Latest state of each playbook alert",
+                    "query": "RecordedFuturePlaybookAlerts_V2_CL\n| summarize arg_max(updated_date, *) by id"
+                },
+                {
+                    "description": "Playbook alerts without duplicates (one row per alert update)",
+                    "query": "RecordedFuturePlaybookAlerts_V2_CL\n| summarize arg_max(TimeGenerated, *) by id, updated_date"
+                }
+            ],
+            "dataTypes": [
+                {
+                    "name": "RecordedFuturePlaybookAlerts_V2_CL",
+                    "lastDataReceivedQuery": "RecordedFuturePlaybookAlerts_V2_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+                }
+            ],
+            "connectivityCriteria": [
+                {
+                    "type": "HasDataConnectors"
+                }
+            ],
+            "availability": {
+                "isPreview": false,
+                "status": 1
+            },
+            "permissions": {
+                "resourceProvider": [
+                    {
+                        "provider": "Microsoft.OperationalInsights/workspaces",
+                        "permissionsDisplayText": "Read and Write permissions are required.",
+                        "providerDisplayName": "Workspace",
+                        "scope": "Workspace",
+                        "requiredPermissions": {
+                            "write": true,
+                            "read": true,
+                            "delete": true
+                        }
+                    }
+                ],
+                "customs": [
+                    {
+                        "name": "Recorded Future API token",
+                        "description": "An API token with access to Playbook Alerts."
+                    },
+                    {
+                        "name": "Microsoft Sentinel Contributor",
+                        "description": "Required on the workspace to add a connection."
+                    }
+                ]
+            },
+            "instructionSteps": [
+                {
+                    "title": "1. Disable the Logic App importer",
+                    "description": "If the `RecordedFuture-Playbook-Alert-Importer` Logic App is running, disable it before adding a Playbook Alerts connection, otherwise alerts are imported twice."
+                },
+                {
+                    "title": "2. Add a connection",
+                    "description": "Select **Add connection**, enter a connection name and your Recorded Future API token, pick one data type and optional filters, then **Connect**. Playbook Alerts are polled every 5 minutes.",
+                    "instructions": [
+                        {
+                            "type": "DataConnectorsGrid",
+                            "parameters": {
+                                "mapping": [
+                                    {
+                                        "columnName": "Name",
+                                        "columnValue": "properties.addOnAttributes.friendlyName"
+                                    },
+                                    {
+                                        "columnName": "Data type",
+                                        "columnValue": "properties.addOnAttributes.dataType"
+                                    },
+                                    {
+                                        "columnName": "Filters",
+                                        "columnValue": "properties.addOnAttributes.filters"
+                                    }
+                                ],
+                                "menuItems": [
+                                    "DeleteConnector"
+                                ]
+                            }
+                        },
+                        {
+                            "type": "ContextPane",
+                            "parameters": {
+                                "label": "Add connection",
+                                "title": "Add Recorded Future connection",
+                                "subtitle": "Import Recorded Future data",
+                                "contextPaneType": "DataConnectorsContextPane",
+                                "isPrimary": true,
+                                "instructionSteps": [
+                                    {
+                                        "instructions": [
+                                            {
+                                                "type": "Textbox",
+                                                "parameters": {
+                                                    "label": "Connection name",
+                                                    "placeholder": "e.g. All playbook alerts",
+                                                    "type": "text",
+                                                    "name": "friendlyName",
+                                                    "validations": {
+                                                        "required": true
+                                                    }
+                                                }
+                                            },
+                                            {
+                                                "type": "InfoMessage",
+                                                "parameters": {
+                                                    "text": "Adding or replacing a connection requires the **Microsoft Sentinel Contributor** role on the workspace (or Contributor on its resource group). Without it, Connect fails with a permissions error.",
+                                                    "visible": true,
+                                                    "inline": true
+                                                }
+                                            },
+                                            {
+                                                "type": "InfoMessage",
+                                                "parameters": {
+                                                    "text": "Each connection imports one data type; add one connection per data type. Re-adding a connection with the same name replaces it (settings can't be edited in place). Connections of the same data type with overlapping filters ingest the same alerts twice; one connection is usually enough. Empty filters = all.",
+                                                    "visible": true,
+                                                    "inline": true
+                                                }
+                                            },
+                                            {
+                                                "type": "Markdown",
+                                                "parameters": {
+                                                    "content": "## Recorded Future API\n\nEnter your Recorded Future API token."
+                                                }
+                                            },
+                                            {
+                                                "type": "Textbox",
+                                                "parameters": {
+                                                    "label": "API Token",
+                                                    "placeholder": "Recorded Future API token",
+                                                    "type": "password",
+                                                    "name": "apiKey",
+                                                    "validations": {
+                                                        "required": true
+                                                    }
+                                                }
+                                            },
+                                            {
+                                                "type": "Textbox",
+                                                "parameters": {
+                                                    "label": "API base URL",
+                                                    "placeholder": "https://api.recordedfuture.com/gw/azure",
+                                                    "type": "text",
+                                                    "name": "apiBaseUrl",
+                                                    "defaultValue": "https://api.recordedfuture.com/gw/azure",
+                                                    "description": "Should typically not be changed.",
+                                                    "validations": {
+                                                        "required": true
+                                                    }
+                                                }
+                                            },
+                                            {
+                                                "type": "Markdown",
+                                                "parameters": {
+                                                    "content": "## Data type\n\nChoose the Recorded Future data this connection imports (one data type per connection)."
+                                                }
+                                            },
+                                            {
+                                                "type": "Dropdown",
+                                                "parameters": {
+                                                    "label": "Data type",
+                                                    "name": "dataTypes",
+                                                    "options": [
+                                                        {
+                                                            "key": "PlaybookAlerts",
+                                                            "text": "Playbook Alerts (RecordedFuturePlaybookAlerts_V2_CL)"
+                                                        }
+                                                    ],
+                                                    "placeholder": "Select a data type",
+                                                    "isMultiSelect": false,
+                                                    "required": true,
+                                                    "defaultAllSelected": true
+                                                }
+                                            },
+                                            {
+                                                "type": "Markdown",
+                                                "parameters": {
+                                                    "content": "## Playbook Alerts filters\n\nOptional. Leave a filter empty to import all values."
+                                                }
+                                            },
+                                            {
+                                                "type": "Dropdown",
+                                                "parameters": {
+                                                    "label": "Categories (optional)",
+                                                    "name": "categories",
+                                                    "options": [
+                                                        {
+                                                            "key": "code_repo_leakage",
+                                                            "text": "code_repo_leakage"
+                                                        },
+                                                        {
+                                                            "key": "cyber_vulnerability",
+                                                            "text": "cyber_vulnerability"
+                                                        },
+                                                        {
+                                                            "key": "dark_web",
+                                                            "text": "dark_web"
+                                                        },
+                                                        {
+                                                            "key": "domain_abuse",
+                                                            "text": "domain_abuse"
+                                                        },
+                                                        {
+                                                            "key": "identity_novel_exposures",
+                                                            "text": "identity_novel_exposures"
+                                                        },
+                                                        {
+                                                            "key": "malicious_sites",
+                                                            "text": "malicious_sites"
+                                                        },
+                                                        {
+                                                            "key": "socmed_impersonation",
+                                                            "text": "socmed_impersonation"
+                                                        },
+                                                        {
+                                                            "key": "third_party_risk",
+                                                            "text": "third_party_risk"
+                                                        }
+                                                    ],
+                                                    "placeholder": "All categories",
+                                                    "isMultiSelect": true,
+                                                    "required": false,
+                                                    "defaultAllSelected": false
+                                                }
+                                            },
+                                            {
+                                                "type": "Dropdown",
+                                                "parameters": {
+                                                    "label": "Priorities (optional)",
+                                                    "name": "priorities",
+                                                    "options": [
+                                                        {
+                                                            "key": "High",
+                                                            "text": "High"
+                                                        },
+                                                        {
+                                                            "key": "Moderate",
+                                                            "text": "Moderate"
+                                                        },
+                                                        {
+                                                            "key": "Informational",
+                                                            "text": "Informational"
+                                                        }
+                                                    ],
+                                                    "placeholder": "All priorities",
+                                                    "isMultiSelect": true,
+                                                    "required": false,
+                                                    "defaultAllSelected": false
+                                                }
+                                            },
+                                            {
+                                                "type": "Dropdown",
+                                                "parameters": {
+                                                    "label": "Statuses (optional)",
+                                                    "name": "statuses",
+                                                    "options": [
+                                                        {
+                                                            "key": "New",
+                                                            "text": "New"
+                                                        },
+                                                        {
+                                                            "key": "InProgress",
+                                                            "text": "In Progress"
+                                                        },
+                                                        {
+                                                            "key": "Dismissed",
+                                                            "text": "Dismissed"
+                                                        },
+                                                        {
+                                                            "key": "Resolved",
+                                                            "text": "Resolved"
+                                                        }
+                                                    ],
+                                                    "placeholder": "All statuses",
+                                                    "isMultiSelect": true,
+                                                    "required": false,
+                                                    "defaultAllSelected": false
+                                                }
+                                            }
+                                        ]
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "title": "3. Troubleshooting",
+                    "description": "**Something went wrong?** Usually the API token is wrong or expired: delete the connection and add it again with a valid token. Missed polls are caught up automatically. To see errors, turn on health monitoring in workspace settings and run `SentinelHealth | where SentinelResourceType == \"Data connector\" | project TimeGenerated, SentinelResourceName, Status, Description, Reason`."
+                }
+            ]
+        }
+    }
+}
