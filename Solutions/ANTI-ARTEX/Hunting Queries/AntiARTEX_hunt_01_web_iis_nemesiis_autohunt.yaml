@@ -1,0 +1,149 @@
+id: f68245e4-2091-52b9-97e5-1e146d65d70c
+name: 'ANTI-ARTEX hunt 01: NemesIIS, Autohunt worm and IIS module persistence'
+description: 'Identifies IIS post-exploitation tied to NemesIIS (CVE-2026-142748), IIS path equivalence, the Autohunt worm and IIS module persistence. Review every result before action.'
+description-detailed: 'IIS post-exploitation: NemesIIS, Autohunt worm and IIS module persistence. Review every result.'
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceFileEvents
+      - DeviceImageLoadEvents
+      - DeviceNetworkEvents
+      - DeviceProcessEvents
+tactics:
+  - InitialAccess
+  - Persistence
+  - Execution
+relevantTechniques:
+  - T1190
+  - T1505.004
+  - T1059
+query: |-
+  // ARTEX v8.0 - Hunt 01: Web / IIS / NemesIIS (CVE-2026-142748), IIS Path Equivalence (CVE-2026-105519),
+  // NemesIIS Autohunt worm, and IIS Module Persistence (MITRE T1505.004).
+  // Primary sources:
+  // - Microsoft Security Blog (11 Dec 2026, rev. 15 Dec 2026): https://www.microsoft.com/en-us/security/blog/2026/12/11/critical-asp-net-iis-vulnerabilities-exploitation-mitigation-microsoft-defender-guidance/
+  // - MSRC OOB IIS Advisory (10 Dec 2026): https://www.microsoft.com/en-us/msrc/blog/2026/12/customer-guidance-for-the-out-of-band-iis-security-update-cve-2026-105519
+  // - NCSC-NL Autohunt Update (15 Dec 2026): https://www.ncsc.nl/en/alerts/update-active-exploitation-of-a-vulnerability-in-microsoft-net-framework-nemesiis
+  // - MITRE ATT&CK T1505.004: https://attack.mitre.org/techniques/T1505/004/
+  // - Azure/Azure-Sentinel Hunting Queries (PR #15930, #15931): https://github.com/Azure/Azure-Sentinel/tree/master/Hunting%20Queries
+  //
+  let Lookback = 24h;
+  //
+  // 1) NemesIIS corroborated host execution: w3wp.exe spawning vbc.exe / App_Web_*.dll plus suspicious child
+  let NemesComp = union isfuzzy=true
+      (datatable(TimeGenerated:datetime, DeviceId:string, DeviceName:string, FileName:string, ProcessCommandLine:string, InitiatingProcessFileName:string)[]),
+      (DeviceProcessEvents
+       | where TimeGenerated >= ago(Lookback)
+       | where tolower(InitiatingProcessFileName) == "w3wp.exe"
+       | where tolower(FileName) in ("vbc.exe", "csc.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "whoami.exe", "nltest.exe", "certutil.exe", "curl.exe", "bitsadmin.exe", "msbuild.exe")
+       | project TimeGenerated, DeviceId, DeviceName, FileName = tolower(FileName), ProcessCommandLine = tostring(ProcessCommandLine), InitiatingProcessFileName = tolower(InitiatingProcessFileName));
+  //
+  let NemesDll = union isfuzzy=true
+      (datatable(TimeGenerated:datetime, DeviceId:string, DeviceName:string, FileName:string, InitiatingProcessFileName:string)[]),
+      (DeviceImageLoadEvents
+       | where TimeGenerated >= ago(Lookback)
+       | where tolower(InitiatingProcessFileName) == "w3wp.exe"
+       | where FileName matches regex @"(?i)^App_Web_.*\.dll$"
+       | project TimeGenerated, DeviceId, DeviceName, FileName, InitiatingProcessFileName = tolower(InitiatingProcessFileName));
+  //
+  let C_NemesIIS_Corroborated = NemesComp
+  | summarize
+      LastSeen = max(TimeGenerated),
+      Events = count(),
+      HasVbc = countif(FileName == "vbc.exe") > 0,
+      HasSuspChild = countif(FileName in ("cmd.exe", "powershell.exe", "pwsh.exe", "whoami.exe", "nltest.exe", "certutil.exe", "curl.exe", "bitsadmin.exe", "msbuild.exe")) > 0,
+      Tools = make_set(FileName, 10),
+      SampleCmd = take_anyif(substring(ProcessCommandLine, 0, 180), isnotempty(ProcessCommandLine))
+      by DeviceId, DeviceName
+  | join kind=leftouter (
+      NemesDll | summarize AppWebLoads = count() by DeviceId, DeviceName
+  ) on DeviceId, DeviceName
+  | where HasSuspChild and (HasVbc or coalesce(AppWebLoads, 0) > 0)
+  | project
+      Priority = "P1",
+      Affected = strcat("Server: ", DeviceName),
+      Finding = "IIS post-compilation execution consistent with NemesIIS (CVE-2026-142748)",
+      Action = "Isolate IIS server, apply .NET (Dec 8) and IIS OOB (Dec 10) patches, rotate machineKey, hunt web shells/certs and perform full OS reboot",
+      Evidence = strcat("Tools=", tostring(Tools), "; AppWebDllLoads=", tostring(coalesce(AppWebLoads, 0)), "; Sample=", SampleCmd),
+      LastSeen,
+      Events,
+      Area = "Web and Servers",
+      WhereToLook = "Hunt by area > Web and IIS (NemesIIS / DeviceProcessEvents + DeviceImageLoadEvents)";
+  //
+  // 2) NemesIIS Autohunt worm: requires >= 2 independent signals (persistence/AV tamper + outbound scan) or a campaign marker
+  let AutoHost = union isfuzzy=true
+      (datatable(TimeGenerated:datetime, DeviceId:string, DeviceName:string, Sig:string, Detail:string)[]),
+      (DeviceProcessEvents
+       | where TimeGenerated >= ago(Lookback)
+       | where ProcessCommandLine has_any ("Add-MpPreference", "ExclusionPath", "autohunt/1.0", "WinDefUpd", "WinDefUpdBoot", "schtasks /create", "Register-ScheduledTask")
+         and (tolower(InitiatingProcessFileName) in ("w3wp.exe", "cmd.exe", "powershell.exe", "pwsh.exe") or ProcessCommandLine has_any ("inetpub", "autohunt/1.0", "WinDefUpd", "WinDefUpdBoot"))
+       | project TimeGenerated, DeviceId, DeviceName, Sig = iff(ProcessCommandLine has_any ("autohunt/1.0", "WinDefUpd", "WinDefUpdBoot"), "AutohuntMarker", iff(ProcessCommandLine has_any ("Add-MpPreference", "ExclusionPath"), "AvTamper", "TaskPersist")), Detail = substring(ProcessCommandLine, 0, 160)),
+      // Scan: many distinct public IPs on the same port within the lookback, on any port except 25, 53 and 587 (normal
+      // outbound e-mail and DNS) and 465 (SMTP submission over TLS, RFC 8314). Web ports 80, 443, 8080 and 8443 stay added
+      // up as one group, for any destination.
+      // Counted processes: w3wp, PowerShell, cmd, curl, the loader names published by Microsoft (11 Dec 2026, rev. 15 Dec),
+      // the sihosts.exe download listed in the same indicators, and dllhost.exe only outside the System32 and SysWOW64
+      // folders of Windows or WinNT. Extended-length prefixes are removed first (\\?\ is dropped, \\?\UNC\ becomes \\).
+      (DeviceNetworkEvents
+       | where TimeGenerated >= ago(Lookback)
+       | extend Proc = tolower(InitiatingProcessFileName), Dir = replace_regex(InitiatingProcessFolderPath, @"(?i)^\\\\\?\\(UNC(\\))?", @"\2\2"), Web = RemotePort in (80, 443, 8080, 8443)
+       | where Proc in ("w3wp.exe", "powershell.exe", "pwsh.exe", "cmd.exe", "curl.exe", "iis.exe", "iisadmin.exe", "iisadmin.exe.exe", "dll.exe", "sihosts.exe")
+           or (Proc == "dllhost.exe" and isnotempty(Dir) and not(Dir matches regex @"(?i)^\w:\\win(dows|nt)\\sys(tem32|wow64)(\\|$)"))
+       | where Web or (RemoteIPType == "Public" and RemotePort !in (25, 53, 465, 587) and ActionType in ("ConnectionSuccess", "ConnectionAttempt", "ConnectionFailed"))
+       | summarize Targets = dcount(RemoteIP), LastT = max(TimeGenerated) by DeviceId, DeviceName, InitiatingProcessFileName = Proc, Port = iff(Web, "web", tostring(RemotePort))
+       | where Targets >= 25
+       | project TimeGenerated = LastT, DeviceId, DeviceName, Sig = "OutboundHttpScan", Detail = strcat("Process=", InitiatingProcessFileName, " Port=", Port, " Targets=", Targets));
+  //
+  let C_Autohunt = AutoHost
+  | summarize LastSeen = max(TimeGenerated), Events = count(), Sigs = make_set(Sig, 10), Samples = make_set(Detail, 3) by DeviceId, DeviceName
+  | where array_length(Sigs) >= 2 or Sigs has "AutohuntMarker"
+  | project
+      Priority = "P1",
+      Affected = strcat("Server: ", DeviceName),
+      Finding = "Activity consistent with NemesIIS Autohunt worm persistence or propagation",
+      Action = "Isolate host immediately, block outbound HTTP/HTTPS from server, remove rogue tasks/AV exclusions, rotate machineKey and reboot after patching",
+      Evidence = strcat("Signals=", tostring(Sigs), "; Samples=", tostring(Samples)),
+      LastSeen,
+      Events,
+      Area = "Web and Servers",
+      WhereToLook = "Hunt by area > Web and IIS (Autohunt / DeviceProcessEvents + DeviceNetworkEvents)";
+  //
+  // 3) IIS Module Persistence (MITRE T1505.004 / Azure-Sentinel PR #15930)
+  let IisMod = union isfuzzy=true
+      (datatable(TimeGenerated:datetime, DeviceId:string, DeviceName:string, Sig:string, Detail:string)[]),
+      (DeviceProcessEvents
+       | where TimeGenerated >= ago(Lookback)
+       | where tolower(FileName) in ("appcmd.exe", "powershell.exe", "pwsh.exe")
+         and ProcessCommandLine has_any ("install module", "New-WebGlobalModule", "New-WebManagedModule", "system.webServer/globalModules", "system.webServer/modules")
+       | project TimeGenerated, DeviceId, DeviceName, Sig = "ModuleInstallCmd", Detail = substring(ProcessCommandLine, 0, 160)),
+      (DeviceFileEvents
+       | where TimeGenerated >= ago(Lookback)
+       | where tolower(FileName) == "applicationhost.config" and ActionType in ("FileModified", "FileCreated")
+       | project TimeGenerated, DeviceId, DeviceName, Sig = "AppHostConfigModified", Detail = strcat(InitiatingProcessFileName, " -> ", FolderPath));
+  //
+  let C_IIS_ModulePersist = IisMod
+  | summarize LastSeen = max(TimeGenerated), Events = count(), Sigs = make_set(Sig, 5), Samples = make_set(Detail, 3) by DeviceId, DeviceName
+  | project
+      Priority = iff(array_length(Sigs) >= 2, "P1", "P2"),
+      Affected = strcat("Server: ", DeviceName),
+      Finding = "IIS module installation or configuration change (MITRE T1505.004)",
+      Action = "Confirm approved change to applicationHost.config and modules loaded by w3wp.exe; if unauthorized, isolate server and remove malicious DLL",
+      Evidence = strcat("Signals=", tostring(Sigs), "; Samples=", tostring(Samples)),
+      LastSeen,
+      Events,
+      Area = "Web and Servers",
+      WhereToLook = "Hunt by area > Web and IIS (IIS Module Persistence T1505.004)";
+  //
+  union isfuzzy=true C_NemesIIS_Corroborated, C_Autohunt, C_IIS_ModulePersist
+  | order by Priority asc, LastSeen desc
+  | extend HostName = extract(@"^(?:Server): ?([^\s,;|/:]+)$", 1, Affected), AccountName = coalesce(extract(@"^(?:User|Account|GitHubActor): ([^\s,;|/]+)$", 1, Affected), extract(@"^[A-Za-z][A-Za-z ]*: ([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, Affected))
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: FullName
+        columnName: HostName
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+version: '3.5.1'

@@ -1,0 +1,56 @@
+id: ddf40299-daf4-5ad3-b774-0db3b08973d5
+name: 'ANTI-ARTEX XDR H03-02: Remote execution by Azure management and metadata token theft'
+description: 'Identifies remote execution through Azure management (Kudu, RunCommand, Arc) and theft of metadata service tokens. Runs only in Defender XDR advanced hunting, with the workspace connected to the Defender portal.'
+description-detailed: |-
+  Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  Tables: CloudAuditEvents, CloudKeyVaultEvents, DeviceNetworkEvents, EntraIdSpnSignInEvents, ExposureGraphNodes
+  Licenses by table: CloudAuditEvents: Defender for Cloud; CloudKeyVaultEvents: per Defender product; DeviceNetworkEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); EntraIdSpnSignInEvents: Entra ID P2; ExposureGraphNodes: Microsoft Security Exposure Management
+  Needs the tables and licenses above.
+  Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceNetworkEvents
+tactics:
+  - Execution
+  - CredentialAccess
+  - LateralMovement
+relevantTechniques:
+  - T1651
+  - T1552.005
+  - T1021.007
+query: |-
+  // Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  // Tables: CloudAuditEvents, CloudKeyVaultEvents, DeviceNetworkEvents, EntraIdSpnSignInEvents, ExposureGraphNodes
+  // Licenses by table: CloudAuditEvents: Defender for Cloud; CloudKeyVaultEvents: per Defender product; DeviceNetworkEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); EntraIdSpnSignInEvents: Entra ID P2; ExposureGraphNodes: Microsoft Security Exposure Management
+  // Needs the tables and licenses above.
+  // Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+  // ---
+  // H03-02 Variante A (Microsoft Defender XDR / ISOC Advanced Hunting) - Kudu/SCM, VMs, Azure Arc, IMDS/Managed Identity,
+  // persistence (Runbook/Logic App) and defense tampering. Occurrence time: Timestamp.
+  // Tables: CloudAuditEvents (ARM), CloudKeyVaultEvents, EntraIdSpnSignInEvents, DeviceNetworkEvents, ExposureGraphNodes,
+  // all wrapped in union isfuzzy=true with an empty datatable (preview or optional tables).
+  // HONEST LIMITS: XDR has no AppServiceHTTPLogs, AppServiceAuditLogs, FunctionAppLogs, LogicAppWorkflowRuntime or
+  // Bastion (BastionAuditLogs): those branches stay in MissingSources and the maximum Kudu stage is "Attempt".
+  // Cloud* column names (preview) must be validated in the tenant (documentation check, not operational).
+  // The logic is in the function ANTIARTEX_XDR_H03_02, installed by this solution (Parsers/ANTIARTEX_XDR_H03_02.yaml), with its sources and comments.
+  ANTIARTEX_XDR_H03_02
+  | extend IpAddr = coalesce(iff(PrimaryEntity !contains "/" and (isnotnull(parse_ipv4(PrimaryEntity)) or isnotempty(parse_ipv6(PrimaryEntity))), PrimaryEntity, ""), iff(tostring(SecondaryEntities.CallerIp) !contains "/" and (isnotnull(parse_ipv4(tostring(SecondaryEntities.CallerIp))) or isnotempty(parse_ipv6(tostring(SecondaryEntities.CallerIp)))), tostring(SecondaryEntities.CallerIp), "")), AccountName = coalesce(extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, PrimaryEntity), extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, tostring(SecondaryEntities.Caller))), AadUserId = iff(PrimaryEntity matches regex @"^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$", PrimaryEntity, ""), AzureResourceId = iff(PrimaryEntity startswith "/subscriptions/", PrimaryEntity, "")
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+  - entityType: Account
+    fieldMappings:
+      - identifier: AadUserId
+        columnName: AadUserId
+  - entityType: AzureResource
+    fieldMappings:
+      - identifier: ResourceId
+        columnName: AzureResourceId
+version: '3.5.1'

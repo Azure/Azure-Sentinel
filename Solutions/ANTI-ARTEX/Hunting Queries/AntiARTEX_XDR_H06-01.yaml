@@ -1,0 +1,54 @@
+id: '8a1bf643-b2f7-5cac-8c2e-2b73c501fd88'
+name: 'ANTI-ARTEX XDR H06-01: CI/CD runner token probes and new-origin service principal sign-ins'
+description: 'Identifies token probes by CI/CD runner processes and service principal sign-ins from new origins. Runs only in Defender XDR advanced hunting, with the workspace connected to the Defender portal.'
+description-detailed: |-
+  Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  Tables: DeviceProcessEvents, EntraIdSpnSignInEvents, ExposureGraphNodes
+  Licenses by table: DeviceProcessEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); EntraIdSpnSignInEvents: Entra ID P2; ExposureGraphNodes: Microsoft Security Exposure Management
+  Needs the tables and licenses above.
+  Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceProcessEvents
+tactics:
+  - InitialAccess
+  - CredentialAccess
+relevantTechniques:
+  - T1552
+  - T1078.004
+query: |-
+  // Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  // Tables: DeviceProcessEvents, EntraIdSpnSignInEvents, ExposureGraphNodes
+  // Licenses by table: DeviceProcessEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); EntraIdSpnSignInEvents: Entra ID P2; ExposureGraphNodes: Microsoft Security Exposure Management
+  // Needs the tables and licenses above.
+  // Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+  // ---
+  // HuntId: H06-01 (Variant A - Microsoft Defender XDR / ISOC Advanced Hunting)
+  // Scope: CI/CD Self-Hosted Runner Abuse (MDE) and New-Origin SPN Sign-In Context.
+  // Pure ASCII per Constitution L13. Sanitizes command evidence (L12: no raw ProcessCommandLine).
+  // R2 fixes: removed routine "az login"/"aws sts" false P1s, grouped strictly by runner process instance,
+  //           labeled new-origin SPN honestly without claiming unverified OIDC proof, empty datatable guards,
+  //           dynamic ObservedSources/MissingSources (GitHub/ADO audit Blind in XDR).
+  //
+  // The logic is in the function ANTIARTEX_XDR_H06_01, installed by this solution (Parsers/ANTIARTEX_XDR_H06_01.yaml), with its sources and comments.
+  ANTIARTEX_XDR_H06_01
+  | extend IpAddr = iff(PrimaryEntity !contains "/" and (isnotnull(parse_ipv4(PrimaryEntity)) or isnotempty(parse_ipv6(PrimaryEntity))), PrimaryEntity, ""), AccountName = extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, PrimaryEntity), HostName = tostring(SecondaryEntities.DeviceName), AadUserId = iff(HuntId != "H06-01-ADO-CICD-TAMPER" and PrimaryEntity matches regex @"^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$", PrimaryEntity, "")
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+  - entityType: Host
+    fieldMappings:
+      - identifier: FullName
+        columnName: HostName
+  - entityType: Account
+    fieldMappings:
+      - identifier: AadUserId
+        columnName: AadUserId
+version: '3.5.1'

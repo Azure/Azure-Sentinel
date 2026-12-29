@@ -1,0 +1,162 @@
+id: d9fa3e28-9427-5f9a-b8bc-51a923978c91
+Function:
+  Title: 'ANTI-ARTEX XDR H02-04: Linux and non-IIS web server compromise'
+  Version: '3.5.1'
+  LastUpdated: '2026-12-29'
+Category: Microsoft Sentinel Parser
+FunctionName: ANTIARTEX_XDR_H02_04
+FunctionAlias: ANTIARTEX_XDR_H02_04
+FunctionQuery: |-
+  // Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  // Tables: DeviceFileEvents, DeviceInfo, DeviceNetworkEvents, DeviceProcessEvents, ExposureGraphNodes
+  // Licenses by table: DeviceFileEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceInfo: Defender for Endpoint (or Defender for Servers); DeviceNetworkEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceProcessEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); ExposureGraphNodes: Microsoft Security Exposure Management
+  // Needs the tables and licenses above.
+  // Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+  // ---
+  // H02-04 | Variante A (Defender XDR / ISOC Advanced Hunting) | Lote 2
+  // Servidores web Linux/Windows no MDE (nginx, apache2, httpd, php-fpm, java/Tomcat, node, dotnet/Kestrel) gerando burst de
+  // shells/interpreters (sh, bash, python, curl, wget) within 5-15 min, corroborated by a write to webroot/cron/systemd or by an
+  // outbound connection (reverse shell) to a public IP. prev() measures the cadence between children of the same parent process.
+  // Contrato Dual de 12 campos. Valores de enum em ASCII (ex.: "Impact/Persistence", "Hypothesis").
+  // Noise filters for dotnet/node/java (build, npm, maven) are calibration parameters, not proof of absence of attack.
+  let Lookback = 24h;
+  let BurstWindow = 15m;
+  let CorrWindow = 15m;
+  let ExpectedSources = dynamic(["DeviceProcessEvents", "DeviceFileEvents", "DeviceNetworkEvents", "DeviceInfo", "MdeLinuxDevices"]);
+  let ExpectedTbl = datatable(Source:string)["DeviceProcessEvents", "DeviceFileEvents", "DeviceNetworkEvents", "DeviceInfo", "MdeLinuxDevices"];
+  let Observed = union
+      (DeviceProcessEvents | where Timestamp > ago(Lookback) | summarize N = count() | extend Source = "DeviceProcessEvents"),
+      (DeviceFileEvents | where Timestamp > ago(Lookback) | summarize N = count() | extend Source = "DeviceFileEvents"),
+      (DeviceNetworkEvents | where Timestamp > ago(Lookback) | summarize N = count() | extend Source = "DeviceNetworkEvents"),
+      (DeviceInfo | where Timestamp > ago(7d) | summarize N = count() | extend Source = "DeviceInfo"),
+      (DeviceInfo | where Timestamp > ago(7d) and OSPlatform startswith "Linux" | summarize N = count() | extend Source = "MdeLinuxDevices");
+  let Cov = ExpectedTbl
+      | join kind=leftouter Observed on Source
+      | summarize Obs = make_set_if(Source, N > 0), Miss = make_set_if(Source, isnull(N) or N == 0);
+  let ObsList = toscalar(Cov | project Obs);
+  let MissList = toscalar(Cov | project Miss);
+  let CovStatus = iff(array_length(MissList) == 0, "Complete", iff(array_length(ObsList) == 0, "Blind", "Partial"));
+  // ---------- Burst of shells/interpreters from a web server process ----------
+  let WebChildren = DeviceProcessEvents
+      | where Timestamp > ago(Lookback)
+      | where InitiatingProcessFileName in~ ("nginx", "apache2", "httpd", "php-fpm", "php", "java", "node", "dotnet", "gunicorn", "uvicorn", "uwsgi", "caddy", "nginx.exe", "httpd.exe", "java.exe", "node.exe", "dotnet.exe", "php-cgi.exe")
+           or InitiatingProcessFileName startswith "php-fpm"
+      | where FileName in~ ("sh", "bash", "dash", "zsh", "ash", "busybox", "perl", "ruby", "nc", "ncat", "socat", "curl", "wget", "cmd.exe", "powershell.exe", "pwsh.exe", "certutil.exe", "bitsadmin.exe", "python.exe", "curl.exe", "wget.exe")
+           or FileName startswith "python"
+      | where not(InitiatingProcessFileName in~ ("dotnet", "dotnet.exe") and (not(InitiatingProcessCommandLine has ".dll") or InitiatingProcessCommandLine has_any ("build", "publish", "test", "restore", "msbuild", "nuget", "watch")))
+      | where not(InitiatingProcessFileName in~ ("node", "node.exe") and InitiatingProcessCommandLine has_any ("npm", "yarn", "pnpm", "webpack", "jest", "vite", "eslint", "tsc", "nodemon"))
+      | where not(InitiatingProcessFileName in~ ("java", "java.exe") and not(InitiatingProcessCommandLine has_any ("catalina", "tomcat", "jetty", "wildfly", "spring", "-jar")))
+      | extend Interactive = ProcessCommandLine contains "/dev/tcp" or ProcessCommandLine contains "mkfifo"
+                             or ProcessCommandLine matches regex @"(sh|bash|zsh|dash)\s+-[a-z]*i"
+                             or ProcessCommandLine has_any ("nc -e", "ncat -e", "base64 -d")
+                             or (ProcessCommandLine contains "|" and ProcessCommandLine has_any ("sh", "bash") and ProcessCommandLine has_any ("curl", "wget"))
+      | extend Sig = case(Interactive, "shell_interativo_ou_reverso", ProcessCommandLine has_any ("curl", "wget"), "downloader", ProcessCommandLine has_any ("base64", "eval"), "execucao_codificada", "outro")
+      | extend SigEn = case(Sig == "shell_interativo_ou_reverso", "interactive_or_reverse_shell", Sig == "execucao_codificada", "encoded_execution", Sig == "outro", "other", Sig)
+      | project Timestamp, DeviceId, DeviceName, ParentName = InitiatingProcessFileName, FileName, Interactive, Sig, SigEn,
+                ParentKey = strcat(DeviceId, "|", tostring(InitiatingProcessId), "|", tostring(InitiatingProcessCreationTime)),
+                ChildKey = iff(isnull(ProcessId) or isnull(ProcessCreationTime), "", strcat(tostring(ProcessId), "|", tostring(ProcessCreationTime)))
+      | sort by ParentKey asc, Timestamp asc
+      | extend DeltaSec = iff(ParentKey == prev(ParentKey), datetime_diff("second", Timestamp, prev(Timestamp)), long(null))
+      | extend SessionKey = row_window_session(Timestamp, BurstWindow, 5m, ParentKey != prev(ParentKey));
+  let Bursts = WebChildren
+      | summarize Procs = count(), DistinctChildren = dcount(FileName), Kinds = make_set(FileName, 8), MedianDeltaSec = percentile(DeltaSec, 50),
+                  SignalFlags = make_set(Sig, 4), SignalLabels = make_set(SigEn, 4), ChildKeys = make_set(ChildKey), StartT = min(Timestamp), EndT = max(Timestamp)
+                  by DeviceId, DeviceName = DeviceName, ParentKey, ParentName, SessionKey
+      | where Procs >= 4 and DistinctChildren >= 3;
+  let FilePersist = DeviceFileEvents
+      | where Timestamp > ago(Lookback)
+      | where ActionType in ("FileCreated", "FileModified", "FileRenamed")
+      | where FolderPath has_any ("/var/www", "/usr/share/nginx", "/srv/www", "/var/spool/cron", "/etc/cron", "/etc/systemd/system", "/lib/systemd/system", "/etc/init.d", "/etc/rc.local", "wwwroot")
+      | where InitiatingProcessFileName in~ ("sh", "bash", "dash", "curl", "wget", "perl", "busybox", "cmd.exe", "powershell.exe")
+           or InitiatingProcessFileName startswith "python"
+           or FileName endswith ".php" or FileName endswith ".jsp" or FileName endswith ".aspx" or FileName endswith ".sh" or FileName endswith ".cgi" or FileName endswith ".service" or FileName endswith ".timer"
+      | project FTime = Timestamp, FDeviceId = DeviceId, FPath = strcat(FolderPath, "/", FileName),
+                WriterKey = iff(isnull(InitiatingProcessId) or isnull(InitiatingProcessCreationTime), "-", strcat(tostring(InitiatingProcessId), "|", tostring(InitiatingProcessCreationTime))),
+                WriterParentKey = iff(isnull(InitiatingProcessParentId) or isnull(InitiatingProcessParentCreationTime), "-", strcat(tostring(InitiatingProcessParentId), "|", tostring(InitiatingProcessParentCreationTime))),
+                FIsShell = (InitiatingProcessFileName in~ ("sh", "bash", "dash", "curl", "wget", "perl", "busybox", "cmd.exe", "powershell.exe") or InitiatingProcessFileName startswith "python");
+  let NetReverse = DeviceNetworkEvents
+      | where Timestamp > ago(Lookback)
+      | where ActionType == "ConnectionSuccess" and RemoteIPType == "Public"
+      | where InitiatingProcessFileName in~ ("sh", "bash", "dash", "nc", "ncat", "socat", "perl", "ruby", "busybox", "curl", "wget", "cmd.exe", "powershell.exe")
+           or InitiatingProcessFileName startswith "python"
+      | where InitiatingProcessParentFileName in~ ("nginx", "apache2", "httpd", "php-fpm", "php", "java", "node", "dotnet", "gunicorn", "uvicorn", "uwsgi", "caddy", "nginx.exe", "httpd.exe", "java.exe", "node.exe", "dotnet.exe", "php-cgi.exe",
+                                                   "sh", "bash", "dash", "perl", "ruby", "busybox", "cmd.exe", "powershell.exe")
+           or InitiatingProcessParentFileName startswith "php-fpm" or InitiatingProcessParentFileName startswith "python"
+      | project NTime = Timestamp, NDeviceId = DeviceId, NTarget = strcat(RemoteIP, ":", tostring(RemotePort)), NProc = InitiatingProcessFileName,
+                WriterKey = iff(isnull(InitiatingProcessId) or isnull(InitiatingProcessCreationTime), "-", strcat(tostring(InitiatingProcessId), "|", tostring(InitiatingProcessCreationTime))),
+                WriterParentKey = iff(isnull(InitiatingProcessParentId) or isnull(InitiatingProcessParentCreationTime), "-", strcat(tostring(InitiatingProcessParentId), "|", tostring(InitiatingProcessParentCreationTime)));
+  // A write or connection counts only when a burst child, or a child of one, made it.
+  let FileCorr = Bursts
+      | join kind=inner FilePersist on $left.DeviceId == $right.FDeviceId
+      | where FTime between (StartT .. EndT + CorrWindow) and (set_has_element(ChildKeys, WriterKey) or set_has_element(ChildKeys, WriterParentKey))
+      | summarize FileHits = count(), FilePaths = make_set(FPath, 5) by DeviceId, SessionKey, ParentKey;
+  let NetCorr = Bursts
+      | join kind=inner NetReverse on $left.DeviceId == $right.NDeviceId
+      | where NTime between (StartT .. EndT + CorrWindow) and (set_has_element(ChildKeys, WriterKey) or set_has_element(ChildKeys, WriterParentKey))
+      | summarize NetHits = count(), NetTargets = make_set(NTarget, 5), NetProcs = make_set(NProc, 5) by DeviceId, SessionKey, ParentKey;
+  let F_Burst = Bursts
+      | join kind=leftouter FileCorr on DeviceId, SessionKey, ParentKey
+      | join kind=leftouter NetCorr on DeviceId, SessionKey, ParentKey
+      | extend FileHits = coalesce(FileHits, 0), NetHits = coalesce(NetHits, 0)
+      | project Time = EndT,
+                Prio = iff(FileHits > 0 or NetHits > 0, "P1", "P2"), Branch = "R1",
+                Stage = case(FileHits > 0 and NetHits > 0, "Impact/Persistence", FileHits > 0 or NetHits > 0, "Effect confirmed", "Attempt"),
+                Primary = DeviceId, Oid = DeviceId,
+                Secondary = bag_pack("DeviceName", DeviceName, "WebProcess", ParentName, "ChildKinds", Kinds, "SignalFlags", SignalLabels, "SignalFlagCodes", SignalFlags, "FilePaths", FilePaths, "NetTargets", NetTargets),
+                Summary = "A web server process spawned a burst of shells/interpreters; a write to webroot/cron/systemd or an outbound connection to a public IP by those processes corroborates an effect.",
+                SummaryEN = "A web server process spawned a burst of shells/interpreters; a write to webroot/cron/systemd or an outbound connection to a public IP by those processes corroborates an effect.",
+                Ev = bag_pack("ChildProcesses", Procs, "DistinctChildren", DistinctChildren, "MedianDeltaSec", MedianDeltaSec, "SpanMinutes", datetime_diff("minute", EndT, StartT), "PersistenceFileHits", FileHits, "PublicEgressHits", NetHits);
+  // ---------- R2: direct effect with a single web child (interactive/reverse shell, drop into cron/webroot/systemd) ----------
+  let Direct = WebChildren
+      | join kind=leftanti (Bursts | project DeviceId, ParentKey, SessionKey) on DeviceId, ParentKey, SessionKey
+      | project DTime = Timestamp, DDevice = DeviceId, DName = DeviceName, DParent = ParentName, DChild = FileName, DKey = ChildKey, DSig = Sig, DSigEn = SigEn, DInteractive = Interactive;
+  let DirectFile = Direct
+      | join kind=inner (FilePersist | where FIsShell) on $left.DDevice == $right.FDeviceId
+      | where FTime between (DTime .. DTime + CorrWindow) and (WriterKey == DKey or WriterParentKey == DKey)
+      | summarize FileHits = count(), FilePaths = make_set(FPath, 5) by DDevice, DKey;
+  let DirectNet = Direct
+      | join kind=inner NetReverse on $left.DDevice == $right.NDeviceId
+      | where NTime between (DTime .. DTime + CorrWindow) and (WriterKey == DKey or WriterParentKey == DKey)
+      | summarize NetHits = count(), NetTargets = make_set(NTarget, 5) by DDevice, DKey;
+  let F_DirectEffect = Direct
+      | join kind=leftouter DirectFile on DDevice, DKey
+      | join kind=leftouter DirectNet on DDevice, DKey
+      | extend FileHits = coalesce(FileHits, 0), NetHits = coalesce(NetHits, 0)
+      | where FileHits > 0 or NetHits > 0
+      | project Time = DTime, Prio = "P1", Branch = "R2-DIRETO",
+                Stage = case(FileHits > 0 and NetHits > 0, "Impact/Persistence", "Effect confirmed"),
+                Primary = DDevice, Oid = DDevice,
+                Secondary = bag_pack("DeviceName", DName, "WebProcess", DParent, "Child", DChild, "SignalFlag", DSigEn, "SignalFlagCode", DSig, "FilePaths", FilePaths, "NetTargets", NetTargets),
+                Summary = "A single web server child process wrote persistence (cron/webroot/systemd) or opened an outbound connection to a public IP within 15 min, without forming a burst.",
+                SummaryEN = "A single web server child process wrote persistence (cron/webroot/systemd) or opened an outbound connection to a public IP within 15 min, without forming a burst.",
+                Ev = bag_pack("Interactive", DInteractive, "PersistenceFileHits", FileHits, "PublicEgressHits", NetHits, "SpanMinutesMax", 15);
+  // ---------- Consolidation, exposure and control row ----------
+  let Findings = union F_Burst, F_DirectEffect;
+  let FindingCount = toscalar(Findings | count);
+  let GraphAvailable = toscalar(union isfuzzy=true (ExposureGraphNodes | take 1 | summarize N = count()), (datatable(N:long)[0]) | summarize S = sum(N)) > 0;
+  let DeviceNodes = union isfuzzy=true
+      (ExposureGraphNodes
+          | mv-expand Ent = EntityIds
+          | where tostring(Ent.type) == "DeviceInventoryId"
+          | extend ExpDevice = tostring(Ent.id), ExposureValue = tolower(tostring(coalesce(NodeProperties.rawData.IsInternetFacing, NodeProperties.rawData.exposedToInternet)))
+          | where isnotempty(ExpDevice)
+          | project NodeId = tostring(NodeId), ExpDevice, ExposureValue),
+      (datatable(NodeId:string, ExpDevice:string, ExposureValue:string)[])
+      | summarize NodeId = take_any(NodeId), ExposureValue = take_any(ExposureValue) by ExpDevice;
+  let Output = Findings
+      | join kind=leftouter DeviceNodes on $left.Oid == $right.ExpDevice
+      | extend ExposureContext = case(not(GraphAvailable), "GraphUnavailable", ExposureValue == "true", "Exposed", ExposureValue == "false", "NotExposed", "Unknown")
+      | project DetectionTimeUtc = Time, Priority = Prio, HuntId = strcat("H02-04-", Branch), StageConfirmed = Stage,
+                PrimaryEntity = Primary, SecondaryEntities = Secondary, SummaryNaturalEN = SummaryEN,
+                TechnicalEvidence = bag_merge(Ev, bag_pack("ExpectedSources", ExpectedSources, "MissingSources", MissList, "LookbackHours", toint(Lookback / 1h), "GraphNodeId", NodeId)),
+                ObservedSources = ObsList, CoverageStatus = CovStatus, ExposureContext;
+  let CoverageRow = print DetectionTimeUtc = now()
+      | where FindingCount == 0 or CovStatus != "Complete"
+      | project DetectionTimeUtc, Priority = "Coverage", HuntId = "H02-04-CTRL", StageConfirmed = "Control",
+                PrimaryEntity = "H02-04", SecondaryEntities = dynamic([]),
+                SummaryNaturalEN = iff(FindingCount == 0, "No findings in the window; missing Linux sensors or tables are listed in MissingSources. No findings without a Linux sensor is not absence of attack.", "Findings present, but some expected sources (e.g., MDE Linux sensor) are missing."),
+                TechnicalEvidence = bag_pack("ExpectedSources", ExpectedSources, "MissingSources", MissList, "LookbackHours", toint(Lookback / 1h), "FindingCount", FindingCount),
+                ObservedSources = ObsList, CoverageStatus = CovStatus, ExposureContext = iff(GraphAvailable, "Unknown", "GraphUnavailable");
+  union Output, CoverageRow
+  | project DetectionTimeUtc, Priority, HuntId, StageConfirmed = case(StageConfirmed == "Effect confirmed", "Effect confirmed", StageConfirmed == "Attempt", "Attempt", StageConfirmed == "Control", "Control", StageConfirmed == "Hypothesis", "Hypothesis", StageConfirmed), PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext
+  | sort by DetectionTimeUtc desc

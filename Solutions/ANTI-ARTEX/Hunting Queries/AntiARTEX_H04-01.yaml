@@ -1,0 +1,45 @@
+id: '24ae9d59-5fba-5e2e-ab00-3d6d938caaf3'
+name: 'ANTI-ARTEX H04-01: Hijacked signed updaters, supply chain and ClickFix'
+description: 'Identifies malicious trusted updaters, commands pasted by users (ClickFix) and attempts to weaken Microsoft Defender.'
+description-detailed: 'Malicious trusted updaters, ClickFix pasted commands and attempts to weaken Defender.'
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceEvents
+      - DeviceFileCertificateInfo
+      - DeviceFileEvents
+      - DeviceNetworkEvents
+      - DeviceProcessEvents
+      - DeviceRegistryEvents
+tactics:
+  - InitialAccess
+  - Execution
+  - DefenseEvasion
+relevantTechniques:
+  - T1195.002
+  - T1204
+  - T1562.001
+query: |-
+  // HuntId: H04-01 (Variant B - Microsoft Sentinel / Log Analytics)
+  // Scope: Hijacked Signed Updater / Supply Chain, ClickFix, Defender Tampering.
+  // Pure ASCII per Constitution L13. Sanitizes command evidence (L12). Uses Timestamp for Device* (R0-M2).
+  // R2 fixes: dynamic ObservedSources/MissingSources with empty datatables, DeviceFileCertificateInfo check,
+  //           endswith extension check, ordered process-instance join, confirmed effect for P1.
+  //
+  // The logic is in the function ANTIARTEX_H04_01, installed by this solution (Parsers/ANTIARTEX_H04_01.yaml), with its sources and comments.
+  ANTIARTEX_H04_01
+  | extend IpAddr = iff(PrimaryEntity !contains "/" and (isnotnull(parse_ipv4(PrimaryEntity)) or isnotempty(parse_ipv6(PrimaryEntity))), PrimaryEntity, ""), AccountName = extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, PrimaryEntity), HostName = tostring(SecondaryEntities.DeviceName)
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+  - entityType: Host
+    fieldMappings:
+      - identifier: FullName
+        columnName: HostName
+version: '3.5.1'

@@ -1,0 +1,57 @@
+id: ad85554a-53ff-59e7-bd18-e893617e6ad2
+name: 'ANTI-ARTEX XDR H05-01: Credential hunting in mail and SharePoint'
+description: 'Identifies searches for secrets in mail and SharePoint, mass downloads and hidden forwarding rules. Runs only in Defender XDR advanced hunting, with the workspace connected to the Defender portal.'
+description-detailed: |-
+  Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  Tables: CloudAppEvents, DataSecurityEvents, EntraIdSignInEvents, GraphAPIAuditEvents, UrlClickEvents
+  Licenses by table: CloudAppEvents: Defender for Cloud Apps; DataSecurityEvents: per Defender product; EntraIdSignInEvents: Entra ID P2; GraphAPIAuditEvents: per Defender product; UrlClickEvents: Defender for Office 365
+  Needs the tables and licenses above.
+  Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - CloudAppEvents
+      - UrlClickEvents
+tactics:
+  - Collection
+  - CredentialAccess
+relevantTechniques:
+  - T1114.003
+  - T1213.002
+  - T1552
+query: |-
+  // Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  // Tables: CloudAppEvents, DataSecurityEvents, EntraIdSignInEvents, GraphAPIAuditEvents, UrlClickEvents
+  // Licenses by table: CloudAppEvents: Defender for Cloud Apps; DataSecurityEvents: per Defender product; EntraIdSignInEvents: Entra ID P2; GraphAPIAuditEvents: per Defender product; UrlClickEvents: Defender for Office 365
+  // Needs the tables and licenses above.
+  // Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+  // ---
+  // HuntId: H05-01 (Variant A - Microsoft Defender XDR / ISOC Advanced Hunting)
+  // Scope: MDO (Click -> EntraIdSignInEvents -> CloudAppEvents), Exchange/Graph Mail Rules, Purview DLP.
+  // Pure ASCII per Constitution L13. Uses occurrence clock (Timestamp).
+  // R2 fixes: removed nonexistent TargetUserId from GraphAPIAuditEvents (extract target mailbox from RequestUri
+  //           and use ServicePrincipalId for app-only); real Click -> EntraIdSignInEvents -> CloudAppEvents join
+  //           via normalized UPN -> AccountObjectId picking closest preceding click; filter Set-Mailbox for actual
+  //           forwarding/hiding params; Purview DLP enforcement + ActivityId dedup; dynamic ObservedSources.
+  //
+  // The logic is in the function ANTIARTEX_XDR_H05_01, installed by this solution (Parsers/ANTIARTEX_XDR_H05_01.yaml), with its sources and comments.
+  ANTIARTEX_XDR_H05_01
+  | extend IpAddr = iff(PrimaryEntity !contains "/" and (isnotnull(parse_ipv4(PrimaryEntity)) or isnotempty(parse_ipv6(PrimaryEntity))), PrimaryEntity, ""), AccountName = extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, PrimaryEntity), AadUserId = iff(PrimaryEntity != tostring(SecondaryEntities.AppId) and PrimaryEntity != tostring(SecondaryEntities.ApplicationId) and PrimaryEntity matches regex @"^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$", PrimaryEntity, ""), AppName = iff(HuntId == "H05-01-GRAPH-MAIL-ABUSE" and (PrimaryEntity == tostring(SecondaryEntities.AppId) or PrimaryEntity == tostring(SecondaryEntities.ApplicationId)), PrimaryEntity, "")
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+  - entityType: Account
+    fieldMappings:
+      - identifier: AadUserId
+        columnName: AadUserId
+  - entityType: CloudApplication
+    fieldMappings:
+      - identifier: Name
+        columnName: AppName
+version: '3.5.1'

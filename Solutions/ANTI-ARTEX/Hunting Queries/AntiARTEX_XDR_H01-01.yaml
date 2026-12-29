@@ -1,0 +1,53 @@
+id: '23a005ca-1424-5dbf-9023-42968d9d3b1a'
+name: 'ANTI-ARTEX XDR H01-01: Workload identities from new origins'
+description: 'Identifies service principals and managed identities that sign in from new origins and then probe or change permissions. Runs only in Defender XDR advanced hunting, with the workspace connected to the Defender portal.'
+description-detailed: |-
+  Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  Tables: CloudAuditEvents, EntraIdSpnSignInEvents, GraphAPIAuditEvents
+  Licenses by table: CloudAuditEvents: Defender for Cloud; EntraIdSpnSignInEvents: Entra ID P2; GraphAPIAuditEvents: per Defender product
+  Needs the tables and licenses above.
+  Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+requiredDataConnectors: []
+tactics:
+  - InitialAccess
+  - Persistence
+  - PrivilegeEscalation
+  - Discovery
+relevantTechniques:
+  - T1078.004
+  - T1098
+  - T1087.004
+query: |-
+  // Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  // Tables: CloudAuditEvents, EntraIdSpnSignInEvents, GraphAPIAuditEvents
+  // Licenses by table: CloudAuditEvents: Defender for Cloud; EntraIdSpnSignInEvents: Entra ID P2; GraphAPIAuditEvents: per Defender product
+  // Needs the tables and licenses above.
+  // Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+  // ---
+  // H01-01 (Variante A - Defender XDR / ISOC): workload identity (Service Principal e Managed Identity).
+  // Three branches: R1 P3 new origin with success | R2 P2 isolated credential/role change | R3 P1 chain (<= 60 min; fast <= 15 min) + 24 h P2.
+  // Previous failure and "3+ resources" are score MODIFIERS, never gates.
+  // Variant A has NO AuditLogs: StageConfirmed is limited to "Attempt" or "Effect confirmed" (only with
+  // toint(ResponseStatusCode) 2xx em GraphAPIAuditEvents; ResponseStatusCode e string no XDR).
+  // Mudanca de MI/ARM: CloudAuditEvents (roleAssignments/write); papel de app: GraphAPIAuditEvents (appRoleAssignments).
+  // ExposureContext = "Unknown" until the type of EntityIds for SPN is validated (M5).
+  // validate in the tenant: join key GraphAPIAuditEvents <-> EntraIdSpnSignInEvents (ApplicationId vs ServicePrincipalId;
+  //   UniqueTokenIdentifier; the id in RequestUri can be the objectId of the application, not of the SP). Also validate IsManagedIdentity and
+  //   the "caller" key in CloudAuditEvents.RawEventData.
+  // The logic is in the function ANTIARTEX_XDR_H01_01, installed by this solution (Parsers/ANTIARTEX_XDR_H01_01.yaml), with its sources and comments.
+  ANTIARTEX_XDR_H01_01
+  | extend IpAddr = iff(PrimaryEntity !contains "/" and (isnotnull(parse_ipv4(PrimaryEntity)) or isnotempty(parse_ipv6(PrimaryEntity))), PrimaryEntity, ""), AccountName = extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, PrimaryEntity), AadUserId = iff(PrimaryEntity matches regex @"^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$", PrimaryEntity, "")
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+  - entityType: Account
+    fieldMappings:
+      - identifier: AadUserId
+        columnName: AadUserId
+version: '3.5.1'

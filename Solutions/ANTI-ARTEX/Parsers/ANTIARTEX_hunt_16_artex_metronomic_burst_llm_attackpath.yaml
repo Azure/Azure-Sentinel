@@ -1,0 +1,385 @@
+id: f4b15e70-6983-5474-b7e1-448e991d8dfa
+Function:
+  Title: 'ANTI-ARTEX hunt 16: Metronomic cadence, tool bursts, LLM failover and attack path'
+  Version: '3.5.1'
+  LastUpdated: '2026-12-29'
+Category: Microsoft Sentinel Parser
+FunctionName: ANTIARTEX_hunt_16_artex_metronomic_burst_llm_attackpath
+FunctionAlias: ANTIARTEX_hunt_16_artex_metronomic_burst_llm_attackpath
+FunctionQuery: |-
+  // Anti-ARTEX v8.0 - Hunt 16 (Variant B: Microsoft Sentinel / Log Analytics)
+  // Super Behavioral Hunt: Metronomic Cadence (15s/30s/60s/300s/600s with +-25% jitter margin & anti-cron entropy filter),
+  // Agentic Host Tool Bursts & Noise-Profile Flags (ARTEX BaaRai/ARTEX egress/noise_profile.go, antipoll.go, pace.go),
+  // Multi-LLM API Traffic & Failover Correlation (llmpool/pool.go + provider.go), and 5-Stage Directed Attack Path (S1..S5).
+  // Zero false silence: emits explicit Coverage row when no findings match or expected tables are missing.
+  // Primary public sources:
+  // - BaaRai/ARTEX source (scheduler.go, engine.go, dnslog_oob.go, egress.go, pace.go, noise_profile.go, antipoll.go, provider.go, llmpool/pool.go): https://github.com/BaaRai/ARTEX
+  // - poimodev/artex Defensive Guide: https://github.com/poimodev/artex/blob/main/docs/defense-en.md
+  // - Microsoft Security Blog ARTEX (25 Nov 2026): https://www.microsoft.com/en-us/security/blog/2026/11/25/what-defenders-need-to-know-artex-agentic-ai-framework-threat-actors-abuse/
+  // - Microsoft Security Blog Supply Chain AOF (14 Dec 2026): https://www.microsoft.com/en-us/security/blog/2026/12/14/agentic-offensive-framework-used-software-supply-chain-attack-affecting-hundreds/
+  // - Azure/Azure-Sentinel AIModelApiTrafficFromServers.yaml: https://github.com/Azure/Azure-Sentinel/blob/master/Hunting%20Queries/CommonSecurityLog/AIModelApiTrafficFromServers.yaml
+  // - ThreatDefence/artex-detections: https://github.com/ThreatDefence/artex-detections
+  //
+  let Lookback = 24h;
+  let ProxyIps = split(replace_string("0.0.0.0", " ", ""), ",");
+  let ExpectedSources = dynamic(["DeviceProcessEvents", "DeviceNetworkEvents", "CommonSecurityLog", "W3CIISLog", "AppServiceHTTPLogs", "AGWAccessLogs", "AzureDiagnostics", "AzureActivity", "SigninLogs", "SecurityAlert"]);
+  let EgressSet = coalesce(toscalar(
+      union isfuzzy=true
+          (datatable(Ip:string)[]),
+          (print Ip = ProxyIps | mv-expand Ip = Ip to typeof(string)),
+          (_GetWatchlist("EgressIPs") | extend Ip = trim(" ", tolower(coalesce(tostring(column_ifexists("SearchKey", "")), tostring(column_ifexists("EgressIp", "")), ""))) | project Ip)
+      | extend Ip = trim(" ", tolower(Ip))
+      | where isnotempty(Ip) and Ip != "0.0.0.0"
+      | summarize make_set(Ip, 2000)), dynamic([]));
+  //
+  // Regexes grounded in BaaRai/ARTEX source code and public detection research
+  let ReconOffTools = dynamic(["nmap", "nmap.exe", "naabu", "masscan", "nuclei", "nuclei.exe", "httpx", "katana", "ffuf", "ffuf.exe", "dalfox", "gobuster", "feroxbuster", "sqlmap", "sqlmap.py", "hydra", "kerbrute", "netexec", "nxc", "curl", "curl.exe", "wget", "wget.exe", "nc", "ncat", "netcat", "whoami", "whoami.exe", "nltest", "nltest.exe", "ipconfig", "ipconfig.exe", "ss", "netstat", "netstat.exe", "arp", "arp.exe", "az", "aws", "kubectl", "jq", "rg", "playwright"]);
+  let AgentCliRx = @"(?i)(@anthropic-ai[/\\]claude-code|@qwen-code[/\\]|@openai[/\\]codex|kimi[-_]cli|opencode-ai|\b(claude|codex|qwen|kimi|opencode|hermes)(\.exe|\.cmd|\.js)?\b|--provider\s+cairn|artex-[0-9]{3,6}\b|hexstrike|pentagi)";
+  let NoiseProfileFlagRx = @"(?i)(--max-rate\s+(2|5|20)\b|-rate-limit\s+(2|5|20)\b|\s-rl\s+(2|5|20)\b|--delay=0?\.5\b|--max-retries\s+[12]\b)";
+  let ArtexHostArtifactRx = @"(?i)(artex-pace|artex-exec-|__artex-exec-drop|127\.0\.0\.1:8788|localhost:8788|mitmproxy-ca-cert\.pem|artex-selfupdate|artex-enrich/|norma/[0-9])";
+  let SleepLoopRx = @"(?i)(^|[;&|\s])(sleep\s+[0-9]+|start-sleep\s+(-s|-seconds)?\s*[0-9]+|timeout\s+/t\s+[0-9]+)";
+  let LlmHostsAll = dynamic([
+      "api.anthropic.com", "api.openai.com", "generativelanguage.googleapis.com", "api.mistral.ai", "api.x.ai",
+      "api.deepseek.com", "dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com", "dashscope-us.aliyuncs.com",
+      "open.bigmodel.cn", "api.z.ai", "api.moonshot.cn", "api.moonshot.ai", "api.kimi.com", "code.kimi.com", "api.kimi.ai",
+      "api.minimax.io", "api.minimax.cn", "api.minimaxi.com", "ark.cn-beijing.volces.com", "api.siliconflow.cn", "api.siliconflow.com",
+      "openrouter.ai", "api.novita.ai", "api.together.xyz", "api.groq.com"
+  ]);
+  let ImdsCredRx = @"(?i)(169\.254\.169\.254|/metadata/identity/oauth2/token|/latest/meta-data/iam/security-credentials|\.aws[/\\]credentials|\.azure[/\\]msal_token_cache|\.kube[/\\]config)";
+  //
+  // Source presence probe (anti false silence)
+  let ObservedProbe = union isfuzzy=true
+      (datatable(Src:string)[]),
+      (DeviceProcessEvents | where TimeGenerated >= ago(Lookback) | take 1 | project Src = "DeviceProcessEvents"),
+      (DeviceNetworkEvents | where TimeGenerated >= ago(Lookback) | take 1 | project Src = "DeviceNetworkEvents"),
+      (CommonSecurityLog | where TimeGenerated >= ago(Lookback) | take 1 | project Src = "CommonSecurityLog"),
+      (W3CIISLog | where TimeGenerated >= ago(Lookback) | take 1 | project Src = "W3CIISLog"),
+      (AppServiceHTTPLogs | where TimeGenerated >= ago(Lookback) | take 1 | project Src = "AppServiceHTTPLogs"),
+      (AGWAccessLogs | where TimeGenerated >= ago(Lookback) | take 1 | project Src = "AGWAccessLogs"),
+      (AzureDiagnostics | where TimeGenerated >= ago(Lookback) | take 1 | project Src = "AzureDiagnostics"),
+      (AzureActivity | where TimeGenerated >= ago(Lookback) | take 1 | project Src = "AzureActivity"),
+      (SigninLogs | where TimeGenerated >= ago(Lookback) | take 1 | project Src = "SigninLogs"),
+      (SecurityAlert | where TimeGenerated >= ago(Lookback) | take 1 | project Src = "SecurityAlert")
+  | summarize Obs = make_set(Src);
+  let ObservedSources = coalesce(toscalar(ObservedProbe | project Obs), dynamic([]));
+  let MissingSources = set_difference(ExpectedSources, ObservedSources);
+  //
+  // Normalized host process stream (MDE primary + Windows 4688 fallback)
+  let HostProcs = materialize(union isfuzzy=true
+      (datatable(TimeGenerated:datetime, Host:string, Account:string, Proc:string, Cmd:string, ParentProc:string, ParentCmd:string)[]),
+      (DeviceProcessEvents
+       | where TimeGenerated >= ago(Lookback)
+       | project TimeGenerated = coalesce(Timestamp, TimeGenerated), Host = tolower(tostring(DeviceName)), Account = tolower(tostring(AccountName)),
+                 Proc = tolower(tostring(FileName)), Cmd = tostring(ProcessCommandLine),
+                 ParentProc = tolower(tostring(InitiatingProcessFileName)), ParentCmd = tostring(InitiatingProcessCommandLine)),
+      (SecurityEvent
+       | where TimeGenerated >= ago(Lookback) and EventID == 4688
+       | project TimeGenerated, Host = tolower(tostring(Computer)), Account = tolower(tostring(split(Account, @"\")[-1])),
+                 Proc = tolower(tostring(split(NewProcessName, @"\")[-1])), Cmd = tostring(CommandLine),
+                 ParentProc = tolower(tostring(split(ParentProcessName, @"\")[-1])), ParentCmd = "")
+  | where isnotempty(Host)
+  // Exact copies of one event count once.
+  | summarize by TimeGenerated, Host, Account, Proc, Cmd, ParentProc, ParentCmd);
+  //
+  // Platform traffic on loopback is removed only by its own signature, never all of 127.0.0.1: App Service Always On
+  // (GET / every five minutes, https://learn.microsoft.com/en-us/azure/app-service/configure-common). Loopback requests up to
+  // two minutes after SenseIR.exe ran a DataCollection script stay visible: web logs do not prove who sent them (P2 with a note).
+  let DefenderCollection = union isfuzzy=true
+      (datatable(HostKey:string)[]),
+      (DeviceProcessEvents
+       | where TimeGenerated >= ago(Lookback) and InitiatingProcessFileName =~ "SenseIR.exe" and (ProcessCommandLine has "DataCollection" or FolderPath has "DataCollection")
+       | extend Full = tolower(DeviceName)
+       | mv-expand Name = pack_array(Full, tostring(split(Full, ".")[0])) to typeof(string)
+       | mv-expand K = range(0, 2)
+       | project HostKey = strcat(Name, "|", tostring(bin(TimeGenerated, 1m) + tolong(K) * 1m)));
+  let CollectionKeys = toscalar(DefenderCollection | summarize make_set(HostKey, 10000));
+  //
+  // Normalized web/proxy stream
+  let WebProxy = materialize(union isfuzzy=true
+      (datatable(TimeGenerated:datetime, SourceIp:string, Target:string, Path:string, Query:string, Status:int, UserAgent:string, Computer:string)[]),
+      (W3CIISLog | where TimeGenerated >= ago(Lookback) | project TimeGenerated, SourceIp = tostring(cIP), Target = tostring(sSiteName), Path = tostring(csUriStem), Query = tostring(csUriQuery), Status = toint(scStatus), UserAgent = tostring(csUserAgent), Computer = tostring(Computer)),
+      (AppServiceHTTPLogs | where TimeGenerated >= ago(Lookback) | project TimeGenerated, SourceIp = tostring(CIp), Target = tostring(CsHost), Path = tostring(CsUriStem), Query = tostring(CsUriQuery), Status = toint(ScStatus), UserAgent = tostring(UserAgent), Computer = ""),
+      (AGWAccessLogs | where TimeGenerated >= ago(Lookback) | project TimeGenerated, SourceIp = tostring(ClientIp), Target = tostring(Host), Path = tostring(RequestUri), Query = "", Status = toint(HttpStatus), UserAgent = tostring(UserAgent), Computer = ""),
+      (CommonSecurityLog | where TimeGenerated >= ago(Lookback) | project TimeGenerated, SourceIp = tostring(SourceIP), Target = tolower(coalesce(tostring(DestinationHostName), tostring(DestinationIP))), Path = tostring(RequestURL), Query = "", Status = toint(coalesce(column_ifexists("FlexNumber1", 0), 0)), UserAgent = tostring(RequestClientApplication), Computer = "")
+  | extend SourceIp = trim(" ", tolower(SourceIp))
+  | where isnotempty(SourceIp)
+  | where array_length(EgressSet) == 0 or not(SourceIp in (EgressSet) or coalesce(ipv4_is_in_any_range(SourceIp, EgressSet), false))
+  | extend Loopback = SourceIp in ("127.0.0.1", "::1")
+  | where not(Loopback and UserAgent == "AlwaysOn" and Path == "/")
+  | extend NearCollect = Loopback and set_has_element(CollectionKeys, strcat(tolower(Computer), "|", tostring(bin(TimeGenerated, 1m))))
+  | summarize by TimeGenerated, SourceIp, Target, Path, Query, Status, UserAgent, NearCollect);
+  let CollectionNear = toscalar(WebProxy | where NearCollect | summarize make_set(SourceIp, 10));
+  //
+  // =========================================================================
+  // PILLAR 1: Metronomic Telemetry (15s/30s/60s/300s/600s +-25% jitter) + Bimodal LLM Rhythm
+  // Anti-FP Guard: REQUIRES target/command entropy (DistinctObjs >= 3). Fixed cron/healthchecks (DistinctObjs < 3) are excluded.
+  // =========================================================================
+  let CadenceStream = union isfuzzy=true
+      (HostProcs
+       | where Proc in (ReconOffTools) or Cmd matches regex SleepLoopRx or Cmd matches regex NoiseProfileFlagRx or Cmd matches regex ArtexHostArtifactRx
+       | project TimeGenerated, EntityKey = strcat("Host:", Host, "|", Account), Plane = "HostCommand", Obj = strcat(Proc, "|", substring(Cmd, 0, 80))),
+      (WebProxy
+       | project TimeGenerated, EntityKey = strcat("IP:", SourceIp), Plane = "WebProxy", Obj = strcat(Target, "|", tostring(split(Path, "?")[0])));
+  //
+  let CadenceTop = CadenceStream
+  | summarize C = count(), ObjN = dcount(Obj) by EntityKey, Plane
+  | where C >= 6 and ObjN >= 3
+  | top 300 by C desc
+  | project EntityKey, Plane;
+  //
+  let P1_Metronomic = CadenceStream
+  | join kind=inner CadenceTop on EntityKey, Plane
+  | sort by EntityKey asc, Plane asc, TimeGenerated asc
+  | extend SessionId = row_window_session(TimeGenerated, 60m, 15m, EntityKey != prev(EntityKey) or Plane != prev(Plane))
+  | extend GapSec = iff(EntityKey == prev(EntityKey) and Plane == prev(Plane) and SessionId == prev(SessionId), datetime_diff("second", TimeGenerated, prev(TimeGenerated)), long(null))
+  | summarize
+      Events = count(),
+      GapCount = countif(isnotnull(GapSec)),
+      DistinctObjs = dcount(Obj),
+      MedGap = round(percentile(GapSec, 50), 2),
+      P25Gap = round(percentile(GapSec, 25), 2),
+      P75Gap = round(percentile(GapSec, 75), 2),
+      AvgGap = round(avg(GapSec), 2),
+      StdGap = round(coalesce(stdev(GapSec), 0.0), 2),
+      FastGaps = countif(isnotnull(GapSec) and GapSec <= 2),
+      ThinkPauses = countif(isnotnull(GapSec) and GapSec between (8 .. 90)),
+      FirstSeen = min(TimeGenerated),
+      LastSeen = max(TimeGenerated),
+      Samples = make_set(Obj, 5)
+      by EntityKey, Plane, SessionId
+  | where DistinctObjs >= 3 and GapCount >= 5
+  | extend
+      IqrGap = round(P75Gap - P25Gap, 2),
+      CvGap = round(StdGap / max_of(AvgGap, 1.0), 3),
+      IqrRatio = round((P75Gap - P25Gap) / max_of(MedGap, 1.0), 3),
+      SpanMinutes = datetime_diff("minute", LastSeen, FirstSeen)
+  | extend
+      ClockBand = case(
+          Events >= 12 and MedGap <= 2.0 and IqrRatio <= 0.50, "BandA_SubSec_TokenBucket",
+          Events >= 6 and CvGap <= 0.25 and IqrRatio <= 0.30 and (MedGap between (11.0 .. 19.0) or MedGap between (23.0 .. 37.0) or MedGap between (48.0 .. 75.0) or MedGap between (240.0 .. 360.0) or MedGap between (510.0 .. 690.0)), "BandB_Metronomic_15s_30s_60s_600s",
+          FastGaps >= 8 and ThinkPauses >= 3, "BandC_Bimodal_LLM_ThinkBurst",
+          "")
+  | where isnotempty(ClockBand)
+  | summarize
+      LastSeen = max(LastSeen),
+      FirstSeen = min(FirstSeen),
+      Events = sum(Events),
+      MaxObjs = max(DistinctObjs),
+      BestBand = take_any(ClockBand),
+      MedGap = min(MedGap),
+      MinCv = min(CvGap),
+      MinIqrRatio = min(IqrRatio),
+      FastGaps = sum(FastGaps),
+      ThinkPauses = sum(ThinkPauses),
+      SpanMinutes = max(SpanMinutes),
+      Samples = make_set(Samples, 5)
+      by EntityKey, Plane
+  | project
+      Priority = iff(MaxObjs >= 10 and (BestBand == "BandB_Metronomic_15s_30s_60s_600s" or BestBand == "BandC_Bimodal_LLM_ThinkBurst"), "P2", "P2"),
+      Affected = tostring(split(EntityKey, "|")[0]),
+      Finding = strcat("Metronomic or bimodal cadence with target/command variation (", BestBand, "; Median=", MedGap, "s, CV=", MinCv, ", DistinctObjs=", MaxObjs, ")"),
+      Action = "Confirm this is not an approved scanner or automation; correlate with LLM API egress and Attack Path stages before isolating",
+      Evidence = strcat("Band=", BestBand, "; Plane=", Plane, "; MedGapSec=", MedGap, "; CV=", MinCv, "; IqrRatio=", MinIqrRatio, "; FastGaps=", FastGaps, "; ThinkPauses=", ThinkPauses, "; DistinctObjs=", MaxObjs, "; SpanMinutes=", SpanMinutes, "; Samples=", tostring(Samples)),
+      LastSeen,
+      Events,
+      Area = "Metronomic Cadence & Attack Path",
+      WhereToLook = "Hunt 16 > Pillar 1 (Metronomic & Bimodal Cadence)",
+      StageConfirmed = "Probing",
+      ChainKey = EntityKey,
+      FirstSeen;
+  //
+  // =========================================================================
+  // PILLAR 2: Host Tool Bursts, ARTEX noise_profile Flags, MITM Proxy Artifacts & Sleep Loops
+  // =========================================================================
+  // P1 is decided inside one 15-minute window (flag and tool count together), and that window is the evidence.
+  let P2_HostWindows = HostProcs
+  | where Proc in (ReconOffTools) or Cmd matches regex AgentCliRx or ParentCmd matches regex AgentCliRx or Cmd matches regex NoiseProfileFlagRx or Cmd matches regex ArtexHostArtifactRx or Cmd matches regex SleepLoopRx
+  | extend Win15 = bin(TimeGenerated, 15m)
+  | summarize
+      LastSeen = max(TimeGenerated),
+      Events = count(),
+      DistinctTools = dcountif(Proc, Proc in (ReconOffTools)),
+      Tools = make_set_if(Proc, Proc in (ReconOffTools), 10),
+      HasAgentCli = countif(Cmd matches regex AgentCliRx or ParentCmd matches regex AgentCliRx) > 0,
+      HasNoiseFlags = countif(Cmd matches regex NoiseProfileFlagRx and Proc in (ReconOffTools)) > 0,
+      HasHostArtifact = countif(Cmd matches regex ArtexHostArtifactRx) > 0,
+      SleepLoops = countif(Cmd matches regex SleepLoopRx),
+      DistinctCmds = dcount(substring(Cmd, 0, 100)),
+      Parents = make_set(ParentProc, 5),
+      SampleCmd = take_anyif(substring(Cmd, 0, 160), isnotempty(Cmd))
+      by Host, Account, Win15
+  | where HasHostArtifact or HasNoiseFlags or (HasAgentCli and DistinctTools >= 2) or (DistinctTools >= 4) or (SleepLoops >= 2 and DistinctTools >= 2 and DistinctCmds >= 3)
+  | extend WindowP1 = HasHostArtifact or ((HasAgentCli or HasNoiseFlags) and DistinctTools >= 2);
+  //
+  let P2_HostBehavior = P2_HostWindows
+  | sort by Host asc, Account asc, WindowP1 desc, DistinctTools desc, Win15 desc
+  | where Host != prev(Host, 1, "") or Account != prev(Account, 1, "")
+  | join kind=inner (P2_HostWindows | summarize LastAll = max(LastSeen), EventsAll = sum(Events) by Host, Account) on Host, Account
+  | project
+      Priority = iff(WindowP1, "P1", "P2"),
+      Affected = strcat("Host: ", Host),
+      Finding = strcat("Agentic host command execution (tools=", DistinctTools, ", noiseProfileFlags=", tostring(HasNoiseFlags), ", hostArtifact=", tostring(HasHostArtifact), ", agentCLI=", tostring(HasAgentCli), ")"),
+      Action = "Confirm formal Red Team authorization; otherwise isolate host, preserve command history and audit touched credentials",
+      Evidence = strcat("MaxTools=", DistinctTools, "; Account=", Account, "; Tools=", tostring(Tools), "; Parents=", tostring(Parents), "; NoiseFlags=", tostring(HasNoiseFlags), "; HostArtifact=", tostring(HasHostArtifact), "; AgentCLI=", tostring(HasAgentCli), "; SleepLoops=", SleepLoops, "; Window=", Win15, "; Sample=", SampleCmd),
+      LastSeen = LastAll,
+      Events = EventsAll,
+      Area = "Metronomic Cadence & Attack Path",
+      WhereToLook = "Hunt 16 > Pillar 2 (Host ToolBurst & Noise Profile)",
+      // An artefact or tool run shows an attempt; it does not show that the effect happened.
+      StageConfirmed = "Attempt",
+      ChainKey = strcat("Host:", Host, "|", Account);
+  //
+  // =========================================================================
+  // PILLAR 3: Multi-LLM API Egress & Failover Correlation (llmpool/pool.go + provider.go)
+  // Correlates outbound LLM API calls (including >=2 provider failover) with host recon/tool execution
+  // =========================================================================
+  let LlmNet = union isfuzzy=true
+      (datatable(TimeGenerated:datetime, Host:string, DestHost:string, DestPort:int, Proc:string, Account:string)[]),
+      (DeviceNetworkEvents
+       | where TimeGenerated >= ago(Lookback)
+       | extend DestHost = tolower(coalesce(tostring(RemoteUrl), tostring(RemoteIP))), DestPort = toint(RemotePort)
+       | where DestHost has_any (LlmHostsAll) or DestPort == 11434
+       | project TimeGenerated = coalesce(Timestamp, TimeGenerated), Host = tolower(tostring(DeviceName)), DestHost, DestPort, Proc = tolower(tostring(InitiatingProcessFileName)), Account = tolower(tostring(column_ifexists("InitiatingProcessAccountName", "")))),
+      (CommonSecurityLog
+       | where TimeGenerated >= ago(Lookback)
+       | extend DestHost = tolower(coalesce(tostring(DestinationHostName), extract(@"https?://([^/:]+)", 1, tostring(RequestURL)))), DestPort = toint(DestinationPort)
+       | where DestHost has_any (LlmHostsAll) or DestPort == 11434
+       | project TimeGenerated, Host = tolower(coalesce(tostring(SourceHostName), tostring(SourceIP))), DestHost, DestPort, Proc = tolower(tostring(RequestClientApplication)), Account = "")
+  | where isnotempty(Host)
+  | extend ProviderHost = coalesce(extract(@"([a-z0-9.-]+\.(com|ai|cn|io|xyz))", 1, DestHost), iff(DestPort == 11434, "ollama:11434", DestHost));
+  //
+  let HostExecSummary = HostProcs
+  | where Proc in (ReconOffTools) or Cmd matches regex ImdsCredRx or Cmd matches regex NoiseProfileFlagRx
+  | summarize ExecEvents = count(), ExecTools = dcount(Proc), ExecLast = max(TimeGenerated), ExecSample = make_set(Proc, 6) by Host;
+  //
+  let P3_MultiLlm = LlmNet
+  | extend Win30 = bin(TimeGenerated, 30m)
+  | summarize
+      LastSeen = max(TimeGenerated),
+      FirstSeen = min(TimeGenerated),
+      Events = count(),
+      DistinctProviders = dcount(ProviderHost),
+      Providers = make_set(ProviderHost, 8),
+      Clients = make_set(Proc, 6),
+      Accounts = make_set(Account, 20)
+      by Host, Win30
+  | join kind=leftouter HostExecSummary on Host
+  | extend ExecEvents = coalesce(ExecEvents, 0), ExecTools = coalesce(ExecTools, 0)
+  | where (DistinctProviders >= 2 and ExecTools >= 2) or (Events >= 10 and ExecTools >= 3) or (DistinctProviders >= 3 and Events >= 15)
+  | summarize
+      LastSeen = max(LastSeen),
+      Events = sum(Events),
+      MaxProviders = max(DistinctProviders),
+      Providers = make_set(Providers, 8),
+      Clients = make_set(Clients, 6),
+      ExecTools = max(ExecTools),
+      ExecEvents = max(ExecEvents),
+      Accounts = make_set(Accounts, 20)
+      by Host
+  | project
+      Priority = iff((MaxProviders >= 2 and ExecTools >= 2) or (ExecTools >= 3 and Events >= 10), "P1", "P2"),
+      Affected = strcat("Host: ", Host),
+      Finding = strcat("Multi-LLM API correlation (", MaxProviders, " providers) with host command/tool execution (", ExecTools, " tools)"),
+      Action = "Verify whether host is an authorized dev workstation; servers or runners failing over across LLM APIs while running recon require isolation and key review",
+      Evidence = strcat("Providers(", MaxProviders, ")=", tostring(Providers), "; Clients=", tostring(Clients), "; ExecTools=", ExecTools, "; ExecEvents=", ExecEvents),
+      LastSeen,
+      Events,
+      Area = "Multi-LLM APIs & Failover",
+      WhereToLook = "Hunt 16 > Pillar 3 (Multi-LLM Failover & Execution)",
+      StageConfirmed = iff(ExecTools >= 2, "Attempt", "Probing"),
+      Host,
+      Accounts;
+  //
+  // =========================================================================
+  // PILLAR 4: Directed 5-Stage Attack Path (S1..S5) per Entity in Dynamic 60m Session
+  // Mirrors ARTEX Dual-Graph + Shared Todolist progression
+  // =========================================================================
+  let WebOrdered = WebProxy
+  | sort by SourceIp asc, Target asc, TimeGenerated asc
+  | extend IsRecovery = (prev(SourceIp) == SourceIp and prev(Target) == Target and prev(Status) >= 400 and Status between (200 .. 299) and datetime_diff("second", TimeGenerated, prev(TimeGenerated)) between (1 .. 120))
+  | where IsRecovery
+  | project TimeGenerated, EntityKey = strcat("IP:", SourceIp), Stage = "S2_Probe_Adapt", Detail = strcat(Target, ":", Path);
+  //
+  let PathEvents = union isfuzzy=true
+      (P1_Metronomic | project TimeGenerated = LastSeen, EntityKey = ChainKey, Stage = "S1_Recon_Enrich", Detail = Finding, StartedAt = FirstSeen),
+      (WebOrdered),
+      (HostProcs | where Cmd matches regex ImdsCredRx | project TimeGenerated, EntityKey = strcat("Host:", Host, "|", Account), Stage = "S3_Cred_Token", Detail = substring(Cmd, 0, 100)),
+      (union isfuzzy=true
+          (datatable(TimeGenerated:datetime, Actor:string, Op:string)[]),
+          (AzureDiagnostics | where TimeGenerated >= ago(Lookback) and ResourceProvider == "MICROSOFT.KEYVAULT" and OperationName in ("SecretGet", "SecretList", "KeyGet") | project TimeGenerated, Actor = coalesce(tostring(column_ifexists("identity_claim_upn_s", "")), tostring(CallerIPAddress)), Op = OperationName),
+          (AZKVAuditLogs | where TimeGenerated >= ago(Lookback) and OperationName in~ ("SecretGet", "SecretList", "KeyGet") | project TimeGenerated, Actor = coalesce(tostring(column_ifexists("Identity", "")), tostring(column_ifexists("CallerIpAddress", ""))), Op = OperationName)
+       | where isnotempty(Actor)
+       | extend Win15 = bin(TimeGenerated, 15m)
+       | summarize C = count(), LastT = max(TimeGenerated) by Actor, Win15
+       | where C >= 10
+       | project TimeGenerated = LastT, EntityKey = iff(Actor matches regex @"^[0-9a-f.:]+$", strcat("IP:", tolower(Actor)), strcat("ID:", tolower(Actor))), Stage = "S3_Cred_Token", Detail = strcat("KeyVaultBurst=", C)),
+      (P2_HostBehavior | project TimeGenerated = LastSeen, EntityKey = ChainKey, Stage = "S4_Exec_ToolBurst", Detail = Finding),
+      (P3_MultiLlm | where Priority == "P1" | mv-expand Account = Accounts to typeof(string) | project TimeGenerated = LastSeen, EntityKey = strcat("Host:", Host, "|", Account), Stage = "S4_Exec_ToolBurst", Detail = Finding),
+      (union isfuzzy=true
+          (datatable(TimeGenerated:datetime, Actor:string, Op:string)[]),
+          (AzureActivity | where TimeGenerated >= ago(Lookback) and ActivityStatusValue =~ "Success" and OperationNameValue has_any ("roleAssignments/write", "listKeys", "runCommand", "publishxml", "diagnosticSettings/delete") | project TimeGenerated, Actor = tolower(coalesce(tostring(Caller), tostring(CallerIpAddress))), Op = OperationNameValue)
+       | where isnotempty(Actor)
+       | project TimeGenerated, EntityKey = iff(Actor matches regex @"^[0-9a-f.:]+$", strcat("IP:", Actor), strcat("ID:", Actor)), Stage = "S5_Lateral_Impact", Detail = Op);
+  //
+  let P4_AttackPath = PathEvents
+  | summarize by TimeGenerated, EntityKey, Stage, Detail, StartedAt
+  | sort by EntityKey asc, TimeGenerated asc
+  | extend SessionId = row_window_session(TimeGenerated, 60m, 20m, EntityKey != prev(EntityKey))
+  | summarize
+      FirstSeen = min(TimeGenerated),
+      LastSeen = max(TimeGenerated),
+      Events = count(),
+      StageCount = dcount(Stage),
+      Stages = make_set(Stage, 5),
+      Details = make_set(Detail, 5),
+      ReconAt = minif(coalesce(StartedAt, TimeGenerated), Stage in ("S1_Recon_Enrich", "S2_Probe_Adapt")),
+      CredAt = minif(TimeGenerated, Stage == "S3_Cred_Token"),
+      ActAt = maxif(TimeGenerated, Stage in ("S4_Exec_ToolBurst", "S5_Lateral_Impact")),
+      Succeeded = countif(Stage == "S5_Lateral_Impact")
+      by EntityKey, SessionId
+  | where StageCount >= 2
+  // A chain is recon or probe before execution or impact, with any credential access in between, on the same link key.
+  | extend Ordered = coalesce(ReconAt <= ActAt and (isnull(CredAt) or (ReconAt <= CredAt and CredAt <= ActAt)), false), SpanMinutes = datetime_diff("minute", LastSeen, FirstSeen)
+  | summarize
+      LastSeen = max(LastSeen),
+      Events = sum(Events),
+      MaxStages = max(StageCount),
+      MinSpan = min(SpanMinutes),
+      Stages = make_set(Stages, 5),
+      Details = make_set(Details, 5),
+      Chains = countif(Ordered and StageCount >= 3 and EntityKey startswith "Host:"),
+      Effects = countif(Ordered and StageCount >= 3 and Succeeded > 0 and EntityKey startswith "Host:")
+      by EntityKey
+  | project
+      Priority = iff(Chains > 0, "P1", "P2"),
+      Affected = tostring(split(EntityKey, "|")[0]),
+      Finding = iff(Chains > 0, strcat("Ordered agentic Attack Path (", MaxStages, "/5 stages in ", MinSpan, " min: ", tostring(Stages), ")"), strcat("Co-occurring stages without proven order or host link (", MaxStages, "/5 in ", MinSpan, " min: ", tostring(Stages), ")")),
+      Action = iff(Chains > 0, "Treat as potential multi-stage automated intrusion; revoke credentials/sessions, isolate affected host and audit reached assets", "Lead only: check the evidence and the link between events before containing"),
+      Evidence = strcat("Stages=", tostring(Stages), "; LinkKey=", EntityKey, "; SpanMinutes=", MinSpan, "; Details=", tostring(Details)),
+      LastSeen,
+      Events,
+      Area = "Agentic Attack Path (Dual-Graph)",
+      WhereToLook = "Hunt 16 > Pillar 4 (Directed 5-Stage Attack Path)",
+      StageConfirmed = iff(Effects > 0, "Effect confirmed", iff(Chains > 0, "Attempt", "Hypothesis"));
+  //
+  let Findings = union isfuzzy=true P1_Metronomic, P2_HostBehavior, P3_MultiLlm, P4_AttackPath;
+  //
+  let CoverageRow = print _p = 1
+  | extend FindingCount = toscalar(Findings | count)
+  | where FindingCount == 0
+  | project
+      Priority = "Coverage",
+      Affected = "Workspace Telemetry",
+      Finding = strcat("Hunt 16 found no matches in window. ObservedSources=", array_length(ObservedSources), "/", array_length(ExpectedSources), "; missing=", tostring(MissingSources)),
+      Action = "Verify whether missing sources are expected in this environment; missing telemetry never proves absence of attack",
+      Evidence = strcat("Observed=", tostring(ObservedSources), "; Missing=", tostring(MissingSources)),
+      LastSeen = now(),
+      Events = long(0),
+      Area = "Telemetry Coverage",
+      WhereToLook = "Hunt 16 > Coverage",
+      StageConfirmed = "Control";
+  //
+  union (Findings | order by case(Priority == "P1", 1, Priority == "P2", 2, 3) asc, LastSeen desc | take 99), CoverageRow
+  | extend Near = set_has_element(CollectionNear, extract(@"^IP:\s*(.*)$", 1, Affected))
+  | project Priority = iff(Near and Priority == "P1", "P2", Priority), Affected, Finding, Action, Evidence = iff(Near, strcat(Evidence, "; loopback near a Defender collection (SenseIR), origin not proven"), Evidence), LastSeen, Events, Area, WhereToLook, StageConfirmed = case(StageConfirmed == "Effect confirmed", "Effect confirmed", StageConfirmed == "Attempt", "Attempt", StageConfirmed == "Control", "Control", StageConfirmed == "Hypothesis", "Hypothesis", StageConfirmed)
+  | order by case(Priority == "P1", 1, Priority == "P2", 2, 3) asc, LastSeen desc

@@ -1,0 +1,50 @@
+id: '7d2948f5-0936-5a51-9834-156398881f79'
+name: 'ANTI-ARTEX XDR D02: Command then protection change on the same device'
+description: 'Identifies a command that weakens Defender or removes shadow copies, followed by a protection change. Runs only in Defender XDR advanced hunting, with the workspace connected to the Defender portal.'
+description-detailed: |-
+  Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  Tables: DeviceEvents, DeviceProcessEvents, DeviceRegistryEvents
+
+  A command line added a Defender exclusion, turned protection off, changed another Defender preference or removed shadow copies and, within the following 15 minutes, the same device set a value under Windows Defender Exclusions or raised a Defender disabled event. This is a time correlation, not proof that the command caused the change. Column Correlation: temporal_same_class when a change of the command's class was seen, temporal_only otherwise (preference and shadow copy commands have no change of their class). A tampering attempt alone does not match. Each result is anchored on the command event (Timestamp and ReportId). Derived from the ANTI-ARTEX 8.0 hunt H04-01. Check change approval before acting.
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceEvents
+      - DeviceProcessEvents
+      - DeviceRegistryEvents
+tactics:
+  - DefenseEvasion
+  - Impact
+relevantTechniques:
+  - T1562.001
+  - T1490
+query: |-
+  let LookbackWindow = 24h;
+  let CorrelWindowMin = 15;
+  let TamperProcs =
+      union isfuzzy=true (datatable(Timestamp:datetime, DeviceId:string, DeviceName:string, InitiatingProcessFileName:string, ProcessCommandLine:string, ReportId:long)[]),
+      (DeviceProcessEvents | where Timestamp >= ago(LookbackWindow) | project Timestamp, DeviceId, DeviceName, InitiatingProcessFileName, ProcessCommandLine, ReportId)
+      | where ProcessCommandLine has_any ("Add-MpPreference", "Set-MpPreference", "DisableRealtimeMonitoring", "ExclusionPath", "sc stop WinDefend", "vssadmin delete shadows")
+      | extend TamperClass = case(
+          ProcessCommandLine has "vssadmin", "ShadowCopyDelete",
+          ProcessCommandLine has_any ("ExclusionPath", "ExclusionExtension", "ExclusionProcess", "ExclusionIpAddress"), "DefenderExclusion",
+          ProcessCommandLine has "sc stop WinDefend" or ProcessCommandLine matches regex @"(?i)-Disable[a-z]+[\s:]+(\$true|1)\b", "DefenderDisableOrStop",
+          "DefenderPreferenceChange")
+      | project DeviceId, DeviceName, ProcTime = Timestamp, ParentFile = InitiatingProcessFileName, TamperClass, ReportId;
+  let TamperEffects =
+      union isfuzzy=true
+      (datatable(DeviceId:string, EffectTime:datetime, EffectType:string)[]),
+      (DeviceRegistryEvents | where Timestamp >= ago(LookbackWindow) and ActionType == "RegistryValueSet" and RegistryKey has @"Windows Defender\Exclusions" | project DeviceId, EffectTime = Timestamp, EffectType = "RegistryExclusionWrite"),
+      (DeviceEvents | where Timestamp >= ago(LookbackWindow) and ActionType in~ ("TamperingAttempt", "DefenderDisabled") | project DeviceId, EffectTime = Timestamp, EffectType = ActionType);
+  TamperProcs
+  | join kind=inner (TamperEffects | where not(EffectType =~ "TamperingAttempt")) on DeviceId
+  | where EffectTime >= ProcTime and EffectTime <= ProcTime + CorrelWindowMin * 1m
+  | extend EffectClass = iff(EffectType == "RegistryExclusionWrite", "DefenderExclusion", "DefenderDisableOrStop")
+  | summarize EffectTime = min(EffectTime), EffectTypes = make_set(EffectType, 5), TamperClasses = make_set(TamperClass, 5), SameClass = countif(EffectClass == TamperClass) by ProcTime, ReportId, DeviceId, DeviceName, ParentFile
+  | project Timestamp = ProcTime, ReportId, DeviceId, DeviceName, ParentFile, TamperClasses, EffectTypes, EffectTime, Correlation = iff(SameClass > 0, "temporal_same_class", "temporal_only")
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: FullName
+        columnName: DeviceName
+version: '3.5.1'

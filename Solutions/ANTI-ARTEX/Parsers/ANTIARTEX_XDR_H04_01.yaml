@@ -1,0 +1,288 @@
+id: 3f5a1970-4a91-5b26-911f-49e8261b5378
+Function:
+  Title: 'ANTI-ARTEX XDR H04-01: Hijacked signed updaters, supply chain and ClickFix'
+  Version: '3.5.1'
+  LastUpdated: '2026-12-29'
+Category: Microsoft Sentinel Parser
+FunctionName: ANTIARTEX_XDR_H04_01
+FunctionAlias: ANTIARTEX_XDR_H04_01
+FunctionQuery: |-
+  // Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  // Tables: DeviceEvents, DeviceFileCertificateInfo, DeviceFileEvents, DeviceNetworkEvents, DeviceProcessEvents, DeviceRegistryEvents, ExposureGraphNodes
+  // Licenses by table: DeviceEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceFileCertificateInfo: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceFileEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceNetworkEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceProcessEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceRegistryEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); ExposureGraphNodes: Microsoft Security Exposure Management
+  // Needs the tables and licenses above.
+  // Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+  // ---
+  // HuntId: H04-01 (Variant A - Microsoft Defender XDR / ISOC Advanced Hunting)
+  // Scope: Hijacked Signed Updater / Supply Chain (SerDia/DEUTZ pattern), ClickFix,
+  //        and Defender Tampering with process-instance & temporal ordering.
+  // Pure ASCII per Constitution L13. Sanitizes command evidence (L12: no raw ProcessCommandLine).
+  // R2 fixes: DeviceFileCertificateInfo signer check, endswith extension filter, ordered pre-agg join,
+  //           corroborated network for ClickFix P1, Registry/DefenderDisabled confirmation for Tamper P1,
+  //           dynamic ObservedSources/MissingSources with empty datatable fallback.
+  //
+  let LookbackWindow = 24h;
+  let RapidRedeliveryWindowMin = 120;
+  let RapidRedeliveryWindow = RapidRedeliveryWindowMin * 1m;
+  let CorrelWindowMin = 15;
+  let ExpectedSourcesList = dynamic(["DeviceProcessEvents", "DeviceFileEvents", "DeviceNetworkEvents", "DeviceRegistryEvents", "DeviceEvents", "DeviceFileCertificateInfo", "ExposureGraphNodes"]);
+  //
+  let KnownUpdaterPatterns = dynamic(["updater", "update.exe", "serdia", "autoupdate", "patcher", "setup", "msiexec.exe"]);
+  let SuspiciousChildren = dynamic(["wscript.exe", "cscript.exe", "powershell.exe", "pwsh.exe", "mshta.exe", "cmd.exe", "rundll32.exe", "regsvr32.exe", "curl.exe", "bitsadmin.exe", "certutil.exe"]);
+  let LlmApiDomains = dynamic(["api.deepseek.com", "open.bigmodel.cn", "api.x.ai", "api.anthropic.com", "api.openai.com"]);
+  //
+  let SourceProbe =
+      union isfuzzy=true
+      (datatable(Src:string)[]),
+      (DeviceProcessEvents | where Timestamp >= ago(LookbackWindow) | take 1 | project Src = "DeviceProcessEvents"),
+      (DeviceFileEvents | where Timestamp >= ago(LookbackWindow) | take 1 | project Src = "DeviceFileEvents"),
+      (DeviceNetworkEvents | where Timestamp >= ago(LookbackWindow) | take 1 | project Src = "DeviceNetworkEvents"),
+      (DeviceRegistryEvents | where Timestamp >= ago(LookbackWindow) | take 1 | project Src = "DeviceRegistryEvents"),
+      (DeviceEvents | where Timestamp >= ago(LookbackWindow) | take 1 | project Src = "DeviceEvents"),
+      (DeviceFileCertificateInfo | where Timestamp >= ago(LookbackWindow) | take 1 | project Src = "DeviceFileCertificateInfo"),
+      (ExposureGraphNodes | take 1 | project Src = "ExposureGraphNodes")
+      | summarize Observed = make_set(Src);
+  let ObservedList = coalesce(toscalar(SourceProbe | project Observed), dynamic([]));
+  let MissingList = set_difference(ExpectedSourcesList, ObservedList);
+  let BaseCoverage = case(array_length(ObservedList) == 0, "Blind", array_length(MissingList) == 0, "Partial", "Partial");
+  //
+  let DeviceExposure =
+      union isfuzzy=true (datatable(NodeId:string, EntityIds:dynamic, NodeProperties:dynamic)[]), (ExposureGraphNodes)
+      | mv-expand Entity = EntityIds
+      | where tostring(Entity.type) == "DeviceInventoryId"
+      | extend DeviceId = tostring(Entity.id)
+      | where isnotempty(DeviceId)
+      | extend RawInet = coalesce(
+          tolower(tostring(NodeProperties.rawData.IsInternetFacing)),
+          tolower(tostring(NodeProperties.rawData.exposedToInternet)))
+      | summarize
+          ExposureContext = case(
+              countif(RawInet == "true") > 0, "Exposed",
+              countif(RawInet == "false") > 0, "NotExposed",
+              "Unknown")
+        by DeviceId;
+  //
+  let SignedBinaries =
+      union isfuzzy=true (datatable(DeviceId:string, SHA1:string, Signer:string, IsTrusted:bool, IsSigned:bool, Timestamp:datetime)[]),
+      (DeviceFileCertificateInfo | where Timestamp >= ago(7d) and IsSigned == true and isnotempty(SHA1) | project DeviceId, SHA1, Signer, IsTrusted, IsSigned, Timestamp)
+      | summarize Signer = any(Signer), IsTrusted = max(toint(IsTrusted)) by DeviceId, SHA1;
+  //
+  let UpdaterDrops =
+      union isfuzzy=true (datatable(Timestamp:datetime, ActionType:string, DeviceId:string, DeviceName:string, FileName:string, SHA256:string, InitiatingProcessFileName:string, InitiatingProcessSHA1:string, InitiatingProcessId:long, InitiatingProcessCreationTime:datetime)[]),
+      (DeviceFileEvents | where Timestamp >= ago(LookbackWindow) | project Timestamp, ActionType, DeviceId, DeviceName, FileName, SHA256, InitiatingProcessFileName, InitiatingProcessSHA1, InitiatingProcessId, InitiatingProcessCreationTime)
+      | where ActionType in ("FileCreated", "FileModified")
+      | where tolower(InitiatingProcessFileName) has_any (KnownUpdaterPatterns)
+      | extend FileLower = tolower(FileName)
+      | where FileLower endswith ".vbs" or FileLower endswith ".vbe" or FileLower endswith ".js" or FileLower endswith ".jse"
+           or FileLower endswith ".ps1" or FileLower endswith ".bat" or FileLower endswith ".cmd" or FileLower endswith ".hta"
+           or FileLower endswith ".dll" or FileLower endswith ".exe"
+      | join kind=leftouter SignedBinaries on DeviceId, $left.InitiatingProcessSHA1 == $right.SHA1
+      // Rapid redelivery: a drop counts when it sits in a window of the same updater process with three drops, or two of
+      // different content; an early or late drop outside every such window does not hide the burst.
+      | extend Proc = strcat(DeviceId, "|", InitiatingProcessId, "|", InitiatingProcessCreationTime)
+      | sort by Proc asc, Timestamp asc, SHA256 asc
+      | extend Three = Proc == prev(Proc, 2) and Timestamp - prev(Timestamp, 2) <= RapidRedeliveryWindow,
+               Pair = Proc == prev(Proc) and Timestamp - prev(Timestamp) <= RapidRedeliveryWindow and SHA256 != prev(SHA256)
+      | sort by Proc asc, Timestamp desc, SHA256 desc
+      | extend InWindow = Three or Pair or (Proc == prev(Proc) and (prev(Three) or prev(Pair))) or (Proc == prev(Proc, 2) and prev(Three, 2))
+      | where InWindow
+      | sort by Proc asc, Timestamp asc
+      | extend Episode = row_window_session(Timestamp, 2d, RapidRedeliveryWindow + 1s, Proc != prev(Proc))
+      | summarize
+          DropCount = count(),
+          DistinctHashes = dcount(SHA256),
+          FirstDrop = min(Timestamp),
+          LastDrop = max(Timestamp),
+          DroppedFiles = make_set(FileName, 10),
+          Signer = any(Signer),
+          InitiatorProc = any(InitiatingProcessFileName)
+        by DeviceId, DeviceName, InitiatingProcessId, InitiatingProcessCreationTime, Episode
+      | extend SpanMinutes = datetime_diff("minute", LastDrop, FirstDrop);
+  //
+  let OrderedChildExec =
+      union isfuzzy=true (datatable(Timestamp:datetime, DeviceId:string, ProcessId:long, ProcessCreationTime:datetime, FileName:string, InitiatingProcessFileName:string, InitiatingProcessId:long, InitiatingProcessCreationTime:datetime)[]),
+      (DeviceProcessEvents | where Timestamp >= ago(LookbackWindow) | project Timestamp, DeviceId, ProcessId, ProcessCreationTime, FileName, InitiatingProcessFileName, InitiatingProcessId, InitiatingProcessCreationTime)
+      | where tolower(InitiatingProcessFileName) has_any (KnownUpdaterPatterns) and tolower(FileName) in (SuspiciousChildren)
+      | project DeviceId, ChildTime = Timestamp, ChildPid = ProcessId, ChildStart = ProcessCreationTime, ChildFile = FileName, ParentPid = InitiatingProcessId, ParentStart = InitiatingProcessCreationTime;
+  //
+  let ChildLinkedNet =
+      union isfuzzy=true (datatable(Timestamp:datetime, ActionType:string, DeviceId:string, InitiatingProcessId:long, InitiatingProcessCreationTime:datetime, RemoteIP:string, RemoteUrl:string)[]),
+      (DeviceNetworkEvents | where Timestamp >= ago(LookbackWindow) | project Timestamp, ActionType, DeviceId, InitiatingProcessId, InitiatingProcessCreationTime, RemoteIP, RemoteUrl)
+      | where ActionType == "ConnectionSuccess" and not(ipv4_is_private(RemoteIP))
+      | project DeviceId, NetTime = Timestamp, ChildPid = InitiatingProcessId, ChildStart = InitiatingProcessCreationTime, RemoteIP, RemoteUrl, IsLlm = tolower(RemoteUrl) has_any (LlmApiDomains);
+  //
+  let BranchSupplyChain =
+      UpdaterDrops
+      | join kind=leftouter OrderedChildExec on DeviceId, $left.InitiatingProcessId == $right.ParentPid, $left.InitiatingProcessCreationTime == $right.ParentStart
+      | join kind=leftouter ChildLinkedNet on DeviceId, ChildPid, ChildStart
+      // Children and egress outside the window are flagged, not filtered, so they never remove the updater finding.
+      // A child counts from the first drop of the episode until CorrelWindowMin after its last drop.
+      | extend ChildOk = isnotempty(ChildTime) and datetime_diff("minute", ChildTime, FirstDrop) >= 0 and datetime_diff("minute", ChildTime, LastDrop) <= CorrelWindowMin
+      | extend NetOk = ChildOk and isnotempty(NetTime) and datetime_diff("minute", NetTime, ChildTime) between (0 .. CorrelWindowMin)
+      | summarize
+          DetectionTimeUtc = max(case(NetOk, NetTime, ChildOk, ChildTime, LastDrop)),
+          SpanMinutes = max(SpanMinutes),
+          DropCount = max(DropCount),
+          DistinctHashes = max(DistinctHashes),
+          HasChildExec = countif(ChildOk) > 0,
+          HasLinkedEgress = countif(NetOk) > 0,
+          ChildFiles = make_set_if(ChildFile, ChildOk, 5),
+          EgressIps = make_set_if(RemoteIP, NetOk, 5),
+          LlmHits = countif(NetOk and IsLlm == true),
+          Signer = any(Signer),
+          InitiatorProc = any(InitiatorProc),
+          DroppedFiles = any(DroppedFiles)
+        by DeviceId, DeviceName, InitiatingProcessId, InitiatingProcessCreationTime, FirstDrop
+      | join kind=leftouter DeviceExposure on DeviceId
+      | extend
+          Priority = iff(HasChildExec and HasLinkedEgress and isnotempty(Signer), "P1", "P2"),
+          HuntId = "H04-01-SUPPLYCHAIN",
+          StageConfirmed = iff(HasChildExec and HasLinkedEgress, "Impact/Persistence", "Effect confirmed"),
+          PrimaryEntity = DeviceId,
+          SecondaryEntities = pack("DeviceName", DeviceName, "InitiatorProc", InitiatorProc, "Signer", coalesce(Signer, "Unsigned/Unknown"), "EgressIps", EgressIps),
+          SummaryNaturalEN = strcat("Updater ", InitiatorProc, " on host ", DeviceName, " wrote ", DropCount, " revisions in ", SpanMinutes, " min (hashes=", DistinctHashes, ", child=", tostring(HasChildExec), ", linked egress=", tostring(HasLinkedEgress), ")."),
+          TechnicalEvidence = pack(
+              "SpanMinutes", SpanMinutes,
+              "DropCount", DropCount,
+              "DistinctHashes", DistinctHashes,
+              "DroppedFiles", DroppedFiles,
+              "ChildFiles", ChildFiles,
+              "LlmApiContextHits", LlmHits,
+              "BrowserExtensionsCovered", false,
+              "ExpectedSources", ExpectedSourcesList,
+              "MissingSources", MissingList),
+          ObservedSources = ObservedList,
+          CoverageStatus = BaseCoverage,
+          ExposureContext = coalesce(ExposureContext, "Unknown")
+      | project DetectionTimeUtc, Priority, HuntId, StageConfirmed, PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext;
+  //
+  let ClickFixProcs =
+      union isfuzzy=true (datatable(Timestamp:datetime, DeviceId:string, DeviceName:string, ProcessId:long, ProcessCreationTime:datetime, FileName:string, InitiatingProcessFileName:string, ProcessCommandLine:string)[]),
+      (DeviceProcessEvents | where Timestamp >= ago(LookbackWindow) | project Timestamp, DeviceId, DeviceName, ProcessId, ProcessCreationTime, FileName, InitiatingProcessFileName, ProcessCommandLine)
+      | where tolower(InitiatingProcessFileName) in ("explorer.exe", "msedge.exe", "chrome.exe", "firefox.exe", "brave.exe")
+      | where tolower(FileName) in ("mshta.exe", "powershell.exe", "pwsh.exe", "cmd.exe", "wscript.exe")
+      | extend IndicatorFlags = pack(
+          "HasHttp", ProcessCommandLine has_any ("http://", "https://"),
+          "HasDownloadExec", ProcessCommandLine has_any ("iex", "irm ", "Invoke-WebRequest", "FromBase64String", "-enc", "-EncodedCommand"))
+      | where tobool(IndicatorFlags.HasHttp) or tobool(IndicatorFlags.HasDownloadExec)
+      | project DeviceId, DeviceName, ProcTime = Timestamp, ProcessId, ProcessCreationTime, ParentFile = InitiatingProcessFileName, ChildFile = FileName, IndicatorFlags;
+  //
+  let BranchClickFix =
+      ClickFixProcs
+      | join kind=leftouter ChildLinkedNet on DeviceId, $left.ProcessId == $right.ChildPid, $left.ProcessCreationTime == $right.ChildStart
+      | extend NetOk = isnotempty(NetTime) and datetime_diff("minute", NetTime, ProcTime) between (0 .. CorrelWindowMin)
+      | summarize
+          DetectionTimeUtc = max(iff(NetOk, NetTime, ProcTime)),
+          HasCorrelatedNet = countif(NetOk) > 0,
+          Parents = make_set(ParentFile, 5),
+          Children = make_set(ChildFile, 5),
+          EgressIps = make_set_if(RemoteIP, NetOk, 5),
+          Indicators = make_set(tostring(IndicatorFlags), 5)
+        by DeviceId, DeviceName, ProcessId, ProcessCreationTime
+      | join kind=leftouter DeviceExposure on DeviceId
+      | extend
+          Priority = iff(HasCorrelatedNet, "P1", "P2"),
+          HuntId = "H04-01-CLICKFIX",
+          StageConfirmed = iff(HasCorrelatedNet, "Effect confirmed", "Attempt"),
+          PrimaryEntity = DeviceId,
+          SecondaryEntities = pack("DeviceName", DeviceName, "Parents", Parents, "EgressIps", EgressIps),
+          SummaryNaturalEN = strcat("Possible ClickFix chain on host ", DeviceName, " (network correlated to the process=", tostring(HasCorrelatedNet), ")."),
+          TechnicalEvidence = pack(
+              "ProcessId", ProcessId,
+              "Children", Children,
+              "SanitizedIndicators", Indicators,
+              "HasCorrelatedNet", HasCorrelatedNet,
+              "ExpectedSources", ExpectedSourcesList,
+              "MissingSources", MissingList),
+          ObservedSources = ObservedList,
+          CoverageStatus = BaseCoverage,
+          ExposureContext = coalesce(ExposureContext, "Unknown")
+      | project DetectionTimeUtc, Priority, HuntId, StageConfirmed, PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext;
+  //
+  let TamperProcs =
+      union isfuzzy=true (datatable(Timestamp:datetime, DeviceId:string, DeviceName:string, InitiatingProcessFileName:string, ProcessCommandLine:string)[]),
+      (DeviceProcessEvents | where Timestamp >= ago(LookbackWindow) | project Timestamp, DeviceId, DeviceName, InitiatingProcessFileName, ProcessCommandLine)
+      | where ProcessCommandLine has_any ("Add-MpPreference", "Set-MpPreference", "DisableRealtimeMonitoring", "ExclusionPath", "sc stop WinDefend", "vssadmin delete shadows")
+      | extend TamperClass = case(
+          ProcessCommandLine has "vssadmin", "ShadowCopyDelete",
+          ProcessCommandLine has_any ("ExclusionPath", "ExclusionExtension", "ExclusionProcess", "ExclusionIpAddress"), "DefenderExclusion",
+          ProcessCommandLine has "sc stop WinDefend" or ProcessCommandLine matches regex @"(?i)-Disable[a-z]+[\s:]+(\$true|1)\b", "DefenderDisableOrStop",
+          "DefenderPreferenceChange")
+      | project DeviceId, DeviceName, ProcTime = Timestamp, ParentFile = InitiatingProcessFileName, TamperClass;
+  //
+  // TamperingAttempt is Defender's record that a change was attempted (tamper protection usually blocks it): evidence of the
+  // attempt, not of an effect. https://learn.microsoft.com/en-us/defender-endpoint/tamper-protection-overview
+  let TamperEffects =
+      union isfuzzy=true
+      (datatable(DeviceId:string, EffectTime:datetime, EffectType:string)[]),
+      (DeviceRegistryEvents | where Timestamp >= ago(LookbackWindow) and ActionType == "RegistryValueSet" and RegistryKey has @"Windows Defender\Exclusions" | project DeviceId, EffectTime = Timestamp, EffectType = "RegistryExclusionWrite"),
+      (DeviceEvents | where Timestamp >= ago(LookbackWindow) and ActionType in~ ("TamperingAttempt", "DefenderDisabled") | project DeviceId, EffectTime = Timestamp, EffectType = ActionType);
+  //
+  let BranchTamper =
+      TamperProcs
+      | join kind=leftouter TamperEffects on DeviceId
+      // Events outside the window are flagged, not filtered, so they never remove the command itself.
+      | extend InWindow = isnotempty(EffectTime) and datetime_diff("minute", EffectTime, ProcTime) between (0 .. CorrelWindowMin)
+      // An effect confirms only a command of its own class; a shadow copy command has no Defender effect or attempt.
+      | extend
+          Confirms = InWindow and ((TamperClass == "DefenderExclusion" and EffectType == "RegistryExclusionWrite") or (TamperClass == "DefenderDisableOrStop" and EffectType =~ "DefenderDisabled")),
+          Attempted = InWindow and EffectType =~ "TamperingAttempt" and TamperClass != "ShadowCopyDelete"
+      | summarize
+          DetectionTimeUtc = max(iff(InWindow, EffectTime, ProcTime)),
+          HasConfirmedEffect = countif(Confirms) > 0,
+          DefenderRecordedAttempt = countif(Attempted) > 0,
+          EffectTypes = make_set_if(EffectType, Confirms or Attempted, 5),
+          SeenTypes = make_set_if(EffectType, InWindow, 5),
+          TamperClasses = make_set(TamperClass, 5),
+          Parents = make_set(ParentFile, 5)
+        by DeviceId, DeviceName
+      | extend TemporalOnlyTypes = set_difference(SeenTypes, EffectTypes)
+      | join kind=leftouter DeviceExposure on DeviceId
+      | extend
+          Priority = iff(HasConfirmedEffect, "P1", "P2"),
+          HuntId = "H04-01-DEFENSE-TAMPER",
+          StageConfirmed = iff(HasConfirmedEffect, "Impact/Persistence", "Attempt"),
+          PrimaryEntity = DeviceId,
+          SecondaryEntities = pack("DeviceName", DeviceName, "Parents", Parents),
+          SummaryNaturalEN = strcat("Defender tampering on host ", DeviceName, " (effect confirmed in registry/event=", tostring(HasConfirmedEffect), ", attempt recorded by Defender=", tostring(DefenderRecordedAttempt), ")."),
+          TechnicalEvidence = pack(
+              "TamperClasses", TamperClasses,
+              "EffectTypes", EffectTypes,
+              "TemporalOnlyTypes", TemporalOnlyTypes,
+              "HasConfirmedEffect", HasConfirmedEffect,
+              "DefenderRecordedAttempt", DefenderRecordedAttempt,
+              "ExpectedSources", ExpectedSourcesList,
+              "MissingSources", MissingList),
+          ObservedSources = ObservedList,
+          CoverageStatus = BaseCoverage,
+          ExposureContext = coalesce(ExposureContext, "Unknown")
+      | project DetectionTimeUtc, Priority, HuntId, StageConfirmed, PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext;
+  //
+  let Findings = union BranchSupplyChain, BranchClickFix, BranchTamper;
+  //
+  let CoverageRow =
+      print Placeholder = 1
+      | extend FindingCount = toscalar(Findings | count)
+      | where FindingCount == 0
+      | extend
+          DetectionTimeUtc = now(),
+          Priority = "Coverage",
+          HuntId = "H04-01-COVERAGE",
+          StageConfirmed = "Control",
+          PrimaryEntity = "XDR-Tenant",
+          SecondaryEntities = dynamic({}),
+          SummaryNaturalEN = strcat("H04-01 (XDR) with no findings in the ", toint(LookbackWindow / 1h), " h window. The browser extension branch needs TVM separately."),
+          TechnicalEvidence = pack(
+              "FindingsCount", FindingCount,
+              "LookbackWindow", tostring(LookbackWindow),
+              "BrowserExtensionsCovered", false,
+              "ExpectedSources", ExpectedSourcesList,
+              "MissingSources", MissingList),
+          ObservedSources = ObservedList,
+          CoverageStatus = BaseCoverage,
+          ExposureContext = "Unknown"
+      | project DetectionTimeUtc, Priority, HuntId, StageConfirmed, PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext;
+  //
+  union Findings, CoverageRow
+  | project DetectionTimeUtc, Priority, HuntId, StageConfirmed = case(StageConfirmed == "Effect confirmed", "Effect confirmed", StageConfirmed == "Attempt", "Attempt", StageConfirmed == "Control", "Control", StageConfirmed == "Hypothesis", "Hypothesis", StageConfirmed), PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext
+  | order by Priority asc, DetectionTimeUtc desc

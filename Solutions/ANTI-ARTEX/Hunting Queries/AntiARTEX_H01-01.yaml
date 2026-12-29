@@ -1,0 +1,50 @@
+id: '0e247f83-6ba1-5db0-9828-723a1ed3edd3'
+name: 'ANTI-ARTEX H01-01: Workload identities from new origins'
+description: Identifies service principals and managed identities that sign in from new origins and then probe or change permissions.
+description-detailed: 'App accounts or managed identities signing in from new origins, then probing or changing permissions.'
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - AADManagedIdentitySignInLogs
+      - AADServicePrincipalSignInLogs
+      - AuditLogs
+      - MicrosoftGraphActivityLogs
+  - connectorId: AzureActivity
+    dataTypes:
+      - AzureActivity
+tactics:
+  - InitialAccess
+  - Persistence
+  - PrivilegeEscalation
+  - Discovery
+relevantTechniques:
+  - T1078.004
+  - T1098
+  - T1087.004
+query: |-
+  // H01-01 (Variante B - Sentinel / Log Analytics): workload identity (Service Principal e Managed Identity).
+  // Three mandatory branches (parity with sentinel/rules/01 and 02, which stay unchanged):
+  //   R1 P3: NEW origin with success (no "failure -> success" gate).
+  //   R2 P2: ISOLATED credential/role change (SPN: AuditLogs; MI: AzureActivity roleAssignments/write).
+  //   R3 P1: full chain new origin -> change within 60 min (fast <= 15 min); secondary window 24 h = P2.
+  // Previous failure and "3+ resources" are score MODIFIERS in TechnicalEvidence, NOT gates.
+  // Origin = /24 prefix (IPv4) or approximate /64 (IPv6); ASN is not a reliable column in these logs. Validate in the tenant.
+  // Graph -> sign-in in LA: MicrosoftGraphActivityLogs.SignInActivityId == UniqueTokenIdentifier (own column: UniqueTokenId).
+  // Without ExposureGraph*: ExposureContext = "GraphUnavailable". Validate in the tenant: columns of AADManagedIdentitySignInLogs.
+  // The logic is in the function ANTIARTEX_H01_01, installed by this solution (Parsers/ANTIARTEX_H01_01.yaml), with its sources and comments.
+  ANTIARTEX_H01_01
+  | extend IpAddr = iff(PrimaryEntity !contains "/" and (isnotnull(parse_ipv4(PrimaryEntity)) or isnotempty(parse_ipv6(PrimaryEntity))), PrimaryEntity, ""), AccountName = extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, PrimaryEntity), AadUserId = iff(PrimaryEntity matches regex @"^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$", PrimaryEntity, "")
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+  - entityType: Account
+    fieldMappings:
+      - identifier: AadUserId
+        columnName: AadUserId
+version: '3.5.1'

@@ -1,0 +1,163 @@
+id: 6dacfa88-f4e6-5e1b-8048-638c2a4ad6f6
+Function:
+  Title: 'ANTI-ARTEX XDR H06-01: CI/CD runner token probes and new-origin service principal sign-ins'
+  Version: '3.5.1'
+  LastUpdated: '2026-12-29'
+Category: Microsoft Sentinel Parser
+FunctionName: ANTIARTEX_XDR_H06_01
+FunctionAlias: ANTIARTEX_XDR_H06_01
+FunctionQuery: |-
+  // Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  // Tables: DeviceProcessEvents, EntraIdSpnSignInEvents, ExposureGraphNodes
+  // Licenses by table: DeviceProcessEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); EntraIdSpnSignInEvents: Entra ID P2; ExposureGraphNodes: Microsoft Security Exposure Management
+  // Needs the tables and licenses above.
+  // Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+  // ---
+  // HuntId: H06-01 (Variant A - Microsoft Defender XDR / ISOC Advanced Hunting)
+  // Scope: CI/CD Self-Hosted Runner Abuse (MDE) and New-Origin SPN Sign-In Context.
+  // Pure ASCII per Constitution L13. Sanitizes command evidence (L12: no raw ProcessCommandLine).
+  // R2 fixes: removed routine "az login"/"aws sts" false P1s, grouped strictly by runner process instance,
+  //           labeled new-origin SPN honestly without claiming unverified OIDC proof, empty datatable guards,
+  //           dynamic ObservedSources/MissingSources (GitHub/ADO audit Blind in XDR).
+  //
+  let LookbackWindow = 24h;
+  let ExpectedSourcesList = dynamic(["DeviceProcessEvents", "EntraIdSpnSignInEvents", "ExposureGraphNodes"]);
+  let MissingInXdr = dynamic(["GitHubAuditLogsV2_CL/V3_CL (Blind in XDR - use Sentinel Variant B)", "AzureDevOpsAuditing (Blind in XDR - use Sentinel Variant B)"]);
+  //
+  let RunnerParents = dynamic(["runner.worker.exe", "runner.listener.exe", "agent.worker.exe", "agent.listener.exe", "runner.worker", "agent.worker"]);
+  let HighRiskHarvestTokens = dynamic(["ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "SYSTEM_ACCESSTOKEN", "169.254.169.254", "IDENTITY_ENDPOINT", "ssm send-command"]);
+  //
+  let SourceProbe =
+      union isfuzzy=true
+      (datatable(Src:string)[]),
+      (DeviceProcessEvents | where Timestamp >= ago(LookbackWindow) | take 1 | project Src = "DeviceProcessEvents"),
+      (EntraIdSpnSignInEvents | where Timestamp >= ago(LookbackWindow) | take 1 | project Src = "EntraIdSpnSignInEvents"),
+      (ExposureGraphNodes | take 1 | project Src = "ExposureGraphNodes")
+      | summarize Observed = make_set(Src);
+  let ObservedList = coalesce(toscalar(SourceProbe | project Observed), dynamic([]));
+  // "Never-seen IP" requires sign-in history before the window (Advanced Hunting keeps 30 days).
+  let BaselineSpnOk = toscalar(union isfuzzy=true (datatable(x:long)[]), (EntraIdSpnSignInEvents | where Timestamp between (ago(LookbackWindow + 14d) .. ago(LookbackWindow)) | take 1 | project x = 1) | count) > 0;
+  let MissingList = array_concat(set_difference(ExpectedSourcesList, ObservedList), MissingInXdr, iff(BaselineSpnOk, dynamic([]), dynamic(["Baseline: no SPN sign-ins before the analysed window; new origin not measured"])));
+  let BaseCoverage = iff(array_length(ObservedList) == 0, "Blind", "Partial");
+  //
+  let DeviceExposure =
+      union isfuzzy=true (datatable(NodeId:string, EntityIds:dynamic, NodeProperties:dynamic)[]), (ExposureGraphNodes)
+      | mv-expand Entity = EntityIds
+      | where tostring(Entity.type) == "DeviceInventoryId"
+      | extend DeviceId = tostring(Entity.id)
+      | where isnotempty(DeviceId)
+      | extend RawInet = coalesce(
+          tolower(tostring(NodeProperties.rawData.IsInternetFacing)),
+          tolower(tostring(NodeProperties.rawData.exposedToInternet)))
+      | summarize
+          ExposureContext = case(
+              countif(RawInet == "true") > 0, "Exposed",
+              countif(RawInet == "false") > 0, "NotExposed",
+              "Unknown")
+        by DeviceId;
+  //
+  // Branch 1: Self-hosted runner process instance probing OIDC/IMDS/access tokens directly
+  let BranchRunnerAbuse =
+      union isfuzzy=true (datatable(Timestamp:datetime, DeviceId:string, DeviceName:string, FileName:string, ProcessCommandLine:string, InitiatingProcessFileName:string, InitiatingProcessCommandLine:string, InitiatingProcessId:long, InitiatingProcessCreationTime:datetime)[]),
+      (DeviceProcessEvents | where Timestamp >= ago(LookbackWindow) | project Timestamp, DeviceId, DeviceName, FileName, ProcessCommandLine, InitiatingProcessFileName, InitiatingProcessCommandLine, InitiatingProcessId, InitiatingProcessCreationTime)
+      | where tolower(InitiatingProcessFileName) in (RunnerParents)
+        or tolower(InitiatingProcessCommandLine) has_any ("actions-runner", "agent.worker", "_work")
+      | where ProcessCommandLine has_any (HighRiskHarvestTokens)
+      | extend IndicatorClass = case(
+          ProcessCommandLine has "169.254.169.254" or ProcessCommandLine has "IDENTITY_ENDPOINT", "IMDSOrManagedIdentityTokenProbe",
+          ProcessCommandLine has "ACTIONS_ID_TOKEN_REQUEST", "OidcTokenEndpointHarvest",
+          "RunnerSystemTokenOrSsmAbuse")
+      | summarize
+          FirstEvt = min(Timestamp),
+          LastEvt = max(Timestamp),
+          EventCount = count(),
+          ChildProcs = make_set(FileName, 10),
+          IndicatorClasses = make_set(IndicatorClass, 5)
+        by DeviceId, DeviceName, InitiatingProcessId, InitiatingProcessCreationTime
+      | extend SpanMinutes = datetime_diff("minute", LastEvt, FirstEvt)
+      | join kind=leftouter DeviceExposure on DeviceId
+      | extend
+          DetectionTimeUtc = LastEvt,
+          Priority = iff(EventCount >= 2 or IndicatorClasses has "IMDSOrManagedIdentityTokenProbe", "P1", "P2"),
+          HuntId = "H06-01-RUNNER-SECRET-HARVEST",
+          StageConfirmed = iff(EventCount >= 2, "Effect confirmed", "Attempt"),
+          PrimaryEntity = DeviceId,
+          SecondaryEntities = pack("DeviceName", DeviceName, "RunnerPid", InitiatingProcessId, "ChildProcs", ChildProcs),
+          SummaryNaturalEN = strcat("CI/CD runner on host ", DeviceName, " (PID=", InitiatingProcessId, ") probed the OIDC/IMDS token (", EventCount, " event(s) in ", SpanMinutes, " min)."),
+          TechnicalEvidence = pack(
+              "SpanMinutes", SpanMinutes,
+              "EventCount", EventCount,
+              "IndicatorClasses", IndicatorClasses,
+              "RunnerStartTime", InitiatingProcessCreationTime,
+              "ExpectedSources", ExpectedSourcesList,
+              "MissingSources", MissingList),
+          ObservedSources = ObservedList,
+          CoverageStatus = BaseCoverage,
+          ExposureContext = coalesce(ExposureContext, "Unknown")
+      | project DetectionTimeUtc, Priority, HuntId, StageConfirmed, PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext;
+  //
+  // Branch 2: New-origin SPN multi-resource sign-in (honestly labeled without claiming unverified OIDC proof in XDR)
+  let BaselineSpnIps =
+      union isfuzzy=true (datatable(Timestamp:datetime, ErrorCode:int, ServicePrincipalId:string, IPAddress:string)[]),
+      (EntraIdSpnSignInEvents | where Timestamp between (ago(LookbackWindow + 14d) .. ago(LookbackWindow)) | project Timestamp, ErrorCode, ServicePrincipalId, IPAddress)
+      | where ErrorCode == 0 and isnotempty(ServicePrincipalId) and isnotempty(IPAddress)
+      | distinct ServicePrincipalId, IPAddress;
+  //
+  let BranchSpnNewOrigin =
+      union isfuzzy=true (datatable(Timestamp:datetime, ErrorCode:int, ServicePrincipalId:string, ApplicationId:string, IPAddress:string, ResourceDisplayName:string)[]),
+      (EntraIdSpnSignInEvents | where Timestamp >= ago(LookbackWindow) | project Timestamp, ErrorCode, ServicePrincipalId, ApplicationId, IPAddress, ResourceDisplayName)
+      | where BaselineSpnOk and ErrorCode == 0 and isnotempty(ServicePrincipalId) and isnotempty(IPAddress)
+      | join kind=leftanti BaselineSpnIps on ServicePrincipalId, IPAddress
+      | summarize
+          FirstSignIn = min(Timestamp),
+          LastSignIn = max(Timestamp),
+          SignInCount = count(),
+          SourceIps = make_set(IPAddress, 10),
+          Resources = make_set(ResourceDisplayName, 10)
+        by ServicePrincipalId, ApplicationId
+      | where array_length(Resources) >= 2
+      | extend
+          DetectionTimeUtc = LastSignIn,
+          Priority = "P2",
+          HuntId = "H06-01-SPN-NEW-ORIGIN-CONTEXT",
+          StageConfirmed = "Attempt",
+          PrimaryEntity = ServicePrincipalId,
+          SecondaryEntities = pack("ApplicationId", ApplicationId, "SourceIps", SourceIps, "Resources", Resources),
+          SummaryNaturalEN = strcat("SPN ", ServicePrincipalId, " signed in from a new IP to ", array_length(Resources), " resources. Confirm the CI/CD/OIDC origin in Sentinel (Variant B)."),
+          TechnicalEvidence = pack(
+              "SignInCount", SignInCount,
+              "OidcFederationVerifiedInXdr", false,
+              "ExpectedSources", ExpectedSourcesList,
+              "MissingSources", MissingList),
+          ObservedSources = ObservedList,
+          CoverageStatus = BaseCoverage,
+          ExposureContext = "Unknown"
+      | project DetectionTimeUtc, Priority, HuntId, StageConfirmed, PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext;
+  //
+  let Findings = union BranchRunnerAbuse, BranchSpnNewOrigin;
+  //
+  let CoverageRow =
+      print Placeholder = 1
+      | extend FindingCount = toscalar(Findings | count)
+      | where FindingCount == 0 or not(BaselineSpnOk)
+      | extend
+          DetectionTimeUtc = now(),
+          Priority = "Coverage",
+          HuntId = "H06-01-COVERAGE",
+          StageConfirmed = "Control",
+          PrimaryEntity = "XDR-Tenant",
+          SecondaryEntities = dynamic({}),
+          SummaryNaturalEN = strcat(iff(BaselineSpnOk, "H06-01 (XDR) with no findings on runners/SPN in a window of ", "Baseline unavailable: new SPN origin not measured; window of "), toint(LookbackWindow / 1h), " h. Native GitHub/ADO audit is Blind in XDR."),
+          TechnicalEvidence = pack(
+              "FindingsCount", FindingCount,
+              "LookbackWindow", tostring(LookbackWindow),
+              "ExpectedSources", ExpectedSourcesList,
+              "MissingSources", MissingList),
+          ObservedSources = ObservedList,
+          CoverageStatus = BaseCoverage,
+          ExposureContext = "Unknown"
+      | project DetectionTimeUtc, Priority, HuntId, StageConfirmed, PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext;
+  //
+  union Findings, CoverageRow
+  | project DetectionTimeUtc, Priority, HuntId, StageConfirmed = case(StageConfirmed == "Effect confirmed", "Effect confirmed", StageConfirmed == "Attempt", "Attempt", StageConfirmed == "Control", "Control", StageConfirmed == "Hypothesis", "Hypothesis", StageConfirmed), PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext
+  | order by Priority asc, DetectionTimeUtc desc

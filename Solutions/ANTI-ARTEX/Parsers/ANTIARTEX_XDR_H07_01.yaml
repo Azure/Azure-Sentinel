@@ -1,0 +1,230 @@
+id: e0bb7c02-2833-5a24-ba6e-63b32b072f2d
+Function:
+  Title: 'ANTI-ARTEX XDR H07-01: Shadow AI agents and MCP server credential access'
+  Version: '3.5.1'
+  LastUpdated: '2026-12-29'
+Category: Microsoft Sentinel Parser
+FunctionName: ANTIARTEX_XDR_H07_01
+FunctionAlias: ANTIARTEX_XDR_H07_01
+FunctionQuery: |-
+  // Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  // Tables: AgentsInfo, DeviceNetworkEvents, DeviceProcessEvents, ExposureGraphNodes, GraphAPIAuditEvents
+  // Licenses by table: AgentsInfo: per Defender product; DeviceNetworkEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceProcessEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); ExposureGraphNodes: Microsoft Security Exposure Management; GraphAPIAuditEvents: per Defender product
+  // Needs the tables and licenses above.
+  // Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+  // ---
+  // HuntId: H07-01 (Variant A - Microsoft Defender XDR / ISOC Advanced Hunting)
+  // Scope: Shadow AI Agent Governance (AgentsInfo -> ExposureGraphNodes -> GraphAPIAuditEvents via ServicePrincipalId/AccountObjectId)
+  //        and MCP Server Credential/Download Abuse grouped strictly by (DeviceId, InitiatingProcessId, InitiatingProcessCreationTime).
+  // Pure ASCII per Constitution L13. Sanitizes command evidence (L12: no raw ProcessCommandLine).
+  // R2 fixes: arg_max before filtering, approved AgentId inventory, ServicePrincipalId+AccountObjectId correlation,
+  //           strict parent instance grouping for MCP + network corroboration for P1, empty datatable guards, dynamic ObservedSources.
+  //
+  let LookbackWindow = 24h;
+  let ApprovedAgentIds = dynamic([]);
+  let HasApprovedList = array_length(ApprovedAgentIds) > 0;
+  let McpPatterns = dynamic(["mcp-server", "@modelcontextprotocol", "fastmcp", "mcp.py", "mcp-proxy", "claude-code", "codex", "artex"]);
+  let CredIndicators = dynamic([".aws/credentials", ".azure/", ".kube/config", "id_rsa", "web.config", "169.254.169.254"]);
+  let DownloadIndicators = dynamic(["Invoke-WebRequest", "curl ", "wget ", "bitsadmin", "certutil"]);
+  let ExpectedSourcesList = dynamic(["AgentsInfo", "ExposureGraphNodes", "DeviceProcessEvents", "DeviceNetworkEvents", "GraphAPIAuditEvents"]);
+  //
+  let SourceProbe =
+      union isfuzzy=true
+      (datatable(Src:string)[]),
+      (AgentsInfo | take 1 | project Src = "AgentsInfo"),
+      (ExposureGraphNodes | take 1 | project Src = "ExposureGraphNodes"),
+      (DeviceProcessEvents | where Timestamp >= ago(LookbackWindow) | take 1 | project Src = "DeviceProcessEvents"),
+      (DeviceNetworkEvents | where Timestamp >= ago(LookbackWindow) | take 1 | project Src = "DeviceNetworkEvents"),
+      (GraphAPIAuditEvents | where Timestamp >= ago(LookbackWindow) | take 1 | project Src = "GraphAPIAuditEvents")
+      | summarize Observed = make_set(Src);
+  let ObservedList = coalesce(toscalar(SourceProbe | project Observed), dynamic([]));
+  let MissingList = set_difference(ExpectedSourcesList, ObservedList);
+  let BaseCoverage = case(array_length(ObservedList) == 0, "Blind", array_length(MissingList) == 0, "Complete", "Partial");
+  //
+  let AgentExposure =
+      union isfuzzy=true (datatable(NodeId:string, NodeProperties:dynamic)[]), (ExposureGraphNodes | project NodeId, NodeProperties)
+      | extend MetaAgentId = tostring(NodeProperties.rawData.aiAgentMetadata.id)
+      | where isnotempty(MetaAgentId)
+      | extend RawInet = coalesce(
+          tolower(tostring(NodeProperties.rawData.IsInternetFacing)),
+          tolower(tostring(NodeProperties.rawData.exposedToInternet)))
+      | summarize
+          NodeIds = make_set(NodeId, 5),
+          ExposureContext = case(
+              countif(RawInet == "true") > 0, "Exposed",
+              countif(RawInet == "false") > 0, "NotExposed",
+              "Unknown")
+        by AgentIdStr = MetaAgentId;
+  //
+  // Branch 1: Latest snapshot first (arg_max), then filter unapproved agents + correlate Graph by ServicePrincipalId OR AccountObjectId
+  let LatestAgents =
+      union isfuzzy=true (datatable(Timestamp:datetime, AgentId:string, AgentName:string, EntraAgentId:string, Platform:string, LifecycleStatus:string)[]),
+      (AgentsInfo | project Timestamp, AgentId = tostring(AgentId), AgentName = tostring(coalesce(column_ifexists("Name", ""), column_ifexists("AgentName", ""))), EntraAgentId = tostring(coalesce(column_ifexists("EntraAgentID", ""), column_ifexists("EntraAgentId", ""))), Platform = tostring(Platform), LifecycleStatus = tostring(LifecycleStatus))
+      | where isnotempty(AgentId)
+      | summarize arg_max(Timestamp, *) by AgentIdStr = AgentId
+      | where array_length(ApprovedAgentIds) == 0 or not(AgentIdStr in (ApprovedAgentIds));
+  //
+  let AgentGraphActivity =
+      union isfuzzy=true (datatable(Timestamp:datetime, ResponseStatusCode:string, RequestUri:string, RequestMethod:string, ServicePrincipalId:string, AccountObjectId:string)[]),
+      (GraphAPIAuditEvents | where Timestamp >= ago(LookbackWindow) | project Timestamp, ResponseStatusCode, RequestUri, RequestMethod, ServicePrincipalId, AccountObjectId)
+      | where toint(ResponseStatusCode) between (200 .. 299)
+      | extend PrincipalKey = coalesce(ServicePrincipalId, AccountObjectId)
+      | where isnotempty(PrincipalKey)
+      | summarize
+          LastGraphCall = max(Timestamp),
+          GraphCalls = count(),
+          PrivWrites = countif(RequestMethod in ("POST", "PATCH", "PUT", "DELETE") and RequestUri has_any ("/applications", "/servicePrincipals", "/roleAssignments", "/messageRules")),
+          SensitiveReads = countif(RequestUri has_any ("/messages", "/drive", "/secrets", "/roleAssignments"))
+        by EntraAgentId = PrincipalKey;
+  //
+  let BranchShadowAi =
+      LatestAgents
+      | join kind=leftouter AgentExposure on AgentIdStr
+      | join kind=leftouter AgentGraphActivity on EntraAgentId
+      | extend HasPrivWrite = coalesce(PrivWrites, 0) > 0
+      // Without an approved list only privileged writers are findings; the others are counted in one inventory row.
+      | where HasApprovedList or HasPrivWrite
+      | extend
+          DetectionTimeUtc = coalesce(LastGraphCall, Timestamp, now()),
+          Priority = iff(HasPrivWrite, "P1", "P2"),
+          HuntId = "H07-01-SHADOW-AI-AGENT",
+          StageConfirmed = iff(HasPrivWrite, "Effect confirmed", "Probing"),
+          PrimaryEntity = AgentIdStr,
+          SecondaryEntities = pack("AgentName", AgentName, "EntraAgentId", EntraAgentId, "Platform", Platform, "NodeIds", NodeIds),
+          SummaryNaturalEN = strcat("AI agent", iff(HasApprovedList, " outside the approved inventory", ""), " (", AgentName, ", platform=", Platform, ").", iff(HasApprovedList, "", " No approved agent list defined; fill ApprovedAgentIds."), " Privileged Graph writes=", coalesce(PrivWrites, 0), ", sensitive reads=", coalesce(SensitiveReads, 0), "."),
+          TechnicalEvidence = pack(
+              "LifecycleStatus", LifecycleStatus,
+              "GraphCalls", coalesce(GraphCalls, 0),
+              "PrivWrites", coalesce(PrivWrites, 0),
+              "SensitiveReads", coalesce(SensitiveReads, 0),
+              "AtlasMapping", dynamic(["AML.T0051", "AML.T0053", "AML.T0086"]),
+              "OwaspAgentic", dynamic(["ASI01", "ASI02", "ASI03"]),
+              "ExpectedSources", ExpectedSourcesList,
+              "MissingSources", MissingList),
+          ObservedSources = ObservedList,
+          CoverageStatus = BaseCoverage,
+          ExposureContext = coalesce(ExposureContext, "Unknown")
+      | project DetectionTimeUtc, Priority, HuntId, StageConfirmed, PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext;
+  //
+  // Branch 2: MCP Server grouped strictly by parent instance (DeviceId + InitiatingProcessId + InitiatingProcessCreationTime)
+  let DeviceExposure =
+      union isfuzzy=true (datatable(NodeId:string, EntityIds:dynamic, NodeProperties:dynamic)[]), (ExposureGraphNodes | project NodeId, EntityIds, NodeProperties)
+      | mv-expand Entity = EntityIds
+      | where tostring(Entity.type) == "DeviceInventoryId"
+      | extend DeviceId = tostring(Entity.id)
+      | where isnotempty(DeviceId)
+      | extend RawInet = coalesce(
+          tolower(tostring(NodeProperties.rawData.IsInternetFacing)),
+          tolower(tostring(NodeProperties.rawData.exposedToInternet)))
+      | summarize
+          ExposureContext = case(
+              countif(RawInet == "true") > 0, "Exposed",
+              countif(RawInet == "false") > 0, "NotExposed",
+              "Unknown")
+        by DeviceId;
+  //
+  let McpChildProcs =
+      union isfuzzy=true (datatable(Timestamp:datetime, DeviceId:string, DeviceName:string, ProcessId:long, ProcessCreationTime:datetime, FileName:string, ProcessCommandLine:string, InitiatingProcessFileName:string, InitiatingProcessCommandLine:string, InitiatingProcessId:long, InitiatingProcessCreationTime:datetime)[]),
+      (DeviceProcessEvents | where Timestamp >= ago(LookbackWindow) | project Timestamp, DeviceId, DeviceName, ProcessId, ProcessCreationTime, FileName, ProcessCommandLine, InitiatingProcessFileName, InitiatingProcessCommandLine, InitiatingProcessId, InitiatingProcessCreationTime)
+      | where tolower(InitiatingProcessCommandLine) has_any (McpPatterns)
+         or tolower(InitiatingProcessFileName) has_any ("mcp", "artex")
+      | extend HasCredTarget = ProcessCommandLine has_any (CredIndicators), HasNetDownload = ProcessCommandLine has_any (DownloadIndicators)
+      | where HasCredTarget or HasNetDownload
+      | extend IndicatorClass = case(HasCredTarget and HasNetDownload, "CredAndDownload", HasCredTarget, "CredPathTarget", "DownloadUtility")
+      | project DeviceId, DeviceName, ChildTime = Timestamp, ProcessId, ProcessCreationTime, ChildFile = FileName, ParentFile = InitiatingProcessFileName, InitiatingProcessId, InitiatingProcessCreationTime, IndicatorClass;
+  //
+  let McpChildNet =
+      union isfuzzy=true (datatable(Timestamp:datetime, ActionType:string, DeviceId:string, InitiatingProcessId:long, InitiatingProcessCreationTime:datetime, RemoteIP:string)[]),
+      (DeviceNetworkEvents | where Timestamp >= ago(LookbackWindow) | project Timestamp, ActionType, DeviceId, InitiatingProcessId, InitiatingProcessCreationTime, RemoteIP)
+      | where ActionType == "ConnectionSuccess" and not(ipv4_is_private(RemoteIP))
+      | project DeviceId, NetTime = Timestamp, ProcessId = InitiatingProcessId, ProcessCreationTime = InitiatingProcessCreationTime, RemoteIP;
+  //
+  let BranchMcpToolAbuse =
+      McpChildProcs
+      | join kind=leftouter McpChildNet on DeviceId, ProcessId, ProcessCreationTime
+      // Network evidence outside the 15 min window is cleared, not filtered out: the child stays as a P2 attempt.
+      | extend NetTime = iff(datetime_diff("minute", NetTime, ChildTime) between (0 .. 15), NetTime, datetime(null))
+      | extend SameChildCredAndEgress = (IndicatorClass in ("CredPathTarget", "CredAndDownload") and isnotempty(NetTime))
+      | summarize
+          FirstEvt = min(ChildTime),
+          LastEvt = max(coalesce(NetTime, ChildTime)),
+          ExecCount = dcount(ProcessCreationTime),
+          HasLinkedEgress = countif(isnotempty(NetTime)) > 0,
+          HasSameChildCredAndEgress = countif(SameChildCredAndEgress) > 0,
+          IndicatorClasses = make_set(IndicatorClass, 5),
+          ChildFiles = make_set(ChildFile, 5),
+          EgressIps = make_set_if(RemoteIP, isnotnull(NetTime), 5),
+          ParentFile = any(ParentFile)
+        by DeviceId, DeviceName, InitiatingProcessId, InitiatingProcessCreationTime
+      | extend SpanMinutes = datetime_diff("minute", LastEvt, FirstEvt)
+      | join kind=leftouter DeviceExposure on DeviceId
+      | extend
+          DetectionTimeUtc = LastEvt,
+          Priority = iff(HasSameChildCredAndEgress, "P1", "P2"),
+          HuntId = "H07-01-MCP-CRED-OR-DOWNLOAD",
+          StageConfirmed = iff(HasLinkedEgress, "Effect confirmed", "Attempt"),
+          PrimaryEntity = DeviceId,
+          SecondaryEntities = pack("DeviceName", DeviceName, "ParentFile", ParentFile, "ParentPid", InitiatingProcessId, "EgressIps", EgressIps),
+          SummaryNaturalEN = strcat("MCP instance (PID=", InitiatingProcessId, ") on host ", DeviceName, " started credential/download activity (linked egress=", tostring(HasLinkedEgress), ")."),
+          TechnicalEvidence = pack(
+              "SpanMinutes", SpanMinutes,
+              "ExecCount", ExecCount,
+              "ParentCreationTime", InitiatingProcessCreationTime,
+              "IndicatorClasses", IndicatorClasses,
+              "ChildFiles", ChildFiles,
+              "HasLinkedEgress", HasLinkedEgress,
+              "AtlasMapping", dynamic(["AML.T0053", "AML.T0086"]),
+              "ExpectedSources", ExpectedSourcesList,
+              "MissingSources", MissingList),
+          ObservedSources = ObservedList,
+          CoverageStatus = BaseCoverage,
+          ExposureContext = coalesce(ExposureContext, "Unknown")
+      | project DetectionTimeUtc, Priority, HuntId, StageConfirmed, PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext;
+  //
+  let InventoryXdr =
+      LatestAgents
+      | join kind=leftouter AgentGraphActivity on EntraAgentId
+      | where not(HasApprovedList) and coalesce(PrivWrites, 0) == 0
+      | summarize Agents = count(), Names = make_set(AgentName, 20)
+      | where Agents > 0
+      | extend
+          DetectionTimeUtc = now(),
+          Priority = "Info",
+          HuntId = "H07-01-SHADOW-AI-AGENT",
+          StageConfirmed = "Control",
+          PrimaryEntity = "Agent inventory",
+          SecondaryEntities = pack("Names", Names),
+          SummaryNaturalEN = strcat("AI agent: ", Agents, " agent(s) in the inventory with no privileged write observed. No approved agent list defined; fill ApprovedAgentIds."),
+          TechnicalEvidence = pack("Agents", Agents, "Names", Names, "ExpectedSources", ExpectedSourcesList, "MissingSources", MissingList),
+          ObservedSources = ObservedList,
+          CoverageStatus = BaseCoverage,
+          ExposureContext = "Unknown"
+      | project DetectionTimeUtc, Priority, HuntId, StageConfirmed, PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext;
+  //
+  let Findings = union BranchShadowAi, BranchMcpToolAbuse;
+  //
+  let CoverageRow =
+      print Placeholder = 1
+      | extend FindingCount = toscalar(Findings | count)
+      | where FindingCount == 0
+      | extend
+          DetectionTimeUtc = now(),
+          Priority = "Coverage",
+          HuntId = "H07-01-COVERAGE",
+          StageConfirmed = "Control",
+          PrimaryEntity = "XDR-Tenant",
+          SecondaryEntities = dynamic({}),
+          SummaryNaturalEN = strcat("H07-01 (XDR) with no Shadow AI or MCP abuse findings in the ", toint(LookbackWindow / 1h), " h window."),
+          TechnicalEvidence = pack(
+              "FindingsCount", FindingCount,
+              "LookbackWindow", tostring(LookbackWindow),
+              "ExpectedSources", ExpectedSourcesList,
+              "MissingSources", MissingList),
+          ObservedSources = ObservedList,
+          CoverageStatus = BaseCoverage,
+          ExposureContext = "Unknown"
+      | project DetectionTimeUtc, Priority, HuntId, StageConfirmed, PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext;
+  //
+  union Findings, InventoryXdr, CoverageRow
+  | project DetectionTimeUtc, Priority, HuntId, StageConfirmed = case(StageConfirmed == "Effect confirmed", "Effect confirmed", StageConfirmed == "Attempt", "Attempt", StageConfirmed == "Control", "Control", StageConfirmed == "Hypothesis", "Hypothesis", StageConfirmed), PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext
+  | order by case(Priority == "P1", 1, Priority == "P2", 2, 3) asc, DetectionTimeUtc desc

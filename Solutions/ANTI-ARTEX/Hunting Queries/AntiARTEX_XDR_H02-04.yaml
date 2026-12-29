@@ -1,0 +1,55 @@
+id: '1729c35d-7bde-50be-b1bf-57a9eda51ad8'
+name: 'ANTI-ARTEX XDR H02-04: Linux and non-IIS web server compromise'
+description: 'Identifies non-IIS web servers with shell bursts, web shells, cron jobs or reverse shells. Runs only in Defender XDR advanced hunting, with the workspace connected to the Defender portal.'
+description-detailed: |-
+  Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  Tables: DeviceFileEvents, DeviceInfo, DeviceNetworkEvents, DeviceProcessEvents, ExposureGraphNodes
+  Licenses by table: DeviceFileEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceInfo: Defender for Endpoint (or Defender for Servers); DeviceNetworkEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceProcessEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); ExposureGraphNodes: Microsoft Security Exposure Management
+  Needs the tables and licenses above.
+  Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceFileEvents
+      - DeviceInfo
+      - DeviceNetworkEvents
+      - DeviceProcessEvents
+tactics:
+  - InitialAccess
+  - Execution
+  - Persistence
+relevantTechniques:
+  - T1190
+  - T1059.004
+  - T1505.003
+  - T1053.003
+query: |-
+  // Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  // Tables: DeviceFileEvents, DeviceInfo, DeviceNetworkEvents, DeviceProcessEvents, ExposureGraphNodes
+  // Licenses by table: DeviceFileEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceInfo: Defender for Endpoint (or Defender for Servers); DeviceNetworkEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceProcessEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); ExposureGraphNodes: Microsoft Security Exposure Management
+  // Needs the tables and licenses above.
+  // Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+  // ---
+  // H02-04 | Variante A (Defender XDR / ISOC Advanced Hunting) | Lote 2
+  // Servidores web Linux/Windows no MDE (nginx, apache2, httpd, php-fpm, java/Tomcat, node, dotnet/Kestrel) gerando burst de
+  // shells/interpreters (sh, bash, python, curl, wget) within 5-15 min, corroborated by a write to webroot/cron/systemd or by an
+  // outbound connection (reverse shell) to a public IP. prev() measures the cadence between children of the same parent process.
+  // Contrato Dual de 12 campos. Valores de enum em ASCII (ex.: "Impact/Persistence", "Hypothesis").
+  // Noise filters for dotnet/node/java (build, npm, maven) are calibration parameters, not proof of absence of attack.
+  // The logic is in the function ANTIARTEX_XDR_H02_04, installed by this solution (Parsers/ANTIARTEX_XDR_H02_04.yaml), with its sources and comments.
+  ANTIARTEX_XDR_H02_04
+  | extend IpAddr = iff(PrimaryEntity !contains "/" and (isnotnull(parse_ipv4(PrimaryEntity)) or isnotempty(parse_ipv6(PrimaryEntity))), PrimaryEntity, ""), AccountName = extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, PrimaryEntity), HostName = tostring(SecondaryEntities.DeviceName)
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+  - entityType: Host
+    fieldMappings:
+      - identifier: FullName
+        columnName: HostName
+version: '3.5.1'

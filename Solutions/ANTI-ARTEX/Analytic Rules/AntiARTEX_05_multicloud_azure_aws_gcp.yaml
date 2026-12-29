@@ -1,0 +1,137 @@
+id: '54d07a81-aae9-5f3a-b4a4-48a69d2b0ee7'
+name: 'ANTI-ARTEX: Azure and AWS control plane persistence and log tampering'
+description: 'Identifies Azure control plane persistence and log tampering (role assignments, VM RunCommand, storage keys, publishing profiles, privileged AKS pods, diagnostic settings deletion), AWS persistence in CloudTrail and High GuardDuty findings.'
+severity: High
+status: Available
+requiredDataConnectors:
+  - connectorId: AWS
+    dataTypes:
+      - AWSCloudTrail
+  - connectorId: AWSS3
+    dataTypes:
+      - AWSCloudTrail
+      - AWSGuardDuty
+  - connectorId: AzureActivity
+    dataTypes:
+      - AzureActivity
+  - connectorId: AzureKubernetes
+    dataTypes:
+      - AKSAuditAdmin
+queryFrequency: '1h'
+queryPeriod: '3h'
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Persistence
+  - PrivilegeEscalation
+  - DefenseEvasion
+relevantTechniques:
+  - T1098
+  - T1078
+  - T1562
+query: |-
+  let Lookback = 3h;
+  let AzRows = union isfuzzy=true
+  (datatable(TimeGenerated:datetime, Actor:string, Op:string, Resource:string, Sig:string, Ing:datetime)[]),
+  (AzureActivity
+  | where TimeGenerated >= ago(Lookback) and ActivityStatusValue in~ ("Success", "Succeeded")
+  | where OperationNameValue has_any (
+  "Microsoft.Authorization/roleAssignments/write",
+  "Microsoft.Insights/diagnosticSettings/delete",
+  "Microsoft.OperationalInsights/workspaces/delete",
+  "Microsoft.Storage/storageAccounts/listKeys/action",
+  "Microsoft.Compute/virtualMachines/runCommand/action",
+  "Microsoft.Web/sites/publishxml/action",
+  "Microsoft.KeyVault/vaults/accessPolicies/write")
+  | project TimeGenerated, Actor = coalesce(Caller, CallerIpAddress), Op = OperationNameValue, Resource = _ResourceId, Sig = iff(OperationNameValue has_any ("diagnosticSettings/delete", "workspaces/delete"), "LogTamper", "ControlPlaneAction"), Ing = ingestion_time()),
+  (AKSAuditAdmin
+  | where TimeGenerated >= ago(Lookback) and Stage !in~ ("RequestReceived", "ResponseStarted")
+  | where Verb == "create" and ObjectRef.resource == "pods" and tostring(RequestObject) has_any ('"privileged":true', '"hostPID":true', '"hostPath"')
+  | extend Accepted = toint(ResponseStatus.code) between (200 .. 299)
+  | project TimeGenerated, Actor = tostring(User.username), Op = iff(Accepted, "AKS Privileged Pod Create", "AKS Privileged Pod Create Refused"), Resource = tostring(ObjectRef.namespace), Sig = iff(Accepted, "PrivPod", "RefusedPod"), Ing = ingestion_time())
+  | where isnotempty(Actor)
+  | summarize Ing = min(Ing) by TimeGenerated, Actor, Op, Resource, Sig;
+  let Grants=AzRows|where Op has "roleAssignments"|project Actor,GrantAt=TimeGenerated,S=tostring(split(tolower(Resource),"/providers/microsoft.authorization")[0]);
+  let Linked=AzRows|where Op has_any ("listKeys","runCommand","publishxml","accessPolicies")|join kind=inner Grants on Actor
+  |extend R=tolower(Resource)
+  |where TimeGenerated>=GrantAt and datetime_diff('minute',TimeGenerated,GrantAt)<=60 and isnotempty(S) and (R==S or R startswith strcat(S,"/"))
+  |project Actor,G=tostring(split(R,"/providers/")[0])|distinct Actor,G|extend Linked=true;
+  let C_Cloud_Azure = AzRows
+  | summarize LastSeen = max(TimeGenerated), Events = count(), Ops = make_set(Op, 8), Sigs = make_set(Sig, 4), Targets = make_set(Resource, 4), Ing = max(Ing) by Actor, G = tostring(split(tolower(Resource), "/providers/")[0])
+  | lookup kind=leftouter Linked on Actor, G
+  | project Ing,
+  Priority = iff(Sigs has_any ("LogTamper", "PrivPod") or Linked == true, "P1", "P2"),
+  Affected = strcat("Azure Actor: ", Actor),
+  Finding = iff(Sigs has "LogTamper", "Diagnostic settings or log workspace deletion in Azure control plane",
+  iff(Sigs has "PrivPod", "Privileged or host-access pod created in AKS", iff(Sigs has "RefusedPod", "Privileged or host-access pod creation refused or without a success response in AKS", "Sensitive Azure resource actions (RBAC, listKeys, RunCommand or App Service)"))),
+  Action = iff(Sigs has "RefusedPod" and not(Sigs has "PrivPod"),
+  "No pod confirmed as created: check who asked and why, and review that credential",
+  "Confirm change authorization; if unauthorized, revoke actor credential, restore diagnostics/RBAC and rotate storage keys"),
+  Evidence = strcat("Ops=", tostring(Ops), "; Targets=", tostring(Targets)),
+  LastSeen,
+  Events,
+  Area = "Cloud (Azure)",
+  WhereToLook = "Hunt by area > Cloud (Azure Resources & AKS)";
+  let C_Cloud_Aws = union isfuzzy=true
+  (datatable(TimeGenerated:datetime, Actor:string, Op:string, Target:string, Sig:string, Ing:datetime)[]),
+  (AWSCloudTrail
+  | where TimeGenerated >= ago(Lookback) and isempty(ErrorCode)
+  | where EventName in ("SendCommand", "StartSession", "CreateAccessKey", "AttachUserPolicy", "AttachRolePolicy", "PutRolePolicy", "UpdateAssumeRolePolicy", "StopLogging", "DeleteTrail")
+  | project TimeGenerated, Actor = coalesce(UserIdentityArn, SourceIpAddress), Op = EventName, Target = AWSRegion, Sig = iff(EventName in ("StopLogging", "DeleteTrail"), "AwsLogTamper", iff(EventName in ("SendCommand", "StartSession"), "AwsSsmExec", "AwsIamPersist")), Ing = ingestion_time()),
+  (AWSGuardDuty
+  | where TimeGenerated >= ago(Lookback) and toreal(column_ifexists("Severity", 0)) >= 7.0
+  | project TimeGenerated, Actor = tostring(column_ifexists("AccountId", "AWS")), Op = tostring(column_ifexists("Type", "GuardDutyHigh")), Target = tostring(column_ifexists("Region", "")), Sig = "GuardDutyHigh", Ing = ingestion_time())
+  | where isnotempty(Actor)
+  | summarize Ing = min(Ing) by TimeGenerated, Actor, Op, Target, Sig
+  | summarize LastSeen = max(TimeGenerated), Events = count(), Ops = make_set(Op, 8), Sigs = make_set(Sig, 4), Targets = make_set(Target, 4), Ing = max(Ing) by Actor
+  | project Ing,
+  Priority = iff(Sigs has_any ("AwsLogTamper", "GuardDutyHigh") or (Sigs has "AwsSsmExec" and Sigs has "AwsIamPersist"), "P1", "P2"),
+  Affected = strcat("AWS Actor: ", Actor),
+  Finding = "Critical AWS activity (SSM execution, IAM persistence, CloudTrail tampering or High GuardDuty finding)",
+  Action = "Revoke actor IAM keys/sessions, audit SSM commands and policy changes, re-enable CloudTrail and isolate affected EC2 instances",
+  Evidence = strcat("Signals=", tostring(Sigs), "; Ops=", tostring(Ops), "; Regions=", tostring(Targets)),
+  LastSeen,
+  Events,
+  Area = "Cloud (AWS)",
+  WhereToLook = "Hunt by area > Cloud (AWS CloudTrail & GuardDuty)";
+  union isfuzzy=true C_Cloud_Azure, C_Cloud_Aws
+  | where isnull(Ing) or (Ing > ago(1h) and Ing <= now())
+  | order by Priority asc, LastSeen desc
+  | where Priority in ("P1", "P2")
+  | extend EntityValue = trim(" ", extract(@"^[^:]+:\s*(.*)$", 1, Affected)), EntityKind = extract(@"^([^:]+):", 1, Affected)
+  | extend HostName = iff(EntityKind in ("Host", "Server", "EDR Host"), EntityValue, ""), IpAddr = iff(EntityKind == "IP", EntityValue, ""), AccountName = iff(EntityKind has_any ("Actor", "ServicePrincipal", "ManagedIdentity", "Decoy"), EntityValue, ""), SeverityCol = iff(Priority == "P1", "High", "Medium")
+  | extend TimeGenerated = LastSeen
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: HostName
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountName
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+customDetails:
+  ArtexArea: Area
+  ArtexEvents: Events
+  ArtexWhereToLook: WhereToLook
+alertDetailsOverride:
+  alertDisplayNameFormat: 'ANTI-ARTEX: {{Finding}}'
+  alertDescriptionFormat: '{{Action}}. Evidence: {{Evidence}}'
+  alertSeverityColumnName: SeverityCol
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: false
+    reopenClosedIncident: false
+    lookbackDuration: PT5H
+    matchingMethod: AllEntities
+suppressionEnabled: false
+suppressionDuration: '5h'
+version: '3.5.1'
+kind: Scheduled

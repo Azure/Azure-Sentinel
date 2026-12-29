@@ -1,0 +1,49 @@
+id: '0e734b33-10b4-5014-8cec-bc250bb525f9'
+name: 'ANTI-ARTEX XDR H03-01: Key Vault, storage and database pivot to data plane'
+description: 'Identifies self-granted access or storage key listing followed by reads of secrets, blobs or sensitive databases. Runs only in Defender XDR advanced hunting, with the workspace connected to the Defender portal.'
+description-detailed: |-
+  Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  Tables: CloudAuditEvents, CloudKeyVaultEvents, CloudStorageAggregatedEvents
+  Licenses by table: CloudAuditEvents: Defender for Cloud; CloudKeyVaultEvents: per Defender product; CloudStorageAggregatedEvents: per Defender product
+  Needs the tables and licenses above.
+  Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+requiredDataConnectors: []
+tactics:
+  - CredentialAccess
+  - Collection
+  - PrivilegeEscalation
+relevantTechniques:
+  - T1555.006
+  - T1530
+  - T1098.003
+query: |-
+  // Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  // Tables: CloudAuditEvents, CloudKeyVaultEvents, CloudStorageAggregatedEvents
+  // Licenses by table: CloudAuditEvents: Defender for Cloud; CloudKeyVaultEvents: per Defender product; CloudStorageAggregatedEvents: per Defender product
+  // Needs the tables and licenses above.
+  // Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+  // ---
+  // H03-01 Variante A (Microsoft Defender XDR / ISOC Advanced Hunting) - Key Vault, Storage e Bancos
+  // Occurrence time: Timestamp. Tables: CloudAuditEvents (ARM control plane), CloudKeyVaultEvents,
+  // CloudStorageAggregatedEvents (AGGREGATED signal only). All preview/optional: wrapped in
+  // union isfuzzy=true with an empty datatable so as not to break when the table does not exist in the tenant.
+  // HONEST LIMITS: no AuthenticationType (SAS vs key) and no SQL/Cosmos data plane in XDR. Those branches
+  // stay in MissingSources and CoverageStatus = Partial/Blind; Variant B covers the detail. Exact column names
+  // must be validated in the tenant (documentation check, not operational).
+  // The logic is in the function ANTIARTEX_XDR_H03_01, installed by this solution (Parsers/ANTIARTEX_XDR_H03_01.yaml), with its sources and comments.
+  ANTIARTEX_XDR_H03_01
+  | extend IpAddr = coalesce(iff(PrimaryEntity !contains "/" and (isnotnull(parse_ipv4(PrimaryEntity)) or isnotempty(parse_ipv6(PrimaryEntity))), PrimaryEntity, ""), iff(tostring(SecondaryEntities.CallerIp) !contains "/" and (isnotnull(parse_ipv4(tostring(SecondaryEntities.CallerIp))) or isnotempty(parse_ipv6(tostring(SecondaryEntities.CallerIp)))), tostring(SecondaryEntities.CallerIp), ""), iff(tostring(SecondaryEntities.SrcIp) !contains "/" and (isnotnull(parse_ipv4(tostring(SecondaryEntities.SrcIp))) or isnotempty(parse_ipv6(tostring(SecondaryEntities.SrcIp)))), tostring(SecondaryEntities.SrcIp), "")), AccountName = coalesce(extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, PrimaryEntity), extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, tostring(SecondaryEntities.Caller))), AzureResourceId = iff(PrimaryEntity startswith "/subscriptions/", PrimaryEntity, "")
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+  - entityType: AzureResource
+    fieldMappings:
+      - identifier: ResourceId
+        columnName: AzureResourceId
+version: '3.5.1'

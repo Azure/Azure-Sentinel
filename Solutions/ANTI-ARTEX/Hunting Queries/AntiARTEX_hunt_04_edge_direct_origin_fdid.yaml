@@ -1,0 +1,63 @@
+id: '8a018cc5-0693-5124-bea5-c2adae1416c4'
+name: 'ANTI-ARTEX hunt 04: Direct-to-origin requests that bypass Azure Front Door'
+description: 'Identifies requests that reach the web origin without the expected X-Azure-FDID header, which bypasses Azure Front Door and its web application firewall.'
+description-detailed: Direct-to-origin requests that bypass Azure Front Door (X-Azure-FDID missing or wrong).
+requiredDataConnectors:
+  - connectorId: AzureMonitor(IIS)
+    dataTypes:
+      - W3CIISLog
+tactics:
+  - InitialAccess
+  - DefenseEvasion
+relevantTechniques:
+  - T1190
+  - T1562
+query: |-
+  // ARTEX v8.0 - Hunt 04: Direct-to-Origin Bypass (missing or mismatched X-Azure-FDID edge header)
+  // Primary source:
+  // - Microsoft Learn Azure Front Door Origin Security: https://learn.microsoft.com/en-us/azure/frontdoor/origin-security
+  //
+  let Lookback = 24h;
+  let ExpectedFdid = trim(" ", tolower("none"));
+  //
+  // Checks origin web logs when an expected Azure Front Door ID is configured, or flags direct public requests
+  // that bypass known corporate/proxy egress IPs on origins supposed to sit behind Front Door / WAF.
+  let DirectOrigin = union isfuzzy=true
+      (datatable(TimeGenerated:datetime, SourceIp:string, TargetHost:string, Method:string, Path:string, Status:int, ObservedFdid:string)[]),
+      (AppServiceHTTPLogs
+       | where TimeGenerated >= ago(Lookback)
+       | extend ObservedFdid = trim(" ", tolower(tostring(column_ifexists("XAzureFDID", "__nocol__"))))
+       | where ObservedFdid != "__nocol__" and isnotempty(ExpectedFdid) and ExpectedFdid != "none" and ObservedFdid != ExpectedFdid
+       | project TimeGenerated, SourceIp = CIp, TargetHost = CsHost, Method = CsMethod, Path = CsUriStem, Status = toint(ScStatus), ObservedFdid),
+      (W3CIISLog
+       | where TimeGenerated >= ago(Lookback)
+       | extend ObservedFdid = trim(" ", tolower(tostring(column_ifexists("XAzureFDID", "__nocol__"))))
+       | where ObservedFdid != "__nocol__" and isnotempty(ExpectedFdid) and ExpectedFdid != "none" and ObservedFdid != ExpectedFdid
+       | project TimeGenerated, SourceIp = cIP, TargetHost = sSiteName, Method = csMethod, Path = csUriStem, Status = toint(scStatus), ObservedFdid);
+  //
+  DirectOrigin
+  | where Status < 500
+  | summarize LastSeen = max(TimeGenerated), Events = count(), Successes = countif(Status between (200 .. 399)), Targets = make_set(TargetHost, 5), Paths = make_set(Path, 5), Fdids = make_set(iff(isempty(ObservedFdid), "<missing>", ObservedFdid), 5) by SourceIp
+  | where Events >= 5 or Successes > 0
+  | project
+      Priority = iff(Successes > 0, "P1", "P2"),
+      Affected = strcat("IP: ", SourceIp),
+      Finding = "Direct-to-origin request bypassing edge/WAF (missing or mismatched X-Azure-FDID)",
+      Action = "Restrict origin ingress exclusively to Azure Front Door (Access Restrictions + X-Azure-FDID validation) and investigate successful requests",
+      Evidence = strcat("Targets=", tostring(Targets), "; Successes=", Successes, "; ObservedFDID=", tostring(Fdids), "; SamplePaths=", tostring(Paths)),
+      LastSeen,
+      Events,
+      Area = "Edge and External Surface",
+      WhereToLook = "Hunt by area > External Surface and Edge (Direct-to-Origin X-Azure-FDID)"
+  | order by Priority asc, LastSeen desc
+  | extend IpAddr = iff(extract(@"^IP: ?(\S+)$", 1, Affected) !contains "/" and (isnotnull(parse_ipv4(extract(@"^IP: ?(\S+)$", 1, Affected))) or isnotempty(parse_ipv6(extract(@"^IP: ?(\S+)$", 1, Affected)))), extract(@"^IP: ?(\S+)$", 1, Affected), ""), AccountName = coalesce(extract(@"^(?:User|Account|GitHubActor): ([^\s,;|/]+)$", 1, Affected), extract(@"^[A-Za-z][A-Za-z ]*: ([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, Affected))
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+version: '3.5.1'

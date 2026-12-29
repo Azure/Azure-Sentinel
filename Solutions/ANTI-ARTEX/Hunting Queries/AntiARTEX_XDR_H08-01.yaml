@@ -1,0 +1,46 @@
+id: '59c48efb-b4e6-5030-8a33-fa3701af05d0'
+name: 'ANTI-ARTEX XDR H08-01: Telemetry health, ingestion lag and blind spots'
+description: 'Calculates freshness and health of critical security tables. A silent table is not evidence of safety. Runs only in Defender XDR advanced hunting, with the workspace connected to the Defender portal.'
+description-detailed: |-
+  Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  Tables: AlertEvidence, AlertInfo, CloudAuditEvents, DeviceInfo, DeviceProcessEvents, EntraIdSignInEvents, EntraIdSpnSignInEvents, ExposureGraphEdges, ExposureGraphNodes, GraphAPIAuditEvents
+  Licenses by table: AlertEvidence: per Defender product; AlertInfo: per Defender product; CloudAuditEvents: Defender for Cloud; DeviceInfo: Defender for Endpoint (or Defender for Servers); DeviceProcessEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); EntraIdSignInEvents: Entra ID P2; EntraIdSpnSignInEvents: Entra ID P2; ExposureGraphEdges: Microsoft Security Exposure Management; ExposureGraphNodes: Microsoft Security Exposure Management; GraphAPIAuditEvents: per Defender product
+  Needs the tables and licenses above.
+  Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - AlertEvidence
+      - AlertInfo
+      - DeviceInfo
+      - DeviceProcessEvents
+tactics:
+  - DefenseEvasion
+relevantTechniques:
+  - T1562.008
+query: |-
+  // Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  // Tables: AlertEvidence, AlertInfo, CloudAuditEvents, DeviceInfo, DeviceProcessEvents, EntraIdSignInEvents, EntraIdSpnSignInEvents, ExposureGraphEdges, ExposureGraphNodes, GraphAPIAuditEvents
+  // Licenses by table: AlertEvidence: per Defender product; AlertInfo: per Defender product; CloudAuditEvents: Defender for Cloud; DeviceInfo: Defender for Endpoint (or Defender for Servers); DeviceProcessEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); EntraIdSignInEvents: Entra ID P2; EntraIdSpnSignInEvents: Entra ID P2; ExposureGraphEdges: Microsoft Security Exposure Management; ExposureGraphNodes: Microsoft Security Exposure Management; GraphAPIAuditEvents: per Defender product
+  // Needs the tables and licenses above.
+  // Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+  // ---
+  // H08-01 (Variante A - Microsoft Defender XDR / ISOC Advanced Hunting): frescor da coleta + modulo ExposureGraph.
+  // Dual contract of 12 fields. All rows are Priority = "Coverage", StageConfirmed = "Control".
+  // Variant A has NO SentinelHealth or ingestion latency: the "High p95 delay" state uses FRESHNESS
+  // (age of the last event) as a proxy, declared in TechnicalEvidence.LatencyMethod = "freshness-proxy".
+  // States: Healthy | No data in the window | High p95 delay | Source not resolved.
+  // Validate in the tenant: union isfuzzy=true with missing tables; format of EntityIds and NodeProperties (public preview).
+  // The logic is in the function ANTIARTEX_XDR_H08_01, installed by this solution (Parsers/ANTIARTEX_XDR_H08_01.yaml), with its sources and comments.
+  ANTIARTEX_XDR_H08_01
+  | extend IpAddr = iff(PrimaryEntity !contains "/" and (isnotnull(parse_ipv4(PrimaryEntity)) or isnotempty(parse_ipv6(PrimaryEntity))), PrimaryEntity, ""), AccountName = extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, PrimaryEntity)
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+version: '3.5.1'

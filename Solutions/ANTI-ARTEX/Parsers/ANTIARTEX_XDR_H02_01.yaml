@@ -1,0 +1,229 @@
+id: 9d62f43c-33a6-53c8-9f1d-fbf49a022a1c
+Function:
+  Title: 'ANTI-ARTEX XDR H02-01: NemesIIS (CVE-2026-142748) with and without child process'
+  Version: '3.5.1'
+  LastUpdated: '2026-12-29'
+Category: Microsoft Sentinel Parser
+FunctionName: ANTIARTEX_XDR_H02_01
+FunctionAlias: ANTIARTEX_XDR_H02_01
+FunctionQuery: |-
+  // Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  // Tables: CloudAuditEvents, DeviceFileEvents, DeviceImageLoadEvents, DeviceNetworkEvents, DeviceProcessEvents, DeviceTvmSoftwareVulnerabilities, ExposureGraphNodes
+  // Licenses by table: CloudAuditEvents: Defender for Cloud; DeviceFileEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceImageLoadEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceNetworkEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceProcessEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceTvmSoftwareVulnerabilities: per Defender product; ExposureGraphNodes: Microsoft Security Exposure Management
+  // Needs the tables and licenses above.
+  // Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+  // TVM tables are not streamed to Microsoft Sentinel.
+  // ---
+  // H02-01 (Variant A - Defender XDR): NemesIIS CVE-2026-142748 with and without child process.
+  // Anchoring: DeviceId + PID + ProcessCreationTime of w3wp.exe (the whole worker lifetime, not only 2 min).
+  // Branch A (with child): compiler (vbc/csc/VBCSCompiler) and/or App_Web_*.dll + shell/discovery child.
+  // Branch B (without child, Wiz finding of 15/12): write directory DERIVED from DeviceFileEvents (no fixed folder),
+  //   load of the same assembly by the same worker and new egress. Deployments (CloudAuditEvents) are CONTEXT/SCORING, never a hard exclusion.
+  // CoverageStatus = "Partial" explicit (IIS/.NET Framework scope; Linux/Kestrel out). Lab hypotheses: validate in the tenant.
+  let Lookback = 1d;
+  let BaselineDays = 14d;
+  let CompilerFamily = dynamic(["vbc.exe", "csc.exe", "vbcscompiler.exe"]);
+  let ShellDiscovery = dynamic(["cmd.exe", "powershell.exe", "pwsh.exe", "whoami.exe", "net.exe", "net1.exe", "nltest.exe", "ipconfig.exe", "systeminfo.exe", "tasklist.exe", "certutil.exe", "curl.exe", "bitsadmin.exe", "wmic.exe", "reg.exe", "hostname.exe", "quser.exe", "arp.exe", "nslookup.exe"]);
+  let DPE = DeviceProcessEvents
+      | where Timestamp > ago(Lookback)
+      | project Timestamp, DeviceId, DeviceName, FileName, ProcessCommandLine, InitiatingProcessFileName, InitiatingProcessId, InitiatingProcessCreationTime;
+  let DIL = DeviceImageLoadEvents
+      | where Timestamp > ago(Lookback)
+      | project Timestamp, DeviceId, DeviceName, FileName, FolderPath, SHA1, InitiatingProcessFileName, InitiatingProcessId, InitiatingProcessCreationTime;
+  let DFE = DeviceFileEvents
+      | where Timestamp > ago(Lookback)
+      | project Timestamp, DeviceId, DeviceName, ActionType, FileName, FolderPath, SHA1, InitiatingProcessFileName, InitiatingProcessId, InitiatingProcessCreationTime, InitiatingProcessParentFileName, InitiatingProcessParentId, InitiatingProcessParentCreationTime;
+  let DNE = DeviceNetworkEvents
+      | where Timestamp > ago(Lookback)
+      | project Timestamp, DeviceId, DeviceName, RemoteIP, RemoteIPType, InitiatingProcessFileName, InitiatingProcessId, InitiatingProcessCreationTime;
+  let BaselineEgress = DeviceNetworkEvents
+      | where Timestamp between (ago(Lookback + BaselineDays) .. ago(Lookback))
+      | where InitiatingProcessFileName =~ "w3wp.exe"
+      | summarize by DeviceId, RemoteIP;
+  // Without network events before the window there is no way to say that a destination is new (Advanced Hunting keeps 30 days).
+  let BaselineNetOk = toscalar(DeviceNetworkEvents | where Timestamp between (ago(Lookback + BaselineDays) .. ago(Lookback)) | take 1 | count) > 0;
+  // Deployment context: CloudAuditEvents is tenant-wide (no host<->resource link); used only as scoring.
+  let DeployListRaw = toscalar(
+      union isfuzzy=true (datatable(Timestamp:datetime, OperationName:string)[]), (CloudAuditEvents | where Timestamp > ago(Lookback + 2h) | project Timestamp, OperationName)
+      | where OperationName has_any ("sites/publish", "zipdeploy", "onedeploy", "sourcecontrols", "deployments/write")
+      | summarize make_list(Timestamp, 500));
+  let DeployList = array_concat(dynamic(["1900-01-01T00:00:00Z"]), iff(isnull(DeployListRaw), dynamic([]), DeployListRaw));
+  // Exposure: official bridge EntityIds -> DeviceInventoryId (isfuzzy for environments without Exposure Management).
+  let DeviceExposure =
+      union isfuzzy=true (datatable(EntityIds:dynamic, NodeProperties:dynamic)[]), (ExposureGraphNodes | project EntityIds, NodeProperties)
+      | mv-expand Entity = EntityIds
+      | where tostring(Entity.type) == "DeviceInventoryId"
+      | extend DeviceId = tostring(Entity.id)
+      | where isnotempty(DeviceId)
+      | extend IsFacing = tolower(tostring(NodeProperties.rawData.IsInternetFacing)), ExposedVm = tolower(tostring(NodeProperties.rawData.exposedToInternet))
+      | extend ExposureRank = case(IsFacing == "true" or ExposedVm == "true", 2, IsFacing == "false" or ExposedVm == "false", 1, 0)
+      | summarize ExposureRank = max(ExposureRank) by DeviceId
+      | project DeviceId, ExpCtx = case(ExposureRank == 2, "Exposed", ExposureRank == 1, "NotExposed", "Unknown");
+  // TVM (Variant A only): device listed as vulnerable to the CVE (isfuzzy for resilience).
+  let VulnDevices =
+      union isfuzzy=true (datatable(DeviceId:string, CveId:string)[]), (DeviceTvmSoftwareVulnerabilities | project DeviceId, CveId)
+      | where CveId == "CVE-2026-142748"
+      | summarize by DeviceId
+      | project DeviceId, TvmListed = true;
+  let ExpectedSet = dynamic(["DeviceProcessEvents", "DeviceImageLoadEvents", "DeviceFileEvents", "DeviceNetworkEvents", "CloudAuditEvents", "DeviceTvmSoftwareVulnerabilities"]);
+  let ObservedRaw = toscalar(union isfuzzy=true
+      (datatable(Src:string)[]),
+      (DeviceProcessEvents | where Timestamp > ago(Lookback) | take 1 | project Src = "DeviceProcessEvents"),
+      (DeviceImageLoadEvents | where Timestamp > ago(Lookback) | take 1 | project Src = "DeviceImageLoadEvents"),
+      (DeviceFileEvents | where Timestamp > ago(Lookback) | take 1 | project Src = "DeviceFileEvents"),
+      (DeviceNetworkEvents | where Timestamp > ago(Lookback) | take 1 | project Src = "DeviceNetworkEvents"),
+      (CloudAuditEvents | where Timestamp > ago(Lookback) | take 1 | project Src = "CloudAuditEvents"),
+      (DeviceTvmSoftwareVulnerabilities | take 1 | project Src = "DeviceTvmSoftwareVulnerabilities")
+      | summarize make_set(Src));
+  let ObservedSet = iff(isnull(ObservedRaw), dynamic([]), ObservedRaw);
+  let MissingSet = array_concat(set_difference(ExpectedSet, ObservedSet), iff(BaselineNetOk, dynamic([]), dynamic(["Baseline: no network events before the analysed window; new egress not measured"])));
+  // ---------- Branch A: with child ----------
+  let ChildAgg = DPE
+      | where InitiatingProcessFileName =~ "w3wp.exe"
+      | extend FnL = tolower(FileName), ProcKey = strcat(DeviceId, "|", tostring(InitiatingProcessId), "|", tostring(InitiatingProcessCreationTime))
+      | summarize
+          CompilerCount = countif(FnL in (CompilerFamily)),
+          ShellCount = countif(FnL in (ShellDiscovery)),
+          ShellKinds = dcountif(FnL, FnL in (ShellDiscovery)),
+          FirstCompiler = minif(Timestamp, FnL in (CompilerFamily)),
+          FirstShell = minif(Timestamp, FnL in (ShellDiscovery)),
+          FirstChild = minif(Timestamp, FnL in (CompilerFamily) or FnL in (ShellDiscovery)),
+          LastChild = maxif(Timestamp, FnL in (CompilerFamily) or FnL in (ShellDiscovery)),
+          SampleCmd = make_set_if(substring(ProcessCommandLine, 0, 160), FnL in (ShellDiscovery), 5)
+          by ProcKey, DeviceId, DeviceName, WorkerPid = InitiatingProcessId;
+  let AppWebAgg = DIL
+      | where InitiatingProcessFileName =~ "w3wp.exe" and FileName startswith "App_Web_"
+      | extend ProcKey = strcat(DeviceId, "|", tostring(InitiatingProcessId), "|", tostring(InitiatingProcessCreationTime))
+      | summarize AppWebCount = dcount(SHA1), AppWebFirst = min(Timestamp), AppWebNames = make_set(FileName, 5) by ProcKey;
+  let BranchA = ChildAgg
+      | where ShellCount > 0
+      | join kind=leftouter AppWebAgg on ProcKey
+      | extend AppWebCount = coalesce(AppWebCount, long(0))
+      // Temporal corroboration (A5/B-L1-02): compile/load up to 60 min before the first shell; an old warm-up does not count.
+      | extend MinutesToShell = iff(isnull(AppWebFirst), long(null), datetime_diff("minute", FirstShell, AppWebFirst))
+      | extend MinutesCompileToShell = iff(isnull(FirstCompiler), long(null), datetime_diff("minute", FirstShell, FirstCompiler))
+      | extend Strong = (MinutesToShell between (-1 .. 60)) or (MinutesCompileToShell between (-1 .. 60))
+      | extend FirstEvent = iff(isnull(AppWebFirst) or not(Strong), FirstChild, min_of(AppWebFirst, FirstChild))
+      | extend SpanMinutes = datetime_diff("minute", LastChild, FirstEvent)
+      | mv-apply dt = DeployList to typeof(datetime) on (summarize DeployNear = countif(dt between ((FirstEvent - 2h) .. (FirstEvent + 15m))))
+      | extend Score = iff(Strong, 6, 3) - iff(DeployNear > 0, 1, 0)
+      | join kind=leftouter DeviceExposure on DeviceId
+      | join kind=leftouter VulnDevices on DeviceId
+      | project
+          DetectionTimeUtc = todatetime(FirstEvent),
+          Priority = iff(Score >= 5, "P1", "P2"),
+          HuntId = "H02-01-RA",
+          StageConfirmed = iff(Strong, "Effect confirmed", "Attempt"),
+          PrimaryEntity = tostring(DeviceId),
+          SecondaryEntities = bag_pack("DeviceName", DeviceName, "W3wpPid", WorkerPid, "ProcKey", ProcKey),
+          SummaryNaturalEN = strcat("The IIS web application process (w3wp.exe) produced ", iff(Strong, "dynamic assembly compilation/load followed by ", ""), "shell or discovery commands in the same process, on ", DeviceName, "."),
+          TechnicalEvidence = bag_pack(
+              "CompilerCount", CompilerCount, "AppWebLoads", AppWebCount, "AppWebNames", AppWebNames,
+              "ShellCount", ShellCount, "ShellKinds", ShellKinds, "SampleCommands", SampleCmd,
+              "MinutesToShell", MinutesToShell, "SpanMinutes", SpanMinutes,
+              "DeployNearCount", DeployNear, "DeployRole", "context-score-only", "Score", Score,
+              "PatchState", iff(TvmListed == true, "TvmListedVulnerable", "NotListedOrUnknown"),
+              "ExpectedSources", ExpectedSet, "MissingSources", MissingSet),
+          ObservedSources = ObservedSet,
+          CoverageStatus = "Partial",
+          ExposureContext = coalesce(ExpCtx, "Unknown");
+  // ---------- Branch B: without child ----------
+  let DirOf = (p:string, f:string) { tolower(trim_end(@"\\+", iff(tolower(p) endswith tolower(f), substring(p, 0, strlen(p) - strlen(f)), p))) };
+  // Baseline of SHA1 loaded by w3wp.exe (legitimate ASP.NET Shadow Copy reappears at each recycle).
+  let BaselineSha = DeviceImageLoadEvents
+      | where Timestamp between (ago(Lookback + BaselineDays) .. ago(Lookback))
+      | where InitiatingProcessFileName =~ "w3wp.exe" and isnotempty(SHA1)
+      | summarize by BSha = SHA1
+      | extend InBase = true;
+  let WrittenByWorker = DFE
+      | where ActionType in ("FileCreated", "FileModified", "FileRenamed")
+      | where InitiatingProcessFileName =~ "w3wp.exe" or (InitiatingProcessParentFileName =~ "w3wp.exe" and tolower(InitiatingProcessFileName) in (CompilerFamily))
+      | where tolower(FileName) endswith ".dll" or tolower(FileName) endswith ".compiled"
+      | extend WorkerPid = iff(InitiatingProcessFileName =~ "w3wp.exe", InitiatingProcessId, InitiatingProcessParentId)
+      | extend WorkerCt = iff(InitiatingProcessFileName =~ "w3wp.exe", InitiatingProcessCreationTime, InitiatingProcessParentCreationTime)
+      | extend ProcKey = strcat(DeviceId, "|", tostring(WorkerPid), "|", tostring(WorkerCt)), Dir = DirOf(FolderPath, FileName), IsCompiled = tolower(FileName) endswith ".compiled"
+      | project ProcKey, DeviceId, DeviceName, Dir, FileName, IsCompiled, WriteTime = Timestamp;
+  let LoadedByWorker = DIL
+      | where InitiatingProcessFileName =~ "w3wp.exe" and tolower(FileName) endswith ".dll"
+      | extend ProcKey = strcat(DeviceId, "|", tostring(InitiatingProcessId), "|", tostring(InitiatingProcessCreationTime)), Dir = DirOf(FolderPath, FileName)
+      | join kind=leftouter BaselineSha on $left.SHA1 == $right.BSha
+      // Legitimate Shadow Copy: dl3 + SHA1 already seen in the 14-day baseline.
+      | where not(Dir contains @"\assembly\dl3\" and InBase == true)
+      | project ProcKey, Dir, FileName, LoadTime = Timestamp;
+  let WriteLoad = WrittenByWorker
+      | where not(IsCompiled)
+      | join kind=inner LoadedByWorker on ProcKey, Dir, FileName
+      | where LoadTime >= WriteTime
+      | extend DynamicName = FileName startswith "App_Web_" or FileName startswith "App_Code" or FileName startswith "App_global" or FileName startswith "App_Theme" or FileName startswith "App_Browsers" or FileName startswith "App_Resources" or FileName startswith "App_Licenses"
+      | summarize
+          FirstWrite = min(WriteTime),
+          FirstLoad = min(LoadTime),
+          Assemblies = dcount(FileName),
+          AssemblyNames = make_set(FileName, 5),
+          WriteDirs = make_set(Dir, 3),
+          NonStandardNames = countif(not(DynamicName))
+          by ProcKey, DeviceId, DeviceName;
+  // .compiled written by the worker without a matching loaded DLL: Branch B candidate (scores only with new egress).
+  let CompiledOnly = WrittenByWorker
+      | where IsCompiled
+      | summarize FirstWrite = min(WriteTime), AssemblyNames = make_set(FileName, 5), WriteDirs = make_set(Dir, 3) by ProcKey, DeviceId, DeviceName
+      | join kind=leftanti WriteLoad on ProcKey
+      | extend FirstLoad = FirstWrite, Assemblies = long(0), NonStandardNames = long(0);
+  let WriteSignals = union WriteLoad, CompiledOnly;
+  let NovelEgress = DNE
+      | where BaselineNetOk and InitiatingProcessFileName =~ "w3wp.exe" and RemoteIPType == "Public"
+      | extend ProcKey = strcat(DeviceId, "|", tostring(InitiatingProcessId), "|", tostring(InitiatingProcessCreationTime))
+      | join kind=leftanti BaselineEgress on DeviceId, RemoteIP
+      // Only connections after the load count: earlier traffic is not caused by the assembly.
+      | join kind=inner (WriteSignals | summarize LoadedAt = min(FirstLoad) by ProcKey) on ProcKey
+      | where Timestamp >= LoadedAt
+      | summarize NovelEgressCount = dcount(RemoteIP), NovelIps = make_set(RemoteIP, 5), EgressFirst = min(Timestamp) by ProcKey;
+  let ShellKeys = ChildAgg | where ShellCount > 0 | project ProcKey;
+  let BranchB = WriteSignals
+      | join kind=leftanti ShellKeys on ProcKey
+      | join kind=leftouter NovelEgress on ProcKey
+      | extend NovelEgressCount = coalesce(NovelEgressCount, long(0))
+      | extend FirstEvent = FirstWrite
+      | extend MinutesWriteToLoad = datetime_diff("minute", FirstLoad, FirstWrite)
+      | extend MinutesLoadToEgress = iff(isnull(EgressFirst), long(null), datetime_diff("minute", EgressFirst, FirstLoad))
+      | extend SpanMinutes = iff(isnull(EgressFirst), MinutesWriteToLoad, datetime_diff("minute", EgressFirst, FirstWrite))
+      | mv-apply dt = DeployList to typeof(datetime) on (summarize DeployNear = countif(dt between ((FirstEvent - 2h) .. (FirstEvent + 15m))))
+      | extend Score = 2 + iff(NovelEgressCount > 0, 3, 0) + iff(NonStandardNames > 0, 1, 0) - iff(DeployNear > 0, 1, 0)
+      | where Score >= 3
+      | join kind=leftouter DeviceExposure on DeviceId
+      | join kind=leftouter VulnDevices on DeviceId
+      | project
+          DetectionTimeUtc = todatetime(FirstEvent),
+          Priority = iff(Score >= 5, "P1", "P2"),
+          HuntId = "H02-01-RB",
+          StageConfirmed = iff(Score >= 5 and Assemblies > 0, "Effect confirmed", "Hypothesis"),
+          PrimaryEntity = tostring(DeviceId),
+          SecondaryEntities = bag_pack("DeviceName", DeviceName, "ProcKey", ProcKey, "NovelEgressIps", NovelIps),
+          SummaryNaturalEN = strcat("The IIS web process wrote ", iff(Assemblies > 0, "and loaded an assembly", "a .compiled file (no DLL load observed)"), " without spawning a child process, on ", DeviceName, iff(NovelEgressCount > 0, ", and then contacted a new external destination.", ".")),
+          TechnicalEvidence = bag_pack(
+              "Assemblies", Assemblies, "AssemblyNames", AssemblyNames, "WriteDirsDerived", WriteDirs, "NonStandardNames", NonStandardNames,
+              "NovelEgressCount", NovelEgressCount, "MinutesWriteToLoad", iff(Assemblies > 0, MinutesWriteToLoad, long(null)), "MinutesLoadToEgress", iff(Assemblies > 0, MinutesLoadToEgress, long(null)), "SpanMinutes", SpanMinutes,
+              "DeployNearCount", DeployNear, "DeployRole", "context-score-only", "Score", Score,
+              "PatchState", iff(TvmListed == true, "TvmListedVulnerable", "NotListedOrUnknown"),
+              "ExpectedSources", ExpectedSet, "MissingSources", MissingSet),
+          ObservedSources = ObservedSet,
+          CoverageStatus = "Partial",
+          ExposureContext = coalesce(ExpCtx, "Unknown");
+  let Findings = union BranchA, BranchB;
+  // No false silence: control row when there is no attack finding.
+  let CoverageRow = print
+          DetectionTimeUtc = now(),
+          Priority = "Coverage",
+          HuntId = "H02-01",
+          StageConfirmed = "Control",
+          PrimaryEntity = "H02-01",
+          SecondaryEntities = dynamic({}),
+          SummaryNaturalEN = iff(BaselineNetOk, "No NemesIIS finding in the window; this row shows that the hunt ran and reports source coverage.", "Baseline unavailable: no network events before the window; new egress was not measured."),
+          TechnicalEvidence = bag_pack("ExpectedSources", ExpectedSet, "MissingSources", MissingSet, "Scope", "IIS/.NET Framework; Linux/Kestrel out of scope", "WorkerAnchor", "DeviceId+PID+ProcessCreationTime"),
+          ObservedSources = ObservedSet,
+          CoverageStatus = iff(array_length(MissingSet) > 0 and set_has_element(MissingSet, "DeviceProcessEvents"), "Blind", "Partial"),
+          ExposureContext = "Unknown"
+      | where toscalar(Findings | count) == 0 or not(BaselineNetOk);
+  union Findings, CoverageRow
+  | project DetectionTimeUtc, Priority, HuntId, StageConfirmed = case(StageConfirmed == "Effect confirmed", "Effect confirmed", StageConfirmed == "Attempt", "Attempt", StageConfirmed == "Control", "Control", StageConfirmed == "Hypothesis", "Hypothesis", StageConfirmed), PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext
+  | order by case(Priority == "P1", 1, Priority == "P2", 2, Priority == "P3", 3, 4) asc, DetectionTimeUtc desc

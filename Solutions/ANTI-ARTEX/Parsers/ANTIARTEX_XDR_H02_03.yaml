@@ -1,0 +1,166 @@
+id: e17b4c4f-a7ba-50eb-aae6-09032ab71326
+Function:
+  Title: 'ANTI-ARTEX XDR H02-03: Autohunt worm, IIS path equivalence and direct-to-origin'
+  Version: '3.5.1'
+  LastUpdated: '2026-12-29'
+Category: Microsoft Sentinel Parser
+FunctionName: ANTIARTEX_XDR_H02_03
+FunctionAlias: ANTIARTEX_XDR_H02_03
+FunctionQuery: |-
+  // Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  // Tables: DeviceFileEvents, DeviceNetworkEvents, DeviceProcessEvents, DeviceRegistryEvents, ExposureGraphNodes
+  // Licenses by table: DeviceFileEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceNetworkEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceProcessEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceRegistryEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); ExposureGraphNodes: Microsoft Security Exposure Management
+  // Needs the tables and licenses above.
+  // Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+  // ---
+  // H02-03 | Variante A (Defender XDR / ISOC Advanced Hunting) | Lote 2
+  // Autohunt worm (SYSTEM task / AV exclusion / outbound scan within <= 30 min), effect on the host compatible with CVE-2026-105519,
+  // and direct-to-origin access to IIS outside the edge (hypothesis, no WAF health in XDR).
+  // Contrato Dual de 12 campos. Valores de enum em ASCII (ex.: "Impact/Persistence", "Hypothesis").
+  // Declared limits: the HTTP plane (W3C, WAF, APIM) does not exist in XDR; 105519 probing, iis2bleed (CVE-2026-145705,
+  // probing hypothesis, never confirmed RCE) and API self-correction stay in the Sentinel variant.
+  // Optional parameter: EdgeIpRanges (Front Door/Application Gateway CIDRs) for the direct origin branch.
+  let Lookback = 24h;
+  let AutohuntWindow = 30m;
+  let EdgeIpRanges = dynamic([]);
+  let ExpectedSources = dynamic(["DeviceProcessEvents", "DeviceFileEvents", "DeviceNetworkEvents", "DeviceRegistryEvents"]);
+  let ExpectedTbl = datatable(Source:string)["DeviceProcessEvents", "DeviceFileEvents", "DeviceNetworkEvents", "DeviceRegistryEvents"];
+  let Observed = union
+      (DeviceProcessEvents | where Timestamp > ago(Lookback) | summarize N = count() | extend Source = "DeviceProcessEvents"),
+      (DeviceFileEvents | where Timestamp > ago(Lookback) | summarize N = count() | extend Source = "DeviceFileEvents"),
+      (DeviceNetworkEvents | where Timestamp > ago(Lookback) | summarize N = count() | extend Source = "DeviceNetworkEvents"),
+      (DeviceRegistryEvents | where Timestamp > ago(Lookback) | summarize N = count() | extend Source = "DeviceRegistryEvents");
+  let Cov = ExpectedTbl
+      | join kind=leftouter Observed on Source
+      | summarize Obs = make_set_if(Source, N > 0), Miss = make_set_if(Source, isnull(N) or N == 0);
+  let ObsList = toscalar(Cov | project Obs);
+  let MissList = array_concat(toscalar(Cov | project Miss),
+                              dynamic(["W3CIISLog(HTTP plane not in XDR)", "EdgeWafHealth(not in XDR)"]),
+                              iff(array_length(EdgeIpRanges) == 0, dynamic(["EdgeIpRanges"]), dynamic([])));
+  let CovStatus = iff(array_length(ObsList) == 0, "Blind", iff(array_length(MissList) == 0, "Complete", "Partial"));
+  let IisHosts = DeviceProcessEvents
+      | where Timestamp > ago(Lookback + 14d)
+      | where FileName =~ "w3wp.exe" or InitiatingProcessFileName =~ "w3wp.exe"
+      | summarize by DeviceId;
+  // ---------- R1: Autohunt (>= 2 eixos em <= 30 min por host IIS; row_window_session) ----------
+  let AxisTask = DeviceProcessEvents
+      | where Timestamp > ago(Lookback)
+      | where DeviceId in (IisHosts)
+      | where (FileName =~ "schtasks.exe" and ProcessCommandLine contains "/create" and ProcessCommandLine has_any ("SYSTEM", "SISTEMA", "S-1-5-18", "LocalSystem"))
+           or (ProcessCommandLine has "Register-ScheduledTask" and ProcessCommandLine has_any ("SYSTEM", "SISTEMA", "S-1-5-18", "LocalSystem"))
+      | project Time = Timestamp, DeviceId, DeviceName, Kind = "ScheduledTaskSystem",
+                Detail = "schtasks / Register-ScheduledTask (SYSTEM)",
+                FromW3wp = (InitiatingProcessFileName =~ "w3wp.exe" or InitiatingProcessParentFileName =~ "w3wp.exe");
+  let AxisAvCmd = DeviceProcessEvents
+      | where Timestamp > ago(Lookback)
+      | where DeviceId in (IisHosts)
+      | where ProcessCommandLine has_any ("Add-MpPreference", "Set-MpPreference")
+          and ProcessCommandLine has_any ("ExclusionPath", "ExclusionExtension", "ExclusionProcess", "DisableRealtimeMonitoring", "DisableIOAVProtection")
+      | project Time = Timestamp, DeviceId, DeviceName, Kind = "AvTamper",
+                Detail = strcat("Defender via cmdline: ", case(ProcessCommandLine has "ExclusionPath", "ExclusionPath", ProcessCommandLine has "ExclusionExtension", "ExclusionExtension", ProcessCommandLine has "ExclusionProcess", "ExclusionProcess", "DisableProtection")),
+                FromW3wp = (InitiatingProcessFileName =~ "w3wp.exe" or InitiatingProcessParentFileName =~ "w3wp.exe");
+  let AxisAvReg = DeviceRegistryEvents
+      | where Timestamp > ago(Lookback)
+      | where DeviceId in (IisHosts)
+      | where ActionType == "RegistryValueSet" and RegistryKey has "Defender" and RegistryKey has "Exclusions"
+      | project Time = Timestamp, DeviceId, DeviceName, Kind = "AvTamper",
+                Detail = substring(strcat(RegistryKey, " ", RegistryValueName), 0, 200),
+                FromW3wp = (InitiatingProcessFileName =~ "w3wp.exe" or InitiatingProcessParentFileName =~ "w3wp.exe");
+  // Outbound scan: many distinct public IPs on the same port in a fixed 5 min bucket, on any port. Excluded
+  // are 25, 53 and 587 (normal e-mail and DNS egress) and 465 (SMTP submission with TLS, RFC 8314). Web ports 80, 443, 8080
+  // and 8443 are still added. dllhost.exe from System32/SysWOW64 and sihost.exe from System32 (Windows or WinNT) do not count; the
+  // extended prefixes are removed first (\\?\ is dropped, \\?\UNC\ becomes \\).
+  let AxisScan = DeviceNetworkEvents
+      | where Timestamp > ago(Lookback)
+      | where DeviceId in (IisHosts)
+      | where ActionType in ("ConnectionSuccess", "ConnectionAttempt", "ConnectionFailed")
+      | where RemoteIPType == "Public" and RemotePort !in (25, 53, 465, 587)
+      | extend ImgDir = replace_regex(InitiatingProcessFolderPath, @"(?i)^\\\\\?\\(UNC(\\))?", @"\2\2")
+      | where not((InitiatingProcessFileName =~ "dllhost.exe" and ImgDir matches regex @"(?i)^\w:\\win(dows|nt)\\sys(tem32|wow64)(\\|$)")
+                  or (InitiatingProcessFileName =~ "sihost.exe" and ImgDir matches regex @"(?i)^\w:\\win(dows|nt)\\system32(\\|$)"))
+      | summarize Targets = dcount(RemoteIP), Procs = make_set(InitiatingProcessFileName, 5) by DeviceId, DeviceName, Port = iff(RemotePort in (80, 443, 8080, 8443), "web", tostring(RemotePort)), Bin = bin(Timestamp, 5m)
+      | where Targets >= 40
+      | project Time = Bin, DeviceId, DeviceName, Kind = "OutboundScan",
+                Detail = strcat("DistinctPublicTargets=", tostring(Targets), " Port=", Port, " Procs=", tostring(Procs)), FromW3wp = false;
+  let AutohuntSessions = union AxisTask, AxisAvCmd, AxisAvReg, AxisScan
+      | sort by DeviceId asc, Time asc
+      | extend SessionKey = row_window_session(Time, AutohuntWindow, AutohuntWindow, DeviceId != prev(DeviceId))
+      | summarize StartT = min(Time), EndT = max(Time), Kinds = make_set(Kind), Details = make_set(Detail, 6), AnyW3wp = max(toint(FromW3wp)), DeviceName = take_any(DeviceName) by DeviceId, SessionKey
+      | where array_length(Kinds) >= 2
+      | extend SpanMinutes = datetime_diff("minute", EndT, StartT);
+  let F_Autohunt = AutohuntSessions
+      | project Time = EndT, Prio = iff(set_has_element(Kinds, "OutboundScan") or AnyW3wp == 1, "P1", "P2"), Branch = "R1",
+                Stage = iff(set_has_element(Kinds, "OutboundScan") or AnyW3wp == 1, "Impact/Persistence", "Attempt"),
+                Primary = DeviceId, Oid = DeviceId,
+                Secondary = bag_pack("DeviceName", DeviceName, "Details", Details),
+                Summary = "IIS host combined at least two axes of the Autohunt pattern (SYSTEM task, AV exclusion/tampering, outbound scan) within 30 min.",
+                SummaryEN = "IIS host combined at least two axes of the Autohunt pattern (SYSTEM task, AV exclusion/tampering, outbound scan) within 30 min.",
+                Ev = bag_pack("Kinds", Kinds, "SpanMinutes", SpanMinutes, "AnyFromW3wp", AnyW3wp == 1);
+  // ---------- R2: effect on the host compatible with CVE-2026-105519 / NemesIIS (does not attribute a CVE) ----------
+  let EffectProc = DeviceProcessEvents
+      | where Timestamp > ago(Lookback)
+      | where DeviceId in (IisHosts)
+      | where InitiatingProcessFileName =~ "w3wp.exe"
+      | where FileName in~ ("cmd.exe", "powershell.exe", "pwsh.exe", "whoami.exe", "net.exe", "net1.exe", "certutil.exe", "bitsadmin.exe", "nltest.exe", "curl.exe")
+      | project Time = Timestamp, DeviceId, DeviceName, Kind = "W3wpChildProcess", Detail = strcat("w3wp child: ", FileName);
+  let EffectFile = DeviceFileEvents
+      | where Timestamp > ago(Lookback)
+      | where DeviceId in (IisHosts)
+      | where InitiatingProcessFileName =~ "w3wp.exe" and ActionType == "FileCreated"
+      | where FileName endswith ".aspx" or FileName endswith ".ashx" or FileName endswith ".asmx" or FileName endswith ".exe" or FileName endswith ".ps1" or FileName endswith ".bat"
+      | where FolderPath !has "Temporary ASP.NET Files"
+      | project Time = Timestamp, DeviceId, DeviceName, Kind = "W3wpFileDrop", Detail = substring(strcat(FolderPath, " ", FileName), 0, 200);
+  let F_Effect = union EffectProc, EffectFile
+      | summarize StartT = min(Time), EndT = max(Time), Kinds = make_set(Kind), Details = make_set(Detail, 6), Events = count() by DeviceId, DeviceName
+      | project Time = EndT, Prio = "P1", Branch = "R2-EFEITO", Stage = "Effect confirmed",
+                Primary = DeviceId, Oid = DeviceId,
+                Secondary = bag_pack("DeviceName", DeviceName, "Details", Details),
+                Summary = "w3wp.exe spawned a shell/discovery child process or wrote a script/executable outside the ASP.NET cache; host effect consistent with IIS exploitation, not attributed to a specific CVE.",
+                SummaryEN = "w3wp.exe spawned a shell/discovery child process or wrote a script/executable outside the ASP.NET cache; host effect consistent with IIS exploitation, not attributed to a specific CVE.",
+                Ev = bag_pack("Kinds", Kinds, "Events", Events, "SpanMinutes", datetime_diff("minute", EndT, StartT), "CveAttribution", "Hypothesis: 105519 or 142748");
+  // ---------- R3: direct-to-origin access outside the edge (hypothesis; no WAF health in XDR) ----------
+  let F_Origin = DeviceNetworkEvents
+      | where Timestamp > ago(Lookback)
+      | where array_length(EdgeIpRanges) > 0
+      | where DeviceId in (IisHosts)
+      | where ActionType == "InboundConnectionAccepted" and LocalPort in (80, 443) and RemoteIPType == "Public"
+      | where not(ipv4_is_in_any_range(RemoteIP, dynamic(["127.0.0.0/8", "169.254.0.0/16"]))) and RemoteIP !startswith "fe80" and RemoteIP != "::1"
+      | where not(ipv4_is_in_any_range(RemoteIP, EdgeIpRanges))
+      | summarize Conns = count(), StartT = min(Timestamp), EndT = max(Timestamp), SampleIps = make_set(RemoteIP, 5) by DeviceId, DeviceName
+      | where Conns >= 5
+      | project Time = EndT, Prio = "P2", Branch = "R4-ORIGIN", Stage = "Hypothesis",
+                Primary = DeviceId, Oid = DeviceId,
+                Secondary = bag_pack("DeviceName", DeviceName, "SampleIps", SampleIps),
+                Summary = "Direct public connections to port 80/443 of the IIS origin from outside the edge ranges; without WAF health in XDR the classification remains a hypothesis.",
+                SummaryEN = "Direct public connections to port 80/443 of the IIS origin from outside the edge ranges; without WAF health in XDR the classification remains a hypothesis.",
+                Ev = bag_pack("Connections", Conns, "SpanMinutes", datetime_diff("minute", EndT, StartT), "EdgeHealthVerified", false);
+  // ---------- Consolidation, exposure and control row ----------
+  let Findings = union F_Autohunt, F_Effect, F_Origin;
+  let FindingCount = toscalar(Findings | count);
+  let GraphAvailable = toscalar(union isfuzzy=true (ExposureGraphNodes | take 1 | summarize N = count()), (datatable(N:long)[0]) | summarize S = sum(N)) > 0;
+  let DeviceNodes = union isfuzzy=true
+      (ExposureGraphNodes
+          | mv-expand Ent = EntityIds
+          | where tostring(Ent.type) == "DeviceInventoryId"
+          | extend ExpDevice = tostring(Ent.id), ExposureValue = tolower(tostring(coalesce(NodeProperties.rawData.IsInternetFacing, NodeProperties.rawData.exposedToInternet)))
+          | where isnotempty(ExpDevice)
+          | project NodeId = tostring(NodeId), ExpDevice, ExposureValue),
+      (datatable(NodeId:string, ExpDevice:string, ExposureValue:string)[])
+      | summarize NodeId = take_any(NodeId), ExposureValue = take_any(ExposureValue) by ExpDevice;
+  let Output = Findings
+      | join kind=leftouter DeviceNodes on $left.Oid == $right.ExpDevice
+      | extend ExposureContext = case(not(GraphAvailable), "GraphUnavailable", ExposureValue == "true", "Exposed", ExposureValue == "false", "NotExposed", "Unknown")
+      | project DetectionTimeUtc = Time, Priority = Prio, HuntId = strcat("H02-03-", Branch), StageConfirmed = Stage,
+                PrimaryEntity = Primary, SecondaryEntities = Secondary, SummaryNaturalEN = SummaryEN,
+                TechnicalEvidence = bag_merge(Ev, bag_pack("ExpectedSources", ExpectedSources, "MissingSources", MissList, "LookbackHours", toint(Lookback / 1h), "GraphNodeId", NodeId)),
+                ObservedSources = ObsList, CoverageStatus = CovStatus, ExposureContext;
+  let CoverageRow = print DetectionTimeUtc = now()
+      | where FindingCount == 0 or CovStatus != "Complete"
+      | project DetectionTimeUtc, Priority = "Coverage", HuntId = "H02-03-CTRL", StageConfirmed = "Control",
+                PrimaryEntity = "H02-03", SecondaryEntities = dynamic([]),
+                SummaryNaturalEN = iff(FindingCount == 0, "No findings in the window; the HTTP/WAF plane does not exist in XDR and is listed in MissingSources. No findings is not absence of attack.", "Findings present; part of the context (HTTP/WAF) exists only in the Sentinel variant."),
+                TechnicalEvidence = bag_pack("ExpectedSources", ExpectedSources, "MissingSources", MissList, "LookbackHours", toint(Lookback / 1h), "FindingCount", FindingCount),
+                ObservedSources = ObsList, CoverageStatus = CovStatus, ExposureContext = iff(GraphAvailable, "Unknown", "GraphUnavailable");
+  union Output, CoverageRow
+  | project DetectionTimeUtc, Priority, HuntId, StageConfirmed = case(StageConfirmed == "Effect confirmed", "Effect confirmed", StageConfirmed == "Attempt", "Attempt", StageConfirmed == "Control", "Control", StageConfirmed == "Hypothesis", "Hypothesis", StageConfirmed), PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext
+  | sort by DetectionTimeUtc desc

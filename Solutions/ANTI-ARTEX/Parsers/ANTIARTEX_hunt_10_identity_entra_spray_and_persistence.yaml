@@ -1,0 +1,232 @@
+id: 951d2b38-9096-5fd6-a8bb-5ed5d8f22c3b
+Function:
+  Title: 'ANTI-ARTEX hunt 10: Password spray, risky sign-ins and privilege persistence'
+  Version: '3.5.1'
+  LastUpdated: '2026-12-29'
+Category: Microsoft Sentinel Parser
+FunctionName: ANTIARTEX_hunt_10_identity_entra_spray_and_persistence
+FunctionAlias: ANTIARTEX_hunt_10_identity_entra_spray_and_persistence
+FunctionQuery: |-
+  // ARTEX v8.0 - Hunt 10: Identity (Entra ID / M365) Password Spray, High-Risk Sign-ins, Privilege Persistence & Rotation Proof
+  // Primary sources:
+  // - Microsoft Security Blog Storm-0940 / ARTEX (21 Oct & 25 Nov 2026): https://www.microsoft.com/en-us/security/blog/2026/11/25/what-defenders-need-to-know-artex-agentic-ai-framework-threat-actors-abuse/
+  // - FBI PSA261205 (05 Dec 2026): https://www.ic3.gov/PSA/2026/PSA261205
+  // - Microsoft Learn SigninLogs & AuditLogs: https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/signinlogs
+  //
+  let Lookback = 24h;
+  //
+  // 1) Distributed or high-velocity password spray with rare success (or password-correct blocked only by MFA: 50074/50076)
+  let Signins = union isfuzzy=true
+      (datatable(TimeGenerated:datetime, UserPrincipalName:string, IPAddress:string, ResultType:string, AppDisplayName:string)[]),
+      (SigninLogs | where TimeGenerated >= ago(Lookback) | project TimeGenerated, UserPrincipalName, IPAddress, ResultType = tostring(ResultType), AppDisplayName),
+      (AADNonInteractiveUserSignInLogs | where TimeGenerated >= ago(Lookback) | project TimeGenerated, UserPrincipalName, IPAddress, ResultType = tostring(ResultType), AppDisplayName);
+  //
+  let C_Identity_Spray = Signins
+  | where isnotempty(IPAddress) and isnotempty(UserPrincipalName)
+  | summarize
+      LastSeen = max(TimeGenerated),
+      Events = count(),
+      DistinctUsers = dcount(UserPrincipalName),
+      Failures = countif(ResultType in ("50126", "50053", "50057", "50034")),
+      MfaPrompts = countif(ResultType in ("50074", "50076", "500121")),
+      Successes = countif(ResultType == "0"),
+      SuccessUsers = make_set_if(UserPrincipalName, ResultType == "0", 5),
+      MfaUsers = make_set_if(UserPrincipalName, ResultType in ("50074", "50076"), 5)
+      by IPAddress
+  | where DistinctUsers >= 10 and Failures >= 10
+  | project
+      Priority = iff(Successes > 0 or MfaPrompts > 0, "P1", "P2"),
+      Affected = strcat("IP: ", IPAddress),
+      Finding = iff(Successes > 0, "Password spray followed by successful sign-in in Entra ID",
+              iff(MfaPrompts > 0, "Password spray with valid password stopped only by MFA", "Password spray targeting multiple accounts in Entra ID")),
+      Action = "Revoke sessions and reset passwords for accounts with success or MFA prompts; block IP via Conditional Access/Named Locations",
+      Evidence = strcat("Users=", DistinctUsers, "; Fail=", Failures, "; MfaPrompt=", MfaPrompts, "; Ok=", Successes, "; OkUsers=", tostring(SuccessUsers), "; MfaUsers=", tostring(MfaUsers)),
+      LastSeen,
+      Events,
+      Area = "Identity (Entra ID)",
+      WhereToLook = "Hunt by area > Identity (Password Spray / SigninLogs)";
+  //
+  // 2) Privileged Entra ID role assignment, app credential addition, or risky user/SPN escalation
+  let C_Identity_PrivPersist = union isfuzzy=true
+      (datatable(TimeGenerated:datetime, OperationName:string, Actor:string, Target:string, Detail:string)[]),
+      (AuditLogs
+       | where TimeGenerated >= ago(Lookback) and Result =~ "success"
+       | where OperationName has_any ("Add member to role", "Add eligible member to role", "Add owner to application", "Add owner to service principal", "Consent to application", "Add app role assignment to service principal")
+       | project TimeGenerated, OperationName, Actor = coalesce(tostring(InitiatedBy.user.userPrincipalName), tostring(InitiatedBy.app.displayName), "unknown"), Target = tostring(TargetResources[0].displayName), Detail = OperationName)
+  | summarize LastSeen = max(TimeGenerated), Events = count(), Ops = make_set(OperationName, 6), Actors = make_set(Actor, 5) by Target
+  | project
+      Priority = "P2",
+      Affected = strcat("Principal: ", Target),
+      Finding = "Privileged role assignment, app owner addition or OAuth consent in Entra ID",
+      Action = "Confirm whether privilege elevation has an approved change ticket; if unexpected, remove role/owner/consent and revoke actor tokens",
+      Evidence = strcat("Actors=", tostring(Actors), "; Ops=", tostring(Ops)),
+      LastSeen,
+      Events,
+      Area = "Identity (Entra ID)",
+      WhereToLook = "Hunt by area > Identity (Privileged Persistence / AuditLogs)";
+  //
+  // 3) High-risk users and service principals in Entra ID Protection
+  let C_Identity_Risk = union isfuzzy=true
+      (datatable(TimeGenerated:datetime, Entity:string, RiskType:string, RiskLevel:string, Ip:string)[]),
+      (AADUserRiskEvents
+       | where TimeGenerated >= ago(Lookback) and RiskLevel =~ "high"
+       | project TimeGenerated, Entity = strcat("User: ", UserPrincipalName), RiskType = RiskEventType, RiskLevel, Ip = IpAddress),
+      (AADServicePrincipalRiskEvents
+       | where TimeGenerated >= ago(Lookback) and RiskLevel in~ ("high", "medium")
+       | project TimeGenerated, Entity = strcat("ServicePrincipal: ", ServicePrincipalDisplayName), RiskType = RiskEventType, RiskLevel, Ip = IpAddress)
+  | summarize LastSeen = max(TimeGenerated), Events = count(), Risks = make_set(RiskType, 5), Ips = make_set(Ip, 5), HasHigh = countif(RiskLevel =~ "high") > 0 by Entity
+  | project
+      Priority = iff(HasHigh, "P1", "P2"),
+      Affected = Entity,
+      Finding = "Identity flagged as high risk by Entra ID Protection",
+      Action = "Confirm compromise in Entra ID Protection, revoke sessions/credentials and review identity actions in Investigate > Timeline",
+      Evidence = strcat("Risks=", tostring(Risks), "; IPs=", tostring(Ips)),
+      LastSeen,
+      Events,
+      Area = "Identity (Entra ID)",
+      WhereToLook = "Hunt by area > Identity (Entra ID Protection Risk Events)";
+  //
+  // 4) Entra ID Device Code Phishing & Rogue Device Registration (Huntress 03 Dec 2026, preserved from v5)
+  let C_Identity_DeviceCode_Rogue = union isfuzzy=true
+      (datatable(TimeGenerated:datetime, Entity:string, Sig:string, Detail:string)[]),
+      (SigninLogs
+       | where TimeGenerated >= ago(Lookback) and column_ifexists("AuthenticationProtocol", "") == "deviceCode" and ResultType == "0"
+       | extend Risky = tostring(column_ifexists("RiskLevelDuringSignIn", "")) in~ ("medium", "high") or tostring(column_ifexists("RiskState", "")) in~ ("atRisk", "confirmedCompromised")
+       | project TimeGenerated, Entity = strcat("User: ", UserPrincipalName), Sig = iff(Risky, "RiskyDeviceCodeSignIn", "DeviceCodeSignIn"), Detail = strcat("IP=", IPAddress, " App=", AppDisplayName)),
+      (AuditLogs
+       | where TimeGenerated >= ago(Lookback) and Result =~ "success"
+         and OperationName in ("Add device", "Add registered owner to device", "Add registered users to device")
+       | project TimeGenerated, Entity = strcat("Device: ", tostring(TargetResources[0].displayName)), Sig = "RogueDeviceReg", Detail = strcat("Actor=", coalesce(tostring(InitiatedBy.user.userPrincipalName), "unknown"), " Op=", OperationName))
+  |summarize LastSeen=max(TimeGenerated),Events=count(),Sigs=make_set(Sig,4),Samples=make_set(Detail,3) by Entity,Risk=Sig=="RiskyDeviceCodeSignIn"
+  |extend DeviceCode=Sigs has "DeviceCodeSignIn"
+  | project
+      Priority = iff(Risk, "P1", "P2"),
+      Affected = Entity,
+      Finding = iff(Risk, "Risky Device Code Flow sign-in in Entra ID (possible phishing)", iff(DeviceCode, "Device Code Flow sign-in in Entra ID with no risk signal (verify legitimacy)", "New device or registered owner added in Entra ID (verify legitimacy)")),
+      Action = "Confirm with user whether Device Code flow or device registration was authorized; block Device Code via Conditional Access if unneeded and revoke sessions",
+      Evidence = strcat("Signals=", tostring(Sigs), "; Samples=", tostring(Samples)),
+      LastSeen,
+      Events,
+      Area = "Identity (Entra ID)",
+      WhereToLook = "Hunt by area > Identity (Device Code & Rogue Devices)";
+  //
+  // 5) Fixed-Rhythm Machine-Speed Password Spray (preserved from v5 q-spray_rhythm: prev + datetime_diff + percentile <= 2s)
+  let C_Identity_SprayRhythm = union isfuzzy=true
+      (datatable(TimeGenerated:datetime, IPAddress:string, UserAgent:string, UserPrincipalName:string, ResultType:string)[]),
+      (SigninLogs | where TimeGenerated >= ago(Lookback) and ResultType != "0" | project TimeGenerated, IPAddress, UserAgent = tostring(UserAgent), UserPrincipalName, ResultType = tostring(ResultType)),
+      (AADNonInteractiveUserSignInLogs | where TimeGenerated >= ago(Lookback) and ResultType != "0" | project TimeGenerated, IPAddress, UserAgent = tostring(UserAgent), UserPrincipalName, ResultType = tostring(ResultType))
+  | sort by IPAddress asc, UserAgent asc, TimeGenerated asc
+  | extend GapSec = iff(IPAddress == prev(IPAddress) and UserAgent == prev(UserAgent), datetime_diff('second', TimeGenerated, prev(TimeGenerated)), long(null))
+  | summarize Attempts = count(), Users = dcount(UserPrincipalName), MedianGapSec = percentile(GapSec, 50), Lockouts = countif(ResultType == "50053"), First = min(TimeGenerated), Last = max(TimeGenerated) by IPAddress, UserAgent, Hour = bin(TimeGenerated, 1h)
+  | where Attempts >= 100 and Users >= 10 and MedianGapSec <= 2
+  | extend SpanMinutes = datetime_diff('minute', Last, First)
+  | project
+      Priority = "P2",
+      Affected = strcat("IP: ", IPAddress),
+      Finding = "Fixed-rhythm machine-speed password spray (median gap <= 2s)",
+      Action = "Block IP in Conditional Access, review targeted accounts and check for successes in SigninLogs",
+      Evidence = strcat("Attempts=", Attempts, "; Users=", Users, "; MedianGapSec=", MedianGapSec, "; Lockouts=", Lockouts, "; SpanMinutes=", SpanMinutes),
+      LastSeen = Last,
+      Events = Attempts,
+      Area = "Identity (Entra ID)",
+      WhereToLook = "Hunt by area > Identity (Fixed-Rhythm Spray)";
+  //
+  // 6) Service Principal Sign-In Followed by Credential/Role Change within 60 Minutes (preserved from v5 q-sp_change: MinutesToChange)
+  let SpChanges = union isfuzzy=true
+      (datatable(ChangeTime:datetime, OperationName:string, ActorSpId:string, Target:string)[]),
+      (AuditLogs
+       | where TimeGenerated >= ago(Lookback) and Result =~ "success"
+       | where OperationName has_any ("Add service principal credentials", "Certificates and secrets management", "Add owner to", "Add app role assignment", "Add member to role", "Add delegated permission grant", "Consent to application", "Add eligible member to role")
+       | project ChangeTime = TimeGenerated, OperationName, ActorSpId = tostring(InitiatedBy.app.servicePrincipalId), Target = tostring(TargetResources[0].displayName))
+  | where isnotempty(ActorSpId);
+  //
+  let C_Identity_SpChange = union isfuzzy=true
+      (datatable(SignInTime:datetime, ServicePrincipalId:string, ServicePrincipalName:string, IPAddress:string)[]),
+      (AADServicePrincipalSignInLogs | where TimeGenerated >= ago(Lookback) and ResultType == "0" | project SignInTime = TimeGenerated, ServicePrincipalId, ServicePrincipalName, IPAddress)
+  | join kind=inner SpChanges on $left.ServicePrincipalId == $right.ActorSpId
+  | where ChangeTime between (SignInTime .. (SignInTime + 60m))
+  | summarize Changes = make_set(OperationName, 6), Targets = make_set(Target, 6), IPs = make_set(IPAddress, 5), FirstSignIn = min(SignInTime), FirstChange = min(ChangeTime), Events = count() by ServicePrincipalName, ServicePrincipalId
+  | extend MinutesToChange = datetime_diff('minute', FirstChange, FirstSignIn)
+  | project
+      Priority = "P1",
+      Affected = strcat("ServicePrincipal: ", ServicePrincipalName),
+      Finding = strcat("Service Principal signed in and modified credentials/roles within ", MinutesToChange, " min (<= 60 min)"),
+      Action = "Audit credentials and roles modified by the Service Principal, revoke secrets and confirm authorized automation",
+      Evidence = strcat("MinutesToChange=", MinutesToChange, "; IPs=", tostring(IPs), "; Changes=", tostring(Changes), "; Targets=", tostring(Targets)),
+      LastSeen = FirstChange,
+      Events,
+      Area = "Identity (Entra ID)",
+      WhereToLook = "Hunt by area > Identity (SP Sign-In to Change <= 60m)";
+  //
+  // 7) Entra High-Risk Pair: Credential Added + Privileged Role/Permission Granted within 60 Minutes (preserved from v5 q-entra_highrisk: CredentialPlusRole)
+  let HrChanges = materialize(union isfuzzy=true
+      (datatable(TimeGenerated:datetime, OperationName:string, InitiatedBy:dynamic, TargetResources:dynamic, Result:string)[]),
+      (AuditLogs
+       | where TimeGenerated >= ago(Lookback)
+       | where OperationName has_any ("Add service principal credentials", "Certificates and secrets management", "Add owner to", "Add app role assignment", "Consent to application", "Add delegated permission grant", "Add member to role", "Add eligible member to role")
+       | project TimeGenerated, OperationName, InitiatedBy, TargetResources, Result = tostring(Result))
+  | extend Actor = coalesce(tostring(InitiatedBy.user.userPrincipalName), tostring(InitiatedBy.app.servicePrincipalId), tostring(InitiatedBy.app.displayName), "Unknown"),
+           Stage = iff(OperationName has_any ("credentials", "Certificates"), "Credential", "RoleOrPermission"),
+           Succeeded = Result =~ "success");
+  //
+  let C_Identity_CredentialPlusRole = HrChanges
+  | where Stage == "Credential" and Succeeded
+  | project Actor, CredAt = TimeGenerated, CredOp = OperationName, CredKeys = TargetResources
+  | join kind=inner (HrChanges | where Stage == "RoleOrPermission" and Succeeded | project Actor, RoleAt = TimeGenerated, RoleOp = OperationName, Target = tostring(TargetResources[0].displayName), RoleKeys = TargetResources) on Actor
+  | where abs(datetime_diff('minute', RoleAt, CredAt)) <= 60
+  // Linked: the role change touches an object the credential change touched (same id; a name only when neither has an id), after it.
+  | mv-expand C = CredKeys
+  | mv-expand R = RoleKeys
+  | extend Linked = RoleAt >= CredAt and ((isnotempty(tostring(C.id)) and tostring(C.id) =~ tostring(R.id)) or (isempty(tostring(C.id)) and isempty(tostring(R.id)) and isnotempty(tostring(C.displayName)) and tostring(C.displayName) =~ tostring(R.displayName)))
+  | summarize LastSeen = max(max_of(CredAt, RoleAt)), FirstSeen = min(min_of(CredAt, RoleAt)), Events = dcount(strcat(CredAt, "|", RoleAt)), LinkedN = countif(Linked), Ops = make_set(pack_array(CredOp, RoleOp), 6), Targets = make_set(Target, 6) by Actor
+  | extend CredentialPlusRole = LinkedN > 0, SpanMinutes = datetime_diff('minute', LastSeen, FirstSeen)
+  | project
+      Priority = iff(CredentialPlusRole, "P1", "P2"),
+      Affected = strcat("EntraActor: ", Actor),
+      Finding = iff(CredentialPlusRole, "High-risk Entra ID pair: credential added, then role/permission granted on the same object within 60 min (CredentialPlusRole)", "Credential and role/permission changes by one actor without a proven link within 60 min"),
+      Action = iff(CredentialPlusRole, "Immediately revoke actor sessions, remove unapproved credentials and roles and open a P1 incident", "Review both changes; no shared object or order was proven"),
+      Evidence = strcat("CredentialPlusRole=", CredentialPlusRole, "; SpanMinutes=", SpanMinutes, "; Targets=", tostring(Targets), "; Ops=", tostring(Ops)),
+      LastSeen,
+      Events,
+      Area = "Identity (Entra ID)",
+      WhereToLook = "Hunt by area > Identity (CredentialPlusRole <= 60m)";
+  //
+  // 8) Post-Containment Credential Use (Bitrise first-party methodology transferred to Azure: optional Key Vault secret access -> revoke/reset -> confirmed post-containment use)
+  // Primary source: https://bitrise.io/artex-incident-report
+  let RevokeEvents = union isfuzzy=true
+      (datatable(RevokeTime:datetime, TargetUpn:string, RevokeOp:string)[]),
+      (AuditLogs
+       | where TimeGenerated >= ago(Lookback) and Result =~ "success"
+         and OperationName has_any ("Revoke sign-in sessions", "Reset user password", "Disable account", "Remove service principal credentials")
+       | project RevokeTime = TimeGenerated, TargetUpn = tolower(coalesce(tostring(TargetResources[0].userPrincipalName), tostring(TargetResources[0].displayName), "")), RevokeOp = OperationName)
+  | where isnotempty(TargetUpn);
+  //
+  let SecretReads = union isfuzzy=true
+      (datatable(TargetUpn:string, SecretReads:long, LastSecretRead:datetime)[]),
+      (AzureDiagnostics
+       | where TimeGenerated >= ago(Lookback) and ResourceProvider == "MICROSOFT.KEYVAULT" and OperationName in~ ("SecretGet", "KeyGet", "CertificateGet") and toint(column_ifexists("httpStatusCode_d", 0)) between (200 .. 299)
+       | summarize SecretReads = count(), LastSecretRead = max(TimeGenerated) by TargetUpn = tolower(tostring(column_ifexists("identity_claim_upn_s", "")))
+       | where isnotempty(TargetUpn));
+  //
+  let C_Identity_PostContainment = union isfuzzy=true
+      (datatable(UseTime:datetime, TargetUpn:string, Ip:string, Detail:string)[]),
+      (SigninLogs | where TimeGenerated >= ago(Lookback) and ResultType == "0" | project UseTime = TimeGenerated, TargetUpn = tolower(UserPrincipalName), Ip = IPAddress, Detail = strcat("SigninLogs ", AppDisplayName)),
+      (AzureActivity | where TimeGenerated >= ago(Lookback) and ActivityStatusValue in~ ("Success", "Succeeded") | project UseTime = TimeGenerated, TargetUpn = tolower(Caller), Ip = CallerIpAddress, Detail = strcat("AzureActivity ", OperationNameValue))
+  | join kind=inner RevokeEvents on TargetUpn
+  | where UseTime > (RevokeTime + 2m)
+  | summarize LastSeen = max(UseTime), FirstPostRevoke = min(UseTime), RevokeAt = min(RevokeTime), Events = count(), Ips = make_set(Ip, 5), Details = make_set(Detail, 4), Ops = make_set(RevokeOp, 3) by TargetUpn
+  | join kind=leftouter SecretReads on TargetUpn
+  | extend MinutesAfterContainment = datetime_diff('minute', FirstPostRevoke, RevokeAt), SecretReads = coalesce(SecretReads, 0)
+  | project
+      Priority = "P1",
+      Affected = strcat("Identity: ", TargetUpn),
+      Finding = strcat("Confirmed identity use after containment/revocation (+", MinutesAfterContainment, " min; Key Vault reads=", SecretReads, ")"),
+      Action = "Separate prior secret access from confirmed post-revocation use; rotate reachable keys/secrets and complete end-to-end containment",
+      Evidence = strcat("RevokeOps=", tostring(Ops), "; MinutesAfter=", MinutesAfterContainment, "; KeyVaultSecretReads=", SecretReads, "; IPs=", tostring(Ips), "; Sample=", tostring(Details)),
+      LastSeen,
+      Events,
+      Area = "Identity (Entra ID)",
+      WhereToLook = "Identity & CI/CD (Post-Containment Credential Use)";
+  //
+  union isfuzzy=true C_Identity_Spray, C_Identity_PrivPersist, C_Identity_Risk, C_Identity_DeviceCode_Rogue, C_Identity_SprayRhythm, C_Identity_SpChange, C_Identity_CredentialPlusRole, C_Identity_PostContainment
+  | order by Priority asc, LastSeen desc

@@ -1,0 +1,158 @@
+id: '165bf816-4ab2-55d9-84dd-5cb4d29b9228'
+name: 'ANTI-ARTEX: Metronomic cadence, multi-LLM failover and agentic attack path'
+description: 'Identifies metronomic request cadence, ARTEX host artifacts, failover between several LLM APIs correlated with tool execution on the host, and directed multi-stage attack paths.'
+severity: High
+status: Available
+requiredDataConnectors:
+  - connectorId: AzureActivity
+    dataTypes:
+      - AzureActivity
+  - connectorId: AzureMonitor(IIS)
+    dataTypes:
+      - W3CIISLog
+  - connectorId: CEF
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: CefAma
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceNetworkEvents
+      - DeviceProcessEvents
+  - connectorId: SecurityEvents
+    dataTypes:
+      - SecurityEvent
+  - connectorId: WAF
+    dataTypes:
+      - AGWAccessLogs
+  - connectorId: WindowsSecurityEvents
+    dataTypes:
+      - SecurityEvent
+queryFrequency: '15m'
+queryPeriod: '2h'
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Reconnaissance
+  - Execution
+  - Discovery
+  - CredentialAccess
+  - CommandAndControl
+relevantTechniques:
+  - T1595
+  - T1059
+  - T1046
+  - T1552
+  - T1071.001
+query: |-
+  let L=2h;
+  let T0=ago(L);
+  let Egr=toscalar(union isfuzzy=true (datatable(Ip:string)[]),(_GetWatchlist('EgressIPs')|project Ip=trim(' ',tolower(coalesce(tostring(column_ifexists('SearchKey','')),tostring(column_ifexists('EgressIp',''))))))|where isnotempty(Ip) and Ip!='0.0.0.0'|summarize make_set(Ip,2000));
+  let Tools=dynamic(['nmap','naabu','masscan','nuclei','httpx','katana','ffuf','dalfox','gobuster','feroxbuster','sqlmap','sqlmap.py','hydra','kerbrute','netexec','nxc','curl','wget','nc','ncat','whoami','nltest','ss','netstat','az','aws','kubectl','jq','rg','playwright']);
+  let CliRx=@'(?i)(@anthropic-ai[/\\]claude-code|@qwen-code[/\\]|@openai[/\\]codex|kimi[-_]cli|opencode-ai|\b(claude|codex|qwen|kimi|opencode|hermes)(\.exe|\.cmd|\.js)?\b|--provider\s+cairn|artex-[0-9]{3,6}\b|hexstrike|pentagi)';
+  let NoiseRx=@'(?i)(--max-rate\s+(2|5|20)\b|-rate-limit\s+(2|5|20)\b|\s-rl\s+(2|5|20)\b|--delay=0?\.5\b|--max-retries\s+[12]\b)';
+  let ArtRx=@'(?i)(artex-pace|artex-exec-|__artex-exec-drop|127\.0\.0\.1:8788|localhost:8788|mitmproxy-ca-cert\.pem|artex-selfupdate|artex-enrich/|norma/[0-9])';
+  let SlpRx=@'(?i)(^|[;&|\s])(sleep\s+[0-9]+|start-sleep\s+(-s|-seconds)?\s*[0-9]+|timeout\s+/t\s+[0-9]+)';
+  let ImdsRx=@'(?i)(169\.254\.169\.254|/metadata/identity/oauth2/token|/latest/meta-data/iam/security-credentials|\.aws[/\\]credentials|\.azure[/\\]msal_token_cache|\.kube[/\\]config)';
+  let LlmRx=@'(?i)(api\.(anthropic|openai|mistral|deepseek|z|moonshot|kimi|minimax|siliconflow|novita|groq|x)\.(com|ai|cn|io)|generativelanguage\.googleapis\.com|dashscope[a-z-]*\.aliyuncs\.com|open\.bigmodel\.cn|openrouter\.ai|api\.together\.xyz)';
+  let HP=materialize(union isfuzzy=true
+  (datatable(T:datetime,Host:string,U:string,Proc:string,Cmd:string,PCmd:string,I:datetime)[]),
+  (DeviceProcessEvents|where TimeGenerated>=T0|project T=TimeGenerated,Host=tolower(DeviceName),U=tolower(AccountName),Proc=replace_string(tolower(FileName),'.exe',''),Cmd=ProcessCommandLine,PCmd=InitiatingProcessCommandLine,I=ingestion_time()),
+  (SecurityEvent|where TimeGenerated>=T0 and EventID==4688|project T=TimeGenerated,Host=tolower(Computer),U=tolower(tostring(split(Account,'\\')[-1])),Proc=replace_string(tolower(tostring(split(NewProcessName,'\\')[-1])),'.exe',''),Cmd=CommandLine,PCmd='',I=ingestion_time())
+  |where isnotempty(Host)|extend K=strcat('Host:',Host,'|',U),Cli=Cmd matches regex CliRx or PCmd matches regex CliRx);
+  let WP=materialize(union isfuzzy=true
+  (datatable(T:datetime,Ip:string,Tgt:string,Path:string,St:int,I:datetime)[]),
+  (W3CIISLog|where TimeGenerated>=T0|where csUserAgent!='AlwaysOn' or cIP!='127.0.0.1' or csUriStem!='/'|project T=TimeGenerated,Ip=cIP,Tgt=sSiteName,Path=csUriStem,St=toint(scStatus),I=ingestion_time()),
+  (AppServiceHTTPLogs|where TimeGenerated>=T0|where UserAgent!='AlwaysOn' or CIp!='127.0.0.1' or CsUriStem!='/'|project T=TimeGenerated,Ip=CIp,Tgt=CsHost,Path=CsUriStem,St=toint(ScStatus),I=ingestion_time()),
+  (AGWAccessLogs|where TimeGenerated>=T0|project T=TimeGenerated,Ip=ClientIp,Tgt=Host,Path=RequestUri,St=toint(HttpStatus),I=ingestion_time()),
+  (CommonSecurityLog|where TimeGenerated>=T0|project T=TimeGenerated,Ip=SourceIP,Tgt=tolower(coalesce(DestinationHostName,DestinationIP)),Path=RequestURL,St=toint(coalesce(column_ifexists('FlexNumber1',0),0)),I=ingestion_time())
+  |extend Ip=trim(' ',tolower(Ip))
+  |where isnotempty(Ip) and not(Ip in (Egr) or coalesce(ipv4_is_in_any_range(Ip,Egr),false) or Ip has ':' and coalesce(ipv6_is_in_any_range(Ip,Egr),false)));
+  let CS=union isfuzzy=true
+  (HP|where Proc in (Tools) or Cmd matches regex SlpRx or Cmd matches regex NoiseRx or Cmd matches regex ArtRx|project T,EK=K,Pl='Host',Obj=strcat(Proc,'|',substring(Cmd,0,80)),I),
+  (WP|project T,EK=strcat('IP:',Ip),Pl='Web',Obj=strcat(Tgt,'|',tostring(split(Path,'?')[0])),I);
+  let CTop=CS|summarize C=count(),ON=dcount(Obj) by EK,Pl|where C>=6 and ON>=3|top 250 by C desc|project EK,Pl;
+  let P1=CS|join kind=inner CTop on EK,Pl|sort by EK asc,Pl asc,T asc
+  |extend Sid=row_window_session(T,60m,15m,EK!=prev(EK) or Pl!=prev(Pl))
+  |extend Gap=iff(EK==prev(EK) and Pl==prev(Pl) and Sid==prev(Sid),datetime_diff('second',T,prev(T)),long(null))
+  |summarize Ev=count(),GC=countif(isnotnull(Gap)),ON=dcount(Obj),Med=round(percentile(Gap,50),2),P25=percentile(Gap,25),P75=percentile(Gap,75),Avg=avg(Gap),Std=coalesce(stdev(Gap),0.0),FG=countif(Gap<=2),TP=countif(Gap between(8..90)),F=min(T),LastSeen=max(T),I=max(I) by EK,Pl,Sid
+  |where ON>=3 and GC>=5
+  |extend Cv=round(Std/max_of(Avg,1.0),3),IqrR=round((P75-P25)/max_of(Med,1.0),3)
+  |extend Band=case(Ev>=12 and Med<=2.0 and IqrR<=0.50,'BandA_SubSec',Ev>=6 and Cv<=0.25 and IqrR<=0.30 and (Med between(11..19) or Med between(23..37) or Med between(48..75) or Med between(240..360) or Med between(510..690)),'BandB_Metronomic',FG>=8 and TP>=3,'BandC_Bimodal_LLM','')
+  |where isnotempty(Band)
+  |summarize F=min(F),LastSeen=max(LastSeen),Events=sum(Ev),O=max(ON),Band=take_any(Band),Med=min(Med),Cv=min(Cv),I=max(I) by EK,Pl
+  |project Priority='P2',Affected=EK,Finding=strcat('Cadence (',Band,', Med=',Med,'s, CV=',Cv,', Objs=',O,')'),Action='Verify',Evidence=strcat('Band=',Band,';Pl=',Pl),LastSeen,Events,F,I;
+  let PW=HP|where Proc in (Tools) or Cli or Cmd matches regex NoiseRx or Cmd matches regex ArtRx or Cmd matches regex SlpRx|extend W15=bin(T,15m)
+  |summarize LastSeen=max(T),Ev=count(),TN=dcountif(Proc,Proc in (Tools)),C=countif(Cli)>0,N=countif(Cmd matches regex NoiseRx and Proc in (Tools))>0,A=countif(Cmd matches regex ArtRx)>0,Slp=countif(Cmd matches regex SlpRx),DC=dcount(substring(Cmd,0,100)),TS=make_set_if(Proc,Proc in (Tools),8),I=max(I) by K,W15
+  |where A or N or (C and TN>=2) or TN>=4 or (Slp>=2 and TN>=2 and DC>=3)
+  |extend H=A or (C or N) and TN>=2;
+  let P2=PW|sort by K asc,H desc,TN desc,W15 desc|where K!=prev(K,1,'')|join kind=inner(PW|summarize LS=max(LastSeen),Events=sum(Ev),J=max(I) by K) on K
+  |project Priority=iff(H,'P1','P2'),Affected=K,Finding=strcat('Host burst/artifact (tools=',TN,',noise=',N,',art=',A,',cli=',C,')'),Action='Isolate, audit creds',Evidence=strcat('Tools=',tostring(TS),';At=',W15),LastSeen=LS,Events,I=J;
+  let LNet=union isfuzzy=true
+  (datatable(T:datetime,Host:string,DH:string,DP:int,I:datetime)[]),
+  (DeviceNetworkEvents|where TimeGenerated>=T0|extend DH=tolower(coalesce(RemoteUrl,RemoteIP)),DP=toint(RemotePort)|where DH matches regex LlmRx or DP==11434|project T=TimeGenerated,Host=tolower(DeviceName),DH,DP,I=ingestion_time()),
+  (CommonSecurityLog|where TimeGenerated>=T0|extend DH=tolower(coalesce(DestinationHostName,extract(@'https?://([^/:]+)',1,RequestURL))),DP=toint(DestinationPort)|where DH matches regex LlmRx or DP==11434|project T=TimeGenerated,Host=tolower(coalesce(SourceHostName,SourceIP)),DH,DP,I=ingestion_time())
+  |where isnotempty(Host)|extend PH=coalesce(extract(@'([a-z0-9.-]+\.(com|ai|cn|io|xyz))',1,DH),iff(DP==11434,'ollama:11434',DH));
+  let HEx=HP|where Proc in (Tools) or Cmd matches regex ImdsRx or Cmd matches regex NoiseRx|summarize I=min(I) by Host,Proc|summarize ExT=count(),HI=max(I) by Host;
+  let P3=LNet|extend W30=bin(T,30m)|summarize LastSeen=max(T),Ev=count(),PN=dcount(PH),Ps=make_set(PH,6),I=max(I) by Host,W30
+  |join kind=leftouter HEx on Host|extend ExT=coalesce(ExT,0),I=max_of(I,coalesce(HI,I))
+  |where (PN>=2 and ExT>=2) or (Ev>=10 and ExT>=3) or (PN>=3 and Ev>=15)
+  |summarize LastSeen=max(LastSeen),Events=sum(Ev),PN=max(PN),Ps=make_set(Ps,6),ExT=max(ExT),I=max(I) by Host
+  |project Priority=iff((PN>=2 and ExT>=2) or (ExT>=3 and Events>=10),'P1','P2'),Affected=strcat('Host:',Host),Finding=strcat('Multi-LLM + tools (prov=',PN,',tools=',ExT,')'),Action='Isolate, rotate keys',Evidence=strcat('Providers=',tostring(Ps),';Tools=',ExT),LastSeen,Events,I;
+  let WOrd=WP|sort by Ip asc,Tgt asc,T asc|extend J=max_of(I,prev(I))|where prev(Ip)==Ip and prev(Tgt)==Tgt and prev(St)>=400 and St between(200..299) and datetime_diff('second',T,prev(T)) between(1..120)|project T,EK=strcat('IP:',Ip),Stg='S2_Probe',I=J;
+  let PE=union isfuzzy=true
+  (P1|project T=LastSeen,EK=Affected,Stg='S1_Recon',F,I),
+  (WOrd),
+  (HP|where Cmd matches regex ImdsRx|project T,EK=K,Stg='S3_Cred',I),
+  (P2|project T=LastSeen,EK=Affected,Stg='S4_Exec',I),
+  (P3|where Priority=='P1'|project T=LastSeen,EK=Affected,Stg='S4_Exec',I),
+  (AzureActivity|where TimeGenerated>=T0 and ActivityStatusValue=~'Success' and OperationNameValue has_any ('roleAssignments/write','listKeys','runCommand','publishxml')|extend A=tolower(coalesce(Caller,CallerIpAddress))|where isnotempty(A)|project T=TimeGenerated,EK=iff(A matches regex @'^[0-9a-f.:]+$',strcat('IP:',A),strcat('ID:',A)),Stg='S5_Impact',I=ingestion_time()|summarize I=min(I) by T,EK,Stg);
+  let P4=PE|sort by EK asc,T asc|extend Sid=row_window_session(T,60m,20m,EK!=prev(EK))
+  |summarize s=min(coalesce(F,T)),l=max(T),Ev=count(),I=min(I) by EK,Sid,Stg
+  |summarize F0=min(s),LastSeen=max(l),Ev=sum(Ev),SC=count(),G=make_set(Stg,5),A=minif(s,Stg in ('S1_Recon','S2_Probe')),B=minif(s,Stg=='S3_Cred'),C=maxif(l,Stg in ('S4_Exec','S5_Impact')),I=max(I) by EK,Sid|where SC>=3
+  |extend Q=EK startswith 'Host:' and A<=C and (isnull(B) or A<=B and B<=C),Span=datetime_diff('minute',LastSeen,F0)
+  |summarize LastSeen=max(LastSeen),Events=sum(Ev),S=max(SC),M=min(Span),G=make_set(G,5),J=maxif(I,Q),I=max(I),Q=countif(Q)>0 by EK
+  |project Priority=iff(Q,'P1','P2'),Affected=EK,Finding=strcat(iff(Q,'Ordered attack path (','Stages ('),S,'/5 in ',M,'m)'),Action=iff(Q,'Contain, revoke tokens','Review'),Evidence=strcat('Stages=',tostring(G)),LastSeen,Events,I=iff(Q,J,I);
+  union isfuzzy=true P1,P2,P3,P4
+  |where isnull(I) or I>ago(15m) and I<=now()
+  |extend EK=extract(@'^([^:]+):',1,Affected),EV=extract(@'^[^:]+:([^|]*)',1,Affected),Area='Cadence & Attack Path',WhereToLook='Hunt 16 (Super Rule)'
+  |extend HostName=iff(EK=='Host',EV,''),IpAddr=iff(EK=='IP',EV,''),AccountName=iff(EK=='ID',EV,extract(@'\|(.+)$',1,Affected)),SeverityCol=iff(Priority=='P1','High','Medium'),TimeGenerated=LastSeen
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: HostName
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountName
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+customDetails:
+  ArtexArea: Area
+  ArtexEvents: Events
+  ArtexWhereToLook: WhereToLook
+alertDetailsOverride:
+  alertDisplayNameFormat: 'ANTI-ARTEX Super Rule: {{Finding}}'
+  alertDescriptionFormat: '{{Action}}. Evidence: {{Evidence}}'
+  alertSeverityColumnName: SeverityCol
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: PT6H
+    matchingMethod: Selected
+    groupByEntities:
+      - Host
+      - IP
+      - Account
+suppressionEnabled: false
+suppressionDuration: '2h'
+version: '3.5.1'
+kind: Scheduled

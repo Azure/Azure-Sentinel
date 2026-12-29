@@ -1,0 +1,55 @@
+id: e5532b29-8abd-5ec2-afe7-1aa0da5d9bbb
+name: 'ANTI-ARTEX XDR H02-03: Autohunt worm, IIS path equivalence and direct-to-origin'
+description: 'Identifies self-spreading IIS malware: antivirus turned off, internet scanning or web application firewall bypass. Runs only in Defender XDR advanced hunting, with the workspace connected to the Defender portal.'
+description-detailed: |-
+  Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  Tables: DeviceFileEvents, DeviceNetworkEvents, DeviceProcessEvents, DeviceRegistryEvents, ExposureGraphNodes
+  Licenses by table: DeviceFileEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceNetworkEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceProcessEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceRegistryEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); ExposureGraphNodes: Microsoft Security Exposure Management
+  Needs the tables and licenses above.
+  Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceFileEvents
+      - DeviceNetworkEvents
+      - DeviceProcessEvents
+      - DeviceRegistryEvents
+tactics:
+  - InitialAccess
+  - DefenseEvasion
+  - Discovery
+relevantTechniques:
+  - T1190
+  - T1562.001
+  - T1046
+query: |-
+  // Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  // Tables: DeviceFileEvents, DeviceNetworkEvents, DeviceProcessEvents, DeviceRegistryEvents, ExposureGraphNodes
+  // Licenses by table: DeviceFileEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceNetworkEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceProcessEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); DeviceRegistryEvents: Defender for Endpoint Plan 2 (Plan 1 has no EDR); ExposureGraphNodes: Microsoft Security Exposure Management
+  // Needs the tables and licenses above.
+  // Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+  // ---
+  // H02-03 | Variante A (Defender XDR / ISOC Advanced Hunting) | Lote 2
+  // Autohunt worm (SYSTEM task / AV exclusion / outbound scan within <= 30 min), effect on the host compatible with CVE-2026-105519,
+  // and direct-to-origin access to IIS outside the edge (hypothesis, no WAF health in XDR).
+  // Contrato Dual de 12 campos. Valores de enum em ASCII (ex.: "Impact/Persistence", "Hypothesis").
+  // Declared limits: the HTTP plane (W3C, WAF, APIM) does not exist in XDR; 105519 probing, iis2bleed (CVE-2026-145705,
+  // probing hypothesis, never confirmed RCE) and API self-correction stay in the Sentinel variant.
+  // Optional parameter: EdgeIpRanges (Front Door/Application Gateway CIDRs) for the direct origin branch.
+  // The logic is in the function ANTIARTEX_XDR_H02_03, installed by this solution (Parsers/ANTIARTEX_XDR_H02_03.yaml), with its sources and comments.
+  ANTIARTEX_XDR_H02_03
+  | extend IpAddr = iff(PrimaryEntity !contains "/" and (isnotnull(parse_ipv4(PrimaryEntity)) or isnotempty(parse_ipv6(PrimaryEntity))), PrimaryEntity, ""), AccountName = extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, PrimaryEntity), HostName = tostring(SecondaryEntities.DeviceName)
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+  - entityType: Host
+    fieldMappings:
+      - identifier: FullName
+        columnName: HostName
+version: '3.5.1'

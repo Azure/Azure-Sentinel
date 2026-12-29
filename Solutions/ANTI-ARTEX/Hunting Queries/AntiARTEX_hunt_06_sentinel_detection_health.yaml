@@ -1,0 +1,80 @@
+id: '6dc8482f-c244-578d-a25e-102fa04ff706'
+name: 'ANTI-ARTEX hunt 06: Microsoft Sentinel detection health and silent data sources'
+description: 'Finds analytics rule and connector health problems and silent data sources, so that gaps are not read as safety.'
+description-detailed: 'Sentinel rule and connector health and silent data sources, so gaps are not read as safety.'
+requiredDataConnectors: []
+tactics:
+  - DefenseEvasion
+relevantTechniques:
+  - T1562.008
+query: |-
+  // ARTEX v8.0 - Hunt 06: Microsoft Sentinel Detection Health and Silent Data Sources
+  // Primary sources:
+  // - Microsoft Learn Monitor Analytics Rule Integrity (SentinelHealth): https://learn.microsoft.com/en-us/azure/sentinel/monitor-analytics-rule-integrity
+  // - Microsoft Learn Usage Table: https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/usage
+  // Policy: Never display missing logs or failed analytics rules as "zero attacks". Surface blind spots explicitly.
+  //
+  let Lookback = 24h;
+  //
+  // 1) Failed or auto-disabled Sentinel analytics rules and data connectors in SentinelHealth
+  let C_Health_Fail = union isfuzzy=true
+      (datatable(TimeGenerated:datetime, SentinelResourceType:string, SentinelResourceName:string, Status:string, OperationName:string, Description:string)[]),
+      (SentinelHealth
+       | where TimeGenerated >= ago(Lookback)
+       | where Status in ("Failure", "Warning") or OperationName has_any ("AutoDisabled", "Disabled")
+       | project TimeGenerated, SentinelResourceType, SentinelResourceName, Status, OperationName, Description)
+  | summarize LastSeen = max(TimeGenerated), Events = count(), Ops = make_set(OperationName, 5), Sample = take_any(substring(Description, 0, 160)) by SentinelResourceType, SentinelResourceName, Status
+  | project
+      Priority = iff(Status == "Failure", "P2", "Info"),
+      Affected = strcat(SentinelResourceType, ": ", SentinelResourceName),
+      Finding = iff(Status == "Failure", "Microsoft Sentinel rule or connector execution failure (SentinelHealth)", "Microsoft Sentinel health warning (SentinelHealth)"),
+      Action = "Fix permissions, query syntax or connector in Microsoft Sentinel; failing rules leave detection blind spots",
+      Evidence = strcat("Status=", Status, "; Ops=", tostring(Ops), "; Detail=", Sample),
+      LastSeen,
+      Events,
+      Area = "Detection Health",
+      WhereToLook = "Hunt by area > Detection Health (SentinelHealth)";
+  //
+  // 2) Core telemetry tables silent in the last 24h (compared against expected baseline tables)
+  let CoreTables = datatable(DataType:string, AreaName:string)[
+      "SigninLogs", "Identity",
+      "AuditLogs", "Identity",
+      "AADServicePrincipalSignInLogs", "Identity",
+      "AzureActivity", "Cloud",
+      "DeviceProcessEvents", "Endpoints",
+      "DeviceNetworkEvents", "Endpoints",
+      "SecurityAlert", "Alerts",
+      "W3CIISLog", "Web",
+      "SentinelHealth", "Sentinel"
+  ];
+  //
+  let SeenTables = union isfuzzy=true
+      (datatable(DataType:string, LastSeen:datetime, Mb:real)[]),
+      (Usage
+       | where TimeGenerated >= ago(Lookback)
+       | where IsBillable == true or DataType in ("SecurityAlert", "SentinelHealth", "AzureActivity", "Heartbeat")
+       | summarize LastSeen = max(TimeGenerated), Mb = round(sum(Quantity), 2) by DataType);
+  //
+  let C_Silent_Sources = CoreTables
+  | join kind=leftouter SeenTables on DataType
+  | where isempty(LastSeen)
+  | project
+      Priority = "Info",
+      Affected = strcat("Table: ", DataType),
+      Finding = strcat("Silent telemetry source in last 24h (blind spot in ", AreaName, ")"),
+      Action = "Confirm whether this source applies to your environment; if applicable, enable the connector so an empty screen is not mistaken for a safe state",
+      Evidence = strcat("ExpectedTable=", DataType, "; Area=", AreaName, "; Last24h=0 rows"),
+      LastSeen = now(),
+      Events = 0,
+      Area = "Detection Health",
+      WhereToLook = "Start here > Data Sources & Blind Spots (Usage)";
+  //
+  union isfuzzy=true C_Health_Fail, C_Silent_Sources
+  | order by Priority asc, LastSeen desc
+  | extend AccountName = coalesce(extract(@"^(?:User|Account|GitHubActor): ([^\s,;|/]+)$", 1, Affected), extract(@"^[A-Za-z][A-Za-z ]*: ([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, Affected))
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+version: '3.5.1'

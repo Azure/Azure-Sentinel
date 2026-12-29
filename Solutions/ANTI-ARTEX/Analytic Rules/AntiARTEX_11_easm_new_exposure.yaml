@@ -1,0 +1,139 @@
+id: '7e994ab7-c207-5133-a11a-cf5b33b3226c'
+name: 'ANTI-ARTEX: New external exposure the attacker can hit (Defender EASM)'
+description: 'Identifies new external exposure in Defender EASM compared with the previous export in the last 14 days: a high severity finding, a newly open administration or database port or a web component CVE listed by CISA as exploited. It needs an EASM data connection with daily or weekly exports; the first export is the baseline.'
+severity: Medium
+status: Available
+requiredDataConnectors: []
+queryFrequency: '1h'
+queryPeriod: '14d'
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Reconnaissance
+  - InitialAccess
+relevantTechniques:
+  - T1595
+  - T1190
+  - T1133
+query: |-
+  let EasmWindow = 14d;
+  // Shared by the EASM rule and hunts (expanded by the Content Hub build). One row per exposure reason and EASM export.
+  // The caller sets EasmWindow, how far back exports are read: a scheduled rule reads at most 14 days.
+  // Data: a Defender EASM data connection to this workspace with both asset data and attack surface insights, approved
+  // assets only: https://learn.microsoft.com/en-us/azure/external-attack-surface-management/data-connections
+  // Column names with the _s and _t suffixes, as in https://github.com/Azure/MDEASM-Solutions; names without suffix are
+  // also read. Exploited CVEs: https://www.cisa.gov/known-exploited-vulnerabilities-catalog
+  let EasmSettle = 6h;
+  let RiskPorts = dynamic([21, 22, 23, 135, 139, 389, 445, 636, 1433, 1521, 2375, 2376, 3306, 3389, 5432, 5900, 5985, 5986, 6379, 9200, 10250, 27017]);
+  let Kev = externaldata(CveId:string, Vendor:string, Product:string, VulnName:string, Added:datetime)
+      [h@"https://www.cisa.gov/sites/default/files/csv/known_exploited_vulnerabilities.csv"]
+      with (format="csv", ignoreFirstRecord=true)
+      | project CveId = toupper(CveId), Added;
+  // A function over (*) reaches columns only through column_ifexists: a direct reference fails and the union below would
+  // hide that failure, leaving no rows.
+  let Norm = (T:(*), Src:string) {
+      T
+      | extend Seen = column_ifexists("Ingest", datetime(null))
+      | where column_ifexists("TimeGenerated", datetime(null)) > ago(EasmWindow)
+      | project Source = Src,
+          Workspace = coalesce(tostring(column_ifexists("WorkspaceName_s", "")), tostring(column_ifexists("WorkspaceName", ""))),
+          Snapshot = coalesce(todatetime(column_ifexists("SnapshotDateTime_t", datetime(null))), todatetime(column_ifexists("SnapshotDateTime", datetime(null))), startofday(Seen)),
+          Ingest = Seen,
+          Asset = tolower(coalesce(tostring(column_ifexists("AssetName_s", "")), tostring(column_ifexists("AssetName", "")))),
+          AssetType = coalesce(tostring(column_ifexists("AssetType_s", "")), tostring(column_ifexists("AssetType", ""))),
+          Category = coalesce(tostring(column_ifexists("CategoryName_s", "")), tostring(column_ifexists("CategoryName", ""))),
+          Metric = coalesce(tostring(column_ifexists("MetricDisplayName_s", "")), tostring(column_ifexists("MetricDisplayName", ""))),
+          Ports = coalesce(tostring(column_ifexists("Ports_s", "")), tostring(column_ifexists("Ports", ""))),
+          Cves = coalesce(tostring(column_ifexists("WebComponentCves_s", "")), tostring(column_ifexists("WebComponentCves", ""))),
+          Component = strcat_delim(" ", coalesce(tostring(column_ifexists("WebComponentName_s", "")), tostring(column_ifexists("WebComponentName", ""))), coalesce(tostring(column_ifexists("WebComponentVersion_s", "")), tostring(column_ifexists("WebComponentVersion", ""))))
+  };
+  // A table that does not exist drops its leg; the typed empty leg keeps the query valid and the status rows say so.
+  let EasmRaw = materialize(union isfuzzy=true
+      (datatable(Source:string, Workspace:string, Snapshot:datetime, Ingest:datetime, Asset:string, AssetType:string, Category:string, Metric:string, Ports:string, Cves:string, Component:string)[]),
+      (EasmRisk_CL | extend Ingest = ingestion_time() | invoke Norm("insights")),
+      (EasmAssetWebComponent_CL | extend Ingest = ingestion_time() | invoke Norm("components")),
+      (EasmHostAsset_CL | extend Ingest = ingestion_time() | invoke Norm("hosts")),
+      (EasmIpAddressAsset_CL | extend Ingest = ingestion_time() | invoke Norm("ips")));
+  // Why an asset can be hit: a high severity EASM insight, a web component CVE exploited in the wild (CISA KEV; EASM
+  // infers the version) or an administration or database port whose last observed state is open.
+  let EasmReasons = materialize(union
+      (EasmRaw | where Source == "insights" and Category startswith "High" | extend Reason = "finding", Detail = Metric),
+      (EasmRaw | where Source == "components" | extend J = parse_json(Cves) | where gettype(J) == "array" | mv-expand C = J | extend CveId = toupper(tostring(C.Cve)) | join kind=inner Kev on CveId | extend Reason = "kev", Detail = strcat(CveId, " in ", Component)),
+      (EasmRaw | where Source in ("hosts", "ips") | extend J = parse_json(Ports) | where gettype(J) == "array" | mv-expand P = J | extend Port = toint(P.Port) | where tostring(P.LastPortState) =~ "open" and Port in (RiskPorts) | extend Reason = "port", Detail = strcat("TCP ", Port))
+      | where isnotempty(Asset)
+      | project Source, Workspace, Snapshot, Ingest, Asset, AssetType, Reason, Detail, Port, KevAdded = Added);
+  // Each table is compared with its own previous export; the first export seen is the baseline, not a new exposure.
+  let LatestExport = EasmRaw | summarize Latest = max(Snapshot) by Source, Workspace;
+  // PreviousReady: the previous export counts as complete EasmSettle after its first rows arrive, so a partial one never
+  // makes an old exposure look new; a comparison that becomes possible late still alerts once.
+  let PreviousExport = EasmRaw | join kind=inner LatestExport on Source, Workspace | where Snapshot < Latest
+      | summarize Ready = min(Ingest) + EasmSettle by Source, Workspace, Snapshot
+      | summarize arg_max(Snapshot, Ready) by Source, Workspace
+      | project Source, Workspace, Previous = Snapshot, PreviousReady = Ready;
+  let SeenBefore = EasmReasons | join kind=inner PreviousExport on Source, Workspace | where Snapshot == Previous | distinct Source, Workspace, Asset, Reason, Detail | extend Seen = true;
+  let Exposure = materialize(EasmReasons
+      | join kind=inner LatestExport on Source, Workspace
+      | where Snapshot == Latest
+      | summarize Ingest = min(Ingest), AssetType = take_any(AssetType), KevAdded = max(KevAdded), Port = max(Port) by Source, Workspace, Asset, Reason, Detail, Snapshot
+      | join kind=leftouter SeenBefore on Source, Workspace, Asset, Reason, Detail
+      | join kind=leftouter PreviousExport on Source, Workspace
+      | extend IsNew = isnull(Seen) and isnotnull(Previous)
+      | project Source, Workspace, Snapshot, Ingest, Asset, AssetType, Reason, Detail, Port, KevAdded, IsNew, PreviousReady);
+  let RunTime = now();
+  let RunEvery = 1h;
+  // Each exposure becomes alertable once: when a new one is first ingested, or, for an exploited CVE, when both the export
+  // arrived and the CVE is in the list (the day after CISA adds it). A CVE added from the day before the first export that
+  // shows it alerts too, even in the baseline. RunEvery matches the rule frequency.
+  let FirstSeen = EasmReasons | summarize FirstSeen = min(Ingest) by Source, Workspace, Asset, Reason, Detail;
+  Exposure
+  | join kind=leftouter FirstSeen on Source, Workspace, Asset, Reason, Detail
+  | extend Fresh = iff(IsNew, max_of(Ingest, PreviousReady), datetime(1900-01-01))
+  | extend Trigger = case(Reason != "kev", Fresh,
+      IsNew, max_of(Ingest, PreviousReady, KevAdded + 1d),
+      KevAdded >= startofday(FirstSeen) - 1d, max_of(KevAdded + 1d, FirstSeen),
+      datetime(1900-01-01))
+  | where Trigger > RunTime - RunEvery and Trigger <= RunTime
+  | extend Why = iff(Reason == "kev" and not(IsNew), "kev-added", Reason)
+  | summarize Reasons = make_set(Why, 5), Details = make_set(Detail, 10), Ports = make_set_if(Port, isnotnull(Port), 10), AssetType = take_any(AssetType), LastExport = max(Snapshot), TimeGenerated = max(Trigger) by Asset, Workspace
+  | extend HasKev = set_has_element(Reasons, "kev") or set_has_element(Reasons, "kev-added"), HasPort = set_has_element(Reasons, "port")
+  | extend Priority = iff(HasKev, "P1", "P2"), Severity = iff(HasKev, "High", "Medium")
+  | extend Finding = case(HasKev, "Exposed component with an exploited CVE (CISA KEV)", HasPort, "Admin or database port newly open to the internet", "New high severity EASM finding")
+  | extend Action = case(HasKev, "Patch or take offline now; if it must stay up, restrict source IPs or put it behind a WAF. EASM infers the version: confirm it", HasPort, "Close the port or restrict source IPs; if it must be public, require VPN or MFA", "Open the finding in Defender EASM and remove or fix the exposure")
+  | extend IPAddress = iff(isnotnull(parse_ipv4(Asset)) or (Asset contains ":" and Asset !contains "://"), Asset, ""), Url = iff(Asset contains "://", Asset, "")
+  | extend HostName = iff(isempty(IPAddress) and isempty(Url), Asset, "")
+  | project TimeGenerated, Priority, Asset, AssetType, Finding, Action, Reasons, Details, Ports, LastExport, Workspace, IPAddress, HostName, Url, Severity
+  | order by Priority asc
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPAddress
+  - entityType: DNS
+    fieldMappings:
+      - identifier: DomainName
+        columnName: HostName
+  - entityType: URL
+    fieldMappings:
+      - identifier: Url
+        columnName: Url
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+customDetails:
+  AssetType: AssetType
+  Details: Details
+  EasmWorkspace: Workspace
+alertDetailsOverride:
+  alertDisplayNameFormat: 'ANTI-ARTEX {{Priority}}: {{Finding}} on {{Asset}}'
+  alertDescriptionFormat: '{{Action}}. Reasons: {{Reasons}}. Details: {{Details}}'
+  alertSeverityColumnName: Severity
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: PT24H
+    matchingMethod: AllEntities
+suppressionEnabled: false
+suppressionDuration: '5h'
+version: '3.5.1'
+kind: Scheduled

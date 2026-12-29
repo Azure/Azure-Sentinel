@@ -1,0 +1,96 @@
+id: '466f5f38-8238-5c9a-a0da-5897e16260e3'
+name: 'ANTI-ARTEX: Burst of denied Microsoft Graph requests (401/403) by one identity'
+description: 'Identifies one identity that receives 100 or more 401 or 403 answers from Microsoft Graph in 15 minutes, as when a stolen secret or token probes what it can reach. It needs Microsoft Graph activity logs.'
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - MicrosoftGraphActivityLogs
+queryFrequency: '1h'
+queryPeriod: '4h'
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Discovery
+relevantTechniques:
+  - T1087
+  - T1069
+query: |-
+  // Microsoft Graph activity logs: https://learn.microsoft.com/en-us/graph/microsoft-graph-activity-logs-overview
+  let RunTime = now();
+  let RunEvery = 1h;
+  let Lookback = 4h;
+  let Window = 15m;
+  let Step = 1m;
+  let Threshold = 100;
+  let Rejected = materialize(MicrosoftGraphActivityLogs
+      | where TimeGenerated >= bin(RunTime - Lookback, Step)
+      | where ResponseStatusCode in (401, 403)
+      | extend Ingested = ingestion_time()
+      | where Ingested <= RunTime
+      | extend Identity = coalesce(ServicePrincipalId, UserId)
+      | where isnotempty(Identity)
+      | extend Endpoint = tostring(split(RequestUri, "?")[0])
+      | extend Endpoint = replace_regex(replace_regex(Endpoint, @"^https?://[^/]+", ""), @"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", "{id}")
+      | extend Endpoint = replace_regex(Endpoint, @"/users/[^/]+", "/users/{id}"));
+  // Sliding 15 minute window in one minute steps: N counts now, NBefore as the previous run saw it.
+  let Expanded = Rejected
+      | summarize N = count(), NBefore = countif(Ingested <= RunTime - RunEvery) by Identity, AppId, ServicePrincipalId, UserId, Minute = bin(TimeGenerated, Step)
+      | mv-expand WindowEnd = range(Minute, Minute + Window - Step, Step) to typeof(datetime);
+  // Requests that fit in one window with a burst the previous run saw are already alerted.
+  let Covered = Expanded
+      | summarize CountBefore = sum(NBefore) by Identity, AppId, ServicePrincipalId, UserId, WindowEnd
+      | where CountBefore >= Threshold
+      | mv-expand Minute = range(WindowEnd - Window + Step, WindowEnd, Step) to typeof(datetime)
+      | distinct Identity, AppId, ServicePrincipalId, UserId, Minute;
+  let Bursts = Expanded
+      | join kind=leftanti Covered on Identity, AppId, ServicePrincipalId, UserId, Minute
+      | summarize Count = sum(N), FirstMinute = min(Minute), LastMinute = max(Minute) by Identity, AppId, ServicePrincipalId, UserId, WindowEnd
+      | where Count >= Threshold
+      | sort by Identity asc, AppId asc, ServicePrincipalId asc, UserId asc, WindowEnd asc
+      // Windows that share requests are one burst; bursts that do not fit in one window stay apart.
+      | extend NewBurst = Identity != prev(Identity) or AppId != prev(AppId) or ServicePrincipalId != prev(ServicePrincipalId) or UserId != prev(UserId) or FirstMinute > prev(LastMinute)
+      | extend Burst = row_cumsum(toint(NewBurst))
+      | summarize Peak = max(Count), FirstMinute = min(FirstMinute), LastMinute = max(LastMinute) by Burst, Identity, AppId, ServicePrincipalId, UserId;
+  Bursts
+  | join kind=inner Rejected on Identity, AppId, ServicePrincipalId, UserId
+  | where TimeGenerated >= FirstMinute and TimeGenerated < LastMinute + Step
+  | summarize Denied = count(), Unauthorized = countif(ResponseStatusCode == 401), Forbidden = countif(ResponseStatusCode == 403), Endpoints = dcount(Endpoint), SampleEndpoints = make_set(Endpoint, 10), IPs = make_set(IPAddress, 10), IPAddress = take_any(IPAddress), UserAgents = make_set(UserAgent, 5), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), Peak15m = take_any(Peak) by Burst, Identity, AppId, ServicePrincipalId, UserId
+  | extend Severity = iff(Endpoints >= 5, "Medium", "Low"), IdentityKind = iff(isnotempty(ServicePrincipalId), "service principal", "user through an application")
+  | project TimeGenerated = LastSeen, FirstSeen, Identity, IdentityKind, AppId, ServicePrincipalId, UserId, Denied, Peak15m, Unauthorized, Forbidden, Endpoints, SampleEndpoints, IPs, IPAddress, UserAgents, Severity
+  | order by Denied desc
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: AadUserId
+        columnName: Identity
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPAddress
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+customDetails:
+  AppId: AppId
+  ServicePrincipalId: ServicePrincipalId
+  UserId: UserId
+  Denied: Denied
+  Endpoints: Endpoints
+alertDetailsOverride:
+  alertDisplayNameFormat: 'ANTI-ARTEX: {{Denied}} denied Microsoft Graph requests by a {{IdentityKind}}'
+  alertDescriptionFormat: 'Application {{AppId}} from {{IPs}}. Denied endpoints: {{SampleEndpoints}}. Confirm with the owner; if unknown, revoke its secrets and review its permissions.'
+  alertSeverityColumnName: Severity
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: PT24H
+    matchingMethod: Selected
+    groupByEntities:
+      - Account
+suppressionEnabled: false
+suppressionDuration: '5h'
+version: '3.5.1'
+kind: Scheduled

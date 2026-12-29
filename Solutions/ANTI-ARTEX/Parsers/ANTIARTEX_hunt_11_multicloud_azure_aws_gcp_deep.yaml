@@ -1,0 +1,240 @@
+id: f20ca5fe-45ec-5435-a461-1faf7fb3c379
+Function:
+  Title: 'ANTI-ARTEX hunt 11: Deep hunt of Azure resources and AWS activity'
+  Version: '3.5.1'
+  LastUpdated: '2026-12-29'
+Category: Microsoft Sentinel Parser
+FunctionName: ANTIARTEX_hunt_11_multicloud_azure_aws_gcp_deep
+FunctionAlias: ANTIARTEX_hunt_11_multicloud_azure_aws_gcp_deep
+FunctionQuery: |-
+  // ARTEX v8.0 - Hunt 11: Azure Devices & Resources Deep Hunt (Control Plane, Storage, App Service, VM, AKS, EASM)
+  // + Evidence-Backed AWS Detections (CloudTrail, GuardDuty, SSM - preserved from v5 & primary public sources; GCP removed)
+  // Primary sources:
+  // - Microsoft ARTEX Blog (25 Nov 2026): https://www.microsoft.com/en-us/security/blog/2026/11/25/what-defenders-need-to-know-artex-agentic-ai-framework-threat-actors-abuse/
+  // - Wiz Cloud AI Attacks (19 Oct & 23 Nov 2026): https://www.wiz.io/blog/anatomy-of-ai-driven-cloud-attacks
+  // - Elastic AWS CloudTrail AI Intrusion (13 Nov 2026): https://www.elastic.co/security-labs/threat-command/cyberstrikeai-aws-cloudtrail-intrusion
+  //
+  let Lookback = 24h;
+  //
+  // 1) Azure Control Plane, Compute (VM RunCommand), Storage listKeys, Log Tampering, AKS Privileged Pods
+  let AzRows = union isfuzzy=true
+      (datatable(TimeGenerated:datetime, Actor:string, Op:string, Resource:string, Sig:string)[]),
+      (AzureActivity
+       | where TimeGenerated >= ago(Lookback) and ActivityStatusValue in~ ("Success", "Succeeded")
+       | where OperationNameValue has_any (
+           "Microsoft.Authorization/roleAssignments/write",
+           "Microsoft.Insights/diagnosticSettings/delete",
+           "Microsoft.Insights/dataCollectionRules/delete",
+           "Microsoft.OperationalInsights/workspaces/delete",
+           "Microsoft.Storage/storageAccounts/listKeys/action",
+           "Microsoft.Compute/virtualMachines/runCommand/action",
+           "Microsoft.Compute/disks/beginGetAccess/action",
+           "Microsoft.Compute/snapshots/beginGetAccess/action",
+           "Microsoft.SerialConsole/serialPorts/connect/action",
+           "Microsoft.Web/sites/publishxml/action",
+           "Microsoft.Web/sites/config/list/action",
+           "Microsoft.KeyVault/vaults/accessPolicies/write",
+           "Microsoft.ManagedServices/registrationAssignments/write",
+           "Microsoft.ApiManagement/service/subscriptions/listSecrets/action",
+           "Microsoft.Automation/automationAccounts/runbooks/draft/content/write",
+           "Microsoft.Automation/automationAccounts/jobs/write",
+           "Microsoft.Logic/workflows/write",
+           "Microsoft.Logic/workflows/triggers/listCallbackUrl/action",
+           "Microsoft.ContainerRegistry/registries/listCredentials/action",
+           "Microsoft.DocumentDB/databaseAccounts/listKeys/action",
+           "Microsoft.CognitiveServices/accounts/listKeys/action",
+           "Microsoft.Sql/servers/firewallRules/write",
+           "Microsoft.DBforPostgreSQL/flexibleServers/firewallRules/write")
+       | project TimeGenerated, Actor = coalesce(Caller, CallerIpAddress), Op = OperationNameValue, Resource = _ResourceId, Sig = iff(OperationNameValue has_any ("diagnosticSettings/delete", "dataCollectionRules/delete", "workspaces/delete"), "LogTamper", iff(OperationNameValue has_any ("beginGetAccess", "serialPorts", "registrationAssignments", "runbooks", "listCallbackUrl"), "SilentPersistenceOrDisk", "ControlPlaneAction"))),
+      (AKSAuditAdmin
+       | where TimeGenerated >= ago(Lookback) and Stage !in~ ("RequestReceived", "ResponseStarted")
+       | where Verb == "create" and ObjectRef.resource == "pods" and tostring(RequestObject) has_any ('"privileged":true', '"hostPID":true', '"hostPath"')
+       | extend Accepted = toint(ResponseStatus.code) between (200 .. 299)
+       | project TimeGenerated, Actor = tostring(User.username), Op = iff(Accepted, "AKS Privileged Pod Create", "AKS Privileged Pod Create Refused"), Resource = tostring(ObjectRef.namespace), Sig = iff(Accepted, "PrivPod", "RefusedPod"))
+  | where isnotempty(Actor);
+  let AzLinked=AzRows|where Op has_any ("listKeys","runCommand","publishxml","accessPolicies","listSecrets","listCredentials")
+  |join kind=inner (AzRows|where Op has "roleAssignments"|project Actor,G=TimeGenerated,S=tostring(split(tolower(Resource),"/providers/microsoft.authorization")[0])) on Actor
+  |extend R=tolower(Resource)
+  |where TimeGenerated>=G and datetime_diff("minute",TimeGenerated,G)<=60 and isnotempty(S) and (R==S or R startswith strcat(S,"/"))
+  |distinct Actor|extend Linked=true;
+  let C_Cloud_Azure = AzRows
+  |summarize LastSeen=max(TimeGenerated),Events=count(),Ops=make_set(Op,8),Sigs=make_set(Sig,8),Targets=make_set(Resource,4) by Actor
+  |lookup kind=leftouter AzLinked on Actor
+  | extend RefusedOnly = array_length(Sigs) == 1 and Sigs has "RefusedPod"
+  | project
+      // A count alone does not raise priority: P1 needs log tampering, a privileged pod, or a linked grant and use.
+      Priority = iff(Sigs has_any ("LogTamper", "PrivPod") or Linked == true, "P1", "P2"),
+      Affected = strcat("Azure Actor: ", Actor),
+      Finding = iff(Sigs has "LogTamper", "Diagnostic settings or log workspace deletion in Azure control plane",
+              iff(Sigs has "PrivPod", "Privileged or host-access pod created in AKS", iff(RefusedOnly, "Privileged AKS pod refused or no 2xx", "Sensitive Azure resource actions (RBAC, listKeys, VM RunCommand, App Service or Key Vault)"))),
+      Action = iff(RefusedOnly, "Check who asked and why", "Confirm change authorization; if unauthorized, revoke actor credential, restore diagnostics/RBAC and rotate storage/publishing keys"),
+      Evidence = strcat("Ops=", tostring(Ops), "; Targets=", tostring(Targets)),
+      LastSeen,
+      Events,
+      Area = "Cloud (Azure)",
+      WhereToLook = "Hunt by area > Cloud (Azure Resources, Compute, Storage, App Service & AKS)";
+  //
+  // 2) Azure Data Plane (Storage Blob write/delete bursts & App Service publishing/Kudu + Defender EASM high risks)
+  let C_Azure_DataPlane = union isfuzzy=true
+      (datatable(TimeGenerated:datetime, Entity:string, Op:string, Target:string, Sig:string)[]),
+      (StorageBlobLogs
+       | where TimeGenerated >= ago(Lookback) and OperationName in ("DeleteBlob", "DeleteContainer", "PutBlob", "GetBlob") and toint(StatusCode) between (200 .. 299)
+       | project TimeGenerated, Entity = strcat("StorageActor: ", coalesce(RequesterUpn, RequesterObjectId, CallerIpAddress)), Op = OperationName, Target = AccountName, Sig = iff(OperationName startswith "Delete", "BlobDelete", "BlobBulk")),
+      (AppServiceAuditLogs
+       | where TimeGenerated >= ago(Lookback) and Protocol has_any ("Publishing", "Kudu", "FTP", "WebDeploy")
+       | project TimeGenerated, Entity = strcat("AppServiceActor: ", coalesce(User, UserAddress)), Op = Protocol, Target = column_ifexists("_ResourceId", ""), Sig = "AppServicePublish"),
+      (EasmRisk_CL
+       | extend A = coalesce(column_ifexists("AssetName_s", ""), column_ifexists("AssetName", ""))
+       | where TimeGenerated >= ago(max_of(Lookback, 8d)) and coalesce(column_ifexists("CategoryName_s", ""), column_ifexists("CategoryName", "")) startswith "High" and isnotempty(A)
+       | project TimeGenerated, Entity = strcat("EASM: ", A), Op = "HighRiskExposedAsset", Target = column_ifexists("AssetType_s", ""), Sig = "EasmHigh")
+  | where isnotempty(Entity)
+  | summarize LastSeen = max(TimeGenerated), Events = count(), Ops = make_set(Op, 6), Sigs = make_set(Sig, 4), Targets = make_set(Target, 4) by Entity
+  | where Sigs has_any ("EasmHigh", "AppServicePublish") or (Sigs has "BlobDelete" and Events >= 10) or Events >= 50
+  | project
+      Priority = iff(Sigs has "BlobDelete" and Events >= 25, "P1", "P2"),
+      Affected = Entity,
+      Finding = "Sensitive Azure data-plane activity (Storage Blob, App Service/Kudu or EASM exposure)",
+      Action = "Confirm with resource owner whether operation or exposure is expected; restrict public/SAS access and disable basic/FTP publishing",
+      Evidence = strcat("Signals=", tostring(Sigs), "; Ops=", tostring(Ops), "; Targets=", tostring(Targets)),
+      LastSeen,
+      Events,
+      Area = "Cloud (Azure)",
+      WhereToLook = "Hunt by area > Cloud (Azure Storage, App Service & EASM)";
+  //
+  // 3) Evidence-Backed AWS Detections (preserved from v5: CloudTrail IAM/SSM/log tamper & High GuardDuty)
+  let C_Cloud_Aws = union isfuzzy=true
+      (datatable(TimeGenerated:datetime, Actor:string, Op:string, Target:string, Sig:string)[]),
+      (AWSCloudTrail
+       | where TimeGenerated >= ago(Lookback) and isempty(ErrorCode)
+       | where EventName in ("SendCommand", "StartSession", "CreateAccessKey", "AttachUserPolicy", "AttachRolePolicy", "PutRolePolicy", "UpdateAssumeRolePolicy", "StopLogging", "DeleteTrail")
+       | project TimeGenerated, Actor = coalesce(UserIdentityArn, SourceIpAddress), Op = EventName, Target = AWSRegion, Sig = iff(EventName in ("StopLogging", "DeleteTrail"), "AwsLogTamper", iff(EventName in ("SendCommand", "StartSession"), "AwsSsmExec", "AwsIamPersist"))),
+      (AWSGuardDuty
+       | where TimeGenerated >= ago(Lookback) and toreal(column_ifexists("Severity", 0)) >= 7.0
+       | project TimeGenerated, Actor = tostring(column_ifexists("AccountId", "AWS")), Op = tostring(column_ifexists("Type", "GuardDutyHigh")), Target = tostring(column_ifexists("Region", "")), Sig = "GuardDutyHigh")
+  | where isnotempty(Actor)
+  | summarize LastSeen = max(TimeGenerated), Events = count(), Ops = make_set(Op, 8), Sigs = make_set(Sig, 4), Targets = make_set(Target, 4) by Actor
+  | project
+      Priority = iff(Sigs has_any ("AwsLogTamper", "GuardDutyHigh") or (Sigs has "AwsSsmExec" and Sigs has "AwsIamPersist"), "P1", "P2"),
+      Affected = strcat("AWS Actor: ", Actor),
+      Finding = "Critical AWS activity (SSM execution, IAM persistence, CloudTrail tampering or High GuardDuty finding)",
+      Action = "Revoke actor IAM keys/sessions, audit SSM commands and policy changes, re-enable CloudTrail and isolate affected EC2 instances",
+      Evidence = strcat("Signals=", tostring(Sigs), "; Ops=", tostring(Ops), "; Regions=", tostring(Targets)),
+      LastSeen,
+      Events,
+      Area = "Cloud (AWS)",
+      WhereToLook = "Hunt by area > Cloud (AWS CloudTrail & GuardDuty)";
+  //
+  // 4) Evidence-Backed AWS Machine-Speed Sequences (preserved from v5 q-aws_machine_speed: SendMinute 5m after Decrypt + EC2 external role + bulk userData)
+  let AwsExt = materialize(union isfuzzy=true
+      (datatable(TimeGenerated:datetime, EventName:string, SourceIpAddress:string, UserIdentityArn:string, UserIdentityType:string, RecipientAccountId:string, RequestParameters:string)[]),
+      (AWSCloudTrail
+       | where TimeGenerated >= ago(Lookback)
+       | project TimeGenerated, EventName, SourceIpAddress, UserIdentityArn, UserIdentityType, RecipientAccountId, RequestParameters = tostring(RequestParameters))
+  | where isnotempty(parse_ipv4(SourceIpAddress)) and not(ipv4_is_private(SourceIpAddress)) and UserIdentityType != "AWSService");
+  //
+  let AwsMultiIpRole = AwsExt | where UserIdentityArn matches regex @"/i-[0-9a-f]+$" | summarize Addresses = dcount(SourceIpAddress) by UserIdentityArn | where Addresses > 1;
+  let AwsDecrypt = AwsExt | where EventName in ("GetParameter", "GetParameters", "GetParametersByPath") and RequestParameters has "withDecryption" and RequestParameters has "true" | summarize DecryptReads = count() by UserIdentityArn, SourceIpAddress, DecryptMinute = bin(TimeGenerated, 1m);
+  let AwsSend = AwsExt | where EventName == "SendCommand" | summarize Sends = count(), Sample = take_any(substring(RequestParameters, 0, 160)) by UserIdentityArn, SendMinute = bin(TimeGenerated, 1m);
+  //
+  let C_Aws_MachineSpeed = union isfuzzy=true
+      (AwsDecrypt
+       | join kind=inner AwsSend on UserIdentityArn
+       | where SendMinute between (DecryptMinute .. (DecryptMinute + 5m))
+       | summarize LastSeen = max(SendMinute), FirstSeen = min(DecryptMinute), Events = sum(DecryptReads) + sum(Sends), Decrypts = sum(DecryptReads), Sends = sum(Sends), Sample = take_any(Sample) by SourceIpAddress, UserIdentityArn
+       | extend SpanMinutes = datetime_diff('minute', LastSeen, FirstSeen)
+       | project Priority = "P1", Affected = strcat("AWS Actor: ", UserIdentityArn),
+                 Finding = "AWS: decrypted parameter read followed by SSM SendCommand within 5 minutes (SendMinute)",
+                 Action = "Revoke actor IAM credentials, audit executed SSM commands and rotate accessed parameters/secrets",
+                 Evidence = strcat("IP=", SourceIpAddress, "; Decrypts=", Decrypts, "; Sends=", Sends, "; SpanMinutes=", SpanMinutes, "; Sample=", Sample),
+                 LastSeen, Events, Area = "Cloud (AWS)", WhereToLook = "Hunt by area > Cloud (AWS Machine Speed - SendMinute)"),
+      (AwsExt
+       | where UserIdentityType == "AssumedRole" and UserIdentityArn matches regex @"/i-[0-9a-f]+$"
+       | join kind=inner AwsMultiIpRole on UserIdentityArn
+       | where EventName in ("GetSecretValue", "GetSessionToken", "GetParameter", "GetParameters", "GetParametersByPath", "SendCommand", "DescribeInstanceAttribute")
+       | summarize LastSeen = max(TimeGenerated), Events = count(), Ops = make_set(EventName, 8) by SourceIpAddress, UserIdentityArn
+       | project Priority = "P1", Affected = strcat("AWS InstanceRole: ", UserIdentityArn),
+                 Finding = "EC2 instance role credentials used from multiple external IPs (IMDS theft risk)",
+                 Action = "Revoke temporary IAM role sessions, enforce IMDSv2 on the EC2 instance and investigate SSRF",
+                 Evidence = strcat("IP=", SourceIpAddress, "; Ops=", tostring(Ops)),
+                 LastSeen, Events, Area = "Cloud (AWS)", WhereToLook = "Hunt by area > Cloud (AWS Machine Speed - EC2 Role)");
+  //
+  // 5) Azure Authorization Probing (GTIG/Mandiant: PutBlob followed rapidly by DeleteBlob on exact same blob URI + rapid multi-type deployments/validate)
+  // Primary source: https://cloud.google.com/blog/topics/threat-intelligence/artex-and-friends-enter-agentic-offensive-frameworks
+  let BlobPuts = union isfuzzy=true
+      (datatable(PutTime:datetime, Actor:string, Uri:string, AccountName:string)[]),
+      (StorageBlobLogs
+       | where TimeGenerated >= ago(Lookback) and OperationName == "PutBlob" and toint(StatusCode) between (200 .. 299)
+       | project PutTime = TimeGenerated, Actor = coalesce(RequesterUpn, RequesterObjectId, CallerIpAddress), Uri = tostring(Uri), AccountName);
+  let BlobDels = union isfuzzy=true
+      (datatable(DelTime:datetime, Actor:string, Uri:string)[]),
+      (StorageBlobLogs
+       | where TimeGenerated >= ago(Lookback) and OperationName == "DeleteBlob" and toint(StatusCode) between (200 .. 299)
+       | project DelTime = TimeGenerated, Actor = coalesce(RequesterUpn, RequesterObjectId, CallerIpAddress), Uri = tostring(Uri));
+  //
+  let C_Azure_Authz_Probing = union isfuzzy=true
+      (BlobPuts
+       | join kind=inner BlobDels on Actor, Uri
+       | where DelTime between (PutTime .. (PutTime + 60s))
+       | summarize LastSeen = max(DelTime), Events = count(), Accounts = make_set(AccountName, 4), SampleUris = make_set(substring(Uri, 0, 100), 3), MinMs = min(datetime_diff('millisecond', DelTime, PutTime)) by Actor
+       | project Priority = "P2", Affected = strcat("Azure Storage Actor: ", Actor),
+                 Finding = "Rapid Azure Storage authorization probe (PutBlob then DeleteBlob on same blob within <= 60s)",
+                 Action = "Confirm whether this is an authorized IaC or test pipeline; otherwise audit identity access across storage accounts",
+                 Evidence = strcat("Accounts=", tostring(Accounts), "; MinDeltaMs=", MinMs, "; Samples=", tostring(SampleUris)),
+                 LastSeen, Events, Area = "Cloud (Azure)", WhereToLook = "Azure & AWS (Azure Authorization Probing)"),
+      (union isfuzzy=true (datatable(TimeGenerated:datetime, Actor:string, ResProvider:string, ResourceId:string, ResType:string)[]),
+          (AzureActivity | where TimeGenerated >= ago(Lookback) and OperationNameValue has "/deployments/validate/action" | project TimeGenerated, Actor = coalesce(Caller, CallerIpAddress), ResProvider = ResourceProviderValue, ResourceId = _ResourceId, ResType = tostring(extract("/providers/([^/]+/[^/]+)", 1, _ResourceId)))
+       | where isnotempty(Actor)
+       | summarize LastSeen = max(TimeGenerated), FirstSeen = min(TimeGenerated), Events = count(), DistinctResources = dcount(ResourceId), DistinctTypes = dcount(ResType), Providers = make_set(ResProvider, 8) by Actor, bin(TimeGenerated, 5m)
+       | where Events >= 5
+       | extend SpanMinutes = datetime_diff('minute', LastSeen, FirstSeen)
+       | project Priority = "P2", Affected = strcat("Azure Actor: ", Actor),
+                 Finding = "Rapid ARM authorization probing via deployments/validate across multiple resources and types",
+                 Action = "Confirm whether this is an authorized CI/CD pipeline; otherwise review RBAC roles and revoke actor sessions",
+                 Evidence = strcat("Validates=", Events, "; DistinctResources=", DistinctResources, "; DistinctTypes=", DistinctTypes, "; SpanMinutes=", SpanMinutes, "; Providers=", tostring(Providers)),
+                 LastSeen, Events, Area = "Cloud (Azure)", WhereToLook = "Azure & AWS (Azure Authorization Probing)");
+  //
+  // 6) Evidence-Backed AWS CloudWatch Log-Secret Hunting & Cognito Temp Credential Flow (Datadog Security Labs observation, Nov/Dec 2026)
+  // API contract references (AWS docs verify API names/parameters; operational pattern observed by Datadog Security Labs):
+  // - AWS CloudWatch Logs FilterLogEvents: https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_FilterLogEvents.html
+  // - AWS Cognito GetCredentialsForIdentity: https://docs.aws.amazon.com/cognitoidentity/latest/APIReference/API_GetCredentialsForIdentity.html
+  let h_CogCreds = union isfuzzy=true
+      (datatable(CredTime:datetime, SourceIp:string, CredOk:bool)[]),
+      (AWSCloudTrail | where TimeGenerated >= ago(Lookback) and EventName == "GetCredentialsForIdentity" and isempty(ErrorCode) | project CredTime = TimeGenerated, SourceIp = SourceIpAddress, CredOk = true)
+  | where isnotempty(SourceIp) and CredOk == true;
+  //
+  let h_CogAfter = h_CogCreds
+  | join kind=inner (
+      union isfuzzy=true
+          (datatable(ApiTime:datetime, SourceIp:string, EventName:string, ErrorCode:string)[]),
+          (AWSCloudTrail | where TimeGenerated >= ago(Lookback) and EventName !in ("SignUp", "InitiateAuth", "GetId", "GetCredentialsForIdentity") | project ApiTime = TimeGenerated, SourceIp = SourceIpAddress, EventName, ErrorCode)
+  ) on SourceIp
+  | where ApiTime between (CredTime .. (CredTime + 60m))
+  | summarize SubsequentApis = make_set(EventName, 8), SubseqOk = countif(isempty(ErrorCode)), SubseqDenied = countif(ErrorCode has_any ("AccessDenied", "Unauthorized")) by SourceIp;
+  //
+  let C_Aws_CloudWatch_Cognito = union isfuzzy=true
+      (union isfuzzy=true (datatable(TimeGenerated:datetime, Actor:string, SourceIp:string, ErrorCode:string, Params:string)[]),
+          (AWSCloudTrail | where TimeGenerated >= ago(Lookback) and EventName == "FilterLogEvents" | project TimeGenerated, Actor = coalesce(UserIdentityArn, SourceIpAddress), SourceIp = SourceIpAddress, ErrorCode, Params = tostring(RequestParameters))
+       | where isnotempty(Actor)
+       | extend LogGroup = coalesce(extract('"logGroupName"\\s*:\\s*"([^"]+)"', 1, Params), extract('"logGroupIdentifier"\\s*:\\s*"([^"]+)"', 1, Params), "")
+       | summarize LastSeen = max(TimeGenerated), Events = count(), DistinctLogGroups = array_length(make_set_if(LogGroup, isnotempty(LogGroup), 50)), Successes = countif(isempty(ErrorCode)), Denied = countif(ErrorCode has_any ("AccessDenied", "Unauthorized")), Ips = make_set(SourceIp, 4) by Actor
+       | where Events >= 10
+       | project Priority = iff(Successes >= 10 and (DistinctLogGroups >= 3 or Successes >= 25), "P2", "Info"), Affected = strcat("AWS Actor: ", Actor),
+                 Finding = "Bulk AWS CloudWatch Logs queries (FilterLogEvents, possible secret hunting in logs)",
+                 Action = "Confirm whether actor is an authorized observability tool; distinguish AccessDenied from successful reads across multiple log groups",
+                 Evidence = strcat("Total=", Events, "; DistinctLogGroups=", DistinctLogGroups, "; Success=", Successes, "; Denied=", Denied, "; IPs=", tostring(Ips)),
+                 LastSeen, Events, Area = "Cloud (AWS)", WhereToLook = "Azure & AWS (AWS CloudWatch & Cognito)"),
+      (union isfuzzy=true (datatable(TimeGenerated:datetime, SourceIp:string, EventName:string, ErrorCode:string)[]),
+          (AWSCloudTrail | where TimeGenerated >= ago(Lookback) and EventName in ("SignUp", "InitiateAuth", "GetId", "GetCredentialsForIdentity") | project TimeGenerated, SourceIp = SourceIpAddress, EventName, ErrorCode)
+       | where isnotempty(SourceIp)
+       | summarize LastSeen = max(TimeGenerated), Events = count(), CogOps = make_set(EventName, 6), CredOk = countif(EventName == "GetCredentialsForIdentity" and isempty(ErrorCode)), CogDenied = countif(isnotempty(ErrorCode)) by SourceIp
+       | where CogOps has "GetCredentialsForIdentity" and Events >= 3
+       | join kind=leftouter h_CogAfter on SourceIp
+       | extend SubseqOk = coalesce(SubseqOk, 0), SubseqDenied = coalesce(SubseqDenied, 0)
+       | project Priority = iff(CredOk > 0 and SubseqOk > 0, "P2", "Info"), Affected = strcat("IP: ", SourceIp),
+                 Finding = "AWS Cognito flow (GetCredentialsForIdentity) followed by CloudTrail calls from same IP within <=60 min",
+                 Action = "Confirm whether public Cognito signup/auth is intended and distinguish AccessDenied from real success in subsequent APIs (IP-linked, verify credential ARN)",
+                 Evidence = strcat("CogOps=", tostring(CogOps), "; CredOk=", CredOk, "; SubseqOk=", SubseqOk, "; SubseqDenied=", SubseqDenied, "; SubseqApis=", tostring(SubsequentApis)),
+                 LastSeen, Events, Area = "Cloud (AWS)", WhereToLook = "Azure & AWS (AWS CloudWatch & Cognito)");
+  //
+  union isfuzzy=true C_Cloud_Azure, C_Azure_DataPlane, C_Cloud_Aws, C_Aws_MachineSpeed, C_Azure_Authz_Probing, C_Aws_CloudWatch_Cognito
+  | order by Priority asc, LastSeen desc

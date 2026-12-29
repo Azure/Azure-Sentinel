@@ -1,0 +1,231 @@
+id: fb909154-f052-5710-82fb-17f9c2324a7b
+Function:
+  Title: 'ANTI-ARTEX XDR H05-01: Credential hunting in mail and SharePoint'
+  Version: '3.5.1'
+  LastUpdated: '2026-12-29'
+Category: Microsoft Sentinel Parser
+FunctionName: ANTIARTEX_XDR_H05_01
+FunctionAlias: ANTIARTEX_XDR_H05_01
+FunctionQuery: |-
+  // Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  // Tables: CloudAppEvents, DataSecurityEvents, EntraIdSignInEvents, GraphAPIAuditEvents, UrlClickEvents
+  // Licenses by table: CloudAppEvents: Defender for Cloud Apps; DataSecurityEvents: per Defender product; EntraIdSignInEvents: Entra ID P2; GraphAPIAuditEvents: per Defender product; UrlClickEvents: Defender for Office 365
+  // Needs the tables and licenses above.
+  // Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+  // ---
+  // HuntId: H05-01 (Variant A - Microsoft Defender XDR / ISOC Advanced Hunting)
+  // Scope: MDO (Click -> EntraIdSignInEvents -> CloudAppEvents), Exchange/Graph Mail Rules, Purview DLP.
+  // Pure ASCII per Constitution L13. Uses occurrence clock (Timestamp).
+  // R2 fixes: removed nonexistent TargetUserId from GraphAPIAuditEvents (extract target mailbox from RequestUri
+  //           and use ServicePrincipalId for app-only); real Click -> EntraIdSignInEvents -> CloudAppEvents join
+  //           via normalized UPN -> AccountObjectId picking closest preceding click; filter Set-Mailbox for actual
+  //           forwarding/hiding params; Purview DLP enforcement + ActivityId dedup; dynamic ObservedSources.
+  //
+  let LookbackWindow = 24h;
+  let SessionGapMin = 60;
+  let SensitiveSearchTerms = dynamic(["password", "secret", "machinekey", "kubeconfig", ".env", "client_secret", "private key", "token", "credential", "pfx", "connectionstring"]);
+  let MailPersistenceActions = dynamic(["New-InboxRule", "Set-InboxRule", "New-TransportRule", "Add-MailboxPermission", "Add-RecipientPermission"]);
+  let MailPersistenceParams = dynamic(["forwardingsmtpaddress", "forwardingaddress", "forwardto", "forwardasattachmentto", "redirectto", "delete", "deletemessage", "markasread", "movetofolder", "rss subscriptions", "conversation history", "applicationimpersonation"]);
+  let ExpectedSourcesList = dynamic(["UrlClickEvents", "EntraIdSignInEvents", "CloudAppEvents", "GraphAPIAuditEvents", "DataSecurityEvents"]);
+  //
+  let SourceProbe =
+      union isfuzzy=true
+      (datatable(Src:string)[]),
+      (UrlClickEvents | where Timestamp >= ago(LookbackWindow) | take 1 | project Src = "UrlClickEvents"),
+      (EntraIdSignInEvents | where Timestamp >= ago(LookbackWindow) | take 1 | project Src = "EntraIdSignInEvents"),
+      (CloudAppEvents | where Timestamp >= ago(LookbackWindow) | take 1 | project Src = "CloudAppEvents"),
+      (GraphAPIAuditEvents | where Timestamp >= ago(LookbackWindow) | take 1 | project Src = "GraphAPIAuditEvents"),
+      (DataSecurityEvents | where Timestamp >= ago(LookbackWindow) | take 1 | project Src = "DataSecurityEvents")
+      | summarize Observed = make_set(Src);
+  let ObservedList = coalesce(toscalar(SourceProbe | project Observed), dynamic([]));
+  let MissingList = set_difference(ExpectedSourcesList, ObservedList);
+  let BaseCoverage = case(array_length(ObservedList) == 0, "Blind", array_length(MissingList) == 0, "Complete", "Partial");
+  //
+  let ClickToSignIn =
+      union isfuzzy=true (datatable(Timestamp:datetime, AccountUpn:string, ActionType:string, Url:string, Workload:string)[]),
+      (UrlClickEvents | where Timestamp >= ago(LookbackWindow) and ActionType != "ClickBlocked" | project Timestamp, AccountUpn, ActionType, Url, Workload)
+      | extend NormUpn = tolower(AccountUpn)
+      | where isnotempty(NormUpn)
+      | join kind=inner (
+          union isfuzzy=true (datatable(Timestamp:datetime, AccountUpn:string, AccountObjectId:string, ErrorCode:int)[]),
+          (EntraIdSignInEvents | where Timestamp >= ago(LookbackWindow) and ErrorCode == 0 | project Timestamp, AccountUpn, AccountObjectId, ErrorCode)
+          | extend NormUpn = tolower(AccountUpn)
+          | where isnotempty(NormUpn) and isnotempty(AccountObjectId)
+          | project SignInTime = Timestamp, NormUpn, AccountObjectId
+      ) on NormUpn
+      | where datetime_diff("minute", SignInTime, Timestamp) between (0 .. SessionGapMin)
+      | project ClickTime = Timestamp, SignInTime, AccountObjectId, ClickUrl = Url, ClickWorkload = Workload;
+  //
+  let SensitiveCloudSessions =
+      union isfuzzy=true (datatable(Timestamp:datetime, AccountObjectId:string, ActionType:string, Application:string, IPAddress:string, RawEventData:dynamic)[]),
+      (CloudAppEvents | where Timestamp >= ago(LookbackWindow) | project Timestamp, AccountObjectId, ActionType, Application, IPAddress, RawEventData)
+      | where isnotempty(AccountObjectId)
+      | extend RawText = tolower(tostring(RawEventData))
+      | extend IsSensitiveSearch = (ActionType has "Search" and RawText has_any (SensitiveSearchTerms))
+      | extend IsFileDownload = ActionType in ("FileDownloaded", "FileSyncDownloadedFull", "MailItemsAccessed")
+      | extend IsMailPersistence = (ActionType in (MailPersistenceActions) or ActionType == "Set-Mailbox") and RawText has_any (MailPersistenceParams) and tostring(RawEventData.ResultStatus) !in~ ("Failed", "Failure", "False")
+      | where IsSensitiveSearch or IsFileDownload or IsMailPersistence
+      | sort by AccountObjectId asc, Timestamp asc
+      | extend SessionId = row_window_session(Timestamp, 1h, 15m, AccountObjectId != prev(AccountObjectId))
+      | summarize
+          FirstAct = min(Timestamp),
+          LastAct = max(Timestamp),
+          SearchHits = countif(IsSensitiveSearch),
+          DownloadHits = countif(IsFileDownload),
+          MailRuleHits = countif(IsMailPersistence),
+          Actions = make_set(ActionType, 10),
+          Apps = make_set(Application, 5),
+          SourceIps = make_set(IPAddress, 10)
+        by AccountObjectId, SessionId
+      | extend SpanMinutes = datetime_diff("minute", LastAct, FirstAct)
+      | where MailRuleHits > 0 or SearchHits >= 3 or (SearchHits >= 1 and DownloadHits >= 5) or DownloadHits >= 25;
+  //
+  let BranchMdoMdaChain =
+      SensitiveCloudSessions
+      | join kind=leftouter ClickToSignIn on AccountObjectId
+      | extend IsEligibleClick = isnotempty(ClickTime) and SignInTime >= ClickTime and FirstAct >= SignInTime and datetime_diff("minute", FirstAct, ClickTime) between (0 .. SessionGapMin)
+      | summarize
+          ClosestClickTime = maxif(ClickTime, IsEligibleClick),
+          HasClickToSignInChain = countif(IsEligibleClick) > 0,
+          ClickWorkloads = make_set_if(ClickWorkload, IsEligibleClick, 5),
+          FirstAct = any(FirstAct),
+          LastAct = any(LastAct),
+          SpanMinutes = any(SpanMinutes),
+          SearchHits = any(SearchHits),
+          DownloadHits = any(DownloadHits),
+          MailRuleHits = any(MailRuleHits),
+          Actions = any(Actions),
+          Apps = any(Apps),
+          SourceIps = any(SourceIps)
+        by AccountObjectId, SessionId
+      | extend
+          DetectionTimeUtc = LastAct,
+          Priority = iff(MailRuleHits > 0 or (HasClickToSignInChain and (SearchHits >= 1 or DownloadHits >= 5)), "P1", "P2"),
+          HuntId = iff(MailRuleHits > 0, "H05-01-MAIL-RULE", "H05-01-SAAS-CREDHUNT"),
+          StageConfirmed = iff(MailRuleHits > 0 or DownloadHits >= 5, "Impact/Persistence", "Effect confirmed"),
+          PrimaryEntity = AccountObjectId,
+          SecondaryEntities = pack("Apps", Apps, "SourceIps", SourceIps, "ClickWorkloads", ClickWorkloads),
+          SummaryNaturalEN = strcat("Suspicious M365/SaaS activity for ", AccountObjectId, ": searches=", SearchHits, ", downloads=", DownloadHits, ", persistence rules=", MailRuleHits, ", click->login chain=", tostring(HasClickToSignInChain), "."),
+          TechnicalEvidence = pack(
+              "SpanMinutes", SpanMinutes,
+              "SearchHits", SearchHits,
+              "DownloadHits", DownloadHits,
+              "MailRuleHits", MailRuleHits,
+              "HasClickToSignInChain", HasClickToSignInChain,
+              "Actions", Actions,
+              "ExpectedSources", ExpectedSourcesList,
+              "MissingSources", MissingList),
+          ObservedSources = ObservedList,
+          CoverageStatus = BaseCoverage,
+          ExposureContext = "Unknown"
+      | project DetectionTimeUtc, Priority, HuntId, StageConfirmed, PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext;
+  //
+  let BranchGraphMailAbuse =
+      union isfuzzy=true (datatable(Timestamp:datetime, ResponseStatusCode:string, RequestUri:string, RequestMethod:string, IpAddress:string, ApplicationId:string, ServicePrincipalId:string, AccountObjectId:string)[]),
+      (GraphAPIAuditEvents | where Timestamp >= ago(LookbackWindow) | project Timestamp, ResponseStatusCode, RequestUri, RequestMethod, IpAddress, ApplicationId, ServicePrincipalId, AccountObjectId)
+      | where toint(ResponseStatusCode) between (200 .. 299)
+      | where RequestUri has_any ("/messages", "/mailFolders", "/messageRules", "/sendMail")
+      | extend TargetMailbox = tolower(extract(@"/users/([^/\?]+)/", 1, RequestUri))
+      | extend ActorKey = coalesce(ServicePrincipalId, AccountObjectId, ApplicationId)
+      | where isnotempty(ActorKey)
+      | summarize
+          FirstCall = min(Timestamp),
+          LastCall = max(Timestamp),
+          TotalCalls = count(),
+          RuleWrites = countif(RequestUri has "/messageRules" and RequestMethod in ("POST", "PATCH")),
+          DistinctMailboxes = dcountif(TargetMailbox, isnotempty(TargetMailbox)),
+          SourceIps = make_set(IpAddress, 10),
+          Methods = make_set(RequestMethod, 5)
+        by ActorKey, ApplicationId
+      | extend SpanMinutes = datetime_diff("minute", LastCall, FirstCall)
+      | where RuleWrites >= 2 or (DistinctMailboxes >= 5 and TotalCalls >= 30)
+      | extend
+          DetectionTimeUtc = LastCall,
+          Priority = iff((RuleWrites >= 2 and DistinctMailboxes >= 2) or DistinctMailboxes >= 10, "P1", "P2"),
+          HuntId = "H05-01-GRAPH-MAIL-ABUSE",
+          StageConfirmed = "Effect confirmed",
+          PrimaryEntity = ActorKey,
+          SecondaryEntities = pack("ApplicationId", ApplicationId, "SourceIps", SourceIps),
+          SummaryNaturalEN = strcat("Multi-mailbox access or messageRules change through Graph by actor ", ActorKey, " (", TotalCalls, " calls in ", DistinctMailboxes, " mailboxes, rules=", RuleWrites, ")."),
+          TechnicalEvidence = pack(
+              "SpanMinutes", SpanMinutes,
+              "TotalCalls", TotalCalls,
+              "RuleWrites", RuleWrites,
+              "DistinctMailboxes", DistinctMailboxes,
+              "Methods", Methods,
+              "ExpectedSources", ExpectedSourcesList,
+              "MissingSources", MissingList),
+          ObservedSources = ObservedList,
+          CoverageStatus = BaseCoverage,
+          ExposureContext = "Unknown"
+      | project DetectionTimeUtc, Priority, HuntId, StageConfirmed, PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext;
+  //
+  let BranchPurviewBurst =
+      union isfuzzy=true
+      (datatable(Timestamp:datetime, AccountObjectId:string, ActionType:string, ObjectId:string, ActivityIdStr:string, DlpPolicyMatchInfo:string, DlpPolicyEnforcementMode:string)[]),
+      (DataSecurityEvents
+       | where Timestamp >= ago(LookbackWindow)
+       | project Timestamp, AccountObjectId, ActionType, ObjectId, ActivityIdStr = tostring(ActivityId), DlpPolicyMatchInfo = tostring(DlpPolicyMatchInfo), DlpPolicyEnforcementMode = tostring(DlpPolicyEnforcementMode))
+      | where isnotempty(AccountObjectId)
+      | where isnotempty(DlpPolicyMatchInfo) or isnotempty(DlpPolicyEnforcementMode)
+      | summarize arg_min(Timestamp, *) by AccountObjectId, DedupKey = coalesce(ActivityIdStr, strcat(ObjectId, "_", tostring(bin(Timestamp, 1m))))
+      | sort by AccountObjectId asc, Timestamp asc
+      | extend SessionId = row_window_session(Timestamp, 30m, 10m, AccountObjectId != prev(AccountObjectId))
+      | summarize
+          FirstEvt = min(Timestamp),
+          LastEvt = max(Timestamp),
+          ViolationCount = count(),
+          AllowedOrOverride = countif(tolower(DlpPolicyEnforcementMode) has_any ("audit", "override", "allow", "none")),
+          ActionTypes = make_set(ActionType, 10),
+          Objects = make_set(ObjectId, 10),
+          EnforcementModes = make_set(DlpPolicyEnforcementMode, 5)
+        by AccountObjectId, SessionId
+      | extend SpanMinutes = datetime_diff("minute", LastEvt, FirstEvt)
+      | where ViolationCount >= 5
+      | extend
+          DetectionTimeUtc = LastEvt,
+          Priority = iff(ViolationCount >= 10 and AllowedOrOverride > 0, "P1", "P2"),
+          HuntId = "H05-01-PURVIEW-DLP-BURST",
+          StageConfirmed = iff(AllowedOrOverride > 0, "Effect confirmed", "Attempt"),
+          PrimaryEntity = AccountObjectId,
+          SecondaryEntities = pack("Objects", Objects, "EnforcementModes", EnforcementModes),
+          SummaryNaturalEN = strcat("Purview DLP burst (", ViolationCount, " deduplicated events in ", SpanMinutes, " min, modes=", tostring(EnforcementModes), ") for ", AccountObjectId, "."),
+          TechnicalEvidence = pack(
+              "SpanMinutes", SpanMinutes,
+              "ViolationCount", ViolationCount,
+              "AllowedOrOverride", AllowedOrOverride,
+              "ActionTypes", ActionTypes,
+              "ExpectedSources", ExpectedSourcesList,
+              "MissingSources", MissingList),
+          ObservedSources = ObservedList,
+          CoverageStatus = BaseCoverage,
+          ExposureContext = "Unknown"
+      | project DetectionTimeUtc, Priority, HuntId, StageConfirmed, PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext;
+  //
+  let Findings = union BranchMdoMdaChain, BranchGraphMailAbuse, BranchPurviewBurst;
+  //
+  let CoverageRow =
+      print Placeholder = 1
+      | extend FindingCount = toscalar(Findings | count)
+      | where FindingCount == 0
+      | extend
+          DetectionTimeUtc = now(),
+          Priority = "Coverage",
+          HuntId = "H05-01-COVERAGE",
+          StageConfirmed = "Control",
+          PrimaryEntity = "XDR-Tenant",
+          SecondaryEntities = dynamic({}),
+          SummaryNaturalEN = strcat("H05-01 (XDR) with no findings in the ", toint(LookbackWindow / 1h), " h window. Check the sources in MissingSources."),
+          TechnicalEvidence = pack(
+              "FindingsCount", FindingCount,
+              "LookbackWindow", tostring(LookbackWindow),
+              "ExpectedSources", ExpectedSourcesList,
+              "MissingSources", MissingList),
+          ObservedSources = ObservedList,
+          CoverageStatus = BaseCoverage,
+          ExposureContext = "Unknown"
+      | project DetectionTimeUtc, Priority, HuntId, StageConfirmed, PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext;
+  //
+  union Findings, CoverageRow
+  | project DetectionTimeUtc, Priority, HuntId, StageConfirmed = case(StageConfirmed == "Effect confirmed", "Effect confirmed", StageConfirmed == "Attempt", "Attempt", StageConfirmed == "Control", "Control", StageConfirmed == "Hypothesis", "Hypothesis", StageConfirmed), PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext
+  | order by Priority asc, DetectionTimeUtc desc

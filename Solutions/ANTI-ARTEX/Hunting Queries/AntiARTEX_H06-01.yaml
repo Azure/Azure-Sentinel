@@ -1,0 +1,67 @@
+id: '295e7c91-6441-5014-8250-78fd51e23671'
+name: 'ANTI-ARTEX H06-01: CI/CD pipeline changes and AWS SSM pivot'
+description: 'Identifies CI/CD federation or Azure DevOps changes followed by abuse, and AWS pivots through Systems Manager.'
+description-detailed: 'CI/CD OIDC or Azure DevOps change then abuse, and AWS SSM pivot. GitHub logs: coverage only.'
+requiredDataConnectors:
+  - connectorId: AWS
+    dataTypes:
+      - AWSCloudTrail
+  - connectorId: AWSS3
+    dataTypes:
+      - AWSCloudTrail
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - AADServicePrincipalSignInLogs
+      - AuditLogs
+  - connectorId: AzureActivity
+    dataTypes:
+      - AzureActivity
+  - connectorId: AzureDevOpsAuditLogs
+    dataTypes:
+      - AzureDevOpsAuditing
+  - connectorId: GitHubAuditBlobConnector
+    dataTypes:
+      - GitHubAuditLogsV3_CL
+  - connectorId: GitHubAuditDefinitionV2
+    dataTypes:
+      - GitHubAuditLogsV2_CL
+  - connectorId: GitHubEcAuditLogPolling
+    dataTypes:
+      - GitHubAuditLogPolling_CL
+tactics:
+  - InitialAccess
+  - Persistence
+  - Execution
+  - CredentialAccess
+relevantTechniques:
+  - T1195.002
+  - T1098.001
+  - T1651
+  - T1555.006
+query: |-
+  // HuntId: H06-01 (Variant B - Microsoft Sentinel / Log Analytics)
+  // Scope: CI/CD (GitHub V2/V3 + Azure DevOps) Tampering + Deletion, OIDC -> Entra/ARM Privilege Change,
+  //        and AWS Secret/Parameter -> SSM SendCommand (event-level pairing before aggregation, SendMinute <= 5 min).
+  // Pure ASCII per Constitution L13. Uses occurrence clock (TimeGenerated).
+  // R2 fixes: empty typed datatables on every isfuzzy branch, ResultType in ("0","Success"),
+  //           distinct-event ADO pairing, event-level AWS pairing + AwsEventId dedup + SendCommand vs StartSession,
+  //           active AzureActivity ARM branch + GitHub audit probe (GitHubAuditLogsV2_CL CCF, GitHubAuditLogsV3_CL Azure
+  //           Storage, legacy GitHubAuditLogPolling_CL: alternative connectors; MissingSources names each one without rows).
+  //
+  // The logic is in the function ANTIARTEX_H06_01, installed by this solution (Parsers/ANTIARTEX_H06_01.yaml), with its sources and comments.
+  ANTIARTEX_H06_01
+  | extend IpAddr = iff(PrimaryEntity !contains "/" and (isnotnull(parse_ipv4(PrimaryEntity)) or isnotempty(parse_ipv6(PrimaryEntity))), PrimaryEntity, ""), AccountName = coalesce(extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, PrimaryEntity), extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, tostring(SecondaryEntities.ActorUPN))), AadUserId = iff(HuntId != "H06-01-ADO-CICD-TAMPER" and PrimaryEntity matches regex @"^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$", PrimaryEntity, "")
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+  - entityType: Account
+    fieldMappings:
+      - identifier: AadUserId
+        columnName: AadUserId
+version: '3.5.1'

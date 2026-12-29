@@ -1,0 +1,51 @@
+id: '4926d09c-94ba-5dd9-a59a-5b046e330c58'
+name: 'ANTI-ARTEX XDR D01: w3wp.exe compiled or loaded code, then ran shell commands'
+description: 'Identifies w3wp.exe that compiled or loaded an ASP.NET assembly and then ran shell commands within 60 minutes (NemesIIS). Runs only in Defender XDR advanced hunting, with the workspace connected to the Defender portal.'
+description-detailed: |-
+  Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  Tables: DeviceImageLoadEvents, DeviceProcessEvents
+
+  w3wp.exe compiled or loaded an ASP.NET dynamic assembly and then, within 60 minutes, the same worker process started a shell or discovery command, consistent with NemesIIS (CVE-2026-142748) exploitation: https://www.microsoft.com/en-us/security/blog/2026/12/11/critical-asp-net-iis-vulnerabilities-exploitation-mitigation-microsoft-defender-guidance/ . Each result is anchored on that command event (Timestamp and ReportId). Derived from the ANTI-ARTEX 8.0 hunt H02-01 with a stricter order. Without the DeviceImageLoadEvents table only the compile path can match. A legitimate application that runs commands after a deployment also matches: confirm before acting.
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceImageLoadEvents
+      - DeviceProcessEvents
+tactics:
+  - InitialAccess
+  - Execution
+relevantTechniques:
+  - T1190
+  - T1059
+query: |-
+  let Lookback = 1d;
+  let CompilerFamily = dynamic(["vbc.exe", "csc.exe", "vbcscompiler.exe"]);
+  let ShellDiscovery = dynamic(["cmd.exe", "powershell.exe", "pwsh.exe", "whoami.exe", "net.exe", "net1.exe", "nltest.exe", "ipconfig.exe", "systeminfo.exe", "tasklist.exe", "certutil.exe", "curl.exe", "bitsadmin.exe", "wmic.exe", "reg.exe", "hostname.exe", "quser.exe", "arp.exe", "nslookup.exe"]);
+  let DPE = DeviceProcessEvents
+      | where Timestamp > ago(Lookback)
+      | project Timestamp, DeviceId, DeviceName, FileName, ProcessCommandLine, InitiatingProcessFileName, InitiatingProcessId, InitiatingProcessCreationTime, ReportId;
+  let DIL = union isfuzzy=true (datatable(Timestamp:datetime, DeviceId:string, DeviceName:string, FileName:string, FolderPath:string, SHA1:string, InitiatingProcessFileName:string, InitiatingProcessId:long, InitiatingProcessCreationTime:datetime)[]), (DeviceImageLoadEvents
+      | where Timestamp > ago(Lookback)
+      | project Timestamp, DeviceId, DeviceName, FileName, FolderPath, SHA1, InitiatingProcessFileName, InitiatingProcessId, InitiatingProcessCreationTime);
+  let Shells = DPE
+      | where InitiatingProcessFileName =~ "w3wp.exe" and tolower(FileName) in (ShellDiscovery)
+      | extend ProcKey = strcat(DeviceId, "|", tostring(InitiatingProcessId), "|", tostring(InitiatingProcessCreationTime))
+      | project ProcKey, ShellTime = Timestamp, ReportId, DeviceId, DeviceName, W3wpProcessId = InitiatingProcessId, ShellCommand = substring(ProcessCommandLine, 0, 160);
+  let Triggers = union
+      (DPE
+          | where InitiatingProcessFileName =~ "w3wp.exe" and tolower(FileName) in (CompilerFamily)
+          | project ProcKey = strcat(DeviceId, "|", tostring(InitiatingProcessId), "|", tostring(InitiatingProcessCreationTime)), TriggerTime = Timestamp, TriggerKind = "compiler"),
+      (DIL
+          | where InitiatingProcessFileName =~ "w3wp.exe" and substring(tolower(FileName), 0, 8) == "app_web_"
+          | project ProcKey = strcat(DeviceId, "|", tostring(InitiatingProcessId), "|", tostring(InitiatingProcessCreationTime)), TriggerTime = todatetime(Timestamp), TriggerKind = "app_web_load");
+  Shells
+  | join kind=inner (Triggers) on ProcKey
+  | where ShellTime >= TriggerTime and ShellTime <= TriggerTime + 60m
+  | summarize TriggerTime = max(TriggerTime), TriggerKinds = make_set(TriggerKind, 2) by ShellTime, ReportId, DeviceId, DeviceName, W3wpProcessId, ShellCommand
+  | project Timestamp = ShellTime, ReportId, DeviceId, DeviceName, W3wpProcessId, ShellCommand, TriggerKinds, MinutesSinceTrigger = datetime_diff("minute", ShellTime, TriggerTime)
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: FullName
+        columnName: DeviceName
+version: '3.5.1'

@@ -1,0 +1,264 @@
+id: 1faef2ec-6c28-5867-904d-9d6ce868debd
+Function:
+  Title: 'ANTI-ARTEX XDR H01-02: Password spray, device code, Conditional Access and PIM abuse'
+  Version: '3.5.1'
+  LastUpdated: '2026-12-29'
+Category: Microsoft Sentinel Parser
+FunctionName: ANTIARTEX_XDR_H01_02
+FunctionAlias: ANTIARTEX_XDR_H01_02
+FunctionQuery: |-
+  // Defender Advanced Hunting (Microsoft Defender portal), not Sentinel Logs: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-microsoft-defender
+  // Tables: CloudAppEvents, EntraIdSignInEvents, ExposureGraphEdges, ExposureGraphNodes, GraphAPIAuditEvents, IdentityInfo, OAuthAppInfo
+  // Licenses by table: CloudAppEvents: Defender for Cloud Apps; EntraIdSignInEvents: Entra ID P2; ExposureGraphEdges: Microsoft Security Exposure Management; ExposureGraphNodes: Microsoft Security Exposure Management; GraphAPIAuditEvents: per Defender product; IdentityInfo: per Defender product; OAuthAppInfo: per Defender product
+  // Needs the tables and licenses above.
+  // Saved with the English texts ({Lang} = en); the language choice exists in the workbooks and in the Teams digest.
+  // ---
+  // H01-02 | Variante A (Defender XDR / ISOC Advanced Hunting) | Lote 2
+  // Entra users: distributed spray, Device Code + device registration, OAuth consent -> use,
+  // Conditional Access, Token Protection bypass/replay e ativacao PIM anomala.
+  // Contrato Dual de 12 campos. Valores de enum em ASCII (ex.: "Impact/Persistence", "Hypothesis").
+  // Known limit: Entra audit events (CA, consent, device, PIM) reach XDR through CloudAppEvents
+  // only when the audit connector is active; without it CoverageStatus stays Partial (never Complete).
+  let Lookback = 24h;
+  let PimBaseline = 14d;
+  let SprayBucket = 30m;
+  let SessionMax = 60m;
+  let ExpectedSources = dynamic(["EntraIdSignInEvents", "CloudAppEvents", "CloudAppEntraAudit", "OAuthAppInfo", "GraphAPIAuditEvents", "IdentityInfo"]);
+  let ExpectedTbl = datatable(Source:string)["EntraIdSignInEvents", "CloudAppEvents", "CloudAppEntraAudit", "OAuthAppInfo", "GraphAPIAuditEvents", "IdentityInfo"];
+  let OAuthSafe = union isfuzzy=true
+      (OAuthAppInfo
+          | where Timestamp > ago(7d)
+          | project Timestamp, OAuthAppId = tostring(OAuthAppId), AppName = tostring(AppName), PrivilegeLevel = tostring(PrivilegeLevel),
+                    ServicePrincipalId = tostring(ServicePrincipalId), AddedOn = todatetime(column_ifexists("AddedOnTime", datetime(null)))),
+      (datatable(Timestamp:datetime, OAuthAppId:string, AppName:string, PrivilegeLevel:string, ServicePrincipalId:string, AddedOn:datetime)[]);
+  let Observed = union
+      (EntraIdSignInEvents | where Timestamp > ago(Lookback) | summarize N = count() | extend Source = "EntraIdSignInEvents"),
+      (CloudAppEvents | where Timestamp > ago(Lookback) | summarize N = count() | extend Source = "CloudAppEvents"),
+      (CloudAppEvents | where Timestamp > ago(7d) | where Application has_any ("Entra", "Azure Active Directory", "Azure AD") | summarize N = count() | extend Source = "CloudAppEntraAudit"),
+      (OAuthSafe | summarize N = count() | extend Source = "OAuthAppInfo"),
+      (GraphAPIAuditEvents | where Timestamp > ago(Lookback) | summarize N = count() | extend Source = "GraphAPIAuditEvents"),
+      (IdentityInfo | where Timestamp > ago(7d) | summarize N = count() | extend Source = "IdentityInfo");
+  let Cov = ExpectedTbl
+      | join kind=leftouter Observed on Source
+      | summarize Obs = make_set_if(Source, N > 0), Miss = make_set_if(Source, isnull(N) or N == 0);
+  let ObsList = toscalar(Cov | project Obs);
+  // Without CloudAppEvents before the window, a PIM activation without history is not claimed (Advanced Hunting keeps 30 days).
+  let BaselinePimOk = toscalar(CloudAppEvents | where Timestamp between (ago(Lookback + 14d) .. ago(Lookback)) | take 1 | count) > 0;
+  let MissList = array_concat(toscalar(Cov | project Miss), iff(BaselinePimOk, dynamic([]), dynamic(["Baseline: no CloudAppEvents before the analysed window; PIM without history not measured"])));
+  let CovStatus = iff(array_length(MissList) == 0, "Complete", iff(array_length(ObsList) == 0, "Blind", "Partial"));
+  // ---------- R1: spray distribuido (prev + percentile) ----------
+  let SprayFailures = EntraIdSignInEvents
+      | where Timestamp > ago(Lookback)
+      | where toint(ErrorCode) in (50126, 50053)
+      | where isnotempty(IPAddress) and isnotempty(AccountUpn)
+      | project Timestamp, AccountUpn = tolower(AccountUpn), AccountObjectId = tostring(AccountObjectId), IPAddress
+      | summarize Timestamp = min(Timestamp) by AccountUpn, AccountObjectId, IPAddress, Slot = bin(Timestamp, 10s)
+      | sort by Timestamp asc
+      | extend DeltaSec = datetime_diff("millisecond", Timestamp, prev(Timestamp)) / 1000.0
+      | extend Bucket = bin(Timestamp, SprayBucket);
+  let SprayWindows = SprayFailures
+      | summarize Attempts = count(), Users = dcount(AccountUpn), Ips = dcount(IPAddress),
+                  MedianDeltaSec = percentile(DeltaSec, 50), P25DeltaSec = percentile(DeltaSec, 25), P75DeltaSec = percentile(DeltaSec, 75), P90DeltaSec = percentile(DeltaSec, 90),
+                  SampleIps = make_set(IPAddress, 10) by Bucket
+      | extend AttemptsPerUser = Attempts * 1.0 / Users, IqrSec = P75DeltaSec - P25DeltaSec
+      | where Attempts >= 30 and Users >= 15 and Ips >= 3 and AttemptsPerUser <= 3.0 and MedianDeltaSec <= 25.0 and IqrSec <= max_of(MedianDeltaSec, 2.0);
+  let F_Spray = SprayWindows
+      | project Time = Bucket, Prio = "P2", Branch = "R1", Stage = "Attempt",
+                Primary = strcat("SprayWindow:", format_datetime(Bucket, "yyyy-MM-dd HH:mm")), Oid = "",
+                Secondary = bag_pack("SampleIps", SampleIps),
+                Summary = strcat("Distributed spray: ", tostring(Users), " accounts and ", tostring(Ips), " IPs with a median interval of ", tostring(round(MedianDeltaSec, 2)), " s between failures."),
+                SummaryEN = strcat("Distributed spray: ", tostring(Users), " accounts and ", tostring(Ips), " IPs with a median interval of ", tostring(round(MedianDeltaSec, 2)), " s between failures."),
+                Ev = bag_pack("Attempts", Attempts, "Users", Users, "Ips", Ips, "MedianDeltaSec", MedianDeltaSec, "P90DeltaSec", P90DeltaSec, "AttemptsPerUser", AttemptsPerUser);
+  let SprayPairs = SprayFailures
+      | join kind=inner (SprayWindows | project WBucket = Bucket) on $left.Bucket == $right.WBucket
+      | summarize FirstFail = min(Timestamp), FailCount = count() by AccountUpn, AccountObjectId, IPAddress;
+  let SprayHits = EntraIdSignInEvents
+      | where Timestamp > ago(Lookback) and toint(ErrorCode) == 0
+      | project SuccessTime = Timestamp, SUpn = tolower(AccountUpn), SIp = IPAddress, SApp = Application
+      | join kind=inner SprayPairs on $left.SUpn == $right.AccountUpn and $left.SIp == $right.IPAddress
+      | where SuccessTime > FirstFail and SuccessTime <= FirstFail + SessionMax
+      | summarize SuccessTime = min(SuccessTime), FailCount = max(FailCount), Apps = make_set(SApp, 5) by AccountUpn, AccountObjectId, IPAddress;
+  let F_SprayHit = SprayHits
+      | project Time = SuccessTime, Prio = "P1", Branch = "R1-HIT", Stage = "Effect confirmed",
+                Primary = AccountObjectId, Oid = AccountObjectId,
+                Secondary = bag_pack("AccountUpn", AccountUpn, "SourceIp", IPAddress, "Apps", Apps),
+                Summary = "An account hit by the spray signed in successfully, within 60 min, from an IP that took part in the spray.",
+                SummaryEN = "An account hit by the spray signed in successfully, within 60 min, from an IP that took part in the spray.",
+                Ev = bag_pack("FailCountBeforeSuccess", FailCount, "SpanMinutesMax", 60);
+  // ---------- R2: Device Code -> registro de dispositivo -> M365 (row_window_session) ----------
+  let DcEvt = EntraIdSignInEvents
+      | where Timestamp > ago(Lookback) and toint(ErrorCode) == 0
+      | extend Transfer = tolower(tostring(column_ifexists("OriginalTransferMethod", ""))),
+               Protocol = tolower(tostring(column_ifexists("AuthenticationProtocol", "")))
+      | where Transfer has "devicecode" or Protocol has "devicecode"
+      | project Time = Timestamp, UserKey = tolower(AccountUpn), Oid = tostring(AccountObjectId), Kind = "DeviceCode", Ip = IPAddress, Detail = Application;
+  let RegEvt = CloudAppEvents
+      | where Timestamp > ago(Lookback)
+      | where ActionType has_any ("Add device", "Register device", "Add registered owner to device")
+      | where tostring(RawEventData.ResultStatus) !in~ ("Failed", "Failure", "False")
+      | extend TargetUpn = tolower(extract(@"([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+[.][A-Za-z]{2,})", 1, tostring(RawEventData)))
+      | project Time = Timestamp, UserKey = coalesce(tolower(tostring(AccountId)), TargetUpn), Oid = "", Kind = "DeviceRegistration", Ip = IPAddress, Detail = ActionType;
+  let ActEvt = CloudAppEvents
+      | where Timestamp > ago(Lookback)
+      | where ActionType in ("MailItemsAccessed", "New-InboxRule", "Set-InboxRule", "UpdateInboxRules", "FileDownloaded", "FileAccessed")
+      | where tostring(RawEventData.ResultStatus) !in~ ("Failed", "Failure", "False")
+      | project Time = Timestamp, UserKey = tolower(tostring(AccountId)), Oid = "", Kind = "M365Action", Ip = IPAddress, Detail = ActionType;
+  let DcMarks = materialize(union DcEvt, RegEvt, ActEvt
+      | where isnotempty(UserKey)
+      | sort by UserKey asc, Time asc
+      | extend SessionKey = row_window_session(Time, SessionMax, 30m, UserKey != prev(UserKey)));
+  // Ordem exigida na sessao: Device Code, depois o registro, depois a acao M365.
+  let FirstReg = DcMarks
+      | where Kind == "DeviceRegistration"
+      | join kind=inner (DcMarks | where Kind == "DeviceCode" | summarize DcAt = min(Time) by UserKey, SessionKey) on UserKey, SessionKey
+      | where Time > DcAt
+      | summarize RegAt = min(Time), DcAt = min(DcAt) by UserKey, SessionKey;
+  let ActsAfterReg = DcMarks
+      | where Kind == "M365Action"
+      | join kind=inner FirstReg on UserKey, SessionKey
+      | where Time > RegAt
+      | summarize ActionsAfter = count() by UserKey, SessionKey;
+  let DcSessions = DcMarks
+      | summarize StartT = min(Time), EndT = max(Time), Oid = max(Oid), Kinds = make_set(Kind), Ips = make_set(Ip, 10), Details = make_set(Detail, 8) by UserKey, SessionKey
+      | join kind=inner FirstReg on UserKey, SessionKey
+      | join kind=leftouter ActsAfterReg on UserKey, SessionKey
+      | extend ActionsAfter = coalesce(ActionsAfter, 0), SpanMinutes = datetime_diff("minute", EndT, StartT);
+  let F_DeviceCode = DcSessions
+      | project Time = EndT, Prio = iff(ActionsAfter > 0, "P1", "P2"), Branch = "R2",
+                Stage = iff(ActionsAfter > 0, "Impact/Persistence", "Effect confirmed"),
+                Primary = UserKey, Oid = Oid,
+                Secondary = bag_pack("Ips", Ips, "Details", Details),
+                Summary = "Device Code session followed, in this order, by device registration within 60 min; an M365 action after the registration, in the same session, corroborates persistence.",
+                SummaryEN = "Device Code session followed, in this order, by device registration within 60 min; an M365 action after the registration, in the same session, corroborates persistence.",
+                Ev = bag_pack("SpanMinutes", SpanMinutes, "Kinds", Kinds, "M365ActionsAfterRegistration", ActionsAfter);
+  // ---------- R3: OAuth consent -> app use ----------
+  let NewApps = OAuthSafe
+      | summarize arg_max(Timestamp, *) by OAuthAppId
+      | where AddedOn > ago(Lookback) and tolower(PrivilegeLevel) == "high"
+      | project OAuthAppId, AppName, AddedOn, ServicePrincipalId;
+  let ConsentCount = toscalar(CloudAppEvents
+      | where Timestamp > ago(Lookback)
+      | where ActionType has_any ("Consent to application", "Add delegated permission grant", "Add OAuth2PermissionGrant")
+      | count);
+  let AppUse = GraphAPIAuditEvents
+      | where Timestamp > ago(Lookback)
+      | extend Status = toint(ResponseStatusCode)
+      | where Status between (200 .. 299)
+      | project UseTime = Timestamp, UseAppId = tostring(ApplicationId), RequestUri, RequestMethod, UseIp = tostring(IpAddress)
+      | join kind=inner NewApps on $left.UseAppId == $right.OAuthAppId
+      | where UseTime > AddedOn and UseTime <= AddedOn + 24h
+      | extend ReadsSensitive = RequestUri has_any ("/messages", "/mailFolders", "/drive", "/sites")
+      | summarize FirstUse = min(UseTime), Calls = count(), Sensitive = countif(ReadsSensitive), Ips = make_set(UseIp, 5) by OAuthAppId, AppName, AddedOn, ServicePrincipalId;
+  let F_Consent = AppUse
+      | project Time = FirstUse, Prio = iff(Sensitive > 0, "P1", "P2"), Branch = "R3",
+                Stage = iff(Sensitive > 0, "Effect confirmed", "Attempt"),
+                Primary = OAuthAppId, Oid = ServicePrincipalId,
+                Secondary = bag_pack("AppName", AppName, "Ips", Ips),
+                Summary = "A high-privilege OAuth app added in the analysed window was used through Microsoft Graph; reading mail or files raises the priority.",
+                SummaryEN = "A high-privilege OAuth app added in the analysed window was used through Microsoft Graph; reading mail or files raises the priority.",
+                Ev = bag_pack("MinutesToUse", datetime_diff("minute", FirstUse, AddedOn), "Calls", Calls, "SensitiveCalls", Sensitive, "ConsentEventsInWindow", ConsentCount);
+  // ---------- R4: Conditional Access (alteracao/exclusao) ----------
+  let RiskUsers = union
+      (SprayHits | project UserKey = tolower(AccountUpn), RiskTime = SuccessTime, RiskKind = "SprayHit"),
+      (DcSessions | project UserKey, RiskTime = DcAt, RiskKind = "DeviceCodeRegistration")
+      | summarize RiskTime = min(RiskTime), RiskKinds = make_set(RiskKind) by RUser = UserKey;
+  let F_CA = CloudAppEvents
+      | where Timestamp > ago(Lookback)
+      | where ActionType has "conditional access policy" and ActionType has_any ("Update", "Delete", "Add")
+      | where tostring(RawEventData.ResultStatus) !in~ ("Failed", "Failure", "False")
+      | extend Actor = coalesce(tolower(tostring(AccountId)), tolower(tostring(AccountObjectId)), tolower(tostring(AccountDisplayName))), Raw = tostring(RawEventData)
+      | join kind=leftouter RiskUsers on $left.Actor == $right.RUser
+      | extend Correlated = isnotempty(RUser) and Timestamp >= RiskTime and Timestamp <= RiskTime + 24h
+      | extend IsDelete = ActionType has "Delete", TouchesExclusion = Raw has_any ("ExcludeUsers", "ExcludeGroups", "ExcludeApplications")
+      | project Time = Timestamp, Prio = iff(Correlated or IsDelete, "P1", "P2"), Branch = "R4", Stage = "Effect confirmed",
+                Primary = Actor, Oid = tostring(AccountObjectId),
+                Secondary = bag_pack("ActionType", ActionType, "SourceIp", IPAddress),
+                Summary = "Conditional Access policy changed or deleted; a spray/Device Code link to the same actor within 24 h, or a deletion, raises it to P1.",
+                SummaryEN = "Conditional Access policy changed or deleted; a spray/Device Code link to the same actor within 24 h, or a deletion, raises it to P1.",
+                Ev = bag_pack("Correlated", Correlated, "IsDelete", IsDelete, "TouchesExclusion", TouchesExclusion, "RiskKinds", RiskKinds);
+  // ---------- R5: Token Protection bypass / replay ----------
+  let F_Token = EntraIdSignInEvents
+      | where Timestamp > ago(Lookback) and toint(ErrorCode) == 0
+      | extend TpStatus = tolower(tostring(column_ifexists("TokenProtectionStatusDetails", ""))),
+               Sess = tostring(column_ifexists("SessionId", "")),
+               Asn = tostring(column_ifexists("AutonomousSystemNumber", "")),
+               PolicyMentionsTp = tostring(ConditionalAccessPolicies) has "TokenProtection"
+      | where TpStatus has "unbound" and isnotempty(Sess)
+      | summarize StartT = min(Timestamp), Ips = dcount(IPAddress), Countries = dcount(Country), Asns = dcount(Asn), Policy = countif(PolicyMentionsTp) > 0,
+                  SampleIps = make_set(IPAddress, 5) by AccountObjectId = tostring(AccountObjectId), Sess
+      | where Countries >= 2 or (Ips >= 3 and Asns >= 2)
+      | project Time = StartT, Prio = "P1", Branch = "R5",
+                Stage = "Effect confirmed",
+                Primary = AccountObjectId, Oid = AccountObjectId,
+                Secondary = bag_pack("SessionId", Sess, "SampleIps", SampleIps),
+                Summary = "Unbound session (no Token Protection) reused across several countries, or across several IPs from distinct ASNs.",
+                SummaryEN = "Unbound session (no Token Protection) reused across several countries, or across several IPs from distinct ASNs.",
+                Ev = bag_pack("DistinctIps", Ips, "DistinctCountries", Countries, "DistinctAsns", Asns, "PolicyMentionsTokenProtection", Policy);
+  // ---------- R6: anomalous PIM activation (24 h window + 14 d baseline) ----------
+  let PimAll = CloudAppEvents
+      | where Timestamp > ago(Lookback + PimBaseline)
+      | where ActionType has "PIM" and ActionType has_any ("activation", "completed")
+      | where tolower(tostring(RawEventData)) has "success"
+      | project Timestamp, ActionType, Actor = coalesce(tolower(tostring(AccountId)), tolower(tostring(AccountObjectId)), tolower(tostring(AccountDisplayName))), ActorOid = tostring(AccountObjectId), IPAddress;
+  let PimPrior = PimAll | where Timestamp <= ago(Lookback) | summarize PriorCount = count() by PActor = Actor;
+  let F_Pim = PimAll
+      | where Timestamp > ago(Lookback)
+      | join kind=leftouter PimPrior on $left.Actor == $right.PActor
+      | join kind=leftouter RiskUsers on $left.Actor == $right.RUser
+      | extend NoHistory = BaselinePimOk and isnull(PriorCount), Correlated = isnotempty(RUser) and Timestamp >= RiskTime and Timestamp <= RiskTime + 24h
+      | where NoHistory or Correlated
+      | project Time = Timestamp, Prio = iff(Correlated, "P1", "P2"), Branch = "R6", Stage = "Effect confirmed",
+                Primary = Actor, Oid = ActorOid,
+                Secondary = bag_pack("ActionType", ActionType, "SourceIp", IPAddress),
+                Summary = "PIM role activation with no history in the 14 days before the window, or within 24 h after a suspicious session (spray/Device Code) of the same user.",
+                SummaryEN = "PIM role activation with no history in the 14 days before the window, or within 24 h after a suspicious session (spray/Device Code) of the same user.",
+                Ev = bag_pack("NoHistory14d", NoHistory, "CorrelatedRisk", Correlated, "RiskKinds", RiskKinds);
+  // ---------- Consolidation, exposure and control row ----------
+  let Findings = union F_Spray, F_SprayHit, F_DeviceCode, F_Consent, F_CA, F_Token, F_Pim;
+  let FindingCount = toscalar(Findings | count);
+  let GraphAvailable = toscalar(union isfuzzy=true (ExposureGraphNodes | take 1 | summarize N = count()), (datatable(N:long)[0]) | summarize S = sum(N)) > 0;
+  let IdentitySid = IdentityInfo
+      | where Timestamp > ago(7d) and isnotempty(OnPremSid)
+      | summarize arg_max(Timestamp, OnPremSid) by ExpOid = tostring(AccountObjectId)
+      | project ExpOid, Sid = tostring(OnPremSid);
+  let SidNodes = union isfuzzy=true
+      (ExposureGraphNodes
+          | mv-expand Ent = EntityIds
+          | where tostring(Ent.type) == "SecurityIdentifier"
+          | project NodeId = tostring(NodeId), NodeSid = tostring(Ent.id)),
+      (datatable(NodeId:string, NodeSid:string)[]);
+  let NodeMap = IdentitySid
+      | join kind=inner SidNodes on $left.Sid == $right.NodeSid
+      | project ExpOid, NodeId;
+  let SeedNodes = toscalar(Findings
+      | join kind=inner NodeMap on $left.Oid == $right.ExpOid
+      | summarize make_set(NodeId, 500));
+  // Potential path of 1 to 3 hops to a critical asset (Tier-0). The criticalityLevel field is a Hypothesis: validate in the tenant.
+  let CritReach = union isfuzzy=true
+      (ExposureGraphEdges
+          | make-graph SourceNodeId --> TargetNodeId with ExposureGraphNodes on NodeId
+          | graph-match (s)-[e*1..3]->(t)
+              where s.NodeId in (SeedNodes) and tostring(t.NodeProperties.rawData.criticalityLevel.criticalityLevel) in ("0", "1")
+              project ReachNode = tostring(s.NodeId)
+          | distinct ReachNode),
+      (datatable(ReachNode:string)[]);
+  let ExposureMap = NodeMap
+      | join kind=inner CritReach on $left.NodeId == $right.ReachNode
+      | summarize NodeId = take_any(NodeId) by ExpOid;
+  let Output = Findings
+      | join kind=leftouter ExposureMap on $left.Oid == $right.ExpOid
+      | extend ExposureContext = case(not(GraphAvailable), "GraphUnavailable", isnotempty(NodeId), "Exposed", "Unknown")
+      | project DetectionTimeUtc = Time, Priority = Prio, HuntId = strcat("H01-02-", Branch), StageConfirmed = Stage,
+                PrimaryEntity = Primary, SecondaryEntities = Secondary, SummaryNaturalEN = SummaryEN,
+                TechnicalEvidence = bag_merge(Ev, bag_pack("ExpectedSources", ExpectedSources, "MissingSources", MissList, "LookbackHours", toint(Lookback / 1h), "GraphNodeId", NodeId)),
+                ObservedSources = ObsList, CoverageStatus = CovStatus, ExposureContext;
+  let CoverageRow = print DetectionTimeUtc = now()
+      | where FindingCount == 0 or CovStatus != "Complete"
+      | project DetectionTimeUtc, Priority = "Coverage", HuntId = "H01-02-CTRL", StageConfirmed = "Control",
+                PrimaryEntity = "H01-02", SecondaryEntities = dynamic([]),
+                SummaryNaturalEN = iff(FindingCount == 0, "No findings in the window; missing sources are listed in MissingSources. No findings with a missing source is not absence of attack.", "Findings present, but some expected sources are missing."),
+                TechnicalEvidence = bag_pack("ExpectedSources", ExpectedSources, "MissingSources", MissList, "LookbackHours", toint(Lookback / 1h), "FindingCount", FindingCount),
+                ObservedSources = ObsList, CoverageStatus = CovStatus, ExposureContext = iff(GraphAvailable, "Unknown", "GraphUnavailable");
+  union Output, CoverageRow
+  | project DetectionTimeUtc, Priority, HuntId, StageConfirmed = case(StageConfirmed == "Effect confirmed", "Effect confirmed", StageConfirmed == "Attempt", "Attempt", StageConfirmed == "Control", "Control", StageConfirmed == "Hypothesis", "Hypothesis", StageConfirmed), PrimaryEntity, SecondaryEntities, SummaryNaturalEN, TechnicalEvidence, ObservedSources, CoverageStatus, ExposureContext
+  | sort by DetectionTimeUtc desc

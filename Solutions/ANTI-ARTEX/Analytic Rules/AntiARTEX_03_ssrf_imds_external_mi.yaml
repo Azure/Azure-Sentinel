@@ -1,0 +1,153 @@
+id: '3b9651ce-f16a-5652-897a-3c33c0f1b327'
+name: 'ANTI-ARTEX: SSRF to the metadata service and Managed Identity from a new IPAddress'
+description: Identifies access to the cloud metadata service (169.254.169.254) and Managed Identity sign-ins from an IPAddress not seen in the previous 14 days.
+severity: High
+status: Available
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - AADManagedIdentitySignInLogs
+  - connectorId: AzureMonitor(IIS)
+    dataTypes:
+      - W3CIISLog
+  - connectorId: CEF
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: CefAma
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceNetworkEvents
+  - connectorId: WAF
+    dataTypes:
+      - AGWAccessLogs
+queryFrequency: '1h'
+queryPeriod: '14d'
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - CredentialAccess
+  - InitialAccess
+relevantTechniques:
+  - T1552
+  - T1190
+query: |-
+  let Lookback = 3h;
+  let ImdsRx = @"(?i)(169\.254\.169\.254|2852039166|0xa9fea9fe|0251\.0376\.0251\.0376|/metadata/identity/oauth2/token|/latest/meta-data/iam/security-credentials)";
+  let ImdsWeb = union isfuzzy=true
+  (datatable(TimeGenerated:datetime, SourceIp:string, Target:string, Detail:string, TableName:string, Ing:datetime)[]),
+  (W3CIISLog
+  | where TimeGenerated >= ago(Lookback)
+  | where strcat(csUriStem, "?", csUriQuery) matches regex ImdsRx
+  | project TimeGenerated, SourceIp = cIP, Target = sSiteName, Detail = substring(strcat(csMethod, " ", csUriStem, "?", csUriQuery), 0, 180), TableName = "W3CIISLog", Ing = ingestion_time()),
+  (AppServiceHTTPLogs
+  | where TimeGenerated >= ago(Lookback)
+  | where strcat(CsUriStem, "?", CsUriQuery) matches regex ImdsRx
+  | project TimeGenerated, SourceIp = CIp, Target = CsHost, Detail = substring(strcat(CsMethod, " ", CsUriStem, "?", CsUriQuery), 0, 180), TableName = "AppServiceHTTPLogs", Ing = ingestion_time()),
+  (AGWAccessLogs
+  | where TimeGenerated >= ago(Lookback)
+  | where strcat(RequestUri, "?", OriginalRequestUriWithArgs) matches regex ImdsRx
+  | project TimeGenerated, SourceIp = ClientIp, Target = Host, Detail = substring(strcat(HttpMethod, " ", RequestUri), 0, 180), TableName = "AGWAccessLogs", Ing = ingestion_time()),
+  (CommonSecurityLog
+  | where TimeGenerated >= ago(Lookback)
+  | where RequestURL matches regex ImdsRx or DestinationIP == "169.254.169.254"
+  | project TimeGenerated, SourceIp = SourceIP, Target = coalesce(DestinationHostName, DestinationIP), Detail = substring(coalesce(RequestURL, AdditionalExtensions), 0, 180), TableName = "CommonSecurityLog", Ing = ingestion_time())
+  | summarize Ing = min(Ing) by TimeGenerated, SourceIp, Target, Detail, TableName;
+  let ImdsHost = union isfuzzy=true
+  (datatable(TimeGenerated:datetime, DeviceName:string, Detail:string, Ing:datetime)[]),
+  (DeviceNetworkEvents
+  | where TimeGenerated >= ago(Lookback)
+  | where RemoteIP == "169.254.169.254"
+  | where tolower(InitiatingProcessFileName) in ("w3wp.exe", "node.exe", "python.exe", "python3", "java.exe", "php-cgi.exe", "curl.exe", "curl", "wget", "powershell.exe", "pwsh.exe", "cmd.exe")
+  | project TimeGenerated, DeviceName, Detail = strcat(InitiatingProcessFileName, " -> ", RemoteIP, ":", RemotePort), Ing = ingestion_time())
+  | summarize Ing = min(Ing) by TimeGenerated, DeviceName, Detail;
+  let ManagedIdSignIn = union isfuzzy=true
+  (datatable(TimeGenerated:datetime, ServicePrincipalName:string, IPAddress:string, Location:string, ResourceDisplayName:string, Ing:datetime)[]),
+  (AADManagedIdentitySignInLogs
+  | where TimeGenerated >= ago(Lookback)
+  | where ResultType == "0"
+  | project TimeGenerated, ServicePrincipalName, IPAddress, Location = tostring(parse_json(tostring(LocationDetails)).countryOrRegion), ResourceDisplayName, Ing = ingestion_time())
+  | summarize Ing = min(Ing) by TimeGenerated, ServicePrincipalName, IPAddress, Location, ResourceDisplayName;
+  let BaselineIps = union isfuzzy=true
+  (datatable(ServicePrincipalName:string, IPAddress:string)[]),
+  (AADManagedIdentitySignInLogs
+  | where TimeGenerated between (ago(14d) .. ago(Lookback))
+  | where ResultType == "0"
+  | distinct ServicePrincipalName, IPAddress);
+  let Probes = ImdsWeb | where isnotempty(SourceIp) | project ProbeIp = tolower(SourceIp), ProbeAt = TimeGenerated, ProbeIng = Ing, Site = tolower(tostring(Target));
+  // P1 only when the probe came first, from the same IP, against the app whose identity signed in; else the IP match stays P2.
+  let Probed = ManagedIdSignIn
+  | join kind=inner Probes on $left.IPAddress == $right.ProbeIp
+  | where ProbeAt <= TimeGenerated
+  | extend App = Site == tolower(ServicePrincipalName) or Site startswith strcat(tolower(ServicePrincipalName), ".")
+  | summarize ProbeIng = minif(ProbeIng, App), App = countif(App) > 0 by ServicePrincipalName, IPAddress, TimeGenerated;
+  let NewMiIp = ManagedIdSignIn
+  | join kind=leftanti BaselineIps on ServicePrincipalName, IPAddress
+  | lookup kind=leftouter Probed on ServicePrincipalName, IPAddress, TimeGenerated
+  | summarize LastSeen = max(TimeGenerated), Events = count(), Ips = make_set(IPAddress, 5), Resources = make_set(ResourceDisplayName, 5), MatchedImdsIp = countif(isnotnull(App)) > 0, Linked = countif(App == true) > 0, Ing = max(iff(isnotnull(ProbeIng), max_of(Ing, ProbeIng), Ing)) by ServicePrincipalName;
+  let C_Imds_MiReuse = NewMiIp
+  | project Ing,
+  Priority = iff(Linked, "P1", "P2"),
+  Affected = strcat("ManagedIdentity: ", ServicePrincipalName),
+  Finding = iff(MatchedImdsIp, "Managed Identity used from unseen IP correlated with IMDS probe from the same IP", "Managed Identity used from an IP unseen in the last 14 days"),
+  Action = "Confirm whether the IP belongs to the cloud workload; if external, revoke identity roles/sessions, isolate the SSRF-exposed app and rotate accessed secrets",
+  Evidence = strcat("NewIPs=", tostring(Ips), "; Resources=", tostring(Resources), "; MatchedImdsIp=", tostring(MatchedImdsIp), "; ProbedAppIsIdentity=", tostring(Linked)),
+  LastSeen,
+  Events,
+  Area = "Cloud and Secrets",
+  WhereToLook = "Azure & AWS (SSRF / IMDS + AADManagedIdentitySignInLogs)";
+  let C_Imds_Attempt = union isfuzzy=true
+  (ImdsWeb | summarize LastSeen = max(TimeGenerated), Events = count(), Targets = make_set(Target, 5), Samples = make_set(Detail, 3), Ing = max(Ing) by Entity = strcat("IP: ", SourceIp)),
+  (ImdsHost | summarize LastSeen = max(TimeGenerated), Events = count(), Targets = make_set(DeviceName, 5), Samples = make_set(Detail, 3), Ing = max(Ing) by Entity = strcat("Server: ", DeviceName))
+  | project Ing,
+  Priority = "P2",
+  Affected = Entity,
+  Finding = "Cloud Instance Metadata Service (IMDS 169.254.169.254) access or SSRF probe",
+  Action = "Verify whether access is from an authorized agent; block SSRF in WAF/app and enforce IMDSv2 (AWS) or Metadata:true header",
+  Evidence = strcat("Targets=", tostring(Targets), "; Samples=", tostring(Samples)),
+  LastSeen,
+  Events,
+  Area = "Cloud and Secrets",
+  WhereToLook = "Azure & AWS (SSRF / IMDS)";
+  union isfuzzy=true C_Imds_MiReuse, C_Imds_Attempt
+  | where isnull(Ing) or (Ing > ago(1h) and Ing <= now())
+  | order by Priority asc, LastSeen desc
+  | where Priority in ("P1", "P2")
+  | extend EntityValue = trim(" ", extract(@"^[^:]+:\s*(.*)$", 1, Affected)), EntityKind = extract(@"^([^:]+):", 1, Affected)
+  | extend HostName = iff(EntityKind in ("Host", "Server", "EDR Host"), EntityValue, ""), IpAddr = iff(EntityKind == "IP", EntityValue, ""), AccountName = iff(EntityKind has_any ("Actor", "ServicePrincipal", "ManagedIdentity", "Decoy"), EntityValue, ""), SeverityCol = iff(Priority == "P1", "High", "Medium")
+  | extend TimeGenerated = LastSeen
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: HostName
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountName
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+customDetails:
+  ArtexArea: Area
+  ArtexEvents: Events
+  ArtexWhereToLook: WhereToLook
+alertDetailsOverride:
+  alertDisplayNameFormat: 'ANTI-ARTEX: {{Finding}}'
+  alertDescriptionFormat: '{{Action}}. Evidence: {{Evidence}}'
+  alertSeverityColumnName: SeverityCol
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: false
+    reopenClosedIncident: false
+    lookbackDuration: PT5H
+    matchingMethod: AllEntities
+suppressionEnabled: false
+suppressionDuration: '5h'
+version: '3.5.1'
+kind: Scheduled

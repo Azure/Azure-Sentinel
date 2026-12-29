@@ -1,0 +1,51 @@
+id: '17dd1645-b61d-50c3-be34-5cf9209c1613'
+name: 'ANTI-ARTEX H05-01: Credential hunting in mail and SharePoint'
+description: 'Identifies searches for secrets in mail and SharePoint, mass downloads and hidden forwarding rules.'
+description-detailed: 'Searching mail/SharePoint for secrets, mass downloads and hidden forwarding rules.'
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - MicrosoftGraphActivityLogs
+      - SigninLogs
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - UrlClickEvents
+  - connectorId: Office365
+    dataTypes:
+      - OfficeActivity
+tactics:
+  - Collection
+  - CredentialAccess
+relevantTechniques:
+  - T1114.003
+  - T1213.002
+  - T1552
+query: |-
+  // HuntId: H05-01 (Variant B - Microsoft Sentinel / Log Analytics)
+  // Scope: UrlClickEvents -> SigninLogs -> OfficeActivity (Mailbox Rules / Impersonation / Cred Hunt)
+  //        + MicrosoftGraphActivityLogs (target mailbox extracted from RequestUri).
+  // Pure ASCII per Constitution L13. Uses occurrence clock (TimeGenerated/Timestamp).
+  // R2 fixes: empty datatable guards, real Click -> Signin -> OfficeActivity correlation,
+  //           parameter-gated Set-Mailbox, RequestUri mailbox extraction, dynamic ObservedSources.
+  //
+  // The logic is in the function ANTIARTEX_H05_01, installed by this solution (Parsers/ANTIARTEX_H05_01.yaml), with its sources and comments.
+  ANTIARTEX_H05_01
+  | extend IpAddr = iff(PrimaryEntity !contains "/" and (isnotnull(parse_ipv4(PrimaryEntity)) or isnotempty(parse_ipv6(PrimaryEntity))), PrimaryEntity, ""), AccountName = extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, PrimaryEntity), AadUserId = iff(PrimaryEntity != tostring(SecondaryEntities.AppId) and PrimaryEntity != tostring(SecondaryEntities.ApplicationId) and PrimaryEntity matches regex @"^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$", PrimaryEntity, ""), AppName = iff(HuntId == "H05-01-GRAPH-MAIL-ABUSE" and (PrimaryEntity == tostring(SecondaryEntities.AppId) or PrimaryEntity == tostring(SecondaryEntities.ApplicationId)), PrimaryEntity, "")
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+  - entityType: Account
+    fieldMappings:
+      - identifier: AadUserId
+        columnName: AadUserId
+  - entityType: CloudApplication
+    fieldMappings:
+      - identifier: Name
+        columnName: AppName
+version: '3.5.1'

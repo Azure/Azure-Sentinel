@@ -1,0 +1,98 @@
+id: '130bea11-b5d3-5672-bd8c-824199970fff'
+name: 'ANTI-ARTEX: User token theft and replay across devices (uti, SessionId, anomalousToken)'
+description: 'Identifies user token replay across devices: the same token identifier or session from divergent IPAddress, network, client or device, and Entra ID Protection anomalous token or token issuer anomaly risks.'
+severity: High
+status: Available
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - AADNonInteractiveUserSignInLogs
+      - AADUserRiskEvents
+      - MicrosoftGraphActivityLogs
+      - SigninLogs
+  - connectorId: AzureActivity
+    dataTypes:
+      - AzureActivity
+  - connectorId: Office365
+    dataTypes:
+      - OfficeActivity
+queryFrequency: '15m'
+queryPeriod: '1d'
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - CredentialAccess
+  - DefenseEvasion
+  - LateralMovement
+relevantTechniques:
+  - T1528
+  - T1550.001
+  - T1550.004
+query: |-
+  let T0=ago(1d);
+  let Z='00000000-0000-0000-0000-000000000000';let RS=dynamic(['remediated','dismissed','confirmedsafe','none']);let Ar='Identity and Tokens';
+  let W='Identity & CI/CD (User Token Replay - Hunt 15)';
+  let Ac='Confirm with the user, revoke sessions, force re-auth';
+  let ProgRx=@'(?i)(python|curl/|go-http|node-fetch|node/|axios|powershell|azsdk|wget/|postmanruntime|libwww|aiohttp|httpx|graphrunner|roadtools|tokentactics|msal-python|azure-identity|azure-cli|okhttp|java/|headlesschrome|playwright|puppeteer)';
+  let BrwRx=@'(?i)(mozilla|edg/|chrome|safari|firefox)';
+  let Eg=toscalar(union isfuzzy=true (datatable(Ip:string)[]),(_GetWatchlist('EgressIPs')|project Ip=trim(' ',tolower(coalesce(tostring(column_ifexists('SearchKey','')),tostring(column_ifexists('EgressIp',''))))))|where isnotempty(Ip) and Ip!='0.0.0.0'|summarize make_set(Ip,2000));
+  let RI=union isfuzzy=true(datatable(RK:string,RiskK:string)[]),(AADUserRiskEvents|where TimeGenerated>=T0|summarize arg_max(TimeGenerated,*) by Id|where RiskState in~(RS)|project RequestId,CorrelationId,RiskK=tolower(RiskEventType)|mv-expand RK=pack_array(RequestId,CorrelationId) to typeof(string)|where isnotempty(RK)|distinct RK,RiskK);
+  let TU=materialize(union isfuzzy=true
+  (datatable(TimeGenerated:datetime,Src:string,Upn:string,ObjId:string,Uti:string,Sid:string,Ip:string,Ua:string,Dev:string,Asn:string,Ctry:string,Os:string,Cmp:bool,I:datetime)[]),
+  (union isfuzzy=true (SigninLogs|extend Src='SigninLogs',I=ingestion_time(),dd=todynamic(tostring(DeviceDetail)),ld=todynamic(tostring(column_ifexists('LocationDetails','')))),(AADNonInteractiveUserSignInLogs|extend Src='NonInteractive',I=ingestion_time(),dd=todynamic(tostring(DeviceDetail)),ld=todynamic(tostring(column_ifexists('LocationDetails',''))))|where TimeGenerated>=T0 and ResultType=='0' and tolower(tostring(column_ifexists('ClientCredentialType',''))) in ('','none')|project TimeGenerated,Src,Upn=tolower(UserPrincipalName),ObjId=tolower(UserId),Uti=UniqueTokenIdentifier,Sid=tostring(column_ifexists('SessionId','')),Ip=IPAddress,Ua=UserAgent,Dev=replace_string(tolower(tostring(dd.deviceId)),Z,''),Asn=AutonomousSystemNumber,Ctry=tolower(tostring(ld.countryOrRegion)),Os=tolower(tostring(dd.operatingSystem)),Cmp=coalesce(tobool(dd.isCompliant),false) or coalesce(tobool(dd.isManaged),false),I),
+  (MicrosoftGraphActivityLogs|where TimeGenerated>=T0 and isnotempty(UserId) and ResponseStatusCode between(200..299) and coalesce(toint(column_ifexists('ClientAuthMethod',0)),0)==0|project TimeGenerated,I=ingestion_time(),Src='Graph',Upn='',ObjId=tolower(UserId),Uti=coalesce(tostring(column_ifexists('SignInActivityId','')),tostring(column_ifexists('UniqueTokenId',''))),Sid=tostring(column_ifexists('SessionId','')),Ip=IPAddress,Ua=UserAgent,Dev=replace_string(tolower(tostring(column_ifexists('DeviceId',''))),Z,''),Asn='',Ctry='',Os='',Cmp=false),
+  (OfficeActivity|where TimeGenerated>=T0|extend aa=tostring(column_ifexists('AppAccessContext',''))|where isnotempty(aa)|extend aac=todynamic(aa)|project TimeGenerated,I=ingestion_time(),Src='Office',Upn=tolower(UserId),ObjId='',Uti=tostring(aac.UniqueTokenId),Sid=tostring(aac.AADSessionId),Ip=coalesce(tostring(column_ifexists('ClientIP','')),tostring(column_ifexists('Client_IPAddress','')),tostring(column_ifexists('ActorIpAddress',''))),Ua=coalesce(tostring(column_ifexists('UserAgent','')),tostring(column_ifexists('ClientInfoString',''))),Dev='',Asn='',Ctry='',Os='',Cmp=false)
+  |extend Ip=tolower(trim(' ',Ip))
+  |extend Ip=iff(Ip startswith '[',tostring(split(substring(Ip,1),']')[0]),Ip)
+  |extend Ip=iff(Ip matches regex @'^[0-9.]+:[0-9]+$',tostring(split(Ip,':')[0]),Ip)
+  |extend Ip=iff(Ip startswith '::ffff:' and Ip has '.',substring(Ip,7),Ip)
+  |where isnotempty(Ip) and not(coalesce(ipv4_is_private(Ip),false) or Ip matches regex @'^(127[.]|::1$|fe80:|f[cd][0-9a-f]*:)' or array_length(Eg)>0 and (Ip in (Eg) or coalesce(ipv4_is_in_any_range(Ip,Eg),false) or (Ip has ':' and coalesce(ipv6_is_in_any_range(Ip,Eg),false))))
+  |extend IpKey=coalesce(parse_ipv6(Ip),Ip)
+  |extend Os=case(Os startswith 'windows','windows',Os startswith 'mac' or Os=='os x','macos',Os startswith 'ios' or Os startswith 'iphone','ios',Os startswith 'android','android',Os matches regex 'linux|ubuntu|debian|fedora','linux',Os));
+  let N=TU|summarize I=min(I) by Uti,Sid,IpKey,Dev,Os,Asn,Ctry,Cmp,P=Ua matches regex ProgRx;let MU=TU|where isnotempty(Uti) and Src in ('SigninLogs','NonInteractive')|summarize HD=countif(isnotempty(Dev))>0,HN=countif(isempty(Dev))>0 by Uti,IpKey|summarize AnyD=countif(HD)>0,NoDevOnly=countif(HN and not(HD))>0 by Uti|where AnyD and NoDevOnly|project Uti;let MS=TU|where isnotempty(Sid)|summarize HM=countif(Cmp)>0,HU=countif(Src in ('SigninLogs','NonInteractive') and not(Cmp) and isempty(Dev) and isnotempty(Os))>0 by Sid,IpKey|summarize AnyM=countif(HM)>0,UnmOnly=countif(HU and not(HM))>0 by Sid|where AnyM and UnmOnly|project Sid;let C_UtiReplay=TU|where isnotempty(Uti)|summarize IpN=dcount(IpKey),Ips=make_set(Ip,6),Asns=make_set_if(Asn,isnotempty(Asn),6),Ctrs=make_set_if(Ctry,isnotempty(Ctry),4),Devs=make_set_if(Dev,isnotempty(Dev),4),Oss=make_set_if(Os,isnotempty(Os),4),ProgIps=make_set_if(IpKey,Ua matches regex ProgRx,100),BrwIps=make_set_if(IpKey,isnotempty(Ua) and not(Ua matches regex ProgRx) and Ua matches regex BrwRx,100),Who=take_anyif(Upn,isnotempty(Upn)),Obj=take_anyif(ObjId,isnotempty(ObjId)),Events=count(),LastSeen=max(TimeGenerated) by Uti
+  |where IpN>=2|extend UaSwitch=array_length(ProgIps)>0 and array_length(BrwIps)>0 and array_length(set_difference(ProgIps,BrwIps))>0,DevDiv=array_length(Devs)>=2,AsnDiv=array_length(Asns)>=2,CtryDiv=array_length(Ctrs)>=2,SignInM2U=Uti in (MU)|extend SameDev=array_length(Devs)==1 and array_length(Oss)<=1 and not(UaSwitch) and not(CtryDiv) and not(SignInM2U)|where (UaSwitch or DevDiv or AsnDiv or CtryDiv or SignInM2U) and not(SameDev)|lookup(N|summarize I=max(I) by Uti) on Uti|project I,Priority='P1',AccountUpn=Who,AccountObjId=Obj,IpAddr=tostring(array_sort_asc(Ips)[0]),Finding='Token (uti) reused from distinct origins',Action=Ac,Evidence=strcat('Signal=UTI_CrossOrigin_Replay; ',iff(UaSwitch,'UA_browser_to_programmatic ',''),iff(DevDiv,'DeviceId_diverge ',''),iff(AsnDiv,'ASN_diverge ',''),iff(CtryDiv,'Country_diverge ',''),iff(SignInM2U,'Managed_to_unmanaged','')),LastSeen,Events,Area=Ar,WhereToLook=W;let C_SH=TU|where isnotempty(Sid)|summarize IpN=dcount(IpKey),Ips=make_set(Ip,6),Devs=make_set_if(Dev,isnotempty(Dev),4),Oss=make_set_if(Os,isnotempty(Os),4),Who=take_anyif(Upn,isnotempty(Upn)),Obj=take_anyif(ObjId,isnotempty(ObjId)),Events=count(),LastSeen=max(TimeGenerated) by Sid
+  |where IpN>=2|extend DevDiv=array_length(Devs)>=2,OsDiv=array_length(Oss)>=2,M2U=Sid in (MS)|where DevDiv or OsDiv or M2U|lookup(N|summarize I=max(I) by Sid) on Sid|project I,Priority=iff(DevDiv or M2U,'P1','P2'),AccountUpn=Who,AccountObjId=Obj,IpAddr=tostring(array_sort_asc(Ips)[0]),Finding='Session reused: unmanaged, new DeviceId/OS',Action=Ac,Evidence=strcat('Signal=SessionId_CrossDevice_Hijack; ',iff(M2U,'Managed_to_unmanaged ',''),iff(DevDiv,'DeviceId_diverge ',''),iff(OsDiv,'OS_change','')),LastSeen,Events,Area=Ar,WhereToLook=W;
+  let RQ=union isfuzzy=true(datatable(R:string)[]),(AADUserRiskEvents|project R=RequestId);
+  let RiskSrc=union isfuzzy=true
+  (datatable(TimeGenerated:datetime,Upn:string,ObjId:string,Ip:string,Risk:string,Req:string,I:datetime)[]),
+  (AADUserRiskEvents|where TimeGenerated>=T0|extend I=ingestion_time()|summarize arg_max(TimeGenerated,*) by Id|where RiskEventType in~('anomalousToken','tokenIssuerAnomaly') and RiskState!in~(RS)|project TimeGenerated,Upn=tolower(UserPrincipalName),ObjId=tolower(UserId),Ip=IpAddress,Risk=RiskEventType,Req=coalesce(RequestId,Id),I),
+  (union isfuzzy=true (SigninLogs|extend I=ingestion_time()),(AADNonInteractiveUserSignInLogs|extend I=ingestion_time())|where TimeGenerated>=T0 and column_ifexists('RiskEventTypes_V2','') contains 'oken' and column_ifexists('RiskState','')!in~(RS)|mv-expand Risk=dynamic(['anomalousToken','tokenIssuerAnomaly']) to typeof(string)|where column_ifexists('RiskEventTypes_V2','') has Risk|extend RiskK=tolower(Risk),OriginalRequestId=column_ifexists('OriginalRequestId','')|join kind=leftanti RI on $left.CorrelationId==$right.RK and $left.RiskK==$right.RiskK|join kind=leftanti RI on $left.OriginalRequestId==$right.RK and $left.RiskK==$right.RiskK|project TimeGenerated,Upn=tolower(UserPrincipalName),ObjId=tolower(UserId),Ip=IPAddress,Risk,Req=iff(Id in(RQ),Id,coalesce(OriginalRequestId,Id)),I)
+  |where isnotempty(Upn) or isnotempty(ObjId)
+  |summarize I=min(I),TimeGenerated=max(TimeGenerated),Ip=take_any(Ip) by Upn,ObjId,Risk,Req;
+  let GAgg=union isfuzzy=true(datatable(GK:string,GraphEv:long)[]),(MicrosoftGraphActivityLogs|where TimeGenerated>=T0 and isnotempty(UserId)|summarize GraphEv=count() by GK=tolower(UserId));let AAgg=union isfuzzy=true(datatable(AK:string,AzureEv:long)[]),(AzureActivity|where TimeGenerated>=T0 and isnotempty(Caller)|summarize AzureEv=count() by AK=tolower(Caller));let C_AT=RiskSrc|join kind=leftouter GAgg on $left.ObjId==$right.GK|join kind=leftouter AAgg on $left.Upn==$right.AK|join kind=leftouter(AAgg|project AK2=AK,AzureEv2=AzureEv) on $left.ObjId==$right.AK2|summarize I=max(I),LastSeen=max(TimeGenerated),Events=count(),Ips=make_set(Ip,4),GraphEv=max(coalesce(GraphEv,0)),AzureEv=max(coalesce(AzureEv,0)+iff(Upn!=ObjId,coalesce(AzureEv2,0),0)) by Upn,ObjId
+  |project I,Priority='P1',AccountUpn=Upn,AccountObjId=ObjId,IpAddr=tostring(array_sort_asc(Ips)[0]),Finding=strcat('Entra anomalous token',iff(GraphEv+AzureEv>0,' with Graph/Azure activity',' (no Graph/Azure activity)')),Action=Ac,Evidence=strcat('Signal=Entra_AnomalousToken_Corroborated; Graph=',GraphEv,'; Azure=',AzureEv),LastSeen,Events,Area=Ar,WhereToLook=W;
+  union isfuzzy=true C_UtiReplay,C_SH,C_AT|where isnull(I) or (I>ago(15m) and I<=now())|extend SeverityCol=iff(Priority=='P1','High','Medium'),TimeGenerated=LastSeen|order by LastSeen desc
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountUpn
+      - identifier: AadUserId
+        columnName: AccountObjId
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+customDetails:
+  ArtexArea: Area
+  ArtexEvents: Events
+  ArtexWhereToLook: WhereToLook
+alertDetailsOverride:
+  alertDisplayNameFormat: 'ANTI-ARTEX: {{Finding}}'
+  alertDescriptionFormat: '{{Action}}. Evidence: {{Evidence}}'
+  alertSeverityColumnName: SeverityCol
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: PT24H
+    matchingMethod: Selected
+    groupByEntities:
+      - Account
+suppressionEnabled: false
+suppressionDuration: '2h'
+version: '3.5.1'
+kind: Scheduled

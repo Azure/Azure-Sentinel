@@ -1,0 +1,63 @@
+id: bf73c4b4-9751-565d-b69d-d909043afa5c
+name: 'ANTI-ARTEX H01-03: Hybrid Active Directory, old key reuse and Azure Lighthouse'
+description: 'Identifies directory reconnaissance followed by abuse, old keys that work after rotation and new cross-tenant delegations.'
+description-detailed: 'Directory recon followed by abuse, old keys working after rotation, new cross-tenant delegations.'
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - AADServicePrincipalSignInLogs
+      - AuditLogs
+  - connectorId: AzureActivity
+    dataTypes:
+      - AzureActivity
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - IdentityDirectoryEvents
+      - IdentityLogonEvents
+      - IdentityQueryEvents
+tactics:
+  - Discovery
+  - Persistence
+  - CredentialAccess
+relevantTechniques:
+  - T1087.002
+  - T1098
+  - T1199
+query: |-
+  // H01-03 | Variante B (Microsoft Sentinel / Log Analytics) | Lote 2
+  // AD on-premises/hibrido (MDI): reconnaissance IdentityQueryEvents -> abuso IdentityDirectoryEvents/IdentityLogonEvents (15 min),
+  // pre-rotation credential in use (30 d retrospective; SPN KeyId + AD sign-in failures) and cross-tenant delegations / Azure Lighthouse.
+  // Contrato Dual de 12 campos. Valores de enum em ASCII (ex.: "Impact/Persistence", "Hypothesis").
+  // Parameters: RotationCutoffUtc (rotation mark; enables R2) and ApprovedManagingTenants (lowercase GUIDs; R3).
+  // Native Identity* tables use Timestamp as the occurrence clock. Each table is read through union isfuzzy=true
+  // with an empty datatable of the same schema: a missing table does not break the query and appears in MissingSources.
+  // No graph in Sentinel: ExposureContext = GraphUnavailable.
+  // The logic is in the function ANTIARTEX_H01_03, installed by this solution (Parsers/ANTIARTEX_H01_03.yaml), with its sources and comments.
+  ANTIARTEX_H01_03
+  | extend IpAddr = coalesce(iff(PrimaryEntity !contains "/" and (isnotnull(parse_ipv4(PrimaryEntity)) or isnotempty(parse_ipv6(PrimaryEntity))), PrimaryEntity, ""), iff(tostring(SecondaryEntities.SourceIp) !contains "/" and (isnotnull(parse_ipv4(tostring(SecondaryEntities.SourceIp))) or isnotempty(parse_ipv6(tostring(SecondaryEntities.SourceIp)))), tostring(SecondaryEntities.SourceIp), "")), AccountName = coalesce(extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, PrimaryEntity), extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, tostring(SecondaryEntities.Caller))), HostName = tostring(SecondaryEntities.DeviceName), AadUserId = iff(PrimaryEntity matches regex @"^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$", PrimaryEntity, ""), AccountSid = extract(@"^(S-1-[0-9-]+)$", 1, PrimaryEntity), AzureResourceId = iff(PrimaryEntity startswith "/subscriptions/", PrimaryEntity, "")
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+  - entityType: Host
+    fieldMappings:
+      - identifier: FullName
+        columnName: HostName
+  - entityType: Account
+    fieldMappings:
+      - identifier: AadUserId
+        columnName: AadUserId
+  - entityType: Account
+    fieldMappings:
+      - identifier: Sid
+        columnName: AccountSid
+  - entityType: AzureResource
+    fieldMappings:
+      - identifier: ResourceId
+        columnName: AzureResourceId
+version: '3.5.1'

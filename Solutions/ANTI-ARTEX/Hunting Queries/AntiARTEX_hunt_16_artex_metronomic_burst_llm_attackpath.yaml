@@ -1,0 +1,84 @@
+id: '79a8bf84-82f2-59ca-968c-4f9a7c994076'
+name: 'ANTI-ARTEX hunt 16: Metronomic cadence, tool bursts, LLM failover and attack path'
+description: 'Identifies metronomic cadence, tool bursts on hosts, failover between LLM APIs and a directed five-stage attack path.'
+description-detailed: 'Metronomic cadence, tool bursts, LLM API failover and a 5-stage attack path (S1..S5).'
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - SigninLogs
+  - connectorId: AzureActivity
+    dataTypes:
+      - AzureActivity
+  - connectorId: AzureKeyVault
+    dataTypes:
+      - KeyVaultData
+  - connectorId: AzureMonitor(IIS)
+    dataTypes:
+      - W3CIISLog
+  - connectorId: CEF
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: CefAma
+    dataTypes:
+      - CommonSecurityLog
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceNetworkEvents
+      - DeviceProcessEvents
+      - SecurityAlert
+  - connectorId: SecurityEvents
+    dataTypes:
+      - SecurityEvent
+  - connectorId: WAF
+    dataTypes:
+      - AGWAccessLogs
+  - connectorId: WindowsSecurityEvents
+    dataTypes:
+      - SecurityEvent
+tactics:
+  - Reconnaissance
+  - Execution
+  - CredentialAccess
+  - Discovery
+  - CommandAndControl
+relevantTechniques:
+  - T1595
+  - T1059
+  - T1552
+  - T1046
+  - T1071.001
+query: |-
+  // Anti-ARTEX v8.0 - Hunt 16 (Variant B: Microsoft Sentinel / Log Analytics)
+  // Super Behavioral Hunt: Metronomic Cadence (15s/30s/60s/300s/600s with +-25% jitter margin & anti-cron entropy filter),
+  // Agentic Host Tool Bursts & Noise-Profile Flags (ARTEX BaaRai/ARTEX egress/noise_profile.go, antipoll.go, pace.go),
+  // Multi-LLM API Traffic & Failover Correlation (llmpool/pool.go + provider.go), and 5-Stage Directed Attack Path (S1..S5).
+  // Zero false silence: emits explicit Coverage row when no findings match or expected tables are missing.
+  // Primary public sources:
+  // - BaaRai/ARTEX source (scheduler.go, engine.go, dnslog_oob.go, egress.go, pace.go, noise_profile.go, antipoll.go, provider.go, llmpool/pool.go): https://github.com/BaaRai/ARTEX
+  // - poimodev/artex Defensive Guide: https://github.com/poimodev/artex/blob/main/docs/defense-en.md
+  // - Microsoft Security Blog ARTEX (25 Nov 2026): https://www.microsoft.com/en-us/security/blog/2026/11/25/what-defenders-need-to-know-artex-agentic-ai-framework-threat-actors-abuse/
+  // - Microsoft Security Blog Supply Chain AOF (14 Dec 2026): https://www.microsoft.com/en-us/security/blog/2026/12/14/agentic-offensive-framework-used-software-supply-chain-attack-affecting-hundreds/
+  // - Azure/Azure-Sentinel AIModelApiTrafficFromServers.yaml: https://github.com/Azure/Azure-Sentinel/blob/master/Hunting%20Queries/CommonSecurityLog/AIModelApiTrafficFromServers.yaml
+  // - ThreatDefence/artex-detections: https://github.com/ThreatDefence/artex-detections
+  //
+  // The logic is in the function ANTIARTEX_hunt_16_artex_metronomic_burst_llm_attackpath, installed by this solution (Parsers/ANTIARTEX_hunt_16_artex_metronomic_burst_llm_attackpath.yaml), with its sources and comments.
+  ANTIARTEX_hunt_16_artex_metronomic_burst_llm_attackpath
+  | extend HostName = extract(@"^(?:Host): ?([^\s,;|/:]+)$", 1, Affected), IpAddr = iff(extract(@"^IP: ?(\S+)$", 1, Affected) !contains "/" and (isnotnull(parse_ipv4(extract(@"^IP: ?(\S+)$", 1, Affected))) or isnotempty(parse_ipv6(extract(@"^IP: ?(\S+)$", 1, Affected)))), extract(@"^IP: ?(\S+)$", 1, Affected), ""), AccountName = coalesce(extract(@"^(?:User|Account|GitHubActor): ([^\s,;|/]+)$", 1, Affected), extract(@"^[A-Za-z][A-Za-z ]*: ([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, Affected), extract(@"^ID:([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, Affected)), AadUserId = extract(@"^(?:ID):([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})$", 1, Affected)
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: FullName
+        columnName: HostName
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+  - entityType: Account
+    fieldMappings:
+      - identifier: AadUserId
+        columnName: AadUserId
+version: '3.5.1'

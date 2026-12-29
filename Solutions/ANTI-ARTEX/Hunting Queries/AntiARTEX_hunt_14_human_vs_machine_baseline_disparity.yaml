@@ -1,0 +1,191 @@
+id: afb9389f-9e90-5355-8fc1-76096e50603a
+name: 'ANTI-ARTEX hunt 14: Identity behavior at machine speed against its own baseline'
+description: Calculates a 14-day baseline for each identity and finds activity at machine speed that does not match it.
+description-detailed: Compares each identity with its own 14-day baseline to flag machine-speed behavior.
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - MicrosoftGraphActivityLogs
+  - connectorId: AzureActivity
+    dataTypes:
+      - AzureActivity
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - CloudAppEvents
+      - DeviceProcessEvents
+tactics:
+  - Persistence
+  - PrivilegeEscalation
+  - InitialAccess
+relevantTechniques:
+  - T1098
+  - T1078.004
+query: |-
+  // ARTEX v8.0 - Hunt 14: Human Behavioral Baseline (14d) vs. Non-Human / Machine-Speed Disparity
+  // Measures each identity's own historical normal behavior (14-day rolling mean, stdev, p95, habitual UTC hours, and normal distinct targets)
+  // across Microsoft Graph API, Azure Control Plane, Cloud Apps/M365, and MDE Endpoint Processes, then flags multi-factor disparity:
+  //   1) Volume Spike vs. Self Baseline (Z-Score >= 3.5 or Current/P95 >= 4.0x)
+  //   2) Mechanical Inter-Event Cadence (p50 gap <= 2.0 sec over >= 15 actions)
+  //   3) Out-of-Habitual-Hours Operation (current UTC hour absent from the identity's own 14d history)
+  //   4) Target/Resource Diversity Burst (exploring >= 8 distinct endpoints/resources rapidly)
+  // Public references:
+  // - Microsoft Sentinel UEBA / BehaviorAnalytics: https://learn.microsoft.com/en-us/azure/sentinel/identify-threats-with-entity-behavior-analytics
+  // - Microsoft Defender XDR Schema: https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-schema-tables
+  // - MITRE ATT&CK T1098 & Discovery: https://attack.mitre.org/techniques/T1098/
+  //
+  let Lookback = 24h;
+  let BaselineDays = 14d;
+  //
+  // Unified normalized activity stream across 4 core behavioral planes (isfuzzy=true guarantees zero error if any table is missing)
+  let UnifiedEvents = union isfuzzy=true
+      (datatable(TimeGenerated:datetime, Actor:string, Plane:string, ActionObj:string, ActorOid:string)[]),
+      (MicrosoftGraphActivityLogs
+       | where TimeGenerated >= ago(Lookback + BaselineDays) and ResponseStatusCode between (200 .. 499)
+       | extend Actor = tolower(coalesce(tostring(UserId), tostring(ServicePrincipalId), ""))
+       | where isnotempty(Actor)
+       | project TimeGenerated, Actor, Plane = "GraphAPI", ActionObj = strcat(RequestMethod, " ", tostring(split(RequestUri, "?")[0]))),
+      (AzureActivity
+       | where TimeGenerated >= ago(Lookback + BaselineDays)
+       | extend Actor = tolower(coalesce(tostring(Caller), tostring(CallerIpAddress), ""))
+       | where isnotempty(Actor)
+       | project TimeGenerated, Actor, Plane = "AzureARM", ActionObj = strcat(OperationNameValue, "|", tostring(split(_ResourceId, "/")[4]))),
+      (CloudAppEvents
+       | where TimeGenerated >= ago(Lookback + BaselineDays)
+       | extend Actor = tolower(coalesce(tostring(AccountDisplayName), tostring(AccountId), "")), ActorOid = tostring(column_ifexists("AccountObjectId", ""))
+       | where isnotempty(Actor)
+       | project TimeGenerated, Actor, Plane = "CloudAppsM365", ActionObj = strcat(ActionType, "|", Application), ActorOid),
+      (DeviceProcessEvents
+       | where TimeGenerated >= ago(Lookback + BaselineDays)
+       | extend Actor = tolower(strcat(DeviceName, "\\", AccountName))
+       | where isnotempty(AccountName) and tolower(AccountName) !in ("system", "local service", "network service")
+       | project TimeGenerated, Actor, Plane = "EndpointMDE", ActionObj = tolower(FileName));
+  //
+  // 1) Individual 14-day historical baseline per (Actor, Plane) aggregated directly without sort (fast even on 100+ GB workspaces)
+  let ActorBaseline = UnifiedEvents
+      | where TimeGenerated between (ago(Lookback + BaselineDays) .. ago(Lookback))
+      | summarize HourlyEvents = count(), HourlyTargets = dcount(ActionObj) by Actor, Plane, Hr = bin(TimeGenerated, 1h), HourOfDay = hourofday(TimeGenerated)
+      | summarize
+          ActiveHours14d = count(),
+          MeanHourly = round(avg(HourlyEvents), 2),
+          StdevHourly = round(coalesce(stdev(HourlyEvents), 1.0), 2),
+          P95Hourly = round(percentile(HourlyEvents, 95), 2),
+          P95Targets = round(percentile(HourlyTargets, 95), 2),
+          HabitualHours = make_set(HourOfDay, 24)
+        by Actor, Plane;
+  //
+  // 2) Current window metrics + mechanical inter-event cadence scoped to top 200 active actors (prevents sort memory exhaustion at enterprise scale)
+  let RecentRaw = UnifiedEvents
+      | where TimeGenerated >= ago(Lookback);
+  //
+  let TopRecentActors = RecentRaw
+      | summarize C = count() by Actor, Plane
+      | where C >= 15
+      | top 200 by C desc
+      | project Actor, Plane;
+  //
+  let RecentHourly = RecentRaw
+      | join kind=inner TopRecentActors on Actor, Plane
+      | sort by Actor asc, Plane asc, TimeGenerated asc
+      | extend GapSec = iff(Actor == prev(Actor) and Plane == prev(Plane), datetime_diff("second", TimeGenerated, prev(TimeGenerated)), long(null))
+      | extend CurHour = hourofday(TimeGenerated)
+      | summarize
+          EventsInHour = count(),
+          DistinctObjs = dcount(ActionObj),
+          P50GapSec = round(percentile(GapSec, 50), 2),
+          SubSecRatio = round(100.0 * countif(isnotnull(GapSec) and GapSec <= 1) / max_of(countif(isnotnull(GapSec)), 1), 1),
+          LastSeen = max(TimeGenerated),
+          SampleObjs = make_set(ActionObj, 4)
+        by Actor, Plane, HourBucket = bin(TimeGenerated, 1h), CurHour;
+  //
+  // An account id only when the actor name has one in the whole window, before any score filter; homonyms stay without it.
+  let ActorAccounts = RecentRaw
+      | where isnotempty(ActorOid)
+      | summarize Oids = make_set(ActorOid, 2), AccountObjectId = take_any(ActorOid) by Actor, Plane
+      | where array_length(Oids) == 1
+      | project Actor, Plane, AccountObjectId;
+  //
+  // 3) Optional Sentinel UEBA enrichment (BehaviorAnalytics + UserPeerAnalytics TF-IDF peer groups; safe via union isfuzzy=true)
+  let UebaBoost = union isfuzzy=true
+      (datatable(Actor:string, UebaMaxPrio:int, PeerAnomalies:long)[]),
+      (BehaviorAnalytics
+       | where TimeGenerated >= ago(Lookback)
+       | extend Actor = tolower(coalesce(tostring(UserPrincipalName), tostring(UserName), ""))
+       | where isnotempty(Actor)
+       // Peer anomaly = a documented "...AmongPeers" ActivityInsights flag that is True (keys are single words).
+       // https://learn.microsoft.com/en-us/azure/sentinel/ueba-reference
+       | summarize UebaMaxPrio = toint(max(InvestigationPriority)), PeerAnomalies = countif(tostring(ActivityInsights) matches regex @'(?i)"\w*AmongPeers"\s*:\s*"?true') by Actor);
+  //
+  // 4) Join current behavior against the actor's OWN historical baseline + optional UEBA peer-group anomaly boost
+  RecentHourly
+  | join kind=leftouter ActorBaseline on Actor, Plane
+  | join kind=leftouter UebaBoost on Actor
+  | extend
+      HasBaseline = (coalesce(ActiveHours14d, 0) >= 5),
+      BaseMean = coalesce(MeanHourly, 0.0),
+      BaseStdev = max_of(coalesce(StdevHourly, 1.0), 1.0),
+      BaseP95 = max_of(coalesce(P95Hourly, 5.0), 5.0),
+      BaseP95Targets = max_of(coalesce(P95Targets, 4.0), 4.0),
+      UebaPrio = coalesce(UebaMaxPrio, 0),
+      PeerAnom = coalesce(PeerAnomalies, 0)
+  | extend
+      ZScore = round((EventsInHour - BaseMean) / BaseStdev, 2),
+      RatioToP95 = round(todouble(EventsInHour) / BaseP95, 2),
+      TargetRatio = round(todouble(DistinctObjs) / BaseP95Targets, 2)
+  | extend
+      IsOutOfHabitualHour = iff(HasBaseline and array_length(HabitualHours) > 0 and not(set_has_element(HabitualHours, CurHour)), 1, 0),
+      IsMechanicalCadence = iff(EventsInHour >= 15 and isnotnull(P50GapSec) and P50GapSec <= 2.0, 1, 0),
+      IsVolumeDisparity = iff((HasBaseline and (ZScore >= 3.5 or RatioToP95 >= 4.0) and EventsInHour >= 20) or (not(HasBaseline) and EventsInHour >= 40), 1, 0),
+      IsDiversityBurst = iff(DistinctObjs >= 8 and TargetRatio >= 3.0, 1, 0),
+      IsUebaPeerBoost = iff(UebaPrio >= 5 or PeerAnom > 0, 1, 0)
+  | extend DisparityScore = (IsVolumeDisparity * 2) + (IsMechanicalCadence * 2) + IsOutOfHabitualHour + IsDiversityBurst + IsUebaPeerBoost
+  | where DisparityScore >= 3
+  | summarize
+      MaxDisparityScore = max(DisparityScore),
+      PeakEventsHr = max(EventsInHour),
+      MaxZScore = max(ZScore),
+      MaxRatioP95 = max(RatioToP95),
+      MinP50GapSec = min(P50GapSec),
+      MaxSubSecPct = max(SubSecRatio),
+      MaxDistinctObjs = max(DistinctObjs),
+      OutOfHourHits = sum(IsOutOfHabitualHour),
+      MaxUebaPrio = max(UebaPrio),
+      PeerAnomSum = max(PeerAnom),
+      BaseMean = any(BaseMean),
+      BaseP95 = any(BaseP95),
+      ActiveHours14d = any(ActiveHours14d),
+      LastSeen = max(LastSeen),
+      Samples = make_set(SampleObjs, 4)
+    by Actor, Plane
+  | join kind=leftouter ActorAccounts on Actor, Plane
+  | project
+      Priority = iff(MaxDisparityScore >= 5 or (MaxRatioP95 >= 8.0 and MinP50GapSec <= 1.0), "P1", "P2"),
+      Affected = strcat(Plane, " | ", Actor),
+      Finding = strcat("Human baseline vs. machine-speed disparity (Score ", MaxDisparityScore, "/7; ", PeakEventsHr, " events/h vs. self P95 ", BaseP95, "; p50=", MinP50GapSec, "s; UEBA=", MaxUebaPrio, ")"),
+      Action = "Compare activity against approved user/service automation and UEBA peer group; if unapproved, revoke active session/token and investigate source IP/process",
+      Evidence = strcat("Baseline14d(hrs=", coalesce(ActiveHours14d, 0), ", mean=", BaseMean, ", p95=", BaseP95, "); UEBA(maxPrio=", MaxUebaPrio, ", peerAnom=", PeerAnomSum, "); Current(peakHr=", PeakEventsHr, ", ratioP95=", MaxRatioP95, "x, Z=", MaxZScore, ", p50GapSec=", MinP50GapSec, ", subSec%=", MaxSubSecPct, ", distinctObjs=", MaxDistinctObjs, ", outOfHabitualHr=", OutOfHourHits, ")"),
+      LastSeen,
+      Events = PeakEventsHr,
+      Area = "Human vs. Machine Baseline + UEBA",
+      WhereToLook = "Hunt by area > Human Baseline Disparity (14d Self-Baseline + UEBA Peer + Cadence)",
+      Actor, Plane, AccountObjectId
+  | order by Priority asc, Events desc
+  | take 50
+  | extend HostName = iff(Plane == "EndpointMDE", extract(@"^([^\\]+)\\", 1, Actor), ""), IpAddr = iff(Plane == "AzureARM", iff(Actor !contains "/" and (isnotnull(parse_ipv4(Actor)) or isnotempty(parse_ipv6(Actor))), Actor, ""), ""), AccountName = iff(Plane == "EndpointMDE", "", extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, Actor)), AadUserId = iff(isnotempty(AccountObjectId), AccountObjectId, iff(Plane in ("GraphAPI", "AzureARM"), extract(@"^([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})$", 1, Actor), ""))
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: FullName
+        columnName: HostName
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+  - entityType: Account
+    fieldMappings:
+      - identifier: AadUserId
+        columnName: AadUserId
+version: '3.5.1'

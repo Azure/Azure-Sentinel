@@ -1,0 +1,53 @@
+id: d6d62b61-90e3-5653-819d-f4d441bcdf32
+name: 'ANTI-ARTEX H02-03: Autohunt worm, IIS path equivalence and direct-to-origin'
+description: 'Identifies self-spreading IIS malware: antivirus turned off, internet scanning or web application firewall bypass.'
+description-detailed: 'Self-spreading IIS malware: antivirus off, internet scanning or Front Door/WAF bypass.'
+requiredDataConnectors:
+  - connectorId: AzureMonitor(IIS)
+    dataTypes:
+      - W3CIISLog
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceFileEvents
+      - DeviceNetworkEvents
+      - DeviceProcessEvents
+      - DeviceRegistryEvents
+  - connectorId: WAF
+    dataTypes:
+      - AGWAccessLogs
+      - AGWFirewallLogs
+      - AzureDiagnostics
+tactics:
+  - InitialAccess
+  - DefenseEvasion
+  - Discovery
+relevantTechniques:
+  - T1190
+  - T1562.001
+  - T1046
+query: |-
+  // H02-03 | Variante B (Microsoft Sentinel / Log Analytics) | Lote 2
+  // Autohunt worm, CVE-2026-105519 (path equivalence: probing P2 vs corroborated effect P1), CVE-2026-145705 (iis2bleed, strictly
+  // Probing/hypothesis P2, NEVER confirmed RCE), WAF/Front Door origin bypass (requires edge health) and self-correction in APIs/APIM
+  // (prev + row_window_session).
+  // Contrato Dual de 12 campos. Valores de enum em ASCII (ex.: "Impact/Persistence", "Hypothesis").
+  // Each table is read through union isfuzzy=true with an empty datatable of the same schema: a missing table does not break the query
+  // and appears in MissingSources. Native Device* tables use Timestamp as the occurrence clock.
+  // No graph in Sentinel: ExposureContext = GraphUnavailable. Optional parameter: EdgeIpRanges (edge CIDRs).
+  // The logic is in the function ANTIARTEX_H02_03, installed by this solution (Parsers/ANTIARTEX_H02_03.yaml), with its sources and comments.
+  ANTIARTEX_H02_03
+  | extend IpAddr = coalesce(iff(PrimaryEntity !contains "/" and (isnotnull(parse_ipv4(PrimaryEntity)) or isnotempty(parse_ipv6(PrimaryEntity))), PrimaryEntity, ""), iff(tostring(SecondaryEntities.ClientIp) !contains "/" and (isnotnull(parse_ipv4(tostring(SecondaryEntities.ClientIp))) or isnotempty(parse_ipv6(tostring(SecondaryEntities.ClientIp)))), tostring(SecondaryEntities.ClientIp), "")), AccountName = extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, PrimaryEntity), HostName = tostring(SecondaryEntities.DeviceName)
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+  - entityType: Host
+    fieldMappings:
+      - identifier: FullName
+        columnName: HostName
+version: '3.5.1'

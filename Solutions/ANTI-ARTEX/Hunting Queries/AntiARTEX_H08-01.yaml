@@ -1,0 +1,55 @@
+id: '7cfbb489-b01e-5415-b26a-7bdd34e11a40'
+name: 'ANTI-ARTEX H08-01: Telemetry health, ingestion lag and blind spots'
+description: Calculates freshness and health of critical security tables. A silent table is not evidence of safety.
+description-detailed: 'Is every critical security table fresh and healthy? Silent is not safe.'
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - AADManagedIdentitySignInLogs
+      - AADServicePrincipalSignInLogs
+      - AuditLogs
+      - MicrosoftGraphActivityLogs
+      - SigninLogs
+  - connectorId: AzureActivity
+    dataTypes:
+      - AzureActivity
+  - connectorId: AzureMonitor(IIS)
+    dataTypes:
+      - W3CIISLog
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceInfo
+      - DeviceProcessEvents
+  - connectorId: SecurityEvents
+    dataTypes:
+      - SecurityEvent
+  - connectorId: WindowsSecurityEvents
+    dataTypes:
+      - SecurityEvent
+tactics:
+  - DefenseEvasion
+relevantTechniques:
+  - T1562.008
+query: |-
+  // H08-01 (Variante B - Microsoft Sentinel / Log Analytics): saude da coleta e cegueira de telemetria.
+  // Dual contract of 12 fields. All rows are Priority = "Coverage", StageConfirmed = "Control".
+  // No false silence: the list of expected sources always produces rows (one per source), even with a missing table.
+  // Computable states (ASCII): Healthy | No data in the window | High p95 delay | Source not resolved.
+  // "No permission" is NOT computable in KQL: treat as an operational notice (CoverageStatus = Blind) outside the runtime.
+  // Formal exception M1: ingestion_time() is used ONLY in this hunt, for the p95 ingestion latency.
+  // Device* nativo no Sentinel: Timestamp e o relogio de ocorrencia.
+  // Variant B has no ExposureGraph*: ExposureContext = "GraphUnavailable".
+  // Validate in the tenant: behavior of union isfuzzy=true when NO table resolves; column names per connector.
+  // The logic is in the function ANTIARTEX_H08_01, installed by this solution (Parsers/ANTIARTEX_H08_01.yaml), with its sources and comments.
+  ANTIARTEX_H08_01
+  | extend IpAddr = iff(PrimaryEntity !contains "/" and (isnotnull(parse_ipv4(PrimaryEntity)) or isnotempty(parse_ipv6(PrimaryEntity))), PrimaryEntity, ""), AccountName = extract(@"^([^\s,;|/:]+@[^\s,;|/:@]+)$", 1, PrimaryEntity)
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddr
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountName
+version: '3.5.1'
