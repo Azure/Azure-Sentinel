@@ -1,0 +1,42 @@
+id: 07781b24-b74c-55c1-bb8d-08ab88591b79
+name: 'Postman - Sign-in after repeated failures'
+description: |
+  An account signed in to Postman with a password after at least 5 wrong passwords in the hour before.
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: PostmanCCF
+    dataTypes:
+      - Postman_Audit_CL
+queryFrequency: 1d
+queryPeriod: 1d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - CredentialAccess
+  - InitialAccess
+relevantTechniques:
+  - T1110
+  - T1078
+query: |
+  let failures = PostmanAuditEvent
+  | where IngestedAt > ago(1d) and Action == "user.login_password_error"
+  | project FailureTime = TimeGenerated, ActorUsername;
+  PostmanAuditEvent
+  | where IngestedAt > ago(1d) and Action == "user.login_password_success"
+  | join kind=inner failures on ActorUsername
+  | where FailureTime between ((TimeGenerated - 1h) .. TimeGenerated)
+  | summarize Failures = count(), FirstFailure = min(FailureTime), Addresses = make_set(SrcIpAddr, 20) by ActorUsername, TimeGenerated
+  | where Failures >= 5
+  | extend SrcIpAddr = tostring(Addresses[0])
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: ActorUsername
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: SrcIpAddr
+version: 1.0.0
+kind: Scheduled
