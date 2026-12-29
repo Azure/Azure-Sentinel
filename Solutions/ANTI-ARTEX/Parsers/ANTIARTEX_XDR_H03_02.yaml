@@ -1,8 +1,8 @@
 id: ed8ca677-3a71-53fb-853e-0c733d1a9fe5
 Function:
   Title: 'ANTI-ARTEX XDR H03-02: Remote execution by Azure management and metadata token theft'
-  Version: '3.5.0'
-  LastUpdated: '2026-12-28'
+  Version: '3.5.1'
+  LastUpdated: '2026-12-29'
 Category: Microsoft Sentinel Parser
 FunctionName: ANTIARTEX_XDR_H03_02
 FunctionAlias: ANTIARTEX_XDR_H03_02
@@ -165,8 +165,9 @@ FunctionQuery: |-
       | lookup kind=leftouter MiKnownIps on Caller, CallerIp
       | where BaselineMiOk and isnull(Known) and isnotempty(CallerIp)
       | join kind=leftouter ImdsNet on $left.SpName == $right.DeviceKey
-      | where isnull(ImdsTime) or ImdsTime between ((Timestamp - CorrWindow) .. Timestamp)
-      | summarize ImdsEvidence = countif(isnotnull(ImdsTime)), SpanMinutes = min(datetime_diff("minute", Timestamp, ImdsTime)), Procs = make_set(Proc, 4), Ops = make_set(Op, 6) by DetectionTimeUtc = Timestamp, Caller, CallerIp, SpName
+      // IMDS evidence outside the window stays out of the aggregates; the ARM call stays as a P2 hypothesis.
+      | extend Near = Timestamp - ImdsTime between (0m .. CorrWindow)
+      | summarize ImdsEvidence = countif(Near), SpanMinutes = minif(datetime_diff("minute", Timestamp, ImdsTime), Near), Procs = make_set_if(Proc, Near, 4), Ops = make_set(Op, 6) by DetectionTimeUtc = Timestamp, Caller, CallerIp, SpName
       | project DetectionTimeUtc,
           Priority = iff(ImdsEvidence > 0, "P1", "P2"),
           HuntId = "H03-02-R3",

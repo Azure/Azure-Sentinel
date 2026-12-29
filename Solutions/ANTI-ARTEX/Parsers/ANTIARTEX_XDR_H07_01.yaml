@@ -1,8 +1,8 @@
 id: e0bb7c02-2833-5a24-ba6e-63b32b072f2d
 Function:
   Title: 'ANTI-ARTEX XDR H07-01: Shadow AI agents and MCP server credential access'
-  Version: '3.5.0'
-  LastUpdated: '2026-12-28'
+  Version: '3.5.1'
+  LastUpdated: '2026-12-29'
 Category: Microsoft Sentinel Parser
 FunctionName: ANTIARTEX_XDR_H07_01
 FunctionAlias: ANTIARTEX_XDR_H07_01
@@ -142,17 +142,18 @@ FunctionQuery: |-
   let BranchMcpToolAbuse =
       McpChildProcs
       | join kind=leftouter McpChildNet on DeviceId, ProcessId, ProcessCreationTime
-      | where isempty(NetTime) or datetime_diff("minute", NetTime, ChildTime) between (0 .. 15)
+      // Network evidence outside the 15 min window is cleared, not filtered out: the child stays as a P2 attempt.
+      | extend NetTime = iff(datetime_diff("minute", NetTime, ChildTime) between (0 .. 15), NetTime, datetime(null))
       | extend SameChildCredAndEgress = (IndicatorClass in ("CredPathTarget", "CredAndDownload") and isnotempty(NetTime))
       | summarize
           FirstEvt = min(ChildTime),
           LastEvt = max(coalesce(NetTime, ChildTime)),
-          ExecCount = count(),
+          ExecCount = dcount(ProcessCreationTime),
           HasLinkedEgress = countif(isnotempty(NetTime)) > 0,
           HasSameChildCredAndEgress = countif(SameChildCredAndEgress) > 0,
           IndicatorClasses = make_set(IndicatorClass, 5),
           ChildFiles = make_set(ChildFile, 5),
-          EgressIps = make_set_if(RemoteIP, isnotempty(RemoteIP), 5),
+          EgressIps = make_set_if(RemoteIP, isnotnull(NetTime), 5),
           ParentFile = any(ParentFile)
         by DeviceId, DeviceName, InitiatingProcessId, InitiatingProcessCreationTime
       | extend SpanMinutes = datetime_diff("minute", LastEvt, FirstEvt)

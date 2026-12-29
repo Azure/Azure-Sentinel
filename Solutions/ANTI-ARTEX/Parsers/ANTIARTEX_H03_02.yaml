@@ -1,8 +1,8 @@
 id: 7319c032-a797-5a17-9457-096cb32ab96e
 Function:
   Title: 'ANTI-ARTEX H03-02: Remote execution by Azure management and metadata token theft'
-  Version: '3.5.0'
-  LastUpdated: '2026-12-28'
+  Version: '3.5.1'
+  LastUpdated: '2026-12-29'
 Category: Microsoft Sentinel Parser
 FunctionName: ANTIARTEX_H03_02
 FunctionAlias: ANTIARTEX_H03_02
@@ -279,9 +279,9 @@ FunctionQuery: |-
       | lookup kind=leftouter MiKnownIps on Caller, CallerIp
       | where BaselineMiOk and isnull(Known) and isnotempty(CallerIp)
       | join kind=leftouter (ImdsNet | project ImdsTime = Timestamp, DeviceName, Proc) on $left.SpName == $right.DeviceName
-      | extend ImdsGap = datetime_diff("minute", TimeGenerated, ImdsTime)
-      | where isnull(ImdsTime) or ImdsTime between ((TimeGenerated - CorrWindow) .. TimeGenerated)
-      | summarize ImdsEvidence = countif(isnotnull(ImdsTime)), SpanMinutes = min(ImdsGap), Procs = make_set(Proc, 4), Ops = make_set(Op, 6) by DetectionTimeUtc = TimeGenerated, Caller, CallerIp, SpName
+      // IMDS evidence outside the window stays out of the aggregates; the ARM call stays as a P2 hypothesis.
+      | extend Near = TimeGenerated - ImdsTime between (0m .. CorrWindow)
+      | summarize ImdsEvidence = countif(Near), SpanMinutes = minif(datetime_diff("minute", TimeGenerated, ImdsTime), Near), Procs = make_set_if(Proc, Near, 4), Ops = make_set(Op, 6) by DetectionTimeUtc = TimeGenerated, Caller, CallerIp, SpName
       | project DetectionTimeUtc,
           Priority = iff(ImdsEvidence > 0, "P1", "P2"),
           HuntId = "H03-02-R3",
