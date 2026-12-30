@@ -29,7 +29,7 @@ query: |
   | extend hexChar = tohex(toint(base64Char))
   | extend hexChar = iff(strlen(hexChar) < 2, strcat("0", hexChar), hexChar)
   | extend SourceTable = iff(OperationName has "range", "StorageFileLogs", "StorageBlobLogs")
-  | summarize make_list(hexChar) by CorrelationId, ResponseMd5, FileName, AccountName, TimeGenerated, RequestBodySize, ClientIP, SourceTable
+  | summarize make_list(hexChar) by CorrelationId, ResponseMd5, FileName, AccountName, RequesterUpn, TimeGenerated, RequestBodySize, ClientIP, SourceTable
   | extend Md5Hash = strcat_array(list_hexChar, "")
   | project-away list_hexChar, ResponseMd5
   | join (
@@ -39,15 +39,16 @@ query: |
     | extend p = pack("FileCreateTime", TimeGenerated, "Device", DeviceName, "DeviceId", DeviceId, "FileName", FileName, "InititatingProcess", InitiatingProcessFileName)
     | summarize make_bag(p), dcount(DeviceName) by MD5
   ) on $left.Md5Hash == $right.MD5
-  | project TimeGenerated, FileName, FileHashCustomEntity=Md5Hash, AccountName, SourceTable, DevicesImpacted=dcount_DeviceName, Entitites=bag_p
+  | project TimeGenerated, FileName, FileHashAlgorithm="MD5", FileHashCustomEntity=Md5Hash, AccountName, RequesterUpn, SourceTable, DevicesImpacted=dcount_DeviceName, Entitites=bag_p
 entityMappings:
   - entityType: FileHash
     fieldMappings:
       - identifier: Algorithm
-        columnName: MD5
+        columnName: FileHashAlgorithm
       - identifier: Value
         columnName: FileHashCustomEntity
   - entityType: Account
     fieldMappings:
       - identifier: FullName
-        columnName: AccountName
+        columnName: RequesterUpn
+version: 1.0.0
