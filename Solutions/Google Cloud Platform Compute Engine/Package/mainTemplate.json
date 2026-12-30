@@ -47,17 +47,24 @@
     "email": "support@microsoft.com",
     "_email": "[variables('email')]",
     "_solutionName": "Google Cloud Platform Compute Engine",
-    "_solutionVersion": "3.0.2",
+    "_solutionVersion": "3.0.3",
     "solutionId": "azuresentinel.azure-sentinel-solution-gcpcomputeengine",
     "_solutionId": "[variables('solutionId')]",
     "workspaceResourceId": "[resourceId('microsoft.OperationalInsights/Workspaces', parameters('workspace'))]",
-    "dataConnectorCCPVersion": "3.0.2",
+    "dataConnectorCCPVersion": "3.0.3",
     "_dataConnectorContentIdConnectorDefinition1": "GCPComputeEngineLogsCCPDefinition",
     "dataConnectorTemplateNameConnectorDefinition1": "[concat(parameters('workspace'),'-dc-',uniquestring(variables('_dataConnectorContentIdConnectorDefinition1')))]",
     "_dataConnectorContentIdConnections1": "GCPComputeEngineLogsCCPDefinitionConnections",
     "dataConnectorTemplateNameConnections1": "[concat(parameters('workspace'),'-dc-',uniquestring(variables('_dataConnectorContentIdConnections1')))]",
     "dataCollectionEndpointId1": "[concat('/subscriptions/',parameters('subscription'),'/resourceGroups/',parameters('resourceGroupName'),'/providers/Microsoft.Insights/dataCollectionEndpoints/',parameters('workspace'))]",
     "blanks": "[replace('b', 'b', '')]",
+    "analyticRuleObject1": {
+      "analyticRuleVersion1": "1.0.0",
+      "_analyticRulecontentId1": "b2ba3aea-1b6c-41a6-af76-ff2f20c36323",
+      "analyticRuleId1": "[resourceId('Microsoft.SecurityInsights/AlertRuleTemplates', 'b2ba3aea-1b6c-41a6-af76-ff2f20c36323')]",
+      "analyticRuleTemplateSpecName1": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-ar-',uniquestring('b2ba3aea-1b6c-41a6-af76-ff2f20c36323')))]",
+      "_analyticRulecontentProductId1": "[concat(take(variables('_solutionId'),50),'-','ar','-', uniqueString(concat(variables('_solutionId'),'-','AnalyticsRule','-','b2ba3aea-1b6c-41a6-af76-ff2f20c36323','-', '1.0.0')))]"
+    },
     "_solutioncontentProductId": "[concat(take(variables('_solutionId'),50),'-','sl','-', uniqueString(concat(variables('_solutionId'),'-','Solution','-',variables('_solutionId'),'-', variables('_solutionVersion'))))]"
   },
   "resources": [
@@ -533,16 +540,168 @@
       }
     },
     {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('analyticRuleObject1').analyticRuleTemplateSpecName1]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "GCPComputeEngineFirewallOpenToInternet_AnalyticalRules Analytics Rule with template version 3.0.3",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('analyticRuleObject1').analyticRuleVersion1]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+              "name": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+              "apiVersion": "2023-02-01-preview",
+              "kind": "Scheduled",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "description": "Identifies when a Google Cloud firewall rule is created or modified to accept inbound traffic from any address (0.0.0.0/0 or ::/0).\nOpening a firewall rule to the whole internet can expose services such as SSH or RDP, and adversaries may add or loosen firewall rules to gain access or weaken defenses.\nReview who made the change, which protocols and ports the rule allows, and whether the exposure was approved.",
+                "displayName": "GCP Compute Engine - firewall rule allows inbound access from the internet",
+                "enabled": false,
+                "query": "GCPComputeEngine\n| extend MethodName = tostring(ProtoPayload.methodName)\n| where MethodName has_any (\"compute.firewalls.insert\", \"compute.firewalls.patch\", \"compute.firewalls.update\")\n| extend SourceRanges = tostring(ProtoPayload.request.sourceRanges)\n| where SourceRanges has_any (\"0.0.0.0/0\", \"::/0\")\n| where isempty(tostring(ProtoPayload.request.denieds))\n| extend\n    PrincipalEmail = tostring(ProtoPayload.authenticationInfo.principalEmail),\n    CallerIpAddress = tostring(ProtoPayload.requestMetadata.callerIp),\n    UserAgent = tostring(ProtoPayload.requestMetadata.callerSuppliedUserAgent),\n    ResourceName = tostring(ProtoPayload.resourceName),\n    ProjectId = tostring(GCPResource.labels.project_id),\n    AllowedRules = tostring(ProtoPayload.request.alloweds),\n    Direction = tostring(ProtoPayload.request.direction)\n| extend FirewallRuleName = tostring(split(ResourceName, \"/\")[-1])\n| extend\n    AccountName = tostring(split(PrincipalEmail, \"@\")[0]),\n    AccountUPNSuffix = tostring(split(PrincipalEmail, \"@\")[1])\n| project TimeGenerated,\n          PrincipalEmail,\n          AccountName,\n          AccountUPNSuffix,\n          CallerIpAddress,\n          UserAgent,\n          ProjectId,\n          FirewallRuleName,\n          ResourceName,\n          MethodName,\n          AllowedRules,\n          SourceRanges,\n          Direction,\n          InsertId\n",
+                "queryFrequency": "PT1H",
+                "queryPeriod": "PT1H",
+                "severity": "Medium",
+                "suppressionDuration": "PT1H",
+                "suppressionEnabled": false,
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "status": "Available",
+                "requiredDataConnectors": [
+                  {
+                    "connectorId": "GCPComputeEngineLogsCCPDefinition",
+                    "dataTypes": [
+                      "GCPComputeEngine"
+                    ]
+                  }
+                ],
+                "tactics": [
+                  "DefenseEvasion"
+                ],
+                "subTechniques": [
+                  "T1562.007"
+                ],
+                "techniques": [
+                  "T1562"
+                ],
+                "entityMappings": [
+                  {
+                    "fieldMappings": [
+                      {
+                        "identifier": "FullName",
+                        "columnName": "PrincipalEmail"
+                      },
+                      {
+                        "identifier": "Name",
+                        "columnName": "AccountName"
+                      },
+                      {
+                        "identifier": "UPNSuffix",
+                        "columnName": "AccountUPNSuffix"
+                      }
+                    ],
+                    "entityType": "Account"
+                  },
+                  {
+                    "fieldMappings": [
+                      {
+                        "identifier": "Address",
+                        "columnName": "CallerIpAddress"
+                      }
+                    ],
+                    "entityType": "IP"
+                  },
+                  {
+                    "fieldMappings": [
+                      {
+                        "identifier": "Name",
+                        "columnName": "ProjectId"
+                      },
+                      {
+                        "identifier": "InstanceName",
+                        "columnName": "FirewallRuleName"
+                      }
+                    ],
+                    "entityType": "CloudApplication"
+                  }
+                ],
+                "eventGroupingSettings": {
+                  "aggregationKind": "AlertPerResult"
+                },
+                "customDetails": {
+                  "ProjectId": "[if(true(), 'ProjectId', 'ProjectId')]",
+                  "AllowedRules": "AllowedRules",
+                  "UserAgent": "UserAgent",
+                  "SourceRanges": "SourceRanges",
+                  "FirewallRule": "FirewallRuleName",
+                  "Method": "MethodName"
+                },
+                "alertDetailsOverride": {
+                  "alertDisplayNameFormat": "Firewall rule {{FirewallRuleName}} opened to the internet by {{PrincipalEmail}}",
+                  "alertDescriptionFormat": "{{PrincipalEmail}} created or modified firewall rule {{FirewallRuleName}} in project {{ProjectId}} so that it accepts inbound traffic from any address.\n\nReview the allowed protocols and ports in the alert details and confirm that the exposure was approved."
+                }
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('AnalyticsRule-', last(split(variables('analyticRuleObject1').analyticRuleId1,'/'))))]",
+              "properties": {
+                "description": "Google Cloud Platform Compute Engine Analytics Rule 1",
+                "parentId": "[variables('analyticRuleObject1').analyticRuleId1]",
+                "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+                "kind": "AnalyticsRule",
+                "version": "[variables('analyticRuleObject1').analyticRuleVersion1]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "Google Cloud Platform Compute Engine",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Microsoft",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "tier": "Microsoft",
+                  "name": "Microsoft Corporation",
+                  "email": "support@microsoft.com",
+                  "link": "https://support.microsoft.com/"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+        "contentKind": "AnalyticsRule",
+        "displayName": "GCP Compute Engine - firewall rule allows inbound access from the internet",
+        "contentProductId": "[variables('analyticRuleObject1')._analyticRulecontentProductId1]",
+        "id": "[variables('analyticRuleObject1')._analyticRulecontentProductId1]",
+        "version": "[variables('analyticRuleObject1').analyticRuleVersion1]"
+      }
+    },
+    {
       "type": "Microsoft.OperationalInsights/workspaces/providers/contentPackages",
       "apiVersion": "2023-04-01-preview",
       "location": "[parameters('workspace-location')]",
       "properties": {
-        "version": "3.0.2",
+        "version": "3.0.3",
         "kind": "Solution",
         "contentSchemaVersion": "3.0.0",
         "displayName": "Google Cloud Platform Compute Engine",
         "publisherDisplayName": "Microsoft Sentinel, Microsoft Corporation",
-        "descriptionHtml": "<p><strong>Note:</strong> Please refer to the following before installing the solution:</p>\n<p>• Review the solution <a href=\"https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/Google%20Cloud%20Platform%20Compute%20Engine/ReleaseNotes.md\">Release Notes</a></p>\n<p>• There may be <a href=\"https://aka.ms/sentinelsolutionsknownissues\">known issues</a> pertaining to this Solution, please refer to them before installing.</p>\n<p>The Google Cloud Platform Compute Engine solution provides the capability to ingest <a href=\"https://cloud.google.com/compute/docs/logging/audit-logging\">Compute Engine Audit logs</a> into Microsoft Sentinel using the Compute Engine API.</p>\n<p><strong>Underlying Microsoft Technologies used:</strong></p>\n<p>This solution takes a dependency on the following technologies, and some of these dependencies either may be in <a href=\"https://azure.microsoft.com/support/legal/preview-supplemental-terms/\">Preview</a> state or might result in additional ingestion or operational costs</p>\n<p>• <a href=\"https://learn.microsoft.com/en-us/azure/sentinel/create-codeless-connector\">Codeless Connector Framework(CCF)</a></p>\n<p><strong>Data Connectors:</strong> 1</p>\n<p><a href=\"https://aka.ms/azuresentinel\">Learn more about Microsoft Sentinel</a> | <a href=\"https://aka.ms/azuresentinelsolutionsdoc\">Learn more about Solutions</a></p>\n",
+        "descriptionHtml": "<p><strong>Note:</strong> Please refer to the following before installing the solution:</p>\n<p>• Review the solution <a href=\"https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/Google%20Cloud%20Platform%20Compute%20Engine/ReleaseNotes.md\">Release Notes</a></p>\n<p>• There may be <a href=\"https://aka.ms/sentinelsolutionsknownissues\">known issues</a> pertaining to this Solution, please refer to them before installing.</p>\n<p>The Google Cloud Platform Compute Engine solution provides the capability to ingest <a href=\"https://cloud.google.com/compute/docs/logging/audit-logging\">Compute Engine Audit logs</a> into Microsoft Sentinel using the Compute Engine API.</p>\n<p><strong>Underlying Microsoft Technologies used:</strong></p>\n<p>This solution takes a dependency on the following technologies, and some of these dependencies either may be in <a href=\"https://azure.microsoft.com/support/legal/preview-supplemental-terms/\">Preview</a> state or might result in additional ingestion or operational costs</p>\n<p>• <a href=\"https://learn.microsoft.com/en-us/azure/sentinel/create-codeless-connector\">Codeless Connector Framework(CCF)</a></p>\n<p><strong>Data Connectors:</strong> 1, <strong>Analytic Rules:</strong> 1</p>\n<p><a href=\"https://aka.ms/azuresentinel\">Learn more about Microsoft Sentinel</a> | <a href=\"https://aka.ms/azuresentinelsolutionsdoc\">Learn more about Solutions</a></p>\n",
         "contentKind": "Solution",
         "contentProductId": "[variables('_solutioncontentProductId')]",
         "id": "[variables('_solutioncontentProductId')]",
@@ -571,6 +730,11 @@
               "kind": "DataConnector",
               "contentId": "[variables('_dataConnectorContentIdConnections1')]",
               "version": "[variables('dataConnectorCCPVersion')]"
+            },
+            {
+              "kind": "AnalyticsRule",
+              "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+              "version": "[variables('analyticRuleObject1').analyticRuleVersion1]"
             }
           ]
         },
