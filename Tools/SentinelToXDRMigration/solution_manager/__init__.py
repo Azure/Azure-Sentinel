@@ -9,7 +9,7 @@ from pathlib import Path
 import sys
 from types import ModuleType
 
-__version__ = "0.1.0"
+__version__ = "1.1.0"
 
 SUBPACKAGE_MODULES: dict[str, tuple[str, ...]] = {
     "core": (

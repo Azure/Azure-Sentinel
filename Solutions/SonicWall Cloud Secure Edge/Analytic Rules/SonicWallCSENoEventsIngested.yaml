@@ -6,8 +6,12 @@ description: |
   enabled, and it also fires when the connector is disconnected or ingestion stops for a reason
   the connector does not report (for example the workspace daily cap).
   Possible causes: the connector stopped polling or was disconnected, the API key is invalid,
-  the workspace daily cap was reached, or CSE produced no events. Check the connector, then
-  compare with the CSE events API before assuming data was lost.
+  the workspace daily cap was reached, the CSE API response format changed so that the
+  connector no longer finds the event list, or CSE produced no events. Check the connector,
+  then compare with the CSE events API before assuming data was lost.
+  Only records with an EventId count as events. Records with no fields, which the connector
+  stores when the response format no longer matches its events path, are ignored, so the rule
+  also fires while such records arrive.
   Set QuietThreshold to the longest normal quiet period for the organization; a short threshold
   also fires during quiet periods, such as nights or weekends with no CSE activity. Outages
   shorter than the threshold are reported by the connector health rule.'
@@ -28,6 +32,7 @@ query: |
   let QuietThreshold = 2h;
   // One row is always returned; LastIngested is null when nothing arrived within the query period.
   CSEEvents_CL
+  | where isnotempty(EventId)
   | summarize LastIngested = max(ingestion_time()), LastEventTime = max(TimeGenerated)
   | where isnull(LastIngested) or LastIngested < ago(QuietThreshold)
   | extend HoursSinceLastIngestion = iff(isnull(LastIngested), real(null), round((now() - LastIngested) / 1h, 1))
@@ -37,5 +42,5 @@ customDetails:
 alertDetailsOverride:
   alertDisplayNameFormat: 'SonicWall CSE: no events ingested since {{LastIngested}}'
   alertDescriptionFormat: 'No CSE events ingested for more than the threshold. Last ingestion: {{LastIngested}}.'
-version: 1.0.1
+version: 1.1.0
 kind: Scheduled

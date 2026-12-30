@@ -1,0 +1,124 @@
+id: 4af2745e-7e99-44bf-b4d8-2487ba6620ca
+name: Spikerz - Platform session could not be revoked
+description: |
+  Identifies platform sessions on protected social media accounts that Spikerz tried to end but could not, when no successful revoke of the same session followed within 30 minutes.
+  Spikerz ends platform sessions when access is removed or a login looks risky, so a session that stays active can leave a former user or an attacker signed in to the account.
+  Spikerz rotates the account password when a revoke is not confirmed, so check that the rotation completed and review the session holder's recent activity.
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: SpikerzPush
+    dataTypes:
+      - Spikerz_ActivityLogs_CL
+queryFrequency: 30m
+queryPeriod: 2h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Persistence
+  - DefenseEvasion
+relevantTechniques:
+  - T1078.004
+  - T1550.004
+query: |
+  let RunInterval = 30m;
+  let Grace = 30m;
+  let IngestionDelay = 30m;
+  let Lookback = Grace + RunInterval + IngestionDelay;
+  let Failures = materialize(Spikerz_ActivityLogs_CL
+    | where TimeGenerated > ago(Lookback)
+    | where EventAction == "platform_session_revoke_failed"
+    | where coalesce(column_ifexists("IsTest", false), false) == false
+    | where not(AccountId startswith "test_account_") and not(WorkspaceName startswith "test_workspace")
+    | extend IngestedAt = ingestion_time()
+    | where IngestedAt > ago(Grace + RunInterval) and IngestedAt <= ago(Grace)
+    | extend
+        SessionId = tostring(Metadata.sessionId),
+        FailedAt = coalesce(EventTime, TimeGenerated),
+        RevokeOutcome = tostring(Metadata.reason),
+        HolderEmail = tolower(tostring(Metadata.holderEmail)),
+        ActorEmail = tolower(InitiatedByEmail)
+    | where isnotempty(SessionId)
+    | summarize arg_max(FailedAt, EventId, Platform, AccountId, AssetUsername, AssetFullName, WorkspaceId, WorkspaceName, RevokeOutcome, HolderEmail, ActorEmail, InitiatedByType, SourceIp, Device, Location) by SessionId);
+  let FailedSessions = Failures | distinct SessionId;
+  let Revoked = Spikerz_ActivityLogs_CL
+    | where TimeGenerated > ago(Lookback)
+    | where EventAction == "platform_session_revoked"
+    | where coalesce(column_ifexists("IsTest", false), false) == false
+    | extend SessionId = tostring(Metadata.sessionId)
+    | where SessionId in (FailedSessions)
+    | summarize RevokedAt = max(coalesce(EventTime, TimeGenerated)) by SessionId;
+  Failures
+  | join kind=leftouter Revoked on SessionId
+  | where isnull(RevokedAt) or RevokedAt < FailedAt
+  | extend
+      AssetName = coalesce(AssetUsername, AccountId),
+      AssetKey = iff(isnotempty(AccountId), strcat(Platform, ":", AccountId), strcat("session:", SessionId)),
+      HolderUpnName = tostring(split(HolderEmail, "@")[0]),
+      HolderUpnSuffix = tostring(split(HolderEmail, "@")[1]),
+      ActorUpnName = tostring(split(ActorEmail, "@")[0]),
+      ActorUpnSuffix = tostring(split(ActorEmail, "@")[1])
+  | extend SessionSummary = strcat(
+      "Spikerz could not revoke a session on the ", Platform, " account ", AssetName, " in Spikerz workspace ", WorkspaceName,
+      " at ", format_datetime(FailedAt, "yyyy-MM-dd HH:mm"), " UTC, and no later revoke of the same session succeeded.",
+      iff(isnotempty(HolderEmail), strcat(" Session holder: ", HolderEmail, "."), ""),
+      iff(isnotempty(RevokeOutcome), strcat(" Revoke outcome: ", RevokeOutcome, "."), ""),
+      iff(isnotempty(ActorEmail), strcat(" Revoke requested by: ", ActorEmail, "."), ""))
+  | project FailedAt, SessionId, EventId, Platform, AccountId, AssetName, AssetFullName, AssetKey, WorkspaceId, WorkspaceName, RevokeOutcome, HolderEmail, HolderUpnName, HolderUpnSuffix, ActorEmail, ActorUpnName, ActorUpnSuffix, InitiatedByType, SourceIp, Device, Location, SessionSummary
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AssetName
+      - identifier: DisplayName
+        columnName: AssetFullName
+      - identifier: CloudAppAccountId
+        columnName: AccountId
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: HolderEmail
+      - identifier: Name
+        columnName: HolderUpnName
+      - identifier: UPNSuffix
+        columnName: HolderUpnSuffix
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: ActorEmail
+      - identifier: Name
+        columnName: ActorUpnName
+      - identifier: UPNSuffix
+        columnName: ActorUpnSuffix
+  - entityType: CloudApplication
+    fieldMappings:
+      - identifier: Name
+        columnName: Platform
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: SourceIp
+customDetails:
+  SessionId: SessionId
+  RevokeOutcome: RevokeOutcome
+  SessionHolder: HolderEmail
+  SpikerzEventId: EventId
+  AssetKey: AssetKey
+  SpikerzWorkspace: WorkspaceName
+  FailedAt: FailedAt
+alertDetailsOverride:
+  alertDisplayNameFormat: Spikerz - Session on {{Platform}} account {{AssetName}} could not be revoked
+  alertDescriptionFormat: '{{SessionSummary}}'
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: P1D
+    matchingMethod: Selected
+    groupByCustomDetails:
+      - AssetKey
+version: 1.0.0
+kind: Scheduled

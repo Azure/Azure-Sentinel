@@ -1,0 +1,99 @@
+id: 7bd1934b-efb9-42c8-8b58-6706a542e18b
+name: Phone authentication method registered by an administrator
+description: |
+  Identifies phone authentication methods (SMS or voice) registered by an administrator on behalf of a user. Each one adds a weak, interceptable second factor and is worth confirming against a planned change.
+description-detailed: |
+  A phone number registered as an authentication method can be used to receive an SMS code or a voice call, both
+  of which can be intercepted or socially engineered, and Microsoft is retiring Microsoft-provided SMS and voice
+  authentication from 1 February 2027. An administrator who registers a phone method for a user can therefore
+  give an attacker with a stolen admin session a persistent second factor on any account, or simply create
+  migration debt that will lock the user out when SMS is retired.
+  The audit log records the action as the operation "Admin registered security info" written by the
+  "Authentication Methods" service, with the result reason "Admin registered phone method for user". The phone
+  type (for example "Mobile") is in the modified properties of the target user, in the entry named
+  "Phone.Phone.PhoneType". The phone number is also present in the modified properties of this event; it is
+  deliberately not returned by this query.
+  Observed in one lab tenant only, for one registration made from the Microsoft Entra admin center. The
+  registration a user makes for themselves is a different event that was not tested and is not covered. The
+  query applies no allow-list: any successful registration is returned, so a planned change must be ruled out
+  against the change calendar. Treat a registration made by an administrator who does not normally manage
+  authentication methods, from an unusual IP address, or shortly after a change in the tenant authentication
+  methods policy as high priority.
+  References:
+  - https://learn.microsoft.com/entra/identity/authentication/concept-sms-voice-retirement-experience
+  - https://learn.microsoft.com/entra/identity/monitoring-health/reference-audit-activities
+  - https://attack.mitre.org/techniques/T1556/006/
+  - https://attack.mitre.org/techniques/T1098/
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - AuditLogs
+tactics:
+  - Persistence
+  - CredentialAccess
+relevantTechniques:
+  - T1556.006
+  - T1098
+query: |
+  let starttime = todatetime('{{StartTimeISO}}');
+  let endtime = todatetime('{{EndTimeISO}}');
+  AuditLogs
+  | where TimeGenerated between (starttime .. endtime)
+  | where OperationName == "Admin registered security info"
+  | where ResultReason == "Admin registered phone method for user"
+  | where Result =~ "success"
+  // The phone type sits in the modified properties of the target; the phone number is not projected
+  | mv-apply Property = TargetResources[0].modifiedProperties on (
+      where tostring(Property.displayName) == "Phone.Phone.PhoneType"
+      | project PhoneType = trim('"', tostring(Property.newValue))
+    )
+  | extend ActorUpn = tostring(InitiatedBy.user.userPrincipalName)
+  | extend ActorApp = tostring(InitiatedBy.app.displayName)
+  | extend Actor = iff(isnotempty(ActorUpn), ActorUpn, ActorApp)
+  | extend ActorIp = tostring(InitiatedBy.user.ipAddress)
+  | extend TargetUserPrincipalName = tostring(TargetResources[0].userPrincipalName)
+  | extend AccountName = tostring(split(ActorUpn, "@")[0])
+  | extend AccountUPNSuffix = tostring(split(ActorUpn, "@")[1])
+  | project
+      TimeGenerated,
+      OperationName,
+      ResultReason,
+      PhoneType,
+      Actor,
+      ActorUpn,
+      AccountName,
+      AccountUPNSuffix,
+      ActorIp,
+      TargetUserPrincipalName,
+      CorrelationId
+  | sort by TimeGenerated desc
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: ActorUpn
+      - identifier: Name
+        columnName: AccountName
+      - identifier: UPNSuffix
+        columnName: AccountUPNSuffix
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: TargetUserPrincipalName
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: ActorIp
+customDetails:
+  PhoneType: PhoneType
+  TargetUser: TargetUserPrincipalName
+version: 1.0.0
+metadata:
+    source:
+        kind: Community
+    author:
+        name: descambiado
+    support:
+        tier: Community
+    categories:
+        domains: [ "Security - Threat Protection", "Identity" ]

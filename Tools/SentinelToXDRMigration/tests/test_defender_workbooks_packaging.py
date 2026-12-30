@@ -407,6 +407,21 @@ class DefenderWorkbookPackagingTests(unittest.TestCase):
             with self.subTest(query=query):
                 self.assertEqual(sorted(workbook.opaque_functions(query)), sorted(aliases))
 
+    def test_graph_patterns_are_not_calls_but_match_and_paths_functions_are(self) -> None:
+        result = subprocess.run([
+            "pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+            "$ErrorActionPreference='Stop'; "
+            f". {literal(COMMON)}; "
+            "$rows = @(foreach ($op in 'graph-match', 'graph-shortest-paths') { "
+            "  ,@(Get-DefenderWorkbookImplicitFunctions -Value ([pscustomobject]@{"
+            "    query=\"DeviceEvents | $op (a)-[e]->(b) project x=HiddenParser()\""
+            "  })) }; ,@(Get-DefenderWorkbookImplicitFunctions -Value ([pscustomobject]@{"
+            "    query='DeviceEvents | extend x=match(), y=paths()'"
+            "  }) | Sort-Object)); ConvertTo-Json -InputObject $rows -Compress",
+        ], capture_output=True, text=True, check=True)
+        self.assertEqual([["HiddenParser"], ["HiddenParser"], ["match", "paths"]],
+                         json.loads(result.stdout))
+
     def test_reviewed_literal_range_dropdowns_package_without_dependencies(self) -> None:
         from sentinel_xdr_migration import workbook_dependencies, workbooks
         from test_workbook_dependencies import decisions, review
@@ -898,6 +913,28 @@ class DefenderWorkbookPackagingTests(unittest.TestCase):
         self.write()
         self.assertEqual(1, self.invoke()["count"])
 
+    def test_optional_workspace_scope_packaging(self) -> None:
+        from solution_manager.migration._workbook_core import workspace_scope
+
+        self.notebook["items"].append(workspace_scope.selector())
+        panel = self.notebook["items"][0]["content"]
+        panel["queryType"] = "advancedHunting"
+        provenance = self.notebook["contentProvenance"]
+        provenance["requiredWorkloads"] = [{"workload": "sentinel", "dataTypes": ["AzureActivity"]}]
+        provenance["requiredDataConnectors"] = [{"connectorId": "AzureActivity", "dataTypes": ["AzureActivity"]}]
+        record = provenance["conversion"]["queries"][0]
+        for query, valid in [
+            (workspace_scope.wrap("AzureActivity | take 1"), True),
+            (workspace_scope.wrap("DeviceEvents | take 1"), False),
+            (workspace_scope.wrap("AzureActivity | take 1").replace("{Workspace}", "fixed-id"), False),
+        ]:
+            panel["query"] = query
+            record["targetSha256"] = hashlib.sha256(query.encode()).hexdigest()
+            self.write()
+            result = self.invoke(success=valid, unchanged=not valid)
+            if valid:
+                self.assertIn(query, str(result["template"]))
+
     def test_ordinary_workbooks_allow_absent_or_empty_functions_and_ignore_literals(self) -> None:
         for functions in (None, []):
             with self.subTest(functions=functions):
@@ -1186,13 +1223,34 @@ class DefenderWorkbookPackagingTests(unittest.TestCase):
     def test_colliding_authored_identities_are_not_rewritten(self) -> None:
         self.notebook["xdrMetadata"]["instanceId"] = str(uuid.uuid5(uuid.NAMESPACE_URL, "fixture/other"))
         self.write()
-        self.invoke(success=False)
+        mismatch = self.invoke(success=False)["error"]
+        self.assertIn("mismatched GUIDs", mismatch)
+        self.assertIn(self.notebook["xdrMetadata"]["contentId"], mismatch)
+        self.assertIn(self.notebook["xdrMetadata"]["instanceId"], mismatch)
+        self.assertIn("Update xdrMetadata.instanceId", mismatch)
         self.notebook["xdrMetadata"]["instanceId"] = self.notebook["xdrMetadata"]["contentId"]
         self.write()
         other = self.target.with_name("other.json")
         other.write_bytes(self.target.read_bytes())
         self.data["XDR Workbooks"].append(other.relative_to(self.solution).as_posix())
         self.invoke(success=False)
+
+    def test_xdr_metadata_errors_report_specific_field(self) -> None:
+        baseline = copy.deepcopy(self.notebook)
+        cases = (
+            ("missing-metadata", lambda d: d.pop("xdrMetadata"), "missing the required 'xdrMetadata' object"),
+            ("bad-schema", lambda d: d["xdrMetadata"].__setitem__("schemaVersion", "2.0.0"), "unsupported xdrMetadata.schemaVersion '2.0.0'"),
+            ("bad-content-id", lambda d: d["xdrMetadata"].__setitem__("contentId", "not-a-guid"), "invalid xdrMetadata.contentId 'not-a-guid'"),
+            ("bad-instance-id", lambda d: d["xdrMetadata"].__setitem__("instanceId", "not-a-guid"), "invalid xdrMetadata.instanceId 'not-a-guid'"),
+            ("blank-display-name", lambda d: d["xdrMetadata"].__setitem__("displayName", "   "), "missing a non-empty xdrMetadata.displayName"),
+        )
+        for name, mutate, expected in cases:
+            with self.subTest(case=name):
+                self.notebook = copy.deepcopy(baseline)
+                mutate(self.notebook)
+                self.write()
+                err = self.invoke(success=False)["error"]
+                self.assertIn(expected, err)
 
     def test_arm_looking_strings_escape_only_deployment_copies(self) -> None:
         self.notebook["xdrMetadata"]["displayName"] = "[authored title]"

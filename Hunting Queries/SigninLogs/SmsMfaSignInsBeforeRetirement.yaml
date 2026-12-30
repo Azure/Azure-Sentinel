@@ -1,0 +1,93 @@
+id: 5338fc52-a928-4971-99b0-0e87e4c42e7f
+name: Users completing MFA with SMS text message
+description: |
+  Identifies users who completed MFA with a SMS text message. Microsoft-provided SMS and voice authentication starts retiring on 1 February 2027, so these users may lose access unless they have another usable method.
+description-detailed: |
+  Microsoft is retiring Microsoft-provided SMS and voice authentication. The rollout starts on 1 February 2027
+  for users who are not Global Administrators and on 1 July 2027 for Global Administrators and external users,
+  and it reaches each tenant on a date Microsoft does not publish. A user whose only registered method is SMS or
+  voice is blocked until they register a passkey. This query lists the users that actually used SMS to complete
+  MFA recently, so they can be contacted and moved to a stronger method before the rollout reaches the tenant.
+  The sign-in log records every authentication step in the AuthenticationDetails column. A step completed with
+  a text message has the method name "Text message". In a lab tenant the row that carried that step had the
+  result type 50203 (the user had not registered the Microsoft Authenticator app and was asked to register or
+  snooze), not 0, so the query filters on the step and deliberately does not filter on the result type of the
+  sign-in. The sign-in row also reached the workspace about 35 minutes after the step happened.
+  Limits to keep in mind. When MFA is satisfied by a claim already present in the token, the step is recorded as
+  "Previously satisfied" and the SMS step is not repeated, so a user who authenticated with SMS earlier in the
+  token lifetime can be missed and the counts are a lower bound. This query shows who used SMS, not who has
+  SMS as the only registered method: that list comes from the Microsoft Graph userRegistrationDetails report or
+  from the Authentication methods activity report in the Microsoft Entra admin center. The voice call method is
+  not covered because its method name in this log was not verified.
+  References:
+  - https://learn.microsoft.com/entra/identity/authentication/concept-sms-voice-retirement-experience
+  - https://learn.microsoft.com/entra/identity/monitoring-health/concept-sign-ins
+  - https://attack.mitre.org/techniques/T1111/
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - SigninLogs
+tactics:
+  - CredentialAccess
+relevantTechniques:
+  - T1111
+query: |
+  let starttime = todatetime('{{StartTimeISO}}');
+  let endtime = todatetime('{{EndTimeISO}}');
+  SigninLogs
+  | where TimeGenerated between (starttime .. endtime)
+  // The method is read from the authentication steps, not from the result type of the sign-in
+  | mv-apply AuthStep = todynamic(AuthenticationDetails) on (
+      where tostring(AuthStep.authenticationMethod) == "Text message"
+      | where tostring(AuthStep.succeeded) =~ "true"
+    )
+  | summarize
+      StartTime = min(TimeGenerated),
+      EndTime = max(TimeGenerated),
+      SmsSignIns = count(),
+      Applications = make_set(AppDisplayName, 10),
+      IPAddresses = make_set(IPAddress, 10),
+      ResultTypes = make_set(ResultType, 10),
+      arg_max(TimeGenerated, IPAddress)
+      by UserPrincipalName
+  | extend LastIPAddress = IPAddress
+  | extend AccountName = tostring(split(UserPrincipalName, "@")[0])
+  | extend AccountUPNSuffix = tostring(split(UserPrincipalName, "@")[1])
+  | project
+      StartTime,
+      EndTime,
+      UserPrincipalName,
+      SmsSignIns,
+      Applications,
+      IPAddresses,
+      ResultTypes,
+      LastIPAddress,
+      AccountName,
+      AccountUPNSuffix
+  | sort by SmsSignIns desc
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: UserPrincipalName
+      - identifier: Name
+        columnName: AccountName
+      - identifier: UPNSuffix
+        columnName: AccountUPNSuffix
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: LastIPAddress
+customDetails:
+  SmsSignIns: SmsSignIns
+  Applications: Applications
+version: 1.0.0
+metadata:
+    source:
+        kind: Community
+    author:
+        name: descambiado
+    support:
+        tier: Community
+    categories:
+        domains: [ "Security - Threat Protection", "Identity" ]

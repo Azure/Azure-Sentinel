@@ -1802,6 +1802,27 @@ class PackagingSelectionTests(unittest.TestCase):
         verified = verify_applied_package_selection(self.solution, self.run_id)
         self.assertEqual(plan["planSha256"], verified["plan"]["planSha256"])
 
+    def test_verify_applied_selection_reports_which_file_is_missing(self) -> None:
+        with using_run(self.solution, self.run_id):
+            run_dir = report_directory(self.solution, create=True)
+        plan_path = run_dir / PLAN_NAME
+        receipt_path = run_dir / "package-selection-applied.json"
+
+        plan_path.write_text("{}", encoding="utf-8")
+        with self.assertRaisesRegex(
+            ValueError,
+            r"package selection plan and apply receipt must both exist.*package-selection-plan\.json.*package-selection-applied\.json.*missing",
+        ):
+            verify_applied_package_selection(self.solution, self.run_id)
+
+        plan_path.unlink()
+        receipt_path.write_text("{}", encoding="utf-8")
+        with self.assertRaisesRegex(
+            ValueError,
+            r"package selection plan and apply receipt must both exist.*package-selection-applied\.json.*package-selection-plan\.json.*missing",
+        ):
+            verify_applied_package_selection(self.solution, self.run_id)
+
     def test_migrated_detection_with_non_converted_status_is_still_excluded(self) -> None:
         shutil.rmtree(self.solution / "Analytic Rules")
         (self.solution / "XDR Detections" / "Keep.yaml").unlink(missing_ok=True)

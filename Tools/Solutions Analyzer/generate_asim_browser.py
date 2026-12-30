@@ -146,6 +146,43 @@ def load_logical_type_tooltips(logical_types_csv: Path) -> Dict[str, str]:
     return tooltips
 
 
+def load_reference_links(path: Path, key: str) -> Dict[str, Tuple[str, str]]:
+    """Load canonical labels and documentation links, keyed case-insensitively."""
+    references: Dict[str, Tuple[str, str]] = {}
+    for row in load_csv(path):
+        label = row.get(key, '').strip()
+        doc_url = row.get('doc_url', '').strip()
+        if label and label.casefold() not in references:
+            references[label.casefold()] = (label, doc_url)
+    return references
+
+
+def format_reference_links(values: Set[str], references: Dict[str, Tuple[str, str]]) -> str:
+    """Format a compact list of canonical entity or logical-type references."""
+    parts = []
+    for value in sorted(values, key=str.casefold):
+        label, url = references.get(value.casefold(), (value, ''))
+        if url:
+            parts.append(f'<a href="{esc(url)}">{esc(label)}</a>')
+        else:
+            parts.append(esc(label))
+    return ', '.join(parts)
+
+
+def get_parser_schema_reference(parsers: List[Dict[str, str]]) -> str:
+    """Return the first schema reference already present in parser metadata."""
+    for parser in parsers:
+        references = parser.get('references', '')
+        match = re.search(
+            r'\[[^\]]*ASIM[^\]]*Schema[^\]]*\]\((https?://[^)]+)\)',
+            references,
+            flags=re.IGNORECASE,
+        )
+        if match:
+            return match.group(1)
+    return ""
+
+
 # ---------------------------------------------------------------------------
 # HTML Generation
 # ---------------------------------------------------------------------------
@@ -240,6 +277,24 @@ body {
 .sub-tabs .nav-link:hover:not(.active) {
     color: var(--ms-dark);
 }
+
+.schema-reference {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem 1.25rem;
+    align-items: center;
+    margin: 0.5rem 0;
+    padding: 0.65rem 0.85rem;
+    border: 1px solid var(--ms-border);
+    border-radius: 6px;
+    background: #fff;
+    color: var(--ms-gray);
+    font-size: 0.84rem;
+}
+.schema-reference strong { color: var(--ms-dark); }
+.schema-reference a { color: var(--ms-blue); text-decoration: none; }
+.schema-reference a:hover { text-decoration: underline; }
+.schema-reference-item { white-space: normal; }
 
 /* Summary cards */
 .summary-card {
@@ -926,6 +981,10 @@ def generate_asim_browser(
     _LOGICAL_TYPE_TOOLTIPS = load_logical_type_tooltips(logical_types_csv)
     if _LOGICAL_TYPE_TOOLTIPS:
         print(f"  Loaded {len(_LOGICAL_TYPE_TOOLTIPS)} logical type descriptions")
+    logical_type_references = load_reference_links(logical_types_csv, 'name')
+    entity_references = load_reference_links(
+        fields_csv.parent / 'asim_entity_fields.csv', 'entity'
+    )
 
     # Get common fields (to include in each schema)
     common_fields = fields_by_schema.get('Common', [])
@@ -943,6 +1002,9 @@ def generate_asim_browser(
                 break
         else:
             schema_types[schema_name] = 'event'
+    for schema_name in parsers_by_schema:
+        if schema_name not in SCHEMA_EXCLUDE:
+            schema_types.setdefault(schema_name, 'event')
 
     schemas = sorted(schema_types.keys(), key=str.casefold)
 
@@ -1026,8 +1088,51 @@ def generate_asim_browser(
         schema_id = sanitize_filename(schema)
         schema_fields = fields_by_schema.get(schema, [])
         schema_parsers = parsers_by_schema.get(schema, [])
+        schema_doc_url = next(
+            (
+                field.get('doc_url', '')
+                for field in schema_fields
+                if field.get('source') == 'SchemaDoc' and field.get('doc_url')
+            ),
+            '',
+        ) or next(
+            (field.get('doc_url', '') for field in schema_fields if field.get('doc_url')),
+            '',
+        )
+        if not schema_doc_url:
+            schema_doc_url = get_parser_schema_reference(schema_parsers)
+        related_entities = {
+            field.get('entity', '') for field in schema_fields if field.get('entity')
+        }
+        related_logical_types = {
+            field.get('logical_type', '') for field in schema_fields if field.get('logical_type')
+        }
 
         parts.append(f'<div class="tab-pane fade{active_class} schema-pane" id="{schema_id}-pane" role="tabpanel">\n')
+
+        schema_kind = 'Entity schema' if schema_types.get(schema) == 'entity' else 'Event schema'
+        schema_reference = (
+            f'<span class="schema-reference-item"><strong>{esc(schema_kind)}</strong>'
+            + (
+                f' · <a href="{esc(schema_doc_url)}">Official Microsoft Learn reference</a>'
+                if schema_doc_url else ''
+            )
+            + '</span>'
+        )
+        if related_entities:
+            schema_reference += (
+                '<span class="schema-reference-item"><strong>Entities:</strong> '
+                f'{format_reference_links(related_entities, entity_references)}</span>'
+            )
+        if related_logical_types:
+            schema_reference += (
+                '<span class="schema-reference-item"><strong>Logical types:</strong> '
+                f'{format_reference_links(related_logical_types, logical_type_references)}</span>'
+            )
+        parts.append(
+            f'<div class="schema-reference" aria-label="{esc(schema)} schema references">'
+            f'{schema_reference}</div>\n'
+        )
 
         # Sub-tabs
         parts.append(f"""\
@@ -1054,49 +1159,55 @@ def generate_asim_browser(
         display_columns = [(k, l) for k, l in FIELD_DISPLAY_COLUMNS
                            if not (is_entity and k in ('entity', 'role'))]
 
-        # Fields table
-        parts.append(f"""\
+        if not schema_fields:
+            parts.append(
+                '<p class="text-muted mt-3">No schema field metadata is available '
+                'in the current ASIM fields dataset.</p>\n'
+            )
+        else:
+            # Fields table
+            parts.append(f"""\
 <table id="{schema_id}-fields-table" class="table table-striped table-hover" style="width:100%">
 <thead>
 <tr>
 """)
-        for col_key, col_label in display_columns:
-            tooltip = _COLUMN_TOOLTIPS.get(col_key, '')
-            if tooltip:
-                parts.append(f'    <th class="has-tooltip" title="{esc(tooltip)}">{col_label}</th>\n')
-            else:
-                parts.append(f'    <th>{col_label}</th>\n')
-        parts.append('</tr>\n<tr class="filters">\n')
-        for col_key, col_label in display_columns:
-            parts.append('    <th></th>\n')
-        parts.append('</tr>\n</thead>\n<tbody>\n')
-
-        for field in sorted(schema_fields, key=lambda f: f.get('field_name', '').lower()):
-            parts.append('<tr>')
             for col_key, col_label in display_columns:
-                val = field.get(col_key, '')
-                if col_key == 'field_class':
-                    parts.append(f'<td>{_format_field_class(val)}</td>')
-                elif col_key == 'source':
-                    parts.append(f'<td>{_format_source(val)}</td>')
-                elif col_key == 'description':
-                    example = field.get('example', '')
-                    parts.append(f'<td class="col-desc">{_format_description(val, example)}</td>')
-                elif col_key == 'refers_to':
-                    parts.append(f'<td>{_format_refers_to(field)}</td>')
-                elif col_key == 'entity':
-                    parts.append(f'<td>{_format_entity(val)}</td>')
-                elif col_key == 'role':
-                    parts.append(f'<td>{_format_role(val)}</td>')
-                elif col_key == 'logical_type':
-                    allowed_values = field.get('allowed_values', '')
-                    parts.append(f'<td>{_format_logical_type(val, allowed_values)}</td>')
+                tooltip = _COLUMN_TOOLTIPS.get(col_key, '')
+                if tooltip:
+                    parts.append(f'    <th class="has-tooltip" title="{esc(tooltip)}">{col_label}</th>\n')
                 else:
-                    parts.append(f'<td>{esc(val)}</td>')
-            parts.append('</tr>\n')
+                    parts.append(f'    <th>{col_label}</th>\n')
+            parts.append('</tr>\n<tr class="filters">\n')
+            for col_key, col_label in display_columns:
+                parts.append('    <th></th>\n')
+            parts.append('</tr>\n</thead>\n<tbody>\n')
 
-        parts.append('</tbody></table>\n')
-        parts.append("""\
+            for field in sorted(schema_fields, key=lambda f: f.get('field_name', '').lower()):
+                parts.append('<tr>')
+                for col_key, col_label in display_columns:
+                    val = field.get(col_key, '')
+                    if col_key == 'field_class':
+                        parts.append(f'<td>{_format_field_class(val)}</td>')
+                    elif col_key == 'source':
+                        parts.append(f'<td>{_format_source(val)}</td>')
+                    elif col_key == 'description':
+                        example = field.get('example', '')
+                        parts.append(f'<td class="col-desc">{_format_description(val, example)}</td>')
+                    elif col_key == 'refers_to':
+                        parts.append(f'<td>{_format_refers_to(field)}</td>')
+                    elif col_key == 'entity':
+                        parts.append(f'<td>{_format_entity(val)}</td>')
+                    elif col_key == 'role':
+                        parts.append(f'<td>{_format_role(val)}</td>')
+                    elif col_key == 'logical_type':
+                        allowed_values = field.get('allowed_values', '')
+                        parts.append(f'<td>{_format_logical_type(val, allowed_values)}</td>')
+                    else:
+                        parts.append(f'<td>{esc(val)}</td>')
+                parts.append('</tr>\n')
+
+            parts.append('</tbody></table>\n')
+            parts.append("""\
 <div class="table-legend">
     <span class="legend-item"><span class="class-mandatory">Mandatory</span> Must be present</span>
     <span class="legend-item"><span class="class-recommended">Recommended</span> Should be present</span>

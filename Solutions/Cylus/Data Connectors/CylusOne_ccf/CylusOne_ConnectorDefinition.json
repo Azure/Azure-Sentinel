@@ -1,0 +1,173 @@
+{
+    "name": "CylusOnePush",
+    "apiVersion": "2022-09-01-preview",
+    "type": "Microsoft.SecurityInsights/dataConnectorDefinitions",
+    "location": "{{location}}",
+    "kind": "Customizable",
+    "properties": {
+        "connectorUiConfig": {
+            "id": "CylusOnePush",
+            "title": "CylusOne (via Codeless Connector Framework)",
+            "publisher": "Cylus",
+            "descriptionMarkdown": "The [CylusOne](https://www.cylus.com/) data connector lets the CylusOne rail cybersecurity platform push security alerts, audit logs and system health logs into Microsoft Sentinel. It uses the Codeless Connector Framework push pattern and the Azure Monitor Logs Ingestion API. No log forwarder is necessary. The events go to the **CommonSecurityLog** table, in the same format as the **CylusOne via AMA** connector.",
+            "additionalRequirementBanner": "This data connector depends on a parser based on a Kusto Function to work as expected. The [**CylusOneAlerts**](https://github.com/Azure/Azure-Sentinel/blob/master/Solutions/Cylus/Parsers/CylusOneAlerts.yaml) parser is deployed with the Microsoft Sentinel solution.",
+            "graphQueries": [
+                {
+                    "metricName": "Total data received",
+                    "legend": "CylusOne",
+                    "baseQuery": "CommonSecurityLog\n| where DeviceVendor == \"Cylus\"\n| where DeviceProduct == \"CylusOne Platform\""
+                }
+            ],
+            "sampleQueries": [
+                {
+                    "description": "All CylusOne events",
+                    "query": "CylusOneAlerts\n| sort by TimeGenerated desc"
+                },
+                {
+                    "description": "CylusOne security alerts - last 24 hours",
+                    "query": "CylusOneAlerts\n| where TimeGenerated > ago(24h)\n| where DeviceEventCategory == \"CylusOneAlert\"\n| sort by TimeGenerated desc"
+                }
+            ],
+            "dataTypes": [
+                {
+                    "name": "CommonSecurityLog (CylusOne)",
+                    "lastDataReceivedQuery": "CommonSecurityLog\n| where DeviceVendor == \"Cylus\"\n| where DeviceProduct == \"CylusOne Platform\"\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+                }
+            ],
+            "connectivityCriteria": [
+                {
+                    "type": "IsConnectedQuery",
+                    "value": [
+                        "CommonSecurityLog\n| where DeviceVendor == \"Cylus\"\n| where DeviceProduct == \"CylusOne Platform\"\n| summarize LastLogReceived = max(TimeGenerated)\n| project IsConnected = LastLogReceived > ago(30d)"
+                    ]
+                }
+            ],
+            "availability": {
+                "status": 1,
+                "isPreview": false
+            },
+            "permissions": {
+                "resourceProvider": [
+                    {
+                        "provider": "Microsoft.OperationalInsights/workspaces",
+                        "permissionsDisplayText": "Read and Write permissions are required.",
+                        "providerDisplayName": "Workspace",
+                        "scope": "Workspace",
+                        "requiredPermissions": {
+                            "read": true,
+                            "write": true,
+                            "delete": true
+                        }
+                    }
+                ],
+                "customs": [
+                    {
+                        "name": "Microsoft Entra",
+                        "description": "Permission to create an app registration in Microsoft Entra ID. Typically requires the Application Developer role or higher."
+                    },
+                    {
+                        "name": "Microsoft Azure",
+                        "description": "Permission to assign the Monitoring Metrics Publisher role on the data collection rule. Typically requires Azure RBAC Owner or User Access Administrator."
+                    },
+                    {
+                        "name": "CylusOne",
+                        "description": "An administrator account in the CylusOne web console, and outbound HTTPS access from CylusOne to Azure Monitor."
+                    }
+                ]
+            },
+            "instructionSteps": [
+                {
+                    "title": "1. Create connector resources",
+                    "description": "Deploy the resources that CylusOne uses to send events to this workspace.",
+                    "instructions": [
+                        {
+                            "type": "Markdown",
+                            "parameters": {
+                                "content": "#### Automated configuration and secure data ingestion\nClicking **Deploy** creates the Data Collection Rule (DCR), Data Collection Endpoint (DCE), Microsoft Entra application, application secret, and role assignment required to ingest CylusOne events through the Azure Monitor Logs Ingestion API. The DCR writes to the standard **CommonSecurityLog** table."
+                            }
+                        },
+                        {
+                            "type": "DeployPushConnectorButton",
+                            "parameters": {
+                                "label": "Deploy CylusOne connector resources",
+                                "applicationDisplayName": "CylusOne Microsoft Sentinel Connector"
+                            }
+                        }
+                    ]
+                },
+                {
+                    "title": "2. Configure CylusOne",
+                    "description": "Use these values to configure the **Sentinel API** integration in CylusOne.",
+                    "instructions": [
+                        {
+                            "type": "CopyableLabel",
+                            "parameters": {
+                                "label": "Tenant ID (Directory ID)",
+                                "fillWith": [
+                                    "TenantId"
+                                ]
+                            }
+                        },
+                        {
+                            "type": "CopyableLabel",
+                            "parameters": {
+                                "label": "Entra App Registration Application ID",
+                                "fillWith": [
+                                    "ApplicationId"
+                                ],
+                                "placeholder": "Deploy the connector to get the Application ID"
+                            }
+                        },
+                        {
+                            "type": "CopyableLabel",
+                            "parameters": {
+                                "label": "Entra App Registration Secret",
+                                "fillWith": [
+                                    "ApplicationSecret"
+                                ],
+                                "placeholder": "Deploy the connector to get the application secret"
+                            }
+                        },
+                        {
+                            "type": "CopyableLabel",
+                            "parameters": {
+                                "label": "Data Collection Endpoint URI",
+                                "fillWith": [
+                                    "DataCollectionEndpoint"
+                                ],
+                                "placeholder": "Deploy the connector to get the Data Collection Endpoint URI"
+                            }
+                        },
+                        {
+                            "type": "CopyableLabel",
+                            "parameters": {
+                                "label": "Data Collection Rule Immutable ID",
+                                "fillWith": [
+                                    "DataCollectionRuleId"
+                                ],
+                                "placeholder": "Deploy the connector to get the Data Collection Rule Immutable ID"
+                            }
+                        },
+                        {
+                            "type": "CopyableLabel",
+                            "parameters": {
+                                "label": "Stream ID",
+                                "value": "Custom-CylusOneEvents"
+                            }
+                        },
+                        {
+                            "type": "Markdown",
+                            "parameters": {
+                                "content": "In the CylusOne web console, go to **Settings** > **Integrations**.\n\n1. In the **Secret Management** tab, add a secret with the **Entra App Registration Secret** value from above. Copy the secret now: the portal shows it only once.\n2. In the **Library** tab, click **Add** on the **Sentinel API** card. Fill in the form:\n    - **URL**: the **Data Collection Endpoint URI**.\n    - **Tenant**: the **Tenant ID**.\n    - **Client ID**: the **Entra App Registration Application ID**.\n    - **DCR**: the **Data Collection Rule Immutable ID**.\n    - **Password**: select the secret that you added in the **Secret Management** tab.\n    - **Certificate**: leave empty.\n    - **Stream ID**: **Custom-CylusOneEvents**.\n    - **Integration Name**: enter a name.\n    - **Content Types**: make sure that **Security Alerts**, **System Health Logs** and **Audit Logs** are selected.\n    - **Filters**: select **Alert Description** and **Affected Assets**. Without these filters, alerts arrive without a description and affected assets.\n3. Click **Confirm**.\n\nIn the **My Integrations** tab, click **Test Integration** to send a test message.\n\nFor help, contact Cylus support at [support@cylus.com](mailto:support@cylus.com)."
+                            }
+                        }
+                    ]
+                },
+                {
+                    "title": "3. Validate the connection",
+                    "description": "Allow up to 20 minutes for the first events to appear. Run this query to make sure that events arrive:\n\n```kql\nCylusOneAlerts\n| take 10\n```"
+                }
+            ]
+        }
+    }
+}

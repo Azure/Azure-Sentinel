@@ -177,6 +177,7 @@ def _known_tables_catalog() -> set[str]:
             "EmailEvents",
             "EmailPostDeliveryEvents",
             "EmailUrlInfo",
+            "EntraIdSignInEvents",
             "Event",
             "ExposureGraphEdges",
             "ExposureGraphNodes",

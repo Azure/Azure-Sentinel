@@ -79,9 +79,9 @@ foreach ($dir in $solutions) {
         continue
     }
 
+    # ARM-TTK's console formatter reads File for headings and error context.
     foreach ($testInfo in $resolved.Results) {
         $testInfo.PSObject.Properties.Remove('TestInput')
-        $testInfo.PSObject.Properties.Remove('File')
     }
 
     $resolved.Results

@@ -253,8 +253,12 @@ def get_page(base_url, key, params, retries, give_up):
         try:
             with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT) as response:
                 data = json.loads(response.read().decode("utf-8")).get("data")
+                # Since 2026-12-05 the API returns {"data": {"events": [...], "count": N}};
+                # before that, {"data": [...]}. Both forms are accepted.
+                if isinstance(data, dict):
+                    data = data.get("events")
                 if not isinstance(data, list):
-                    sys.exit("Unexpected response from the CSE events API (no 'data' list).")
+                    sys.exit("Unexpected response from the CSE events API (no event list under 'data').")
                 return data
         except urllib.error.HTTPError as error:
             if error.code == 401:

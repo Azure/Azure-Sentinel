@@ -263,24 +263,49 @@ def bind_conversion(
                 raise ValueError("workbook maintenance manifest has stale acceptance evidence")
             continue
         if row.get("outputRelativePath"):
-            output = content_path(root, row["outputRelativePath"])
-            if (
-                not output.is_relative_to(root / "XDR Workbooks")
-                or not output.is_file()
-            ):
-                raise ValueError("workbook conversion manifest has stale target evidence")
+            target_rel = row["outputRelativePath"]
+            output = content_path(root, target_rel)
+            if not output.is_relative_to(root / "XDR Workbooks"):
+                raise ValueError(
+                    f"workbook conversion manifest has stale target evidence: "
+                    f"target '{target_rel}' is outside 'XDR Workbooks/'"
+                )
+            if not output.is_file():
+                raise ValueError(
+                    f"workbook conversion manifest has stale target evidence: "
+                    f"target file '{target_rel}' is missing; reconvert or start a new run"
+                )
             authored_bytes = output.read_bytes()
             current_doc = json.loads(authored_bytes)
             from solution_manager.authoring.workbook_publication import _receipt_path, is_public, publication_errors
             if is_public(current_doc):
-                if publication_errors(root, current_doc):
-                    raise ValueError("workbook conversion manifest has stale target evidence")
+                pub_errors = publication_errors(root, current_doc)
+                if pub_errors:
+                    raise ValueError(
+                        f"workbook conversion manifest has stale target evidence for "
+                        f"'{target_rel}' (public workbook receipt check failed: "
+                        f"{'; '.join(pub_errors)})"
+                    )
                 receipt = json.loads(_receipt_path(root, current_doc).read_bytes())
                 evidence = receipt.get("evidence") or {}
                 artifact_text = evidence.get("baselineArtifact") or evidence.get("inputArtifact") or ""
                 authored_bytes = artifact_text.encode("utf-8")
-            if hashlib.sha256(authored_bytes).hexdigest() != row.get("outputSha256"):
-                raise ValueError("workbook conversion manifest has stale target evidence")
+            actual_sha = hashlib.sha256(authored_bytes).hexdigest()
+            expected_sha = row.get("outputSha256")
+            if actual_sha != expected_sha:
+                lf_bytes = authored_bytes.replace(b"\r\n", b"\n")
+                lf_sha = hashlib.sha256(lf_bytes).hexdigest()
+                crlf_sha = hashlib.sha256(lf_bytes.replace(b"\n", b"\r\n")).hexdigest()
+                eol_hint = (
+                    " (bytes differ only by CRLF/LF line endings)"
+                    if expected_sha in {lf_sha, crlf_sha}
+                    else ""
+                )
+                raise ValueError(
+                    f"workbook conversion manifest has stale target evidence for "
+                    f"'{target_rel}': expected sha256 {expected_sha}, got {actual_sha}"
+                    f"{eol_hint}. Re-run conversion/review or start a new run."
+                )
             if row.get("status") == "converted":
                 authored = json.loads(authored_bytes)
                 provenance = authored.get("contentProvenance") or {}

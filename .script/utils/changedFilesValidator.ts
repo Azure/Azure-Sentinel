@@ -11,7 +11,7 @@ export type CheckOptions = {
 async function changedFilesValidator(checkOptions: CheckOptions, fileKinds: string[], fileTypeSuffixes?: string[], filePathFolderPrefixes?: string[]) {
   const changedFiles = await GetDiffFiles(fileKinds, fileTypeSuffixes, filePathFolderPrefixes);
   if (changedFiles === undefined) {
-    return;
+    throw new Error("Unable to determine changed pull request files; validation cannot continue.");
   }
 
   let retCode = ExitCode.SUCCESS;

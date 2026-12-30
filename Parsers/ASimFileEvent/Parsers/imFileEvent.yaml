@@ -1,12 +1,12 @@
 Parser:
   Title: ASIM Source Agnostic File Events Parser
-  Version: "0.2.4"
-  LastUpdated: Oct 30, 2026
+  Version: '0.2.5'
+  LastUpdated: Dec 03, 2026
 Product:
   Name: Source Agnostic
 Normalization:
   Schema: FileEvent
-  Version: "0.2.1"
+  Version: "1.0.0"
 References:
   - Title: ASIM File Event Schema
     Link: https://aka.ms/ASimFileEventDoc
@@ -72,11 +72,16 @@ Parsers:
   - _Im_FileEvent_CrowdStrikeFalconDataReplicator
   - _Im_FileEvent_SalesforceRealTimeEventMonitoring
 ParserQuery: |
-  let DisabledParsers=materialize(_GetWatchlist('ASimDisabledParsers')
-  | where SearchKey in ('Any', 'ExcludevimFile')
-  | extend SourceSpecificParser=column_ifexists('SourceSpecificParser', '')
-  | distinct SourceSpecificParser
+  let ParserExclusions=materialize(_GetWatchlist('ASimDisabledParsers')
+    | where SearchKey in ('Any', 'ExcludevimFile')
+    | extend SourceSpecificParser=tostring(column_ifexists('SourceSpecificParser','')),
+        CutoffTimeUtc=todatetime(tostring(column_ifexists('CutoffTimeUtc','')))
+    | extend IsCutoff=isnotnull(CutoffTimeUtc) and SourceSpecificParser in ('ExcludevimFileEventCrowdStrikeFalconDataReplicator', 'ExcludevimFileEventSalesforceRealTimeEventMonitoring'));
+  let DisabledParsers=materialize(ParserExclusions | where not(IsCutoff) | distinct SourceSpecificParser
   | where isnotempty(SourceSpecificParser));
+  let GetParserCutoff = (source: string) {
+    toscalar(ParserExclusions | where IsCutoff and SourceSpecificParser == source | summarize min(CutoffTimeUtc))
+  };
   let vimBuiltInDisabled=toscalar('ExcludevimFileEventBuiltIn' in (DisabledParsers) or 'Any' in (DisabledParsers));
   let parser=(
       starttime: datetime=datetime(null),
@@ -109,7 +114,7 @@ ParserQuery: |
           vimFileEventVMwareCarbonBlackCloud(starttime=starttime, endtime=endtime, eventtype_in=eventtype_in, srcipaddr_has_any_prefix=srcipaddr_has_any_prefix, actorusername_has_any=actorusername_has_any, targetfilepath_has_any=targetfilepath_has_any, srcfilepath_has_any=srcfilepath_has_any, hashes_has_any=hashes_has_any, dvchostname_has_any=dvchostname_has_any, disabled=(vimBuiltInDisabled or ('ExcludevimFileEventVMwareCarbonBlackCloud' in (DisabledParsers)))),
           vimFileEventGoogleWorkspace(starttime=starttime, endtime=endtime, eventtype_in=eventtype_in, srcipaddr_has_any_prefix=srcipaddr_has_any_prefix, actorusername_has_any=actorusername_has_any, targetfilepath_has_any=targetfilepath_has_any, srcfilepath_has_any=srcfilepath_has_any, hashes_has_any=hashes_has_any, dvchostname_has_any=dvchostname_has_any, disabled=(vimBuiltInDisabled or ('ExcludevimFileEventGoogleWorkspace' in (DisabledParsers)))),
           vimFileEventAWSCloudTrail(starttime=starttime, endtime=endtime, eventtype_in=eventtype_in, srcipaddr_has_any_prefix=srcipaddr_has_any_prefix, actorusername_has_any=actorusername_has_any, targetfilepath_has_any=targetfilepath_has_any, srcfilepath_has_any=srcfilepath_has_any, hashes_has_any=hashes_has_any, dvchostname_has_any=dvchostname_has_any, disabled=(vimBuiltInDisabled or ('ExcludevimFileEventAWSCloudTrail' in (DisabledParsers))), pack),
-          vimFileEventCrowdStrikeFalconDataReplicator(starttime=starttime, endtime=endtime, eventtype_in=eventtype_in, srcipaddr_has_any_prefix=srcipaddr_has_any_prefix, actorusername_has_any=actorusername_has_any, targetfilepath_has_any=targetfilepath_has_any, srcfilepath_has_any=srcfilepath_has_any, hashes_has_any=hashes_has_any, dvchostname_has_any=dvchostname_has_any, disabled=(disabled or vimBuiltInDisabled or ('ExcludevimFileEventCrowdStrikeFalconDataReplicator' in (DisabledParsers))), pack=pack),
-          vimFileEventSalesforceRealTimeEventMonitoring (starttime=starttime, endtime=endtime, eventtype_in=eventtype_in, srcipaddr_has_any_prefix=srcipaddr_has_any_prefix, actorusername_has_any=actorusername_has_any, targetfilepath_has_any=targetfilepath_has_any, srcfilepath_has_any=srcfilepath_has_any, hashes_has_any=hashes_has_any, dvchostname_has_any=dvchostname_has_any, disabled=(vimBuiltInDisabled or ('ExcludevimFileEventSalesforceRealTimeEventMonitoring' in (DisabledParsers))), pack=pack)
+          vimFileEventCrowdStrikeFalconDataReplicator(starttime=starttime, endtime=endtime, eventtype_in=eventtype_in, srcipaddr_has_any_prefix=srcipaddr_has_any_prefix, actorusername_has_any=actorusername_has_any, targetfilepath_has_any=targetfilepath_has_any, srcfilepath_has_any=srcfilepath_has_any, hashes_has_any=hashes_has_any, dvchostname_has_any=dvchostname_has_any, disabled=(disabled or vimBuiltInDisabled or ('ExcludevimFileEventCrowdStrikeFalconDataReplicator' in (DisabledParsers))), pack=pack, cutofftime=GetParserCutoff('ExcludevimFileEventCrowdStrikeFalconDataReplicator')),
+          vimFileEventSalesforceRealTimeEventMonitoring (starttime=starttime, endtime=endtime, eventtype_in=eventtype_in, srcipaddr_has_any_prefix=srcipaddr_has_any_prefix, actorusername_has_any=actorusername_has_any, targetfilepath_has_any=targetfilepath_has_any, srcfilepath_has_any=srcfilepath_has_any, hashes_has_any=hashes_has_any, dvchostname_has_any=dvchostname_has_any, disabled=(vimBuiltInDisabled or ('ExcludevimFileEventSalesforceRealTimeEventMonitoring' in (DisabledParsers))), pack=pack, cutofftime=GetParserCutoff('ExcludevimFileEventSalesforceRealTimeEventMonitoring'))
   };
   parser(starttime=starttime, endtime=endtime, eventtype_in=eventtype_in, srcipaddr_has_any_prefix=srcipaddr_has_any_prefix, actorusername_has_any=actorusername_has_any, targetfilepath_has_any=targetfilepath_has_any, srcfilepath_has_any=srcfilepath_has_any, hashes_has_any=hashes_has_any, dvchostname_has_any=dvchostname_has_any, pack=pack)

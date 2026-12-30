@@ -1,0 +1,977 @@
+{
+  "version": "Notebook/1.0",
+  "items": [
+    {
+      "type": 1,
+      "content": {
+        "json": "## DugganUSA Threat Intelligence\nIndicators from the DugganUSA TAXII 2.1 feed in your workspace, and where they met your own network and DNS activity. **Confidence** is the score DugganUSA assigns (never above 95): a dial for your alerting threshold, not a verdict. Indicators from third-party sources we redistribute are labeled as such. Corrections: [analytics.dugganusa.com/updates](https://analytics.dugganusa.com/updates)."
+      },
+      "name": "header"
+    },
+    {
+      "type": 9,
+      "content": {
+        "version": "KqlParameterItem/1.0",
+        "crossComponentResources": [],
+        "parameters": [
+          {
+            "id": "5f0f2a51-7c2e-4f53-9a51-2b8a0c6d1e01",
+            "version": "KqlParameterItem/1.0",
+            "name": "TimeRange",
+            "label": "Time range",
+            "type": 4,
+            "isRequired": true,
+            "typeSettings": {
+              "selectableValues": [
+                {
+                  "durationMs": 86400000
+                },
+                {
+                  "durationMs": 604800000
+                },
+                {
+                  "durationMs": 1209600000
+                },
+                {
+                  "durationMs": 2592000000
+                },
+                {
+                  "durationMs": 7776000000
+                }
+              ],
+              "allowCustom": true
+            },
+            "value": {
+              "durationMs": 2592000000
+            }
+          },
+          {
+            "id": "5f0f2a51-7c2e-4f53-9a51-2b8a0c6d1e02",
+            "version": "KqlParameterItem/1.0",
+            "name": "IndicatorType",
+            "label": "Indicator type",
+            "type": 2,
+            "multiSelect": true,
+            "quote": "'",
+            "delimiter": ",",
+            "query": "ThreatIntelIndicators\n| where TimeGenerated {TimeRange}\n| where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\"\n| summarize arg_max(TimeGenerated, ObservableKey, Pattern) by Id\n| extend IndicatorType = tostring(split(ObservableKey, \":\")[0])\n| extend IndicatorType = iff(isnotempty(IndicatorType), IndicatorType,\n    coalesce(extract(@\"\\[\\s*([A-Za-z0-9-]+)\\s*:\", 1, tostring(Pattern)), \"unlabeled\"))\n| summarize by IndicatorType\n| order by IndicatorType asc",
+            "typeSettings": {
+              "additionalResourceOptions": [
+                "value::all"
+              ],
+              "selectAllValue": "*",
+              "showDefault": false
+            },
+            "defaultValue": "value::all",
+            "value": [
+              "value::all"
+            ],
+            "timeContextFromParameter": "TimeRange",
+            "queryType": 0,
+            "resourceType": "microsoft.operationalinsights/workspaces"
+          },
+          {
+            "id": "5f0f2a51-7c2e-4f53-9a51-2b8a0c6d1e03",
+            "version": "KqlParameterItem/1.0",
+            "name": "ConfidenceFloor",
+            "label": "Match confidence floor",
+            "type": 2,
+            "jsonData": "[{\"value\": \"50\", \"label\": \"50\"}, {\"value\": \"70\", \"label\": \"70\"}, {\"value\": \"80\", \"label\": \"80 (rule default)\", \"selected\": true}, {\"value\": \"90\", \"label\": \"90\"}]",
+            "typeSettings": {
+              "showDefault": false
+            },
+            "value": "80"
+          },
+          {
+            "id": "5f0f2a51-7c2e-4f53-9a51-2b8a0c6d1e04",
+            "version": "KqlParameterItem/1.0",
+            "name": "HasData",
+            "type": 1,
+            "isHiddenWhenLocked": true,
+            "query": "ThreatIntelIndicators\n| where TimeGenerated {TimeRange}\n| where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\"\n| summarize n = count()\n| project HasData = iff(n > 0, \"yes\", \"no\")",
+            "timeContextFromParameter": "TimeRange",
+            "queryType": 0,
+            "resourceType": "microsoft.operationalinsights/workspaces"
+          },
+          {
+            "id": "5f0f2a51-7c2e-4f53-9a51-2b8a0c6d1e05",
+            "version": "KqlParameterItem/1.0",
+            "name": "HasMatches",
+            "type": 1,
+            "isHiddenWhenLocked": true,
+            "query": "let DugganUSA = ThreatIntelIndicators\n| where TimeGenerated {TimeRange}\n| where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\"\n| summarize arg_max(TimeGenerated, *) by Id\n| where IsActive == true and IsDeleted == false and (isempty(ValidUntil) or ValidUntil > now())\n| extend IndicatorType = tostring(split(ObservableKey, \":\")[0])\n| extend IndicatorType = iff(isnotempty(IndicatorType), IndicatorType,\n    coalesce(extract(@\"\\[\\s*([A-Za-z0-9-]+)\\s*:\", 1, tostring(Pattern)), \"unlabeled\"))\n| where IndicatorType in ({IndicatorType}) or '*' in ({IndicatorType});\nlet IpMatches = DugganUSA\n| where ObservableKey == \"ipv4-addr:value\"\n| project Indicator = tostring(ObservableValue), IndicatorType, Confidence, ValidUntil\n| join kind=inner (_Im_NetworkSession(starttime = {TimeRange:start}, endtime = now())\n    | project TimeGenerated, SrcIpAddr, DstIpAddr, SrcHostname, DstHostname\n    | mv-expand Indicator = pack_array(SrcIpAddr, DstIpAddr) to typeof(string)\n    // the local host is the side that is not the indicator\n    | extend LocalHostname = iff(Indicator == DstIpAddr, SrcHostname, DstHostname)\n    | where isnotempty(Indicator)) on Indicator\n| where isempty(ValidUntil) or TimeGenerated < ValidUntil\n| project TimeGenerated, Indicator, IndicatorType, Confidence, Host = LocalHostname, Rule = \"IP in network sessions\";\nlet DnsMatches = DugganUSA\n| where ObservableKey == \"domain-name:value\"\n| project Indicator = tolower(trim_end(@\"\\.\", tostring(ObservableValue))), IndicatorType, Confidence, ValidUntil\n| join kind=inner (_Im_Dns(starttime = {TimeRange:start}, endtime = now())\n    | where isnotempty(DnsQuery)\n    | project TimeGenerated, Indicator = tolower(trim_end(@\"\\.\", DnsQuery)), SrcHostname) on Indicator\n| where isempty(ValidUntil) or TimeGenerated < ValidUntil\n| project TimeGenerated, Indicator, IndicatorType, Confidence, Host = SrcHostname, Rule = \"Domain in DNS activity\";\nlet Matches = union IpMatches, DnsMatches | where Confidence >= {ConfidenceFloor};\nMatches\n| summarize n = count()\n| project HasMatches = iff(n > 0, \"yes\", \"no\")",
+            "timeContextFromParameter": "TimeRange",
+            "queryType": 0,
+            "resourceType": "microsoft.operationalinsights/workspaces"
+          },
+          {
+            "id": "5f0f2a51-7c2e-4f53-9a51-2b8a0c6d1e06",
+            "version": "KqlParameterItem/1.0",
+            "name": "HasLookback",
+            "type": 1,
+            "isHiddenWhenLocked": true,
+            "query": "let DugganUSA = ThreatIntelIndicators\n| where TimeGenerated {TimeRange}\n| where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\"\n| summarize arg_max(TimeGenerated, *) by Id\n| where IsActive == true and IsDeleted == false and (isempty(ValidUntil) or ValidUntil > now())\n| extend IndicatorType = tostring(split(ObservableKey, \":\")[0])\n| extend IndicatorType = iff(isnotempty(IndicatorType), IndicatorType,\n    coalesce(extract(@\"\\[\\s*([A-Za-z0-9-]+)\\s*:\", 1, tostring(Pattern)), \"unlabeled\"))\n| where IndicatorType in ({IndicatorType}) or '*' in ({IndicatorType});\nlet LbIndicators = DugganUSA\n| where Confidence >= {ConfidenceFloor}\n| where ObservableKey in (\"ipv4-addr:value\", \"ipv6-addr:value\", \"domain-name:value\")\n| extend Indicator = tolower(tostring(ObservableValue))\n| where isnotempty(Indicator)\n| extend IndicatorType = case(Indicator matches regex @\"^\\d{1,3}(\\.\\d{1,3}){3}$\", \"ipv4-addr\", Indicator contains \":\", \"ipv6-addr\", \"domain-name\")\n| summarize arg_max(Confidence, IndicatorName = tostring(Data.name), IndicatorType) by Indicator;\nlet Seen = union isfuzzy=true\n    (SigninLogs | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(IPAddress), Source = \"Entra sign-in\", Who = tostring(UserPrincipalName), Failed = tostring(ResultType) != \"0\"),\n    (AADNonInteractiveUserSignInLogs | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(IPAddress), Source = \"Entra sign-in (non-interactive)\", Who = tostring(UserPrincipalName), Failed = tostring(ResultType) != \"0\"),\n    (DeviceNetworkEvents | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(RemoteIP), Source = \"Defender for Endpoint network\", Who = tostring(DeviceName), Failed = false),\n    (DeviceNetworkEvents | where TimeGenerated {TimeRange} | where isnotempty(RemoteUrl) | project TimeGenerated, Indicator = tolower(tostring(coalesce(tostring(parse_url(RemoteUrl).Host), RemoteUrl))), Source = \"Defender for Endpoint network (host)\", Who = tostring(DeviceName), Failed = false),\n    (EmailUrlInfo | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(UrlDomain), Source = \"Email URL\", Who = tostring(NetworkMessageId), Failed = false),\n    (UrlClickEvents | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(tostring(parse_url(Url).Host)), Source = \"Email URL click\", Who = tostring(AccountUpn), Failed = false),\n    (DnsEvents | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = trim_end(@\"\\.\", tolower(Name)), Source = \"Windows DNS\", Who = tostring(Computer), Failed = false),\n    (CommonSecurityLog | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(SourceIP), Source = \"Firewall (inbound source)\", Who = tostring(DeviceName), Failed = false),\n    (CommonSecurityLog | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(DestinationIP), Source = \"Firewall (outbound destination)\", Who = tostring(DeviceName), Failed = false),\n    (OfficeActivity | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(tostring(split(ClientIP, \":\")[0])), Source = \"Microsoft 365 activity\", Who = tostring(UserId), Failed = false),\n    (AzureActivity | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(CallerIpAddress), Source = \"Azure activity\", Who = tostring(Caller), Failed = false)\n| where isnotempty(Indicator);\nlet LbMatches = LbIndicators | join kind=inner (Seen) on Indicator;\nLbMatches\n| summarize n = count()\n| project HasLookback = iff(n > 0, \"yes\", \"no\")",
+            "timeContextFromParameter": "TimeRange",
+            "queryType": 0,
+            "resourceType": "microsoft.operationalinsights/workspaces"
+          },
+          {
+            "id": "5f0f2a51-7c2e-4f53-9a51-2b8a0c6d1e07",
+            "version": "KqlParameterItem/1.0",
+            "name": "HasEdge",
+            "type": 1,
+            "isHiddenWhenLocked": true,
+            "query": "union isfuzzy=true (datatable(x:int)[0] | where false), (DugganUSAEdgeDecisions_CL | where TimeGenerated {TimeRange} | take 1 | project x = 1)\n| summarize n = count()\n| project HasEdge = iff(n > 0, \"yes\", \"no\")",
+            "timeContextFromParameter": "TimeRange",
+            "queryType": 0,
+            "resourceType": "microsoft.operationalinsights/workspaces"
+          }
+        ],
+        "style": "pills",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces"
+      },
+      "name": "parameters"
+    },
+    {
+      "type": 1,
+      "content": {
+        "json": "### No DugganUSA indicators yet\nThis workspace has not received DugganUSA indicators in the selected time range. To connect the feed:\n\n1. Get an API key at [analytics.dugganusa.com/stix/register](https://analytics.dugganusa.com/stix/register).\n2. Open **Data connectors** (Microsoft Sentinel > Configuration), find **DugganUSA Threat Intelligence (via TAXII)** and select **Open connector page**. Use **Deploy to Azure** there: paste the key, pick a polling frequency, done.\n3. Come back after the first poll. Hourly polling needs a paid key; the free tier imports over several days.\n\nFull guide: [docs.dugganusa.com/siem/sentinel/](https://docs.dugganusa.com/siem/sentinel/).",
+        "style": "info"
+      },
+      "name": "empty-state",
+      "conditionalVisibility": {
+        "parameterName": "HasData",
+        "comparison": "isEqualTo",
+        "value": "no"
+      }
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "let DugganUSA = ThreatIntelIndicators\n| where TimeGenerated {TimeRange}\n| where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\"\n| summarize arg_max(TimeGenerated, *) by Id\n| where IsActive == true and IsDeleted == false and (isempty(ValidUntil) or ValidUntil > now())\n| extend IndicatorType = tostring(split(ObservableKey, \":\")[0])\n| extend IndicatorType = iff(isnotempty(IndicatorType), IndicatorType,\n    coalesce(extract(@\"\\[\\s*([A-Za-z0-9-]+)\\s*:\", 1, tostring(Pattern)), \"unlabeled\"))\n| where IndicatorType in ({IndicatorType}) or '*' in ({IndicatorType});\nlet IpMatches = DugganUSA\n| where ObservableKey == \"ipv4-addr:value\"\n| project Indicator = tostring(ObservableValue), IndicatorType, Confidence, ValidUntil\n| join kind=inner (_Im_NetworkSession(starttime = ago(1d), endtime = now())\n    | project TimeGenerated, SrcIpAddr, DstIpAddr, SrcHostname, DstHostname\n    | mv-expand Indicator = pack_array(SrcIpAddr, DstIpAddr) to typeof(string)\n    // the local host is the side that is not the indicator\n    | extend LocalHostname = iff(Indicator == DstIpAddr, SrcHostname, DstHostname)\n    | where isnotempty(Indicator)) on Indicator\n| where isempty(ValidUntil) or TimeGenerated < ValidUntil\n| project TimeGenerated, Indicator, IndicatorType, Confidence, Host = LocalHostname, Rule = \"IP in network sessions\";\nlet DnsMatches = DugganUSA\n| where ObservableKey == \"domain-name:value\"\n| project Indicator = tolower(trim_end(@\"\\.\", tostring(ObservableValue))), IndicatorType, Confidence, ValidUntil\n| join kind=inner (_Im_Dns(starttime = ago(1d), endtime = now())\n    | where isnotempty(DnsQuery)\n    | project TimeGenerated, Indicator = tolower(trim_end(@\"\\.\", DnsQuery)), SrcHostname) on Indicator\n| where isempty(ValidUntil) or TimeGenerated < ValidUntil\n| project TimeGenerated, Indicator, IndicatorType, Confidence, Host = SrcHostname, Rule = \"Domain in DNS activity\";\nlet Matches = union IpMatches, DnsMatches | where Confidence >= {ConfidenceFloor};\nlet Active = toscalar(DugganUSA | summarize dcount(Id));\nlet AvgConf = toscalar(DugganUSA | summarize round(avg(Confidence), 1));\nlet High = toscalar(DugganUSA | where Confidence >= {ConfidenceFloor} | summarize dcount(Id));\nlet Matched = toscalar(Matches | summarize count());\nlet Newest = toscalar(DugganUSA | summarize max(TimeGenerated));\ndatatable(Order:int, Metric:string, Value:real, Note:string) [\n  1, \"Active indicators\", 0, \"not expired, not revoked\",\n  2, \"Average confidence\", 0, \"DugganUSA caps confidence at 95\",\n  3, \"At or above floor\", 0, \"indicators the rules would use\",\n  4, \"Matches, last 24h\", 0, \"network sessions + DNS lookups\"\n]\n| extend Value = case(Order == 1, todouble(Active), Order == 2, todouble(AvgConf), Order == 3, todouble(High), todouble(Matched))\n| extend Note = iff(Order == 1 and isnotempty(Newest), strcat(\"newest \", format_datetime(Newest, \"yyyy-MM-dd HH:mm\"), \" UTC\"), Note)\n| order by Order asc",
+        "size": 4,
+        "title": "",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "tiles",
+        "noDataMessage": "No DugganUSA indicators in this time range. Open the Connect DugganUSA section at the bottom of this workbook.",
+        "noDataMessageStyle": 2,
+        "tileSettings": {
+          "titleContent": {
+            "columnMatch": "Metric",
+            "formatter": 1
+          },
+          "leftContent": {
+            "columnMatch": "Value",
+            "formatter": 12,
+            "formatOptions": {
+              "palette": "none"
+            },
+            "numberFormat": {
+              "unit": 17,
+              "options": {
+                "style": "decimal",
+                "maximumFractionDigits": 1
+              }
+            }
+          },
+          "secondaryContent": {
+            "columnMatch": "Note",
+            "formatter": 1
+          },
+          "showBorder": true,
+          "size": "auto"
+        }
+      },
+      "name": "summary-tiles"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "let DugganUSA = ThreatIntelIndicators\n| where TimeGenerated {TimeRange}\n| where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\"\n| summarize arg_max(TimeGenerated, *) by Id\n| where IsActive == true and IsDeleted == false and (isempty(ValidUntil) or ValidUntil > now())\n| extend IndicatorType = tostring(split(ObservableKey, \":\")[0])\n| extend IndicatorType = iff(isnotempty(IndicatorType), IndicatorType,\n    coalesce(extract(@\"\\[\\s*([A-Za-z0-9-]+)\\s*:\", 1, tostring(Pattern)), \"unlabeled\"))\n| where IndicatorType in ({IndicatorType}) or '*' in ({IndicatorType});\nDugganUSA\n| summarize Indicators = dcount(Id), AvgConfidence = round(avg(Confidence), 0) by IndicatorType\n| extend Detail = strcat(\"avg confidence \", tostring(AvgConfidence))\n| order by Indicators desc",
+        "size": 4,
+        "title": "Active indicators by type",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "tiles",
+        "noDataMessage": "No DugganUSA indicators in this time range. Open the Connect DugganUSA section at the bottom of this workbook.",
+        "noDataMessageStyle": 2,
+        "tileSettings": {
+          "titleContent": {
+            "columnMatch": "IndicatorType",
+            "formatter": 1
+          },
+          "leftContent": {
+            "columnMatch": "Indicators",
+            "formatter": 12,
+            "formatOptions": {
+              "palette": "none"
+            },
+            "numberFormat": {
+              "unit": 17,
+              "options": {
+                "style": "decimal",
+                "maximumFractionDigits": 0
+              }
+            }
+          },
+          "secondaryContent": {
+            "columnMatch": "Detail",
+            "formatter": 1
+          },
+          "showBorder": false,
+          "size": "auto"
+        }
+      },
+      "name": "type-tiles"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "ThreatIntelIndicators\n| where TimeGenerated {TimeRange}\n| where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\"\n| extend IndicatorType = tostring(split(ObservableKey, \":\")[0])\n| extend IndicatorType = iff(isnotempty(IndicatorType), IndicatorType,\n    coalesce(extract(@\"\\[\\s*([A-Za-z0-9-]+)\\s*:\", 1, tostring(Pattern)), \"unlabeled\"))\n| where IndicatorType in ({IndicatorType}) or '*' in ({IndicatorType})\n| summarize Indicators = dcount(Id) by bin(TimeGenerated, {TimeRange:grain}), IndicatorType",
+        "size": 0,
+        "title": "Indicators received over time, by type",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "timechart",
+        "noDataMessage": "No DugganUSA indicators in this time range. Open the Connect DugganUSA section at the bottom of this workbook.",
+        "noDataMessageStyle": 2,
+        "chartSettings": {
+          "showLegend": true,
+          "ySettings": {
+            "min": 0
+          }
+        }
+      },
+      "name": "received-over-time",
+      "customWidth": "60"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "let DugganUSA = ThreatIntelIndicators\n| where TimeGenerated {TimeRange}\n| where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\"\n| summarize arg_max(TimeGenerated, *) by Id\n| where IsActive == true and IsDeleted == false and (isempty(ValidUntil) or ValidUntil > now())\n| extend IndicatorType = tostring(split(ObservableKey, \":\")[0])\n| extend IndicatorType = iff(isnotempty(IndicatorType), IndicatorType,\n    coalesce(extract(@\"\\[\\s*([A-Za-z0-9-]+)\\s*:\", 1, tostring(Pattern)), \"unlabeled\"))\n| where IndicatorType in ({IndicatorType}) or '*' in ({IndicatorType});\nDugganUSA\n| summarize Indicators = dcount(Id) by ConfidenceBand = bin(Confidence, 10)\n| extend ConfidenceBand = strcat(tostring(ConfidenceBand), \"-\", tostring(min_of(ConfidenceBand + 9, 95)))\n| order by ConfidenceBand asc",
+        "size": 0,
+        "title": "Confidence distribution (active indicators)",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "barchart",
+        "noDataMessage": "No DugganUSA indicators in this time range. Open the Connect DugganUSA section at the bottom of this workbook.",
+        "noDataMessageStyle": 2,
+        "chartSettings": {
+          "xColumn": "ConfidenceBand",
+          "yAxis": [
+            "Indicators"
+          ],
+          "showLegend": false,
+          "seriesLabelSettings": [
+            {
+              "seriesName": "Indicators",
+              "color": "turquoise"
+            }
+          ]
+        }
+      },
+      "name": "confidence-distribution",
+      "customWidth": "40"
+    },
+    {
+      "type": 1,
+      "content": {
+        "json": "**Matched indicators:** No matches. That is the good outcome, or the workspace has no ASIM network-session or DNS telemetry to match against: the analytic rules need the same.",
+        "style": "info"
+      },
+      "name": "no-matches",
+      "conditionalVisibility": {
+        "parameterName": "HasMatches",
+        "comparison": "isEqualTo",
+        "value": "no"
+      }
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "let DugganUSA = ThreatIntelIndicators\n| where TimeGenerated {TimeRange}\n| where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\"\n| summarize arg_max(TimeGenerated, *) by Id\n| where IsActive == true and IsDeleted == false and (isempty(ValidUntil) or ValidUntil > now())\n| extend IndicatorType = tostring(split(ObservableKey, \":\")[0])\n| extend IndicatorType = iff(isnotempty(IndicatorType), IndicatorType,\n    coalesce(extract(@\"\\[\\s*([A-Za-z0-9-]+)\\s*:\", 1, tostring(Pattern)), \"unlabeled\"))\n| where IndicatorType in ({IndicatorType}) or '*' in ({IndicatorType});\nlet IpMatches = DugganUSA\n| where ObservableKey == \"ipv4-addr:value\"\n| project Indicator = tostring(ObservableValue), IndicatorType, Confidence, ValidUntil\n| join kind=inner (_Im_NetworkSession(starttime = {TimeRange:start}, endtime = now())\n    | project TimeGenerated, SrcIpAddr, DstIpAddr, SrcHostname, DstHostname\n    | mv-expand Indicator = pack_array(SrcIpAddr, DstIpAddr) to typeof(string)\n    // the local host is the side that is not the indicator\n    | extend LocalHostname = iff(Indicator == DstIpAddr, SrcHostname, DstHostname)\n    | where isnotempty(Indicator)) on Indicator\n| where isempty(ValidUntil) or TimeGenerated < ValidUntil\n| project TimeGenerated, Indicator, IndicatorType, Confidence, Host = LocalHostname, Rule = \"IP in network sessions\";\nlet DnsMatches = DugganUSA\n| where ObservableKey == \"domain-name:value\"\n| project Indicator = tolower(trim_end(@\"\\.\", tostring(ObservableValue))), IndicatorType, Confidence, ValidUntil\n| join kind=inner (_Im_Dns(starttime = {TimeRange:start}, endtime = now())\n    | where isnotempty(DnsQuery)\n    | project TimeGenerated, Indicator = tolower(trim_end(@\"\\.\", DnsQuery)), SrcHostname) on Indicator\n| where isempty(ValidUntil) or TimeGenerated < ValidUntil\n| project TimeGenerated, Indicator, IndicatorType, Confidence, Host = SrcHostname, Rule = \"Domain in DNS activity\";\nlet Matches = union IpMatches, DnsMatches | where Confidence >= {ConfidenceFloor};\nMatches\n| summarize Matches = count(), Hosts = dcount(Host), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated),\n    SampleHosts = make_set(Host, 5) by Indicator, IndicatorType, Confidence, Rule\n| order by Confidence desc, Matches desc\n| take 50",
+        "size": 0,
+        "title": "Top matched indicators (same logic as the two DugganUSA analytic rules)",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "noDataMessage": "No matches. That is the good outcome, or the workspace has no ASIM network-session or DNS telemetry to match against: the analytic rules need the same.",
+        "noDataMessageStyle": 2,
+        "gridSettings": {
+          "formatters": [
+            {
+              "columnMatch": "Confidence",
+              "formatter": 4,
+              "formatOptions": {
+                "min": 0,
+                "max": 95,
+                "palette": "blue"
+              }
+            },
+            {
+              "columnMatch": "Matches",
+              "formatter": 8,
+              "formatOptions": {
+                "palette": "blue"
+              }
+            }
+          ],
+          "rowLimit": 50,
+          "filter": true,
+          "sortBy": [
+            {
+              "itemKey": "Confidence",
+              "sortOrder": 2
+            }
+          ]
+        },
+        "sortBy": [
+          {
+            "itemKey": "Confidence",
+            "sortOrder": 2
+          }
+        ]
+      },
+      "name": "top-matches",
+      "conditionalVisibility": {
+        "parameterName": "HasMatches",
+        "comparison": "isNotEqualTo",
+        "value": "no"
+      }
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "let DugganUSA = ThreatIntelIndicators\n| where TimeGenerated {TimeRange}\n| where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\"\n| summarize arg_max(TimeGenerated, *) by Id\n| where IsActive == true and IsDeleted == false and (isempty(ValidUntil) or ValidUntil > now())\n| extend IndicatorType = tostring(split(ObservableKey, \":\")[0])\n| extend IndicatorType = iff(isnotempty(IndicatorType), IndicatorType,\n    coalesce(extract(@\"\\[\\s*([A-Za-z0-9-]+)\\s*:\", 1, tostring(Pattern)), \"unlabeled\"))\n| where IndicatorType in ({IndicatorType}) or '*' in ({IndicatorType});\nlet IpMatches = DugganUSA\n| where ObservableKey == \"ipv4-addr:value\"\n| project Indicator = tostring(ObservableValue), IndicatorType, Confidence, ValidUntil\n| join kind=inner (_Im_NetworkSession(starttime = {TimeRange:start}, endtime = now())\n    | project TimeGenerated, SrcIpAddr, DstIpAddr, SrcHostname, DstHostname\n    | mv-expand Indicator = pack_array(SrcIpAddr, DstIpAddr) to typeof(string)\n    // the local host is the side that is not the indicator\n    | extend LocalHostname = iff(Indicator == DstIpAddr, SrcHostname, DstHostname)\n    | where isnotempty(Indicator)) on Indicator\n| where isempty(ValidUntil) or TimeGenerated < ValidUntil\n| project TimeGenerated, Indicator, IndicatorType, Confidence, Host = LocalHostname, Rule = \"IP in network sessions\";\nlet DnsMatches = DugganUSA\n| where ObservableKey == \"domain-name:value\"\n| project Indicator = tolower(trim_end(@\"\\.\", tostring(ObservableValue))), IndicatorType, Confidence, ValidUntil\n| join kind=inner (_Im_Dns(starttime = {TimeRange:start}, endtime = now())\n    | where isnotempty(DnsQuery)\n    | project TimeGenerated, Indicator = tolower(trim_end(@\"\\.\", DnsQuery)), SrcHostname) on Indicator\n| where isempty(ValidUntil) or TimeGenerated < ValidUntil\n| project TimeGenerated, Indicator, IndicatorType, Confidence, Host = SrcHostname, Rule = \"Domain in DNS activity\";\nlet Matches = union IpMatches, DnsMatches | where Confidence >= {ConfidenceFloor};\nMatches\n| summarize Matches = count() by bin(TimeGenerated, {TimeRange:grain}), Rule",
+        "size": 0,
+        "title": "Matches over time, by rule",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "timechart",
+        "noDataMessage": "No matches. That is the good outcome, or the workspace has no ASIM network-session or DNS telemetry to match against: the analytic rules need the same.",
+        "noDataMessageStyle": 2
+      },
+      "name": "matches-over-time",
+      "conditionalVisibility": {
+        "parameterName": "HasMatches",
+        "comparison": "isNotEqualTo",
+        "value": "no"
+      }
+    },
+    {
+      "type": 1,
+      "content": {
+        "json": "---\n### 30-day lookback: did anything on the DugganUSA feed already reach you?\nEvery active DugganUSA IP and domain at or above the confidence floor, matched against the logs this workspace already holds: Entra sign-ins, Defender for Endpoint, Defender for Office email, Windows DNS, firewalls (CEF), Microsoft 365 and Azure activity, and your website surfaces: DugganUSA Edge Shield, Azure Front Door, Application Gateway, App Service and IIS. Same tables as the **DugganUSA - retro-hunt** hunting query. Read the coverage line first: **zero matches only means something if a lot was checked.** A match is your own log touching a listed indicator, not proof of compromise."
+      },
+      "name": "lookback-header"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "let DugganUSA = ThreatIntelIndicators\n| where TimeGenerated {TimeRange}\n| where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\"\n| summarize arg_max(TimeGenerated, *) by Id\n| where IsActive == true and IsDeleted == false and (isempty(ValidUntil) or ValidUntil > now())\n| extend IndicatorType = tostring(split(ObservableKey, \":\")[0])\n| extend IndicatorType = iff(isnotempty(IndicatorType), IndicatorType,\n    coalesce(extract(@\"\\[\\s*([A-Za-z0-9-]+)\\s*:\", 1, tostring(Pattern)), \"unlabeled\"))\n| where IndicatorType in ({IndicatorType}) or '*' in ({IndicatorType});\nlet LbIndicators = DugganUSA\n| where Confidence >= {ConfidenceFloor}\n| where ObservableKey in (\"ipv4-addr:value\", \"ipv6-addr:value\", \"domain-name:value\")\n| extend Indicator = tolower(tostring(ObservableValue))\n| where isnotempty(Indicator)\n| extend IndicatorType = case(Indicator matches regex @\"^\\d{1,3}(\\.\\d{1,3}){3}$\", \"ipv4-addr\", Indicator contains \":\", \"ipv6-addr\", \"domain-name\")\n| summarize arg_max(Confidence, IndicatorName = tostring(Data.name), IndicatorType) by Indicator;\nlet Seen = union isfuzzy=true\n    (SigninLogs | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(IPAddress), Source = \"Entra sign-in\", Who = tostring(UserPrincipalName), Failed = tostring(ResultType) != \"0\"),\n    (AADNonInteractiveUserSignInLogs | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(IPAddress), Source = \"Entra sign-in (non-interactive)\", Who = tostring(UserPrincipalName), Failed = tostring(ResultType) != \"0\"),\n    (DeviceNetworkEvents | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(RemoteIP), Source = \"Defender for Endpoint network\", Who = tostring(DeviceName), Failed = false),\n    (DeviceNetworkEvents | where TimeGenerated {TimeRange} | where isnotempty(RemoteUrl) | project TimeGenerated, Indicator = tolower(tostring(coalesce(tostring(parse_url(RemoteUrl).Host), RemoteUrl))), Source = \"Defender for Endpoint network (host)\", Who = tostring(DeviceName), Failed = false),\n    (EmailUrlInfo | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(UrlDomain), Source = \"Email URL\", Who = tostring(NetworkMessageId), Failed = false),\n    (UrlClickEvents | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(tostring(parse_url(Url).Host)), Source = \"Email URL click\", Who = tostring(AccountUpn), Failed = false),\n    (DnsEvents | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = trim_end(@\"\\.\", tolower(Name)), Source = \"Windows DNS\", Who = tostring(Computer), Failed = false),\n    (CommonSecurityLog | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(SourceIP), Source = \"Firewall (inbound source)\", Who = tostring(DeviceName), Failed = false),\n    (CommonSecurityLog | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(DestinationIP), Source = \"Firewall (outbound destination)\", Who = tostring(DeviceName), Failed = false),\n    (OfficeActivity | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(tostring(split(ClientIP, \":\")[0])), Source = \"Microsoft 365 activity\", Who = tostring(UserId), Failed = false),\n    (AzureActivity | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(CallerIpAddress), Source = \"Azure activity\", Who = tostring(Caller), Failed = false),\n    (DugganUSAEdgeDecisions_CL | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(ClientIP), Source = \"Website edge (Edge Shield)\", Who = tostring(Host), Failed = false),\n    (AzureDiagnostics | where TimeGenerated {TimeRange} and Category in (\"FrontDoorAccessLog\", \"FrontDoorWebApplicationFirewallLog\", \"ApplicationGatewayAccessLog\", \"ApplicationGatewayFirewallLog\") | project TimeGenerated, Indicator = tolower(coalesce(column_ifexists(\"clientIp_s\", \"\"), column_ifexists(\"clientIP_s\", \"\"))), Source = iff(Category startswith \"FrontDoor\", \"Azure Front Door\", \"Application Gateway\"), Who = tostring(column_ifexists(\"hostName_s\", \"\")), Failed = false),\n    (AGWAccessLogs | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(ClientIp), Source = \"Application Gateway\", Who = tostring(Host), Failed = false),\n    (AppServiceHTTPLogs | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(CIp), Source = \"App Service web\", Who = tostring(CsHost), Failed = false),\n    (W3CIISLog | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(cIP), Source = \"IIS web\", Who = tostring(sSiteName), Failed = false)\n| where isnotempty(Indicator);\nlet AllSources = datatable(Source:string) [\"Entra sign-in\", \"Entra sign-in (non-interactive)\", \"Defender for Endpoint network\", \"Defender for Endpoint network (host)\", \"Email URL\", \"Email URL click\", \"Windows DNS\", \"Firewall (inbound source)\", \"Firewall (outbound destination)\", \"Microsoft 365 activity\", \"Azure activity\", \"Website edge (Edge Shield)\", \"Azure Front Door\", \"Application Gateway\", \"App Service web\", \"IIS web\"];\nlet Floor = toscalar(LbIndicators | count);\nlet Values = toscalar(Seen | summarize dcount(Indicator));\nlet Tables = toscalar(Seen | summarize dcount(Source));\nlet Total = toscalar(AllSources | count);\nlet M = LbIndicators | join kind=inner (Seen) on Indicator;\nlet Matched = toscalar(M | summarize dcount(Indicator));\nlet Touched = toscalar(M | where isnotempty(Who) | summarize dcount(Who));\ndatatable(Order:int, Metric:string, Value:long, Note:string) [\n  1, \"Feed indicators checked\", 0, \"IPs + domains at or above the floor\",\n  2, \"Your IPs/domains checked\", 0, \"distinct values in your logs\",\n  3, \"Log sources with data\", 0, \"\",\n  4, \"Indicators that reached you\", 0, \"\",\n  5, \"Users / devices involved\", 0, \"from the matching rows\"\n]\n| extend Value = case(Order == 1, Floor, Order == 2, Values, Order == 3, Tables, Order == 4, Matched, Touched)\n| extend Note = case(Order == 3, strcat(\"of \", tostring(Total), \" the lookback reads\"),\n                    Order == 4, iff(Matched == 0, strcat(\"none, across \", tostring(Values), \" values checked\"), \"see the table below\"), Note)\n| order by Order asc",
+        "size": 4,
+        "title": "",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "tiles",
+        "noDataMessage": "No DugganUSA indicators in this time range. Open the Connect DugganUSA section at the bottom of this workbook.",
+        "noDataMessageStyle": 2,
+        "tileSettings": {
+          "titleContent": {
+            "columnMatch": "Metric",
+            "formatter": 1
+          },
+          "leftContent": {
+            "columnMatch": "Value",
+            "formatter": 12,
+            "formatOptions": {
+              "palette": "none"
+            },
+            "numberFormat": {
+              "unit": 17,
+              "options": {
+                "style": "decimal",
+                "maximumFractionDigits": 0
+              }
+            }
+          },
+          "secondaryContent": {
+            "columnMatch": "Note",
+            "formatter": 1
+          },
+          "showBorder": true,
+          "size": "auto"
+        }
+      },
+      "name": "lookback-tiles"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "let DugganUSA = ThreatIntelIndicators\n| where TimeGenerated {TimeRange}\n| where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\"\n| summarize arg_max(TimeGenerated, *) by Id\n| where IsActive == true and IsDeleted == false and (isempty(ValidUntil) or ValidUntil > now())\n| extend IndicatorType = tostring(split(ObservableKey, \":\")[0])\n| extend IndicatorType = iff(isnotempty(IndicatorType), IndicatorType,\n    coalesce(extract(@\"\\[\\s*([A-Za-z0-9-]+)\\s*:\", 1, tostring(Pattern)), \"unlabeled\"))\n| where IndicatorType in ({IndicatorType}) or '*' in ({IndicatorType});\nlet LbIndicators = DugganUSA\n| where Confidence >= {ConfidenceFloor}\n| where ObservableKey in (\"ipv4-addr:value\", \"ipv6-addr:value\", \"domain-name:value\")\n| extend Indicator = tolower(tostring(ObservableValue))\n| where isnotempty(Indicator)\n| extend IndicatorType = case(Indicator matches regex @\"^\\d{1,3}(\\.\\d{1,3}){3}$\", \"ipv4-addr\", Indicator contains \":\", \"ipv6-addr\", \"domain-name\")\n| summarize arg_max(Confidence, IndicatorName = tostring(Data.name), IndicatorType) by Indicator;\nlet Seen = union isfuzzy=true\n    (SigninLogs | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(IPAddress), Source = \"Entra sign-in\", Who = tostring(UserPrincipalName), Failed = tostring(ResultType) != \"0\"),\n    (AADNonInteractiveUserSignInLogs | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(IPAddress), Source = \"Entra sign-in (non-interactive)\", Who = tostring(UserPrincipalName), Failed = tostring(ResultType) != \"0\"),\n    (DeviceNetworkEvents | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(RemoteIP), Source = \"Defender for Endpoint network\", Who = tostring(DeviceName), Failed = false),\n    (DeviceNetworkEvents | where TimeGenerated {TimeRange} | where isnotempty(RemoteUrl) | project TimeGenerated, Indicator = tolower(tostring(coalesce(tostring(parse_url(RemoteUrl).Host), RemoteUrl))), Source = \"Defender for Endpoint network (host)\", Who = tostring(DeviceName), Failed = false),\n    (EmailUrlInfo | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(UrlDomain), Source = \"Email URL\", Who = tostring(NetworkMessageId), Failed = false),\n    (UrlClickEvents | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(tostring(parse_url(Url).Host)), Source = \"Email URL click\", Who = tostring(AccountUpn), Failed = false),\n    (DnsEvents | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = trim_end(@\"\\.\", tolower(Name)), Source = \"Windows DNS\", Who = tostring(Computer), Failed = false),\n    (CommonSecurityLog | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(SourceIP), Source = \"Firewall (inbound source)\", Who = tostring(DeviceName), Failed = false),\n    (CommonSecurityLog | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(DestinationIP), Source = \"Firewall (outbound destination)\", Who = tostring(DeviceName), Failed = false),\n    (OfficeActivity | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(tostring(split(ClientIP, \":\")[0])), Source = \"Microsoft 365 activity\", Who = tostring(UserId), Failed = false),\n    (AzureActivity | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(CallerIpAddress), Source = \"Azure activity\", Who = tostring(Caller), Failed = false),\n    (DugganUSAEdgeDecisions_CL | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(ClientIP), Source = \"Website edge (Edge Shield)\", Who = tostring(Host), Failed = false),\n    (AzureDiagnostics | where TimeGenerated {TimeRange} and Category in (\"FrontDoorAccessLog\", \"FrontDoorWebApplicationFirewallLog\", \"ApplicationGatewayAccessLog\", \"ApplicationGatewayFirewallLog\") | project TimeGenerated, Indicator = tolower(coalesce(column_ifexists(\"clientIp_s\", \"\"), column_ifexists(\"clientIP_s\", \"\"))), Source = iff(Category startswith \"FrontDoor\", \"Azure Front Door\", \"Application Gateway\"), Who = tostring(column_ifexists(\"hostName_s\", \"\")), Failed = false),\n    (AGWAccessLogs | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(ClientIp), Source = \"Application Gateway\", Who = tostring(Host), Failed = false),\n    (AppServiceHTTPLogs | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(CIp), Source = \"App Service web\", Who = tostring(CsHost), Failed = false),\n    (W3CIISLog | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(cIP), Source = \"IIS web\", Who = tostring(sSiteName), Failed = false)\n| where isnotempty(Indicator);\nlet AllSources = datatable(Source:string) [\"Entra sign-in\", \"Entra sign-in (non-interactive)\", \"Defender for Endpoint network\", \"Defender for Endpoint network (host)\", \"Email URL\", \"Email URL click\", \"Windows DNS\", \"Firewall (inbound source)\", \"Firewall (outbound destination)\", \"Microsoft 365 activity\", \"Azure activity\", \"Website edge (Edge Shield)\", \"Azure Front Door\", \"Application Gateway\", \"App Service web\", \"IIS web\"];\nlet Checked = Seen | summarize Rows = count(), Values = dcount(Indicator) by Source;\nlet Hit = LbIndicators | join kind=inner (Seen | summarize by Indicator, Source) on Indicator | summarize Matched = dcount(Indicator) by Source;\nAllSources\n| join kind=leftouter Checked on Source\n| join kind=leftouter Hit on Source\n| extend Rows = coalesce(Rows, 0), Values = coalesce(Values, 0), Matched = coalesce(Matched, 0)\n| extend Status = case(Rows == 0, \"not in this workspace\", Matched > 0, \"matches found\", \"checked, clean\")\n| project Source, Status, [\"Log rows\"] = Rows, [\"Distinct IPs/domains\"] = Values, [\"Feed indicators matched\"] = Matched\n| order by [\"Feed indicators matched\"] desc, [\"Log rows\"] desc",
+        "size": 0,
+        "title": "What the lookback read (the denominator)",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "noDataMessage": "No DugganUSA indicators in this time range. Open the Connect DugganUSA section at the bottom of this workbook.",
+        "noDataMessageStyle": 2,
+        "gridSettings": {
+          "formatters": [
+            {
+              "columnMatch": "Status",
+              "formatter": 18,
+              "formatOptions": {
+                "thresholdsOptions": "icons",
+                "thresholdsGrid": [
+                  {
+                    "operator": "==",
+                    "thresholdValue": "matches found",
+                    "representation": "2",
+                    "text": "{0}{1}"
+                  },
+                  {
+                    "operator": "==",
+                    "thresholdValue": "checked, clean",
+                    "representation": "success",
+                    "text": "{0}{1}"
+                  },
+                  {
+                    "operator": "Default",
+                    "representation": "disabled",
+                    "text": "{0}{1}"
+                  }
+                ]
+              }
+            },
+            {
+              "columnMatch": "Log rows",
+              "formatter": 8,
+              "formatOptions": {
+                "palette": "grayBlue"
+              }
+            },
+            {
+              "columnMatch": "Feed indicators matched",
+              "formatter": 8,
+              "formatOptions": {
+                "palette": "orange"
+              }
+            }
+          ],
+          "rowLimit": 20
+        }
+      },
+      "name": "lookback-coverage",
+      "customWidth": "50"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "let DugganUSA = ThreatIntelIndicators\n| where TimeGenerated {TimeRange}\n| where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\"\n| summarize arg_max(TimeGenerated, *) by Id\n| where IsActive == true and IsDeleted == false and (isempty(ValidUntil) or ValidUntil > now())\n| extend IndicatorType = tostring(split(ObservableKey, \":\")[0])\n| extend IndicatorType = iff(isnotempty(IndicatorType), IndicatorType,\n    coalesce(extract(@\"\\[\\s*([A-Za-z0-9-]+)\\s*:\", 1, tostring(Pattern)), \"unlabeled\"))\n| where IndicatorType in ({IndicatorType}) or '*' in ({IndicatorType});\nlet LbIndicators = DugganUSA\n| where Confidence >= {ConfidenceFloor}\n| where ObservableKey in (\"ipv4-addr:value\", \"ipv6-addr:value\", \"domain-name:value\")\n| extend Indicator = tolower(tostring(ObservableValue))\n| where isnotempty(Indicator)\n| extend IndicatorType = case(Indicator matches regex @\"^\\d{1,3}(\\.\\d{1,3}){3}$\", \"ipv4-addr\", Indicator contains \":\", \"ipv6-addr\", \"domain-name\")\n| summarize arg_max(Confidence, IndicatorName = tostring(Data.name), IndicatorType) by Indicator;\nlet Seen = union isfuzzy=true\n    (SigninLogs | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(IPAddress), Source = \"Entra sign-in\", Who = tostring(UserPrincipalName), Failed = tostring(ResultType) != \"0\"),\n    (AADNonInteractiveUserSignInLogs | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(IPAddress), Source = \"Entra sign-in (non-interactive)\", Who = tostring(UserPrincipalName), Failed = tostring(ResultType) != \"0\"),\n    (DeviceNetworkEvents | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(RemoteIP), Source = \"Defender for Endpoint network\", Who = tostring(DeviceName), Failed = false),\n    (DeviceNetworkEvents | where TimeGenerated {TimeRange} | where isnotempty(RemoteUrl) | project TimeGenerated, Indicator = tolower(tostring(coalesce(tostring(parse_url(RemoteUrl).Host), RemoteUrl))), Source = \"Defender for Endpoint network (host)\", Who = tostring(DeviceName), Failed = false),\n    (EmailUrlInfo | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(UrlDomain), Source = \"Email URL\", Who = tostring(NetworkMessageId), Failed = false),\n    (UrlClickEvents | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(tostring(parse_url(Url).Host)), Source = \"Email URL click\", Who = tostring(AccountUpn), Failed = false),\n    (DnsEvents | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = trim_end(@\"\\.\", tolower(Name)), Source = \"Windows DNS\", Who = tostring(Computer), Failed = false),\n    (CommonSecurityLog | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(SourceIP), Source = \"Firewall (inbound source)\", Who = tostring(DeviceName), Failed = false),\n    (CommonSecurityLog | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(DestinationIP), Source = \"Firewall (outbound destination)\", Who = tostring(DeviceName), Failed = false),\n    (OfficeActivity | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(tostring(split(ClientIP, \":\")[0])), Source = \"Microsoft 365 activity\", Who = tostring(UserId), Failed = false),\n    (AzureActivity | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(CallerIpAddress), Source = \"Azure activity\", Who = tostring(Caller), Failed = false),\n    (DugganUSAEdgeDecisions_CL | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(ClientIP), Source = \"Website edge (Edge Shield)\", Who = tostring(Host), Failed = false),\n    (AzureDiagnostics | where TimeGenerated {TimeRange} and Category in (\"FrontDoorAccessLog\", \"FrontDoorWebApplicationFirewallLog\", \"ApplicationGatewayAccessLog\", \"ApplicationGatewayFirewallLog\") | project TimeGenerated, Indicator = tolower(coalesce(column_ifexists(\"clientIp_s\", \"\"), column_ifexists(\"clientIP_s\", \"\"))), Source = iff(Category startswith \"FrontDoor\", \"Azure Front Door\", \"Application Gateway\"), Who = tostring(column_ifexists(\"hostName_s\", \"\")), Failed = false),\n    (AGWAccessLogs | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(ClientIp), Source = \"Application Gateway\", Who = tostring(Host), Failed = false),\n    (AppServiceHTTPLogs | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(CIp), Source = \"App Service web\", Who = tostring(CsHost), Failed = false),\n    (W3CIISLog | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(cIP), Source = \"IIS web\", Who = tostring(sSiteName), Failed = false)\n| where isnotempty(Indicator);\nlet LbMatches = LbIndicators | join kind=inner (Seen) on Indicator;\nLbMatches\n| summarize Indicators = dcount(Indicator), Hits = count() by Source\n| order by Indicators desc",
+        "size": 0,
+        "title": "Indicators that reached you, by log source",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "barchart",
+        "noDataMessage": "No feed indicator appears in these logs in the selected range. Check the coverage table: clean only counts where rows were read.",
+        "noDataMessageStyle": 2,
+        "chartSettings": {
+          "xColumn": "Source",
+          "yAxis": [
+            "Indicators"
+          ],
+          "showLegend": false,
+          "seriesLabelSettings": [
+            {
+              "seriesName": "Indicators",
+              "color": "turquoise"
+            }
+          ]
+        }
+      },
+      "name": "lookback-by-source",
+      "customWidth": "50"
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "let DugganUSA = ThreatIntelIndicators\n| where TimeGenerated {TimeRange}\n| where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\"\n| summarize arg_max(TimeGenerated, *) by Id\n| where IsActive == true and IsDeleted == false and (isempty(ValidUntil) or ValidUntil > now())\n| extend IndicatorType = tostring(split(ObservableKey, \":\")[0])\n| extend IndicatorType = iff(isnotempty(IndicatorType), IndicatorType,\n    coalesce(extract(@\"\\[\\s*([A-Za-z0-9-]+)\\s*:\", 1, tostring(Pattern)), \"unlabeled\"))\n| where IndicatorType in ({IndicatorType}) or '*' in ({IndicatorType});\nlet LbIndicators = DugganUSA\n| where Confidence >= {ConfidenceFloor}\n| where ObservableKey in (\"ipv4-addr:value\", \"ipv6-addr:value\", \"domain-name:value\")\n| extend Indicator = tolower(tostring(ObservableValue))\n| where isnotempty(Indicator)\n| extend IndicatorType = case(Indicator matches regex @\"^\\d{1,3}(\\.\\d{1,3}){3}$\", \"ipv4-addr\", Indicator contains \":\", \"ipv6-addr\", \"domain-name\")\n| summarize arg_max(Confidence, IndicatorName = tostring(Data.name), IndicatorType) by Indicator;\nlet Seen = union isfuzzy=true\n    (SigninLogs | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(IPAddress), Source = \"Entra sign-in\", Who = tostring(UserPrincipalName), Failed = tostring(ResultType) != \"0\"),\n    (AADNonInteractiveUserSignInLogs | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(IPAddress), Source = \"Entra sign-in (non-interactive)\", Who = tostring(UserPrincipalName), Failed = tostring(ResultType) != \"0\"),\n    (DeviceNetworkEvents | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(RemoteIP), Source = \"Defender for Endpoint network\", Who = tostring(DeviceName), Failed = false),\n    (DeviceNetworkEvents | where TimeGenerated {TimeRange} | where isnotempty(RemoteUrl) | project TimeGenerated, Indicator = tolower(tostring(coalesce(tostring(parse_url(RemoteUrl).Host), RemoteUrl))), Source = \"Defender for Endpoint network (host)\", Who = tostring(DeviceName), Failed = false),\n    (EmailUrlInfo | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(UrlDomain), Source = \"Email URL\", Who = tostring(NetworkMessageId), Failed = false),\n    (UrlClickEvents | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(tostring(parse_url(Url).Host)), Source = \"Email URL click\", Who = tostring(AccountUpn), Failed = false),\n    (DnsEvents | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = trim_end(@\"\\.\", tolower(Name)), Source = \"Windows DNS\", Who = tostring(Computer), Failed = false),\n    (CommonSecurityLog | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(SourceIP), Source = \"Firewall (inbound source)\", Who = tostring(DeviceName), Failed = false),\n    (CommonSecurityLog | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(DestinationIP), Source = \"Firewall (outbound destination)\", Who = tostring(DeviceName), Failed = false),\n    (OfficeActivity | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(tostring(split(ClientIP, \":\")[0])), Source = \"Microsoft 365 activity\", Who = tostring(UserId), Failed = false),\n    (AzureActivity | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(CallerIpAddress), Source = \"Azure activity\", Who = tostring(Caller), Failed = false),\n    (DugganUSAEdgeDecisions_CL | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(ClientIP), Source = \"Website edge (Edge Shield)\", Who = tostring(Host), Failed = false),\n    (AzureDiagnostics | where TimeGenerated {TimeRange} and Category in (\"FrontDoorAccessLog\", \"FrontDoorWebApplicationFirewallLog\", \"ApplicationGatewayAccessLog\", \"ApplicationGatewayFirewallLog\") | project TimeGenerated, Indicator = tolower(coalesce(column_ifexists(\"clientIp_s\", \"\"), column_ifexists(\"clientIP_s\", \"\"))), Source = iff(Category startswith \"FrontDoor\", \"Azure Front Door\", \"Application Gateway\"), Who = tostring(column_ifexists(\"hostName_s\", \"\")), Failed = false),\n    (AGWAccessLogs | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(ClientIp), Source = \"Application Gateway\", Who = tostring(Host), Failed = false),\n    (AppServiceHTTPLogs | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(CIp), Source = \"App Service web\", Who = tostring(CsHost), Failed = false),\n    (W3CIISLog | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(cIP), Source = \"IIS web\", Who = tostring(sSiteName), Failed = false)\n| where isnotempty(Indicator);\nlet LbMatches = LbIndicators | join kind=inner (Seen) on Indicator;\nLbMatches\n| summarize Indicators = dcount(Indicator) by bin(TimeGenerated, 1d), Source",
+        "size": 0,
+        "title": "When they reached you (distinct indicators per day)",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "timechart",
+        "noDataMessage": "No matches to plot.",
+        "noDataMessageStyle": 2
+      },
+      "name": "lookback-timeline",
+      "conditionalVisibility": {
+        "parameterName": "HasLookback",
+        "comparison": "isEqualTo",
+        "value": "yes"
+      }
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "let DugganUSA = ThreatIntelIndicators\n| where TimeGenerated {TimeRange}\n| where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\"\n| summarize arg_max(TimeGenerated, *) by Id\n| where IsActive == true and IsDeleted == false and (isempty(ValidUntil) or ValidUntil > now())\n| extend IndicatorType = tostring(split(ObservableKey, \":\")[0])\n| extend IndicatorType = iff(isnotempty(IndicatorType), IndicatorType,\n    coalesce(extract(@\"\\[\\s*([A-Za-z0-9-]+)\\s*:\", 1, tostring(Pattern)), \"unlabeled\"))\n| where IndicatorType in ({IndicatorType}) or '*' in ({IndicatorType});\nlet LbIndicators = DugganUSA\n| where Confidence >= {ConfidenceFloor}\n| where ObservableKey in (\"ipv4-addr:value\", \"ipv6-addr:value\", \"domain-name:value\")\n| extend Indicator = tolower(tostring(ObservableValue))\n| where isnotempty(Indicator)\n| extend IndicatorType = case(Indicator matches regex @\"^\\d{1,3}(\\.\\d{1,3}){3}$\", \"ipv4-addr\", Indicator contains \":\", \"ipv6-addr\", \"domain-name\")\n| summarize arg_max(Confidence, IndicatorName = tostring(Data.name), IndicatorType) by Indicator;\nlet Seen = union isfuzzy=true\n    (SigninLogs | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(IPAddress), Source = \"Entra sign-in\", Who = tostring(UserPrincipalName), Failed = tostring(ResultType) != \"0\"),\n    (AADNonInteractiveUserSignInLogs | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(IPAddress), Source = \"Entra sign-in (non-interactive)\", Who = tostring(UserPrincipalName), Failed = tostring(ResultType) != \"0\"),\n    (DeviceNetworkEvents | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(RemoteIP), Source = \"Defender for Endpoint network\", Who = tostring(DeviceName), Failed = false),\n    (DeviceNetworkEvents | where TimeGenerated {TimeRange} | where isnotempty(RemoteUrl) | project TimeGenerated, Indicator = tolower(tostring(coalesce(tostring(parse_url(RemoteUrl).Host), RemoteUrl))), Source = \"Defender for Endpoint network (host)\", Who = tostring(DeviceName), Failed = false),\n    (EmailUrlInfo | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(UrlDomain), Source = \"Email URL\", Who = tostring(NetworkMessageId), Failed = false),\n    (UrlClickEvents | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(tostring(parse_url(Url).Host)), Source = \"Email URL click\", Who = tostring(AccountUpn), Failed = false),\n    (DnsEvents | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = trim_end(@\"\\.\", tolower(Name)), Source = \"Windows DNS\", Who = tostring(Computer), Failed = false),\n    (CommonSecurityLog | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(SourceIP), Source = \"Firewall (inbound source)\", Who = tostring(DeviceName), Failed = false),\n    (CommonSecurityLog | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(DestinationIP), Source = \"Firewall (outbound destination)\", Who = tostring(DeviceName), Failed = false),\n    (OfficeActivity | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(tostring(split(ClientIP, \":\")[0])), Source = \"Microsoft 365 activity\", Who = tostring(UserId), Failed = false),\n    (AzureActivity | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(CallerIpAddress), Source = \"Azure activity\", Who = tostring(Caller), Failed = false),\n    (DugganUSAEdgeDecisions_CL | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(ClientIP), Source = \"Website edge (Edge Shield)\", Who = tostring(Host), Failed = false),\n    (AzureDiagnostics | where TimeGenerated {TimeRange} and Category in (\"FrontDoorAccessLog\", \"FrontDoorWebApplicationFirewallLog\", \"ApplicationGatewayAccessLog\", \"ApplicationGatewayFirewallLog\") | project TimeGenerated, Indicator = tolower(coalesce(column_ifexists(\"clientIp_s\", \"\"), column_ifexists(\"clientIP_s\", \"\"))), Source = iff(Category startswith \"FrontDoor\", \"Azure Front Door\", \"Application Gateway\"), Who = tostring(column_ifexists(\"hostName_s\", \"\")), Failed = false),\n    (AGWAccessLogs | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(ClientIp), Source = \"Application Gateway\", Who = tostring(Host), Failed = false),\n    (AppServiceHTTPLogs | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(CIp), Source = \"App Service web\", Who = tostring(CsHost), Failed = false),\n    (W3CIISLog | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(cIP), Source = \"IIS web\", Who = tostring(sSiteName), Failed = false)\n| where isnotempty(Indicator);\nlet LbMatches = LbIndicators | join kind=inner (Seen) on Indicator;\nLbMatches\n| summarize Hits = count(), Failed = countif(Failed), Involved = dcount(Who), Sample = make_set(Who, 5),\n    FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated)\n    by Indicator, IndicatorType, Source, Confidence, IndicatorName\n| project Indicator, IndicatorType, Source, Confidence, Hits, [\"Failed sign-ins\"] = Failed, [\"Users/devices\"] = Involved,\n    Sample, FirstSeen, LastSeen, IndicatorName\n| order by Confidence desc, Hits desc\n| take 200",
+        "size": 0,
+        "title": "Every match (newest evidence per indicator and log source)",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "noDataMessage": "No matches.",
+        "noDataMessageStyle": 2,
+        "gridSettings": {
+          "formatters": [
+            {
+              "columnMatch": "Confidence",
+              "formatter": 4,
+              "formatOptions": {
+                "min": 0,
+                "max": 95,
+                "palette": "blue"
+              }
+            },
+            {
+              "columnMatch": "Hits",
+              "formatter": 8,
+              "formatOptions": {
+                "palette": "orange"
+              }
+            },
+            {
+              "columnMatch": "Failed sign-ins",
+              "formatter": 8,
+              "formatOptions": {
+                "palette": "red"
+              }
+            }
+          ],
+          "rowLimit": 200,
+          "filter": true
+        }
+      },
+      "name": "lookback-grid",
+      "conditionalVisibility": {
+        "parameterName": "HasLookback",
+        "comparison": "isEqualTo",
+        "value": "yes"
+      }
+    },
+    {
+      "type": 1,
+      "name": "lookback-outcome-header",
+      "content": {
+        "json": "#### What reached you, what it means, and what happened\nThe same lookback, with an answer for each indicator. **Today's list, old logs:** an address listed this week is found in last month's logs, before anything could alert on it. Four outcomes: **signed in** (act now), **reached you with no case** (review: nothing alerted), **case raised** (open or closed), **blocked at your edge** (stopped; your website edge and web servers are where most feed addresses arrive first). Nothing leaves your workspace."
+      }
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "// Every active DugganUSA IP/domain indicator, re-read against this window of YOUR logs (today's list, old logs:\n// it finds what was not yet known on the day it arrived). Nothing leaves your workspace.\nlet Ind = ThreatIntelIndicators\n| where TimeGenerated {TimeRange}\n| where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\"\n| summarize arg_max(TimeGenerated, *) by Id\n| where IsActive == true and IsDeleted == false and (isempty(ValidUntil) or ValidUntil > now())\n| where Confidence >= {ConfidenceFloor}\n| where ObservableKey in (\"ipv4-addr:value\", \"ipv6-addr:value\", \"domain-name:value\")\n| extend Indicator = tolower(tostring(ObservableValue))\n| where isnotempty(Indicator)\n| summarize arg_max(Confidence, Name = tostring(Data.name), Desc = tostring(Data.description), Labels = tostring(Data.labels)) by Indicator;\n// Where it showed up. The website-edge and web-server logs are where most feed addresses land first.\nlet Seen = union isfuzzy=true\n    (SigninLogs | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(IPAddress), Source = \"Entra sign-in\", SignedIn = tostring(ResultType) == \"0\"),\n    (AADNonInteractiveUserSignInLogs | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(IPAddress), Source = \"Entra sign-in (non-interactive)\", SignedIn = tostring(ResultType) == \"0\"),\n    (DeviceNetworkEvents | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(RemoteIP), Source = \"Endpoint network\", SignedIn = false),\n    (DeviceNetworkEvents | where TimeGenerated {TimeRange} | where isnotempty(RemoteUrl) | project TimeGenerated, Indicator = tolower(tostring(coalesce(tostring(parse_url(RemoteUrl).Host), RemoteUrl))), Source = \"Endpoint network (host)\", SignedIn = false),\n    (EmailUrlInfo | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(UrlDomain), Source = \"Email URL\", SignedIn = false),\n    (UrlClickEvents | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(tostring(parse_url(Url).Host)), Source = \"Email URL click\", SignedIn = false),\n    (DnsEvents | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = trim_end(@\"\\.\", tolower(Name)), Source = \"Windows DNS\", SignedIn = false),\n    (CommonSecurityLog | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(SourceIP), Source = \"Firewall (inbound)\", SignedIn = false),\n    (CommonSecurityLog | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(DestinationIP), Source = \"Firewall (outbound)\", SignedIn = false),\n    (OfficeActivity | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(tostring(split(ClientIP, \":\")[0])), Source = \"Microsoft 365 activity\", SignedIn = false),\n    (AzureActivity | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(CallerIpAddress), Source = \"Azure activity\", SignedIn = false),\n    (DugganUSAEdgeDecisions_CL | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(ClientIP), Source = \"Website edge (Edge Shield)\", SignedIn = false),\n    (AzureDiagnostics | where TimeGenerated {TimeRange} and Category in (\"FrontDoorAccessLog\", \"FrontDoorWebApplicationFirewallLog\", \"ApplicationGatewayAccessLog\", \"ApplicationGatewayFirewallLog\") | project TimeGenerated, Indicator = tolower(coalesce(column_ifexists(\"clientIp_s\", \"\"), column_ifexists(\"clientIP_s\", \"\"))), Source = iff(Category startswith \"FrontDoor\", \"Azure Front Door\", \"Application Gateway\"), SignedIn = false),\n    (AGWAccessLogs | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(ClientIp), Source = \"Application Gateway\", SignedIn = false),\n    (AppServiceHTTPLogs | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(CIp), Source = \"App Service web\", SignedIn = false),\n    (W3CIISLog | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(cIP), Source = \"IIS web\", SignedIn = false)\n| where isnotempty(Indicator);\n// Was a case raised? Alerts whose entities carry the indicator, joined to their incident (DUSA-test cases excluded).\nlet Cased = SecurityAlert | where TimeGenerated {TimeRange}\n| mv-expand E = todynamic(Entities)\n| extend Indicator = tolower(coalesce(tostring(E.Address), tostring(E.DomainName)))\n| where isnotempty(Indicator)\n| summarize by Indicator, SystemAlertId\n| join kind=inner (SecurityIncident | where TimeGenerated {TimeRange} | summarize arg_max(TimeGenerated, *) by IncidentNumber\n    | mv-apply L = Labels on (summarize IsTest = countif(tostring(L.labelName) == \"DUSA-test\") > 0) | where not(IsTest)\n    | mv-expand AlertId = AlertIds | extend SystemAlertId = tostring(AlertId)) on SystemAlertId\n| summarize arg_max(LastModifiedTime, IncidentNumber, Status, Classification) by Indicator;\nlet Edgeish = dynamic([\"Website edge (Edge Shield)\"]);\nlet Reached = Ind\n| join kind=inner (Seen | summarize Hits = count(), Where = make_set(Source, 16), SignIns = countif(SignedIn), First = min(TimeGenerated), Last = max(TimeGenerated) by Indicator) on Indicator\n| join kind=leftouter Cased on Indicator\n| extend PastEdge = array_length(set_difference(Where, Edgeish)) > 0, HasCase = isnotempty(IncidentNumber)\n| extend Outcome = case(SignIns > 0, \"Signed in: act now\", PastEdge and not(HasCase), \"Reached you, no case: review\", HasCase, \"Case raised\", \"Blocked at your edge\")\n| extend L = tolower(Labels)\n| extend Meaning = case(\n    L has \"source:edge-honeypot\", strcat(\"A scanner caught in a DugganUSA trap\", case(L has \"config_probe\", \" while hunting for exposed config files (.env, keys, backups)\", L has \"wordpress\", \" while trying WordPress login and admin pages\", \"\"), \". It probes everyone, so expect it at your door too.\"),\n    L has \"c2\", \"A command-and-control server: infected machines report here. Any traffic to it from inside is serious.\",\n    L has \"phish\", \"A phishing site: a fake login or payment page.\",\n    L has \"tor\", \"A Tor relay: traffic from it hides who is behind it. Not proof of attack on its own.\",\n    L has \"scanner\", \"A scanner looking for weak spots across the internet.\",\n    L has \"malicious-ip\" and L has \"data-center\", \"A known-bad address on rented hosting, typical for scanners and attack tools.\",\n    L has \"malicious-ip\", \"A known-bad address, reported for attacks.\",\n    substring(Desc, 0, 160))\n| extend Next = case(\n    Outcome == \"Signed in: act now\", \"Someone signed in from this address. Check that user now: reset the password, revoke sessions, confirm with the person.\",\n    Outcome == \"Reached you, no case: review\", strcat(\"It reached \", strcat_array(set_difference(Where, Edgeish), \", \"), \" and nothing alerted. Open the evidence and decide; if it was before the indicator was listed, that is why.\"),\n    Outcome == \"Case raised\", strcat(\"Case #\", IncidentNumber, \" (\", Status, iff(isnotempty(Classification), strcat(\", \", Classification), \"\"), \").\"),\n    \"Stopped at the edge. Nothing to do unless it also shows up somewhere else.\");\nReached\n| summarize Reached = count(), Blocked = countif(Outcome == \"Blocked at your edge\"), PastEdge = countif(PastEdge), Cased = countif(HasCase), Review = countif(Outcome == \"Reached you, no case: review\"), SignIn = countif(Outcome == \"Signed in: act now\")\n| project Tiles = pack_array(\n    bag_pack(\"Metric\", \"Reached you\", \"Value\", Reached, \"Note\", \"feed indicators in your logs\"),\n    bag_pack(\"Metric\", \"Blocked at your edge\", \"Value\", Blocked, \"Note\", \"stopped, nothing to do\"),\n    bag_pack(\"Metric\", \"Got past the edge\", \"Value\", PastEdge, \"Note\", \"seen on another surface\"),\n    bag_pack(\"Metric\", \"Case raised\", \"Value\", Cased, \"Note\", \"open or closed\"),\n    bag_pack(\"Metric\", \"No case: review\", \"Value\", Review, \"Note\", \"reached you, nothing alerted\"),\n    bag_pack(\"Metric\", \"Signed in\", \"Value\", SignIn, \"Note\", \"act now\"))\n| mv-expand T = Tiles\n| project Metric = tostring(T.Metric), Value = tolong(T.Value), Note = tostring(T.Note)\n",
+        "size": 4,
+        "title": "",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "tiles",
+        "noDataMessage": "Nothing on the DugganUSA feed reached your logs in this time range.",
+        "noDataMessageStyle": 2,
+        "tileSettings": {
+          "titleContent": {
+            "columnMatch": "Metric",
+            "formatter": 1
+          },
+          "leftContent": {
+            "columnMatch": "Value",
+            "formatter": 12,
+            "formatOptions": {
+              "palette": "none"
+            },
+            "numberFormat": {
+              "unit": 17,
+              "options": {
+                "style": "decimal",
+                "maximumFractionDigits": 0
+              }
+            }
+          },
+          "secondaryContent": {
+            "columnMatch": "Note",
+            "formatter": 1
+          },
+          "showBorder": true,
+          "size": "auto"
+        }
+      },
+      "name": "lookback-outcome-tiles"
+    },
+    {
+      "type": 3,
+      "name": "lookback-outcome-grid",
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "// Every active DugganUSA IP/domain indicator, re-read against this window of YOUR logs (today's list, old logs:\n// it finds what was not yet known on the day it arrived). Nothing leaves your workspace.\nlet Ind = ThreatIntelIndicators\n| where TimeGenerated {TimeRange}\n| where SourceSystem has \"DugganUSA\" or tostring(Data.created_by_ref) == \"identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d\"\n| summarize arg_max(TimeGenerated, *) by Id\n| where IsActive == true and IsDeleted == false and (isempty(ValidUntil) or ValidUntil > now())\n| where Confidence >= {ConfidenceFloor}\n| where ObservableKey in (\"ipv4-addr:value\", \"ipv6-addr:value\", \"domain-name:value\")\n| extend Indicator = tolower(tostring(ObservableValue))\n| where isnotempty(Indicator)\n| summarize arg_max(Confidence, Name = tostring(Data.name), Desc = tostring(Data.description), Labels = tostring(Data.labels)) by Indicator;\n// Where it showed up. The website-edge and web-server logs are where most feed addresses land first.\nlet Seen = union isfuzzy=true\n    (SigninLogs | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(IPAddress), Source = \"Entra sign-in\", SignedIn = tostring(ResultType) == \"0\"),\n    (AADNonInteractiveUserSignInLogs | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(IPAddress), Source = \"Entra sign-in (non-interactive)\", SignedIn = tostring(ResultType) == \"0\"),\n    (DeviceNetworkEvents | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(RemoteIP), Source = \"Endpoint network\", SignedIn = false),\n    (DeviceNetworkEvents | where TimeGenerated {TimeRange} | where isnotempty(RemoteUrl) | project TimeGenerated, Indicator = tolower(tostring(coalesce(tostring(parse_url(RemoteUrl).Host), RemoteUrl))), Source = \"Endpoint network (host)\", SignedIn = false),\n    (EmailUrlInfo | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(UrlDomain), Source = \"Email URL\", SignedIn = false),\n    (UrlClickEvents | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(tostring(parse_url(Url).Host)), Source = \"Email URL click\", SignedIn = false),\n    (DnsEvents | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = trim_end(@\"\\.\", tolower(Name)), Source = \"Windows DNS\", SignedIn = false),\n    (CommonSecurityLog | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(SourceIP), Source = \"Firewall (inbound)\", SignedIn = false),\n    (CommonSecurityLog | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(DestinationIP), Source = \"Firewall (outbound)\", SignedIn = false),\n    (OfficeActivity | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(tostring(split(ClientIP, \":\")[0])), Source = \"Microsoft 365 activity\", SignedIn = false),\n    (AzureActivity | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(CallerIpAddress), Source = \"Azure activity\", SignedIn = false),\n    (DugganUSAEdgeDecisions_CL | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(ClientIP), Source = \"Website edge (Edge Shield)\", SignedIn = false),\n    (AzureDiagnostics | where TimeGenerated {TimeRange} and Category in (\"FrontDoorAccessLog\", \"FrontDoorWebApplicationFirewallLog\", \"ApplicationGatewayAccessLog\", \"ApplicationGatewayFirewallLog\") | project TimeGenerated, Indicator = tolower(coalesce(column_ifexists(\"clientIp_s\", \"\"), column_ifexists(\"clientIP_s\", \"\"))), Source = iff(Category startswith \"FrontDoor\", \"Azure Front Door\", \"Application Gateway\"), SignedIn = false),\n    (AGWAccessLogs | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(ClientIp), Source = \"Application Gateway\", SignedIn = false),\n    (AppServiceHTTPLogs | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(CIp), Source = \"App Service web\", SignedIn = false),\n    (W3CIISLog | where TimeGenerated {TimeRange} | project TimeGenerated, Indicator = tolower(cIP), Source = \"IIS web\", SignedIn = false)\n| where isnotempty(Indicator);\n// Was a case raised? Alerts whose entities carry the indicator, joined to their incident (DUSA-test cases excluded).\nlet Cased = SecurityAlert | where TimeGenerated {TimeRange}\n| mv-expand E = todynamic(Entities)\n| extend Indicator = tolower(coalesce(tostring(E.Address), tostring(E.DomainName)))\n| where isnotempty(Indicator)\n| summarize by Indicator, SystemAlertId\n| join kind=inner (SecurityIncident | where TimeGenerated {TimeRange} | summarize arg_max(TimeGenerated, *) by IncidentNumber\n    | mv-apply L = Labels on (summarize IsTest = countif(tostring(L.labelName) == \"DUSA-test\") > 0) | where not(IsTest)\n    | mv-expand AlertId = AlertIds | extend SystemAlertId = tostring(AlertId)) on SystemAlertId\n| summarize arg_max(LastModifiedTime, IncidentNumber, Status, Classification) by Indicator;\nlet Edgeish = dynamic([\"Website edge (Edge Shield)\"]);\nlet Reached = Ind\n| join kind=inner (Seen | summarize Hits = count(), Where = make_set(Source, 16), SignIns = countif(SignedIn), First = min(TimeGenerated), Last = max(TimeGenerated) by Indicator) on Indicator\n| join kind=leftouter Cased on Indicator\n| extend PastEdge = array_length(set_difference(Where, Edgeish)) > 0, HasCase = isnotempty(IncidentNumber)\n| extend Outcome = case(SignIns > 0, \"Signed in: act now\", PastEdge and not(HasCase), \"Reached you, no case: review\", HasCase, \"Case raised\", \"Blocked at your edge\")\n| extend L = tolower(Labels)\n| extend Meaning = case(\n    L has \"source:edge-honeypot\", strcat(\"A scanner caught in a DugganUSA trap\", case(L has \"config_probe\", \" while hunting for exposed config files (.env, keys, backups)\", L has \"wordpress\", \" while trying WordPress login and admin pages\", \"\"), \". It probes everyone, so expect it at your door too.\"),\n    L has \"c2\", \"A command-and-control server: infected machines report here. Any traffic to it from inside is serious.\",\n    L has \"phish\", \"A phishing site: a fake login or payment page.\",\n    L has \"tor\", \"A Tor relay: traffic from it hides who is behind it. Not proof of attack on its own.\",\n    L has \"scanner\", \"A scanner looking for weak spots across the internet.\",\n    L has \"malicious-ip\" and L has \"data-center\", \"A known-bad address on rented hosting, typical for scanners and attack tools.\",\n    L has \"malicious-ip\", \"A known-bad address, reported for attacks.\",\n    substring(Desc, 0, 160))\n| extend Next = case(\n    Outcome == \"Signed in: act now\", \"Someone signed in from this address. Check that user now: reset the password, revoke sessions, confirm with the person.\",\n    Outcome == \"Reached you, no case: review\", strcat(\"It reached \", strcat_array(set_difference(Where, Edgeish), \", \"), \" and nothing alerted. Open the evidence and decide; if it was before the indicator was listed, that is why.\"),\n    Outcome == \"Case raised\", strcat(\"Case #\", IncidentNumber, \" (\", Status, iff(isnotempty(Classification), strcat(\", \", Classification), \"\"), \").\"),\n    \"Stopped at the edge. Nothing to do unless it also shows up somewhere else.\");\nReached\n| extend Rank = case(Outcome == \"Signed in: act now\", 0, Outcome == \"Reached you, no case: review\", 1, Outcome == \"Case raised\", 2, 3)\n| order by Rank asc, Confidence desc, Hits desc\n| project Outcome, Indicator, [\"What it is\"] = Meaning, [\"Where it showed up\"] = strcat_array(Where, \", \"), Hits, Confidence, [\"What to do\"] = Next, [\"First seen\"] = First, [\"Last seen\"] = Last, [\"Feed name\"] = Name\n| take 250\n",
+        "size": 0,
+        "title": "Each indicator that reached you (act-now and review first)",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "noDataMessage": "No matches.",
+        "noDataMessageStyle": 2,
+        "gridSettings": {
+          "formatters": [
+            {
+              "columnMatch": "Outcome",
+              "formatter": 18,
+              "formatOptions": {
+                "thresholdsOptions": "icons",
+                "thresholdsGrid": [
+                  {
+                    "operator": "==",
+                    "thresholdValue": "Signed in: act now",
+                    "representation": "4",
+                    "text": "{0}{1}"
+                  },
+                  {
+                    "operator": "==",
+                    "thresholdValue": "Reached you, no case: review",
+                    "representation": "2",
+                    "text": "{0}{1}"
+                  },
+                  {
+                    "operator": "==",
+                    "thresholdValue": "Case raised",
+                    "representation": "Normal",
+                    "text": "{0}{1}"
+                  },
+                  {
+                    "operator": "Default",
+                    "representation": "success",
+                    "text": "{0}{1}"
+                  }
+                ]
+              }
+            },
+            {
+              "columnMatch": "Confidence",
+              "formatter": 4,
+              "formatOptions": {
+                "min": 0,
+                "max": 95,
+                "palette": "blue"
+              }
+            },
+            {
+              "columnMatch": "Hits",
+              "formatter": 8,
+              "formatOptions": {
+                "palette": "orange"
+              }
+            }
+          ],
+          "rowLimit": 250,
+          "filter": true,
+          "sortBy": []
+        }
+      }
+    },
+    {
+      "type": 1,
+      "name": "cases-header",
+      "content": {
+        "json": "---\n### Cases: what DugganUSA raised or enriched, and how they ended\nEvery case in this time range that a DugganUSA rule raised or the DUSA-Enrich-Incident playbook labeled, **open and closed**: a closed case is part of the record. Your team's closing note is shown as written. The DUSA verdict is the one given when the case was enriched: an address listed later can read not-held on an older case. Test cases (label `DUSA-test`) are left out."
+      }
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "// Every case DugganUSA raised or enriched in this window, open AND closed (closed cases are part of the record).\n// Test cases (label DUSA-test) are left out.\nlet Cases = SecurityIncident\n| where CreatedTime {TimeRange}\n| summarize arg_max(TimeGenerated, *) by IncidentNumber\n| mv-apply L = Labels on (summarize Verdict = take_anyif(tostring(L.labelName), tostring(L.labelName) startswith \"DUSA:\"),\n    IsTest = countif(tostring(L.labelName) == \"DUSA-test\") > 0, Tagged = countif(tostring(L.labelName) startswith \"DUSA\") > 0)\n| where not(IsTest) and (Tagged or Title has \"DugganUSA\" or Title startswith \"DUSA\")\n| extend IsClosed = Status == \"Closed\",\n    HoursToClose = iff(Status == \"Closed\", round(datetime_diff(\"minute\", ClosedTime, CreatedTime) / 60.0, 1), real(null)),\n    Kind = case(Title has \"repeating case pattern\", \"Repeating pattern\", Title has \"Two surfaces\", \"Edge + another surface\", Title has \"first look\", \"First look\", Title has \"email\", \"Email\", \"Indicator in your logs\");\nCases\n| summarize Cases = count(), Enriched = countif(isnotempty(Verdict)), Open = countif(not(IsClosed)), Closed = countif(IsClosed),\n    TP = countif(Classification == \"TruePositive\"), Benign = countif(Classification == \"BenignPositive\"), FP = countif(Classification == \"FalsePositive\"),\n    Median = percentile(HoursToClose, 50)\n| project Tiles = pack_array(\n    bag_pack(\"Metric\", \"Cases\", \"Value\", tostring(Cases), \"Note\", \"raised or enriched by DUSA\"),\n    bag_pack(\"Metric\", \"Enriched\", \"Value\", tostring(Enriched), \"Note\", \"verdict label added\"),\n    bag_pack(\"Metric\", \"Open\", \"Value\", tostring(Open), \"Note\", \"still to work\"),\n    bag_pack(\"Metric\", \"Closed\", \"Value\", tostring(Closed), \"Note\", strcat(TP, \" true, \", Benign, \" benign, \", FP, \" false\")),\n    bag_pack(\"Metric\", \"Median time to close\", \"Value\", iff(isnull(Median), \"-\", strcat(round(Median, 1), \" h\")), \"Note\", \"closed cases only\"))\n| mv-expand T = Tiles\n| project Metric = tostring(T.Metric), Value = tostring(T.Value), Note = tostring(T.Note)\n",
+        "size": 4,
+        "title": "",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "tiles",
+        "noDataMessage": "No DugganUSA cases in this time range.",
+        "noDataMessageStyle": 2,
+        "tileSettings": {
+          "titleContent": {
+            "columnMatch": "Metric",
+            "formatter": 1
+          },
+          "leftContent": {
+            "columnMatch": "Value",
+            "formatter": 1
+          },
+          "secondaryContent": {
+            "columnMatch": "Note",
+            "formatter": 1
+          },
+          "showBorder": true,
+          "size": "auto"
+        }
+      },
+      "name": "cases-tiles"
+    },
+    {
+      "type": 3,
+      "name": "cases-grid",
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "// Every case DugganUSA raised or enriched in this window, open AND closed (closed cases are part of the record).\n// Test cases (label DUSA-test) are left out.\nlet Cases = SecurityIncident\n| where CreatedTime {TimeRange}\n| summarize arg_max(TimeGenerated, *) by IncidentNumber\n| mv-apply L = Labels on (summarize Verdict = take_anyif(tostring(L.labelName), tostring(L.labelName) startswith \"DUSA:\"),\n    IsTest = countif(tostring(L.labelName) == \"DUSA-test\") > 0, Tagged = countif(tostring(L.labelName) startswith \"DUSA\") > 0)\n| where not(IsTest) and (Tagged or Title has \"DugganUSA\" or Title startswith \"DUSA\")\n| extend IsClosed = Status == \"Closed\",\n    HoursToClose = iff(Status == \"Closed\", round(datetime_diff(\"minute\", ClosedTime, CreatedTime) / 60.0, 1), real(null)),\n    Kind = case(Title has \"repeating case pattern\", \"Repeating pattern\", Title has \"Two surfaces\", \"Edge + another surface\", Title has \"first look\", \"First look\", Title has \"email\", \"Email\", \"Indicator in your logs\");\nCases\n| order by IsClosed asc, CreatedTime desc\n| project [\"Case\"] = IncidentNumber, Title, Kind, Severity, Status, [\"Closed as\"] = Classification, [\"DUSA verdict (when enriched)\"] = Verdict,\n    Created = CreatedTime, [\"Hours to close\"] = HoursToClose, [\"Your team's note\"] = ClassificationComment\n",
+        "size": 0,
+        "title": "Every case (open first)",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "noDataMessage": "No DugganUSA cases in this time range.",
+        "noDataMessageStyle": 2,
+        "gridSettings": {
+          "formatters": [
+            {
+              "columnMatch": "Status",
+              "formatter": 18,
+              "formatOptions": {
+                "thresholdsOptions": "icons",
+                "thresholdsGrid": [
+                  {
+                    "operator": "==",
+                    "thresholdValue": "Closed",
+                    "representation": "success",
+                    "text": "{0}{1}"
+                  },
+                  {
+                    "operator": "Default",
+                    "representation": "2",
+                    "text": "{0}{1}"
+                  }
+                ]
+              }
+            }
+          ],
+          "rowLimit": 250,
+          "filter": true,
+          "sortBy": []
+        }
+      }
+    },
+    {
+      "type": 1,
+      "content": {
+        "json": "---\n### Edge: what DugganUSA blocked for you\nDecisions from the DugganUSA edge shield in front of your sites: **blocks** (a request refused at the edge) and **canary hits** (a request for a trap path no real visitor asks for). Each row arrives enriched: whether the address is on the published feed, what we know about it, and its /24 neighbors. Blocks arrive about two hours after they happen (hourly edge sync). An empty Actor or CVE means unknown, not clean."
+      },
+      "name": "edge-header",
+      "conditionalVisibility": {
+        "parameterName": "HasEdge",
+        "comparison": "isEqualTo",
+        "value": "yes"
+      }
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "let Edge = DugganUSAEdgeDecisions_CL\n| where TimeGenerated {TimeRange}\n| extend Conf = toint(Confidence), OnFeed = tostring(OnPublishedFeed);\nEdge\n| summarize Blocks = countif(Kind == \"block\"), Canaries = countif(Kind == \"canary\"), Ips = dcount(ClientIP),\n    OnFeed = dcountif(ClientIP, OnFeed == \"True\"), FeedKnown = dcountif(ClientIP, OnFeed in (\"True\", \"False\")),\n    WithActor = dcountif(ClientIP, isnotempty(Actor)), Asns = dcount(ASN), Newest = max(TimeGenerated)\n| extend r = 1\n| join kind=inner (datatable(r:int, Order:int, Metric:string)[1,1,\"Blocked requests\",1,2,\"Canary hits\",1,3,\"Distinct attacker IPs\",1,4,\"Already on the published feed\",1,5,\"Networks (ASNs)\"]) on r\n| extend Value = case(Order == 1, Blocks, Order == 2, Canaries, Order == 3, Ips, Order == 4, OnFeed, Asns)\n| extend Note = case(Order == 1, strcat(\"newest \", format_datetime(Newest, \"yyyy-MM-dd HH:mm\"), \" UTC\"),\n    Order == 4, strcat(\"of \", tostring(FeedKnown), \" IPs with a known answer\"),\n    Order == 3, strcat(tostring(WithActor), \" with a named actor\"), \"\")\n| project Order, Metric, Value, Note | order by Order asc",
+        "size": 4,
+        "title": "",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "tiles",
+        "tileSettings": {
+          "titleContent": {
+            "columnMatch": "Metric",
+            "formatter": 1
+          },
+          "leftContent": {
+            "columnMatch": "Value",
+            "formatter": 12,
+            "formatOptions": {
+              "palette": "none"
+            },
+            "numberFormat": {
+              "unit": 17,
+              "options": {
+                "style": "decimal",
+                "maximumFractionDigits": 0
+              }
+            }
+          },
+          "secondaryContent": {
+            "columnMatch": "Note",
+            "formatter": 1
+          },
+          "showBorder": true,
+          "size": "auto"
+        }
+      },
+      "name": "edge-tiles",
+      "conditionalVisibility": {
+        "parameterName": "HasEdge",
+        "comparison": "isEqualTo",
+        "value": "yes"
+      }
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "let Edge = DugganUSAEdgeDecisions_CL\n| where TimeGenerated {TimeRange}\n| extend Conf = toint(Confidence), OnFeed = tostring(OnPublishedFeed);\nEdge\n| summarize Decisions = count() by bin(TimeGenerated, {TimeRange:grain}), Kind",
+        "size": 0,
+        "title": "Edge decisions over time",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "timechart"
+      },
+      "name": "edge-over-time",
+      "customWidth": "60",
+      "conditionalVisibility": {
+        "parameterName": "HasEdge",
+        "comparison": "isEqualTo",
+        "value": "yes"
+      }
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "let Edge = DugganUSAEdgeDecisions_CL\n| where TimeGenerated {TimeRange}\n| extend Conf = toint(Confidence), OnFeed = tostring(OnPublishedFeed);\nEdge\n| summarize Decisions = count(), IPs = dcount(ClientIP) by ASN\n| top 10 by Decisions",
+        "size": 0,
+        "title": "Where it came from (top networks)",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "barchart",
+        "chartSettings": {
+          "xColumn": "ASN",
+          "yAxis": [
+            "Decisions"
+          ],
+          "showLegend": false,
+          "seriesLabelSettings": [
+            {
+              "seriesName": "Decisions",
+              "color": "turquoise"
+            }
+          ]
+        }
+      },
+      "name": "edge-by-asn",
+      "customWidth": "40",
+      "conditionalVisibility": {
+        "parameterName": "HasEdge",
+        "comparison": "isEqualTo",
+        "value": "yes"
+      }
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "let Edge = DugganUSAEdgeDecisions_CL\n| where TimeGenerated {TimeRange}\n| extend Conf = toint(Confidence), OnFeed = tostring(OnPublishedFeed);\nEdge\n| summarize Decisions = count(), IPs = dcount(ClientIP), Hosts = make_set(Host, 3), CVE = take_any(Cve)\n    by Path, Kind, Ttp = coalesce(Ttp, Reason)\n| top 25 by Decisions",
+        "size": 0,
+        "title": "What they were after (top paths and tactics)",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "gridSettings": {
+          "formatters": [
+            {
+              "columnMatch": "Decisions",
+              "formatter": 8,
+              "formatOptions": {
+                "palette": "orange"
+              }
+            }
+          ],
+          "rowLimit": 25
+        }
+      },
+      "name": "edge-what",
+      "customWidth": "50",
+      "conditionalVisibility": {
+        "parameterName": "HasEdge",
+        "comparison": "isEqualTo",
+        "value": "yes"
+      }
+    },
+    {
+      "type": 3,
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "let Edge = DugganUSAEdgeDecisions_CL\n| where TimeGenerated {TimeRange}\n| extend Conf = toint(Confidence), OnFeed = tostring(OnPublishedFeed);\nEdge\n| summarize Decisions = count(), Kinds = make_set(Kind), LastSeen = max(TimeGenerated)\n    by ClientIP, ASN, Country, OnPublishedFeed = OnFeed, Confidence = Conf, Actor, MalwareFamily, HeldBasis, Neighbors24 = toint(Neighbors24)\n| order by Decisions desc\n| take 50",
+        "size": 0,
+        "title": "Who (enriched attacker IPs)",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "gridSettings": {
+          "formatters": [
+            {
+              "columnMatch": "Confidence",
+              "formatter": 4,
+              "formatOptions": {
+                "min": 0,
+                "max": 95,
+                "palette": "blue"
+              }
+            },
+            {
+              "columnMatch": "Decisions",
+              "formatter": 8,
+              "formatOptions": {
+                "palette": "orange"
+              }
+            }
+          ],
+          "rowLimit": 50,
+          "filter": true
+        }
+      },
+      "name": "edge-who",
+      "customWidth": "50",
+      "conditionalVisibility": {
+        "parameterName": "HasEdge",
+        "comparison": "isEqualTo",
+        "value": "yes"
+      }
+    },
+    {
+      "type": 1,
+      "content": {
+        "json": "---\n### Connect DugganUSA\nIndicators arrive through Microsoft Sentinel's built-in **Threat Intelligence - TAXII** connector. The quickest path is the **DugganUSA Threat Intelligence (via TAXII)** connector page in **Data connectors**: it has a one-step deployment where you paste your API key and choose a polling frequency. By hand, the values are:\n\n| Field | Value |\n|---|---|\n| Friendly name | `DugganUSA` |\n| API root URL | `https://analytics.dugganusa.com/api/v1/taxii/` |\n| Collection ID | `dugganusa-threat-intel` |\n| Username | any value, for example `sentinel` |\n| Password | your DugganUSA API key ([register](https://analytics.dugganusa.com/stix/register)) |\n\nIndicators expire on their own (`ValidUntil`: IPs and URLs 30 days, domains 60, file hashes 120) and are re-sent while they stay listed. Panels above count an indicator once, at its latest version."
+      },
+      "name": "connect"
+    }
+  ],
+  "fallbackResourceIds": [],
+  "fromTemplateId": "sentinel-DugganUSAThreatIntelligence",
+  "$schema": "https://github.com/Microsoft/Application-Insights-Workbooks/blob/master/schema/workbook.json"
+}

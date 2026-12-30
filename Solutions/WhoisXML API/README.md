@@ -6,7 +6,9 @@ This solution brings three WhoisXML API domain feeds into Microsoft Sentinel and
 - **Threat Intelligence**: domains WhoisXML API lists as malicious, with a threat type.
 - **Bulk Registration Risk** (typosquatting): groups of similar domains that started to resolve on the same day.
 
-It installs a codeless data connector, three custom tables, six analytics rules, three hunting queries, two example watchlists and a list of hosting platforms.
+It installs a codeless data connector, six analytics rule templates, three hunting queries, two example watchlists and a list of hosting platforms. Connecting your feeds creates three custom tables to hold them.
+
+**Setup has three steps: install the solution, connect your feeds, then create the analytics rules.** Installing and connecting do not start any rule, so do not skip the third step: without it, the feeds arrive but nothing alerts.
 
 ## Prerequisites
 
@@ -21,12 +23,32 @@ Each feed is released once a day. Rows usually reach your tables 15 to 90 minute
 
 **IP allowlist.** If your WhoisXML API account restricts its API key to an IP allowlist, add the feed service's address to that allowlist before you connect. The connector page shows the address. Requests reach WhoisXML API from that address on your behalf, so once it is on your allowlist, anyone who holds your key can retrieve your feeds through this connector. Keep the key secret. WhoisXML API will tell you before the address changes. The feed service's public status page, `https://feeds-api.whoisxmlapi.com/v1/status`, lists the current addresses and the latest release of each feed.
 
+## Install the solution
+
+You need the Microsoft Sentinel Contributor role on the workspace's resource group to install the solution and to create its rules. Connecting the feeds also needs write permission on the workspace and its resource group, because it creates tables and a data collection rule. Azure's built-in Contributor role includes that permission; Microsoft Sentinel Contributor does not.
+
+1. In Microsoft Sentinel, open **Content management** > **Content hub** and search for `WhoisXML API`.
+2. Select **WhoisXML API Domain Feeds**, then **Install**.
+
 ## Connect, change or stop feeds
 
-1. In Microsoft Sentinel, open **Data connectors**, then **WhoisXML API Domain Feeds (via Codeless Connector Framework)**.
+1. In Microsoft Sentinel, open **Configuration** > **Data connectors**, select **WhoisXML API Domain Feeds (via Codeless Connector Framework)**, then **Open connector page**. (Some Microsoft Defender portals list the connectors under **Setup & configuration** > **Data & connectors** instead, as **Classic connectors - Microsoft Sentinel**.)
 2. Enter your API key, select the feeds your subscription includes and your Newly Registered Domains 2.0 tier, then select **Connect**.
 
 The connector page does not read your feed and tier selections back after the page reloads. The **Data received** chart shows one line per feed. To change feeds or tier, or to stop a feed's ingestion, select **Disconnect**, change the selections, then select **Connect**. Disconnecting stops new rows; rows already ingested stay until their retention ends.
+
+## Create the analytics rules
+
+The solution installs its six analytics rules as templates. **A template does not run. Until you create a rule from it, it raises no alerts and reports no error, while the feeds keep arriving and Microsoft bills you for their ingestion.** After you connect your feeds, create the rules:
+
+1. In Microsoft Sentinel, open **Configuration** > **Analytics**, then the **Rule templates** tab. (Some Microsoft Defender portals list **Analytics** under **Investigation & response** > **Detection** instead.)
+2. Select one of the six rules whose names start with `WhoisXML API`, then select **Create rule**. If a note says that a data source is missing, create the rule anyway: it can alert once its feed and logs arrive.
+3. In the wizard, check that **Status** is **Enabled**, and leave the **Set rule logic** step as it is, because each query is written for its hourly schedule. On the **Review + create** step, wait for "Validation passed", then select **Save**. If saving reports a timeout, look for the rule on the **Active rules** tab before you save it again.
+4. Repeat steps 2 and 3 for each of the six rules, then check that all six are on the **Active rules** tab and enabled.
+
+A rule can alert only when your workspace has rows from the feed it reads and the logs it joins (see "Analytics rules and hunting queries"; for the endpoint or proxy rule, any one of its three log sources is enough). The three rules on newly registered domains read Newly Registered Domains 2.0, the two on threat intelligence domains read Threat Intelligence, and the brand-lookalike rule reads Bulk Registration Risk and your brand keywords (see "Watchlists").
+
+See also Microsoft's page [Create scheduled analytics rules from templates](https://learn.microsoft.com/azure/sentinel/create-analytics-rule-from-template).
 
 ## Tables
 
@@ -158,7 +180,7 @@ The brand-lookalike rule raises nothing until `WhoisXMLBrandKeywordsCustom` has 
 
 ## Analytics rules and hunting queries
 
-All rules run hourly over the last 14 days of feed data, and incidents are grouped per domain per day.
+The rules run only after you create them (see "Create the analytics rules"). Each one then runs hourly and checks newly arrived logs, going back three hours at most, against the last 14 days of feed data. Incidents are grouped per domain per day.
 
 **Saving a rule in a very large network.** Microsoft Sentinel runs a rule's query when you save it. Where the network looks up millions of distinct DNS names an hour, saving can report a timeout even though the rule was saved, so refresh the rule list before you save it again.
 
@@ -201,6 +223,7 @@ Common failures:
 
 - **Your key is not entitled to a feed or tier.** The feed's polls fail and `SentinelHealth` records it; Connect may also report it, naming the Newly Registered Domains 2.0 tier tested. Disconnect, select the feeds and tier your subscription includes, then Connect.
 - **IP allowlist.** Add the feed service's address to your WhoisXML API allowlist (see "How the connector works").
+- **Rows arrive but nothing alerts.** Check that the rules are on the **Active rules** tab and enabled (see "Create the analytics rules"). The templates alone never run.
 - **No new rows for more than a day.** Check the feed's latest release on the status page above.
 
 ## Support

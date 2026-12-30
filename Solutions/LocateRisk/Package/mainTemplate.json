@@ -1,0 +1,1843 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "author": "LocateRisk - support@locaterisk.com",
+    "comments": "Solution template for LocateRisk"
+  },
+  "parameters": {
+    "location": {
+      "type": "string",
+      "minLength": 1,
+      "defaultValue": "[resourceGroup().location]",
+      "metadata": {
+        "description": "Not used, but needed to pass arm-ttk test `Location-Should-Not-Be-Hardcoded`.  We instead use the `workspace-location` which is derived from the LA workspace"
+      }
+    },
+    "workspace-location": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "[concat('Region to deploy solution resources -- separate from location selection',parameters('location'))]"
+      }
+    },
+    "workspace": {
+      "defaultValue": "",
+      "type": "string",
+      "metadata": {
+        "description": "Workspace name for Log Analytics where Microsoft Sentinel is setup"
+      }
+    },
+    "resourceGroupName": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().name]",
+      "metadata": {
+        "description": "resource group name where Microsoft Sentinel is setup"
+      }
+    },
+    "subscription": {
+      "type": "string",
+      "defaultValue": "[last(split(subscription().id, '/'))]",
+      "metadata": {
+        "description": "subscription id where Microsoft Sentinel is setup"
+      }
+    },
+    "workbook1-name": {
+      "type": "string",
+      "defaultValue": "LocateRisk External Attack Surface",
+      "minLength": 1,
+      "metadata": {
+        "description": "Name for the workbook"
+      }
+    },
+    "DeployAnalyticsRule": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the Microsoft Sentinel analytic rules carried by this solution (ContentKind AnalyticsRule and its AnalyticsRuleTemplate registration face)."
+      }
+    },
+    "DeployWorkbook": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the Microsoft Sentinel workbook content and its Content Hub registration carried by this solution (ContentKind Workbook and WorkbookTemplate)."
+      }
+    },
+    "DeployDataConnector": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the data connectors carried by this solution, together with their metadata and catalog entries (ContentKind DataConnector, ResourceDataConnector and DataType)."
+      }
+    },
+    "DeployHuntingQuery": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the Microsoft Sentinel hunting queries carried by this solution."
+      }
+    },
+    "DeployParser": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the parsers and their registrations carried by this solution."
+      }
+    }
+  },
+  "variables": {
+    "email": "support@locaterisk.com",
+    "_email": "[variables('email')]",
+    "_solutionName": "LocateRisk",
+    "_solutionVersion": "3.2.2",
+    "solutionId": "locaterisk.azure-sentinel-solution-locaterisk",
+    "_solutionId": "[variables('solutionId')]",
+    "workspaceResourceId": "[resourceId('microsoft.OperationalInsights/Workspaces', parameters('workspace'))]",
+    "dataConnectorCCPVersion": "3.2.2",
+    "_dataConnectorContentIdConnectorDefinition1": "LocateRiskPush",
+    "dataConnectorTemplateNameConnectorDefinition1": "[concat(parameters('workspace'),'-dc-',uniquestring(variables('_dataConnectorContentIdConnectorDefinition1')))]",
+    "_dataConnectorContentIdConnections1": "LocateRiskPushConnections",
+    "dataConnectorTemplateNameConnections1": "[concat(parameters('workspace'),'-dc-',uniquestring(variables('_dataConnectorContentIdConnections1')))]",
+    "blanks": "[replace('b', 'b', '')]",
+    "parserObject1": {
+      "_parserName1": "[concat(parameters('workspace'),'/','LocateRiskFindings')]",
+      "_parserId1": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'LocateRiskFindings')]",
+      "parserTemplateSpecName1": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-pr-',uniquestring('LocateRiskFindings-Parser')))]",
+      "parserVersion1": "1.0.0",
+      "parserContentId1": "LocateRiskFindings-Parser"
+    },
+    "analyticRuleObject1": {
+      "analyticRuleVersion1": "1.0.0",
+      "_analyticRulecontentId1": "2b5a7da0-d5c5-4c63-9486-9d776ee71c9d",
+      "analyticRuleId1": "[resourceId('Microsoft.SecurityInsights/AlertRuleTemplates', '2b5a7da0-d5c5-4c63-9486-9d776ee71c9d')]",
+      "analyticRuleTemplateSpecName1": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-ar-',uniquestring('2b5a7da0-d5c5-4c63-9486-9d776ee71c9d')))]",
+      "_analyticRulecontentProductId1": "[concat(take(variables('_solutionId'),50),'-','ar','-', uniqueString(concat(variables('_solutionId'),'-','AnalyticsRule','-','2b5a7da0-d5c5-4c63-9486-9d776ee71c9d','-', '1.0.0')))]"
+    },
+    "analyticRuleObject2": {
+      "analyticRuleVersion2": "1.0.0",
+      "_analyticRulecontentId2": "b0c3795b-1439-4b55-bc5d-45e5f804eb27",
+      "analyticRuleId2": "[resourceId('Microsoft.SecurityInsights/AlertRuleTemplates', 'b0c3795b-1439-4b55-bc5d-45e5f804eb27')]",
+      "analyticRuleTemplateSpecName2": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-ar-',uniquestring('b0c3795b-1439-4b55-bc5d-45e5f804eb27')))]",
+      "_analyticRulecontentProductId2": "[concat(take(variables('_solutionId'),50),'-','ar','-', uniqueString(concat(variables('_solutionId'),'-','AnalyticsRule','-','b0c3795b-1439-4b55-bc5d-45e5f804eb27','-', '1.0.0')))]"
+    },
+    "analyticRuleObject3": {
+      "analyticRuleVersion3": "1.0.0",
+      "_analyticRulecontentId3": "012e0c14-14b1-4400-824c-70cee01e6417",
+      "analyticRuleId3": "[resourceId('Microsoft.SecurityInsights/AlertRuleTemplates', '012e0c14-14b1-4400-824c-70cee01e6417')]",
+      "analyticRuleTemplateSpecName3": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-ar-',uniquestring('012e0c14-14b1-4400-824c-70cee01e6417')))]",
+      "_analyticRulecontentProductId3": "[concat(take(variables('_solutionId'),50),'-','ar','-', uniqueString(concat(variables('_solutionId'),'-','AnalyticsRule','-','012e0c14-14b1-4400-824c-70cee01e6417','-', '1.0.0')))]"
+    },
+    "huntingQueryObject1": {
+      "huntingQueryVersion1": "1.0.0",
+      "_huntingQuerycontentId1": "8c44a698-aad1-49c5-a12d-2a4bb9a45253",
+      "huntingQueryTemplateSpecName1": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-hq-',uniquestring('8c44a698-aad1-49c5-a12d-2a4bb9a45253')))]"
+    },
+    "huntingQueryObject2": {
+      "huntingQueryVersion2": "1.0.0",
+      "_huntingQuerycontentId2": "b97516bc-ffc8-4b63-a48b-02ce6086bd05",
+      "huntingQueryTemplateSpecName2": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-hq-',uniquestring('b97516bc-ffc8-4b63-a48b-02ce6086bd05')))]"
+    },
+    "workbookVersion1": "1.0.0",
+    "workbookContentId1": "LocateRiskEASMWorkbook",
+    "workbookId1": "[resourceId('Microsoft.Insights/workbooks', variables('workbookContentId1'))]",
+    "workbookTemplateSpecName1": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-wb-',uniquestring(variables('_workbookContentId1'))))]",
+    "_workbookContentId1": "[variables('workbookContentId1')]",
+    "_workbookcontentProductId1": "[concat(take(variables('_solutionId'),50),'-','wb','-', uniqueString(concat(variables('_solutionId'),'-','Workbook','-',variables('_workbookContentId1'),'-', variables('workbookVersion1'))))]",
+    "_solutioncontentProductId": "[concat(take(variables('_solutionId'),50),'-','sl','-', uniqueString(concat(variables('_solutionId'),'-','Solution','-',variables('_solutionId'),'-', variables('_solutionVersion'))))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('dataConnectorTemplateNameConnectorDefinition1'), variables('dataConnectorCCPVersion'))]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+        "displayName": "LocateRisk External Attack Surface (Push)",
+        "contentKind": "DataConnector",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('dataConnectorCCPVersion')]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',variables('_dataConnectorContentIdConnectorDefinition1'))]",
+              "apiVersion": "2022-09-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectorDefinitions",
+              "location": "[parameters('workspace-location')]",
+              "kind": "Customizable",
+              "properties": {
+                "connectorUiConfig": {
+                  "id": "LocateRiskPush",
+                  "title": "LocateRisk External Attack Surface (Push)",
+                  "publisher": "LocateRisk",
+                  "descriptionMarkdown": "The [LocateRisk](https://www.locaterisk.com) connector sends the findings of the LocateRisk External Attack Surface Management (EASM) platform to Microsoft Sentinel. After every scan, LocateRisk pushes the findings that are new since the last successful push (exposed services, outdated software with known vulnerabilities, certificate and TLS issues, DNS and web misconfigurations) into the `LocateRiskFindings_CL` table, using the Codeless Connector Framework (CCF) Push pattern and the Azure Monitor Logs Ingestion API.",
+                  "graphQueries": [
+                    {
+                      "metricName": "LocateRisk findings",
+                      "legend": "LocateRiskFindings_CL",
+                      "baseQuery": "LocateRiskFindings_CL"
+                    }
+                  ],
+                  "sampleQueries": [
+                    {
+                      "description": "High risk findings (risk 4 or 5) of the last 7 days",
+                      "query": "LocateRiskFindings_CL\n| where TimeGenerated > ago(7d)\n| where Risk >= 4 and not(FalsePositive)\n| project TimeGenerated, Domain, Ip, Location, FindingType, FindingId, Risk, Details, Link\n| order by Risk desc"
+                    },
+                    {
+                      "description": "Findings per category",
+                      "query": "LocateRiskFindings_CL\n| where not(FalsePositive)\n| summarize Findings = count() by FindingType\n| order by Findings desc"
+                    },
+                    {
+                      "description": "Systems with the most high risk findings",
+                      "query": "LocateRiskFindings_CL\n| where Risk >= 4 and not(FalsePositive)\n| summarize Findings = count(), Types = make_set(FindingType) by Ip, Location\n| order by Findings desc"
+                    }
+                  ],
+                  "dataTypes": [
+                    {
+                      "name": "LocateRiskFindings_CL",
+                      "lastDataReceivedQuery": "LocateRiskFindings_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+                    }
+                  ],
+                  "connectivityCriteria": [
+                    {
+                      "type": "IsConnectedQuery",
+                      "value": [
+                        "LocateRiskFindings_CL\n| summarize LastLogReceived = max(TimeGenerated)\n| project IsConnected = LastLogReceived > ago(120d)"
+                      ]
+                    }
+                  ],
+                  "availability": {
+                    "status": 1
+                  },
+                  "permissions": {
+                    "resourceProvider": [
+                      {
+                        "provider": "Microsoft.OperationalInsights/workspaces",
+                        "permissionsDisplayText": "read and write permissions are required.",
+                        "providerDisplayName": "Workspace",
+                        "scope": "Workspace",
+                        "requiredPermissions": {
+                          "write": true,
+                          "read": true,
+                          "delete": true
+                        }
+                      }
+                    ],
+                    "customs": [
+                      {
+                        "name": "Microsoft Entra",
+                        "description": "Permission to create an app registration in Microsoft Entra ID. Typically requires Entra ID Application Developer role or higher."
+                      },
+                      {
+                        "name": "Microsoft Azure",
+                        "description": "Permission to assign the Monitoring Metrics Publisher role on the data collection rule (DCR). Typically requires Azure RBAC Owner or User Access Administrator role."
+                      },
+                      {
+                        "name": "LocateRisk",
+                        "description": "A LocateRisk analysis and a user who may change its settings."
+                      }
+                    ]
+                  },
+                  "instructionSteps": [
+                    {
+                      "title": "1. Deploy connector resources",
+                      "description": "Creates everything LocateRisk needs to send findings to this workspace.",
+                      "instructions": [
+                        {
+                          "type": "Markdown",
+                          "parameters": {
+                            "content": "#### Automated configuration\nClicking **Deploy** creates:\n- the custom table `LocateRiskFindings_CL`\n- a Data Collection Rule (DCR) with the stream `Custom-LocateRiskFindings`\n- the Data Collection Endpoint (DCE) used for ingestion\n- a Microsoft Entra application with a client secret\n- the `Monitoring Metrics Publisher` role assignment on the DCR\n\n**Important:** Copy the client secret while the deployment is running. It is shown only once and is no longer visible after the deployment has finished. If you missed it, create a new client secret for the application in Microsoft Entra ID.\n\n**Note:** Deploy the connector from the Azure portal. Deployment from the Microsoft Defender portal is currently not supported for push connectors."
+                          }
+                        },
+                        {
+                          "type": "DeployPushConnectorButton",
+                          "parameters": {
+                            "label": "Deploy LocateRisk push connector resources",
+                            "applicationDisplayName": "LocateRisk Sentinel Push Connector"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "title": "2. Configure LocateRisk",
+                      "description": "In LocateRisk, open the analysis, go to the notification settings and enter the following values under Microsoft Sentinel. LocateRisk then sends the findings of the latest scan right away and the new findings after every scan.",
+                      "instructions": [
+                        {
+                          "type": "CopyableLabel",
+                          "parameters": {
+                            "label": "Tenant ID (Directory ID)",
+                            "fillWith": [
+                              "TenantId"
+                            ]
+                          }
+                        },
+                        {
+                          "type": "CopyableLabel",
+                          "parameters": {
+                            "label": "Application (Client) ID",
+                            "fillWith": [
+                              "ApplicationId"
+                            ],
+                            "placeholder": "Deploy push connector to get the Application ID"
+                          }
+                        },
+                        {
+                          "type": "CopyableLabel",
+                          "parameters": {
+                            "label": "Client Secret",
+                            "fillWith": [
+                              "ApplicationSecret"
+                            ],
+                            "placeholder": "Deploy push connector to get the Client Secret"
+                          }
+                        },
+                        {
+                          "type": "CopyableLabel",
+                          "parameters": {
+                            "label": "Data Collection Endpoint URI",
+                            "fillWith": [
+                              "DataCollectionEndpoint"
+                            ],
+                            "placeholder": "Deploy push connector to get the DCE URI"
+                          }
+                        },
+                        {
+                          "type": "CopyableLabel",
+                          "parameters": {
+                            "label": "Data Collection Rule Immutable ID",
+                            "fillWith": [
+                              "DataCollectionRuleId"
+                            ],
+                            "placeholder": "Deploy push connector to get the DCR Immutable ID"
+                          }
+                        },
+                        {
+                          "type": "CopyableLabel",
+                          "parameters": {
+                            "label": "Stream Name",
+                            "value": "Custom-LocateRiskFindings"
+                          }
+                        },
+                        {
+                          "type": "Markdown",
+                          "parameters": {
+                            "content": "The client secret is valid for 2 years. LocateRisk reminds you before it expires. To renew it, revoke the access and deploy the connector again, then enter the new values in LocateRisk."
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "title": "3. Verify data ingestion",
+                      "description": "Confirm that findings arrive in the workspace.",
+                      "instructions": [
+                        {
+                          "type": "Markdown",
+                          "parameters": {
+                            "content": "The first data of a new table can take 5 to 10 minutes to appear. Then run:\n\n```kql\nLocateRiskFindings_CL\n| summarize Findings = count() by FindingType\n```"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              },
+              "condition": "[parameters('DeployDataConnector')]"
+            },
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnectorDefinition1')))]",
+              "apiVersion": "2022-01-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "properties": {
+                "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectorDefinitions', variables('_dataConnectorContentIdConnectorDefinition1'))]",
+                "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+                "kind": "DataConnector",
+                "version": "[variables('dataConnectorCCPVersion')]",
+                "source": {
+                  "sourceId": "[variables('_solutionId')]",
+                  "name": "[variables('_solutionName')]",
+                  "kind": "Solution"
+                },
+                "author": {
+                  "name": "LocateRisk",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "LocateRisk",
+                  "tier": "Partner",
+                  "email": "support@locaterisk.com",
+                  "link": "https://www.locaterisk.com"
+                },
+                "dependencies": {
+                  "criteria": [
+                    {
+                      "version": "[variables('dataConnectorCCPVersion')]",
+                      "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+                      "kind": "ResourcesDataConnector"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "LocateRiskPushDCR",
+              "apiVersion": "2022-06-01",
+              "type": "Microsoft.Insights/dataCollectionRules",
+              "location": "[parameters('workspace-location')]",
+              "kind": "[variables('blanks')]",
+              "properties": {
+                "dataCollectionEndpointId": "[resourceId(parameters('subscription'), parameters('resourceGroupName'), 'Microsoft.Insights/dataCollectionEndpoints', parameters('workspace'))]",
+                "streamDeclarations": {
+                  "Custom-LocateRiskFindings": {
+                    "columns": [
+                      {
+                        "name": "TimeGenerated",
+                        "type": "datetime"
+                      },
+                      {
+                        "name": "ScanDate",
+                        "type": "datetime"
+                      },
+                      {
+                        "name": "ScanId",
+                        "type": "string"
+                      },
+                      {
+                        "name": "TaskId",
+                        "type": "string"
+                      },
+                      {
+                        "name": "Domain",
+                        "type": "string"
+                      },
+                      {
+                        "name": "Risk",
+                        "type": "real"
+                      },
+                      {
+                        "name": "Ip",
+                        "type": "string"
+                      },
+                      {
+                        "name": "Location",
+                        "type": "string"
+                      },
+                      {
+                        "name": "FindingType",
+                        "type": "string"
+                      },
+                      {
+                        "name": "FindingId",
+                        "type": "string"
+                      },
+                      {
+                        "name": "Details",
+                        "type": "string"
+                      },
+                      {
+                        "name": "FalsePositive",
+                        "type": "boolean"
+                      },
+                      {
+                        "name": "Contact",
+                        "type": "string"
+                      },
+                      {
+                        "name": "Comment",
+                        "type": "string"
+                      },
+                      {
+                        "name": "Tags",
+                        "type": "string"
+                      },
+                      {
+                        "name": "Uid",
+                        "type": "string"
+                      },
+                      {
+                        "name": "Link",
+                        "type": "string"
+                      }
+                    ]
+                  }
+                },
+                "destinations": {
+                  "logAnalytics": [
+                    {
+                      "workspaceResourceId": "[variables('workspaceResourceId')]",
+                      "name": "clv2ws1"
+                    }
+                  ]
+                },
+                "dataFlows": [
+                  {
+                    "streams": [
+                      "Custom-LocateRiskFindings"
+                    ],
+                    "destinations": [
+                      "clv2ws1"
+                    ],
+                    "transformKql": "source",
+                    "outputStream": "Custom-LocateRiskFindings_CL"
+                  }
+                ]
+              }
+            },
+            {
+              "name": "LocateRiskFindings_CL",
+              "apiVersion": "2022-10-01",
+              "type": "Microsoft.OperationalInsights/workspaces/tables",
+              "location": "[parameters('workspace-location')]",
+              "kind": null,
+              "properties": {
+                "schema": {
+                  "name": "LocateRiskFindings_CL",
+                  "description": "External attack surface findings sent by LocateRisk: one row per finding and scan, with the affected system, category, severity and a link back to LocateRisk.",
+                  "columns": [
+                    {
+                      "name": "TimeGenerated",
+                      "type": "datetime",
+                      "description": "Time the finding was sent to Microsoft Sentinel"
+                    },
+                    {
+                      "name": "ScanDate",
+                      "type": "datetime",
+                      "description": "Time of the LocateRisk scan"
+                    },
+                    {
+                      "name": "ScanId",
+                      "type": "string",
+                      "description": "LocateRisk scan id"
+                    },
+                    {
+                      "name": "TaskId",
+                      "type": "string",
+                      "description": "LocateRisk analysis id"
+                    },
+                    {
+                      "name": "Domain",
+                      "type": "string",
+                      "description": "Main domain of the analysis"
+                    },
+                    {
+                      "name": "Risk",
+                      "type": "real",
+                      "description": "Grade of the finding from 0 to 5, higher is worse"
+                    },
+                    {
+                      "name": "Ip",
+                      "type": "string",
+                      "description": "IP address of the affected system"
+                    },
+                    {
+                      "name": "Location",
+                      "type": "string",
+                      "description": "Host names, URLs or ports on the IP"
+                    },
+                    {
+                      "name": "FindingType",
+                      "type": "string",
+                      "description": "Finding category, for example network, app, ssl, web, dns"
+                    },
+                    {
+                      "name": "FindingId",
+                      "type": "string",
+                      "description": "Finding identifier, for example 3389/tcp_ms-wbt-server"
+                    },
+                    {
+                      "name": "Details",
+                      "type": "string",
+                      "description": "Readable description of the finding"
+                    },
+                    {
+                      "name": "FalsePositive",
+                      "type": "boolean",
+                      "description": "Marked as false positive in LocateRisk"
+                    },
+                    {
+                      "name": "Contact",
+                      "type": "string",
+                      "description": "Responsible contact set in LocateRisk"
+                    },
+                    {
+                      "name": "Comment",
+                      "type": "string",
+                      "description": "Comment or justification set in LocateRisk"
+                    },
+                    {
+                      "name": "Tags",
+                      "type": "string",
+                      "description": "Tags and tag groups of the system"
+                    },
+                    {
+                      "name": "Uid",
+                      "type": "string",
+                      "description": "Stable id of the finding on this system"
+                    },
+                    {
+                      "name": "Link",
+                      "type": "string",
+                      "description": "Link to the system in the LocateRisk report"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "contentProductId": "[concat(take(variables('_solutionId'), 50),'-','dc','-', uniqueString(concat(variables('_solutionId'),'-','DataConnector','-',variables('_dataConnectorContentIdConnectorDefinition1'),'-', variables('dataConnectorCCPVersion'))))]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "version": "[variables('dataConnectorCCPVersion')]"
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',variables('_dataConnectorContentIdConnectorDefinition1'))]",
+      "apiVersion": "2022-09-01-preview",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectorDefinitions",
+      "location": "[parameters('workspace-location')]",
+      "kind": "Customizable",
+      "properties": {
+        "connectorUiConfig": {
+          "id": "LocateRiskPush",
+          "title": "LocateRisk External Attack Surface (Push)",
+          "publisher": "LocateRisk",
+          "descriptionMarkdown": "The [LocateRisk](https://www.locaterisk.com) connector sends the findings of the LocateRisk External Attack Surface Management (EASM) platform to Microsoft Sentinel. After every scan, LocateRisk pushes the findings that are new since the last successful push (exposed services, outdated software with known vulnerabilities, certificate and TLS issues, DNS and web misconfigurations) into the `LocateRiskFindings_CL` table, using the Codeless Connector Framework (CCF) Push pattern and the Azure Monitor Logs Ingestion API.",
+          "graphQueries": [
+            {
+              "metricName": "LocateRisk findings",
+              "legend": "LocateRiskFindings_CL",
+              "baseQuery": "LocateRiskFindings_CL"
+            }
+          ],
+          "sampleQueries": [
+            {
+              "description": "High risk findings (risk 4 or 5) of the last 7 days",
+              "query": "LocateRiskFindings_CL\n| where TimeGenerated > ago(7d)\n| where Risk >= 4 and not(FalsePositive)\n| project TimeGenerated, Domain, Ip, Location, FindingType, FindingId, Risk, Details, Link\n| order by Risk desc"
+            },
+            {
+              "description": "Findings per category",
+              "query": "LocateRiskFindings_CL\n| where not(FalsePositive)\n| summarize Findings = count() by FindingType\n| order by Findings desc"
+            },
+            {
+              "description": "Systems with the most high risk findings",
+              "query": "LocateRiskFindings_CL\n| where Risk >= 4 and not(FalsePositive)\n| summarize Findings = count(), Types = make_set(FindingType) by Ip, Location\n| order by Findings desc"
+            }
+          ],
+          "dataTypes": [
+            {
+              "name": "LocateRiskFindings_CL",
+              "lastDataReceivedQuery": "LocateRiskFindings_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+            }
+          ],
+          "connectivityCriteria": [
+            {
+              "type": "IsConnectedQuery",
+              "value": [
+                "LocateRiskFindings_CL\n| summarize LastLogReceived = max(TimeGenerated)\n| project IsConnected = LastLogReceived > ago(120d)"
+              ]
+            }
+          ],
+          "availability": {
+            "status": 1
+          },
+          "permissions": {
+            "resourceProvider": [
+              {
+                "provider": "Microsoft.OperationalInsights/workspaces",
+                "permissionsDisplayText": "read and write permissions are required.",
+                "providerDisplayName": "Workspace",
+                "scope": "Workspace",
+                "requiredPermissions": {
+                  "write": true,
+                  "read": true,
+                  "delete": true
+                }
+              }
+            ],
+            "customs": [
+              {
+                "name": "Microsoft Entra",
+                "description": "Permission to create an app registration in Microsoft Entra ID. Typically requires Entra ID Application Developer role or higher."
+              },
+              {
+                "name": "Microsoft Azure",
+                "description": "Permission to assign the Monitoring Metrics Publisher role on the data collection rule (DCR). Typically requires Azure RBAC Owner or User Access Administrator role."
+              },
+              {
+                "name": "LocateRisk",
+                "description": "A LocateRisk analysis and a user who may change its settings."
+              }
+            ]
+          },
+          "instructionSteps": [
+            {
+              "title": "1. Deploy connector resources",
+              "description": "Creates everything LocateRisk needs to send findings to this workspace.",
+              "instructions": [
+                {
+                  "type": "Markdown",
+                  "parameters": {
+                    "content": "#### Automated configuration\nClicking **Deploy** creates:\n- the custom table `LocateRiskFindings_CL`\n- a Data Collection Rule (DCR) with the stream `Custom-LocateRiskFindings`\n- the Data Collection Endpoint (DCE) used for ingestion\n- a Microsoft Entra application with a client secret\n- the `Monitoring Metrics Publisher` role assignment on the DCR\n\n**Important:** Copy the client secret while the deployment is running. It is shown only once and is no longer visible after the deployment has finished. If you missed it, create a new client secret for the application in Microsoft Entra ID.\n\n**Note:** Deploy the connector from the Azure portal. Deployment from the Microsoft Defender portal is currently not supported for push connectors."
+                  }
+                },
+                {
+                  "type": "DeployPushConnectorButton",
+                  "parameters": {
+                    "label": "Deploy LocateRisk push connector resources",
+                    "applicationDisplayName": "LocateRisk Sentinel Push Connector"
+                  }
+                }
+              ]
+            },
+            {
+              "title": "2. Configure LocateRisk",
+              "description": "In LocateRisk, open the analysis, go to the notification settings and enter the following values under Microsoft Sentinel. LocateRisk then sends the findings of the latest scan right away and the new findings after every scan.",
+              "instructions": [
+                {
+                  "type": "CopyableLabel",
+                  "parameters": {
+                    "label": "Tenant ID (Directory ID)",
+                    "fillWith": [
+                      "TenantId"
+                    ]
+                  }
+                },
+                {
+                  "type": "CopyableLabel",
+                  "parameters": {
+                    "label": "Application (Client) ID",
+                    "fillWith": [
+                      "ApplicationId"
+                    ],
+                    "placeholder": "Deploy push connector to get the Application ID"
+                  }
+                },
+                {
+                  "type": "CopyableLabel",
+                  "parameters": {
+                    "label": "Client Secret",
+                    "fillWith": [
+                      "ApplicationSecret"
+                    ],
+                    "placeholder": "Deploy push connector to get the Client Secret"
+                  }
+                },
+                {
+                  "type": "CopyableLabel",
+                  "parameters": {
+                    "label": "Data Collection Endpoint URI",
+                    "fillWith": [
+                      "DataCollectionEndpoint"
+                    ],
+                    "placeholder": "Deploy push connector to get the DCE URI"
+                  }
+                },
+                {
+                  "type": "CopyableLabel",
+                  "parameters": {
+                    "label": "Data Collection Rule Immutable ID",
+                    "fillWith": [
+                      "DataCollectionRuleId"
+                    ],
+                    "placeholder": "Deploy push connector to get the DCR Immutable ID"
+                  }
+                },
+                {
+                  "type": "CopyableLabel",
+                  "parameters": {
+                    "label": "Stream Name",
+                    "value": "Custom-LocateRiskFindings"
+                  }
+                },
+                {
+                  "type": "Markdown",
+                  "parameters": {
+                    "content": "The client secret is valid for 2 years. LocateRisk reminds you before it expires. To renew it, revoke the access and deploy the connector again, then enter the new values in LocateRisk."
+                  }
+                }
+              ]
+            },
+            {
+              "title": "3. Verify data ingestion",
+              "description": "Confirm that findings arrive in the workspace.",
+              "instructions": [
+                {
+                  "type": "Markdown",
+                  "parameters": {
+                    "content": "The first data of a new table can take 5 to 10 minutes to appear. Then run:\n\n```kql\nLocateRiskFindings_CL\n| summarize Findings = count() by FindingType\n```"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnectorDefinition1')))]",
+      "apiVersion": "2022-01-01-preview",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+      "properties": {
+        "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectorDefinitions', variables('_dataConnectorContentIdConnectorDefinition1'))]",
+        "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+        "kind": "DataConnector",
+        "version": "[variables('dataConnectorCCPVersion')]",
+        "source": {
+          "sourceId": "[variables('_solutionId')]",
+          "name": "[variables('_solutionName')]",
+          "kind": "Solution"
+        },
+        "author": {
+          "name": "LocateRisk",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "LocateRisk",
+          "tier": "Partner",
+          "email": "support@locaterisk.com",
+          "link": "https://www.locaterisk.com"
+        },
+        "dependencies": {
+          "criteria": [
+            {
+              "version": "[variables('dataConnectorCCPVersion')]",
+              "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+              "kind": "ResourcesDataConnector"
+            }
+          ]
+        }
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('dataConnectorTemplateNameConnections1'), variables('dataConnectorCCPVersion'))]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+        "displayName": "LocateRisk External Attack Surface (Push)",
+        "contentKind": "ResourcesDataConnector",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('dataConnectorCCPVersion')]",
+          "parameters": {
+            "guidValue": {
+              "defaultValue": "[[newGuid()]",
+              "type": "securestring"
+            },
+            "innerWorkspace": {
+              "defaultValue": "[parameters('workspace')]",
+              "type": "securestring"
+            },
+            "auth": {
+              "type": "object",
+              "defaultValue": {
+                "appId": "[[parameters('auth').appId]]",
+                "servicePrincipalId": "[[parameters('auth').servicePrincipalId]]"
+              }
+            },
+            "connectorDefinitionName": {
+              "defaultValue": "LocateRisk External Attack Surface (Push)",
+              "type": "securestring",
+              "minLength": 1
+            },
+            "workspace": {
+              "defaultValue": "[parameters('workspace')]",
+              "type": "securestring"
+            },
+            "dcrConfig": {
+              "defaultValue": {
+                "dataCollectionEndpoint": "data collection Endpoint",
+                "dataCollectionRuleImmutableId": "data collection rule immutableId"
+              },
+              "type": "object"
+            }
+          },
+          "variables": {
+            "_dataConnectorContentIdConnections1": "[variables('_dataConnectorContentIdConnections1')]"
+          },
+          "resources": [
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnections1')))]",
+              "apiVersion": "2022-01-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "properties": {
+                "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectors', variables('_dataConnectorContentIdConnections1'))]",
+                "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+                "kind": "ResourcesDataConnector",
+                "version": "[variables('dataConnectorCCPVersion')]",
+                "source": {
+                  "sourceId": "[variables('_solutionId')]",
+                  "name": "[variables('_solutionName')]",
+                  "kind": "Solution"
+                },
+                "author": {
+                  "name": "LocateRisk",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "LocateRisk",
+                  "tier": "Partner",
+                  "email": "support@locaterisk.com",
+                  "link": "https://www.locaterisk.com"
+                }
+              }
+            },
+            {
+              "name": "[[concat(parameters('innerWorkspace'),'/Microsoft.SecurityInsights/', 'LocateRiskPushConnector', parameters('guidValue'))]",
+              "apiVersion": "2023-02-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectors",
+              "location": "[parameters('workspace-location')]",
+              "kind": "Push",
+              "properties": {
+                "connectorDefinitionName": "LocateRiskPush",
+                "dcrConfig": {
+                  "streamName": "Custom-LocateRiskFindings",
+                  "dataCollectionEndpoint": "[[parameters('dcrConfig').dataCollectionEndpoint]",
+                  "dataCollectionRuleImmutableId": "[[parameters('dcrConfig').dataCollectionRuleImmutableId]"
+                },
+                "auth": {
+                  "type": "Push",
+                  "AppId": "[[parameters('auth').appId]",
+                  "ServicePrincipalId": "[[parameters('auth').servicePrincipalId]"
+                },
+                "request": {
+                  "RetryCount": 1
+                },
+                "response": {
+                  "eventsJsonPaths": [
+                    "$"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "contentProductId": "[concat(take(variables('_solutionId'), 50),'-','rdc','-', uniqueString(concat(variables('_solutionId'),'-','ResourcesDataConnector','-',variables('_dataConnectorContentIdConnections1'),'-', variables('dataConnectorCCPVersion'))))]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "version": "[variables('dataConnectorCCPVersion')]"
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('parserObject1').parserTemplateSpecName1]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "LocateRiskFindings Data Parser with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('parserObject1').parserVersion1]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "name": "[variables('parserObject1')._parserName1]",
+              "apiVersion": "2025-07-01",
+              "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "eTag": "*",
+                "displayName": "Parser for LocateRisk findings",
+                "category": "Microsoft Sentinel Parser",
+                "functionAlias": "LocateRiskFindings",
+                "query": "// One row per finding and system. LocateRisk sends a finding when it first appears in a\n// scan; a full resend (for example after the connector was set up again) can repeat it.\n// The parser keeps the first time each finding was received and adds parsed helper columns.\nLocateRiskFindings_CL\n| summarize arg_min(TimeGenerated, *) by TaskId, Uid\n| extend FirstSeen = TimeGenerated\n| extend Hostnames = split(Location, ', ')\n| extend Port = toint(extract(@'^(\\d+)/(tcp|udp)', 1, FindingId))\n| extend Severity = case(Risk >= 4, 'High', Risk >= 3, 'Medium', Risk >= 1, 'Low', 'Informational')\n| project TimeGenerated, FirstSeen, ScanDate, ScanId, TaskId, Domain, Ip, Hostnames, Location, Port,\n    FindingType, FindingId, Risk, Severity, Details, FalsePositive, Contact, Comment, Tags, Uid, Link\n",
+                "functionParameters": "",
+                "version": 2,
+                "tags": [
+                  {
+                    "name": "description",
+                    "value": ""
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('Parser-', last(split(variables('parserObject1')._parserId1,'/'))))]",
+              "dependsOn": [
+                "[variables('parserObject1')._parserId1]"
+              ],
+              "properties": {
+                "parentId": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'LocateRiskFindings')]",
+                "contentId": "[variables('parserObject1').parserContentId1]",
+                "kind": "Parser",
+                "version": "[variables('parserObject1').parserVersion1]",
+                "source": {
+                  "name": "LocateRisk",
+                  "kind": "Solution",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "LocateRisk",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "LocateRisk",
+                  "tier": "Partner",
+                  "email": "support@locaterisk.com",
+                  "link": "https://www.locaterisk.com"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('parserObject1').parserContentId1]",
+        "contentKind": "Parser",
+        "displayName": "Parser for LocateRisk findings",
+        "contentProductId": "[concat(take(variables('_solutionId'),50),'-','pr','-', uniqueString(concat(variables('_solutionId'),'-','Parser','-',variables('parserObject1').parserContentId1,'-', '1.0.0')))]",
+        "id": "[concat(take(variables('_solutionId'),50),'-','pr','-', uniqueString(concat(variables('_solutionId'),'-','Parser','-',variables('parserObject1').parserContentId1,'-', '1.0.0')))]",
+        "version": "[variables('parserObject1').parserVersion1]"
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+      "apiVersion": "2025-07-01",
+      "name": "[variables('parserObject1')._parserName1]",
+      "location": "[parameters('workspace-location')]",
+      "properties": {
+        "eTag": "*",
+        "displayName": "Parser for LocateRisk findings",
+        "category": "Microsoft Sentinel Parser",
+        "functionAlias": "LocateRiskFindings",
+        "query": "// One row per finding and system. LocateRisk sends a finding when it first appears in a\n// scan; a full resend (for example after the connector was set up again) can repeat it.\n// The parser keeps the first time each finding was received and adds parsed helper columns.\nLocateRiskFindings_CL\n| summarize arg_min(TimeGenerated, *) by TaskId, Uid\n| extend FirstSeen = TimeGenerated\n| extend Hostnames = split(Location, ', ')\n| extend Port = toint(extract(@'^(\\d+)/(tcp|udp)', 1, FindingId))\n| extend Severity = case(Risk >= 4, 'High', Risk >= 3, 'Medium', Risk >= 1, 'Low', 'Informational')\n| project TimeGenerated, FirstSeen, ScanDate, ScanId, TaskId, Domain, Ip, Hostnames, Location, Port,\n    FindingType, FindingId, Risk, Severity, Details, FalsePositive, Contact, Comment, Tags, Uid, Link\n",
+        "functionParameters": "",
+        "version": 2,
+        "tags": [
+          {
+            "name": "description",
+            "value": ""
+          }
+        ]
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+      "apiVersion": "2022-01-01-preview",
+      "location": "[parameters('workspace-location')]",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('Parser-', last(split(variables('parserObject1')._parserId1,'/'))))]",
+      "dependsOn": [
+        "[variables('parserObject1')._parserId1]"
+      ],
+      "properties": {
+        "parentId": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'LocateRiskFindings')]",
+        "contentId": "[variables('parserObject1').parserContentId1]",
+        "kind": "Parser",
+        "version": "[variables('parserObject1').parserVersion1]",
+        "source": {
+          "kind": "Solution",
+          "name": "LocateRisk",
+          "sourceId": "[variables('_solutionId')]"
+        },
+        "author": {
+          "name": "LocateRisk",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "LocateRisk",
+          "tier": "Partner",
+          "email": "support@locaterisk.com",
+          "link": "https://www.locaterisk.com"
+        }
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('analyticRuleObject1').analyticRuleTemplateSpecName1]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "LocateRisk_NewHighRiskFinding_AnalyticalRules Analytics Rule with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('analyticRuleObject1').analyticRuleVersion1]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+              "name": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+              "apiVersion": "2023-02-01-preview",
+              "kind": "Scheduled",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "description": "Identifies new high risk findings (risk 4 or 5 on a scale from 0 to 5) that LocateRisk found on internet facing systems of the organization, for example exposed services, vulnerable software or broken TLS. Findings marked as false positive in LocateRisk are ignored. One alert is created per system.",
+                "displayName": "LocateRisk - New high risk finding on an external system",
+                "enabled": false,
+                "query": "LocateRiskFindings_CL\n| where ingestion_time() > ago(1h)\n| where Risk >= 4 and not(FalsePositive)\n| summarize\n    MaxRisk = max(Risk),\n    FindingCount = count(),\n    Findings = make_set(FindingId, 20),\n    FindingTypes = make_set(FindingType, 10),\n    Details = make_set(Details, 5),\n    Domain = take_any(Domain),\n    Link = take_any(Link),\n    ScanId = take_any(ScanId)\n    by Ip, Location\n",
+                "queryFrequency": "PT1H",
+                "queryPeriod": "PT1H",
+                "severity": "High",
+                "suppressionDuration": "PT1H",
+                "suppressionEnabled": false,
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "status": "Available",
+                "requiredDataConnectors": [
+                  {
+                    "dataTypes": [
+                      "LocateRiskFindings_CL"
+                    ],
+                    "connectorId": "LocateRiskPush"
+                  }
+                ],
+                "tactics": [
+                  "InitialAccess"
+                ],
+                "techniques": [
+                  "T1190"
+                ],
+                "entityMappings": [
+                  {
+                    "fieldMappings": [
+                      {
+                        "identifier": "Address",
+                        "columnName": "Ip"
+                      }
+                    ],
+                    "entityType": "IP"
+                  },
+                  {
+                    "fieldMappings": [
+                      {
+                        "identifier": "DomainName",
+                        "columnName": "Domain"
+                      }
+                    ],
+                    "entityType": "DNS"
+                  },
+                  {
+                    "fieldMappings": [
+                      {
+                        "identifier": "Url",
+                        "columnName": "Link"
+                      }
+                    ],
+                    "entityType": "URL"
+                  }
+                ],
+                "eventGroupingSettings": {
+                  "aggregationKind": "AlertPerResult"
+                },
+                "customDetails": {
+                  "Findings": "Findings",
+                  "MaxRisk": "MaxRisk",
+                  "ScanId": "[if(true(), 'ScanId', 'ScanId')]",
+                  "Location": "Location",
+                  "FindingTypes": "FindingTypes"
+                },
+                "alertDetailsOverride": {
+                  "alertDescriptionFormat": "LocateRisk found new high risk findings on {{Ip}} ({{Location}}). Open the LocateRisk report for details and remediation.",
+                  "alertDisplayNameFormat": "LocateRisk: {{FindingCount}} new high risk finding(s) on {{Ip}}"
+                }
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('AnalyticsRule-', last(split(variables('analyticRuleObject1').analyticRuleId1,'/'))))]",
+              "properties": {
+                "description": "LocateRisk Analytics Rule 1",
+                "parentId": "[variables('analyticRuleObject1').analyticRuleId1]",
+                "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+                "kind": "AnalyticsRule",
+                "version": "[variables('analyticRuleObject1').analyticRuleVersion1]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "LocateRisk",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "LocateRisk",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "LocateRisk",
+                  "tier": "Partner",
+                  "email": "support@locaterisk.com",
+                  "link": "https://www.locaterisk.com"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+        "contentKind": "AnalyticsRule",
+        "displayName": "LocateRisk - New high risk finding on an external system",
+        "contentProductId": "[variables('analyticRuleObject1')._analyticRulecontentProductId1]",
+        "id": "[variables('analyticRuleObject1')._analyticRulecontentProductId1]",
+        "version": "[variables('analyticRuleObject1').analyticRuleVersion1]"
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('analyticRuleObject2').analyticRuleTemplateSpecName2]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "LocateRisk_ExposedRemoteAccessService_AnalyticalRules Analytics Rule with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('analyticRuleObject2').analyticRuleVersion2]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+              "name": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+              "apiVersion": "2023-02-01-preview",
+              "kind": "Scheduled",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "description": "Identifies newly exposed remote access, file sharing and database services (for example RDP, SSH, Telnet, SMB, VNC, WinRM, MySQL, PostgreSQL, MSSQL, Redis, Elasticsearch, MongoDB) that LocateRisk found reachable from the internet. Such services are frequent entry points for attackers.",
+                "displayName": "LocateRisk - Remote access or database service exposed to the internet",
+                "enabled": false,
+                "query": "let SensitivePorts = dynamic([22, 23, 135, 139, 445, 1433, 1521, 2375, 3306, 3389, 5432, 5900, 5985, 5986, 6379, 9200, 11211, 27017]);\nLocateRiskFindings_CL\n| where ingestion_time() > ago(1h)\n| where FindingType == \"network\" and not(FalsePositive)\n| extend Port = toint(extract(@'^(\\d+)/(tcp|udp)', 1, FindingId))\n| where Port in (SensitivePorts)\n| summarize\n    Ports = make_set(Port, 20),\n    Services = make_set(FindingId, 20),\n    MaxRisk = max(Risk),\n    Domain = take_any(Domain),\n    Link = take_any(Link)\n    by Ip\n",
+                "queryFrequency": "PT1H",
+                "queryPeriod": "PT1H",
+                "severity": "Medium",
+                "suppressionDuration": "PT1H",
+                "suppressionEnabled": false,
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "status": "Available",
+                "requiredDataConnectors": [
+                  {
+                    "dataTypes": [
+                      "LocateRiskFindings_CL"
+                    ],
+                    "connectorId": "LocateRiskPush"
+                  }
+                ],
+                "tactics": [
+                  "InitialAccess",
+                  "Persistence"
+                ],
+                "techniques": [
+                  "T1133"
+                ],
+                "entityMappings": [
+                  {
+                    "fieldMappings": [
+                      {
+                        "identifier": "Address",
+                        "columnName": "Ip"
+                      }
+                    ],
+                    "entityType": "IP"
+                  },
+                  {
+                    "fieldMappings": [
+                      {
+                        "identifier": "DomainName",
+                        "columnName": "Domain"
+                      }
+                    ],
+                    "entityType": "DNS"
+                  }
+                ],
+                "eventGroupingSettings": {
+                  "aggregationKind": "AlertPerResult"
+                },
+                "customDetails": {
+                  "MaxRisk": "MaxRisk",
+                  "Ports": "Ports",
+                  "Services": "Services"
+                },
+                "alertDetailsOverride": {
+                  "alertDescriptionFormat": "LocateRisk found the services {{Services}} reachable from the internet on {{Ip}}.",
+                  "alertDisplayNameFormat": "LocateRisk: remote access or database service exposed on {{Ip}}"
+                }
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('AnalyticsRule-', last(split(variables('analyticRuleObject2').analyticRuleId2,'/'))))]",
+              "properties": {
+                "description": "LocateRisk Analytics Rule 2",
+                "parentId": "[variables('analyticRuleObject2').analyticRuleId2]",
+                "contentId": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+                "kind": "AnalyticsRule",
+                "version": "[variables('analyticRuleObject2').analyticRuleVersion2]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "LocateRisk",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "LocateRisk",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "LocateRisk",
+                  "tier": "Partner",
+                  "email": "support@locaterisk.com",
+                  "link": "https://www.locaterisk.com"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+        "contentKind": "AnalyticsRule",
+        "displayName": "LocateRisk - Remote access or database service exposed to the internet",
+        "contentProductId": "[variables('analyticRuleObject2')._analyticRulecontentProductId2]",
+        "id": "[variables('analyticRuleObject2')._analyticRulecontentProductId2]",
+        "version": "[variables('analyticRuleObject2').analyticRuleVersion2]"
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('analyticRuleObject3').analyticRuleTemplateSpecName3]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "LocateRisk_VulnerableSoftware_AnalyticalRules Analytics Rule with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('analyticRuleObject3').analyticRuleVersion3]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+              "name": "[variables('analyticRuleObject3')._analyticRulecontentId3]",
+              "apiVersion": "2023-02-01-preview",
+              "kind": "Scheduled",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "description": "Identifies new findings for internet facing software with known vulnerabilities or without vendor support (end of life), rated with risk 3 or higher by LocateRisk.",
+                "displayName": "LocateRisk - Vulnerable or outdated software on an external system",
+                "enabled": false,
+                "query": "LocateRiskFindings_CL\n| where ingestion_time() > ago(1h)\n| where FindingType startswith \"app\" and Risk >= 3 and not(FalsePositive)\n| summarize\n    Software = make_set(FindingId, 20),\n    Details = make_set(Details, 5),\n    MaxRisk = max(Risk),\n    Domain = take_any(Domain),\n    Link = take_any(Link)\n    by Ip, Location\n",
+                "queryFrequency": "PT1H",
+                "queryPeriod": "PT1H",
+                "severity": "Medium",
+                "suppressionDuration": "PT1H",
+                "suppressionEnabled": false,
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "status": "Available",
+                "requiredDataConnectors": [
+                  {
+                    "dataTypes": [
+                      "LocateRiskFindings_CL"
+                    ],
+                    "connectorId": "LocateRiskPush"
+                  }
+                ],
+                "tactics": [
+                  "InitialAccess"
+                ],
+                "techniques": [
+                  "T1190"
+                ],
+                "entityMappings": [
+                  {
+                    "fieldMappings": [
+                      {
+                        "identifier": "Address",
+                        "columnName": "Ip"
+                      }
+                    ],
+                    "entityType": "IP"
+                  },
+                  {
+                    "fieldMappings": [
+                      {
+                        "identifier": "DomainName",
+                        "columnName": "Domain"
+                      }
+                    ],
+                    "entityType": "DNS"
+                  },
+                  {
+                    "fieldMappings": [
+                      {
+                        "identifier": "Url",
+                        "columnName": "Link"
+                      }
+                    ],
+                    "entityType": "URL"
+                  }
+                ],
+                "eventGroupingSettings": {
+                  "aggregationKind": "AlertPerResult"
+                },
+                "customDetails": {
+                  "MaxRisk": "MaxRisk",
+                  "Location": "Location",
+                  "Software": "Software"
+                },
+                "alertDetailsOverride": {
+                  "alertDescriptionFormat": "LocateRisk found vulnerable or outdated software on {{Ip}} ({{Location}}): {{Software}}",
+                  "alertDisplayNameFormat": "LocateRisk: vulnerable or outdated software on {{Ip}}"
+                }
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('AnalyticsRule-', last(split(variables('analyticRuleObject3').analyticRuleId3,'/'))))]",
+              "properties": {
+                "description": "LocateRisk Analytics Rule 3",
+                "parentId": "[variables('analyticRuleObject3').analyticRuleId3]",
+                "contentId": "[variables('analyticRuleObject3')._analyticRulecontentId3]",
+                "kind": "AnalyticsRule",
+                "version": "[variables('analyticRuleObject3').analyticRuleVersion3]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "LocateRisk",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "LocateRisk",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "LocateRisk",
+                  "tier": "Partner",
+                  "email": "support@locaterisk.com",
+                  "link": "https://www.locaterisk.com"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('analyticRuleObject3')._analyticRulecontentId3]",
+        "contentKind": "AnalyticsRule",
+        "displayName": "LocateRisk - Vulnerable or outdated software on an external system",
+        "contentProductId": "[variables('analyticRuleObject3')._analyticRulecontentProductId3]",
+        "id": "[variables('analyticRuleObject3')._analyticRulecontentProductId3]",
+        "version": "[variables('analyticRuleObject3').analyticRuleVersion3]"
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('huntingQueryObject1').huntingQueryTemplateSpecName1]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "LocateRisk_FindingsPerSystem_HuntingQueries Hunting Query with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('huntingQueryObject1').huntingQueryVersion1]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.OperationalInsights/savedSearches",
+              "apiVersion": "2025-07-01",
+              "name": "LocateRisk_Hunting_Query_1",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "eTag": "*",
+                "displayName": "LocateRisk - External systems ranked by open findings",
+                "category": "Hunting Queries",
+                "query": "LocateRiskFindings_CL\n| where TimeGenerated > ago(90d)\n| where not(FalsePositive)\n| summarize\n    Findings = dcount(Uid),\n    HighRisk = dcountif(Uid, Risk >= 4),\n    MaxRisk = max(Risk),\n    Types = make_set(FindingType, 10),\n    Hostnames = take_any(Location),\n    Link = take_any(Link)\n    by Ip\n| order by HighRisk desc, Findings desc\n",
+                "version": 2,
+                "tags": [
+                  {
+                    "name": "description",
+                    "value": "Ranks the internet facing systems found by LocateRisk by the number and severity of their findings, to prioritize remediation."
+                  },
+                  {
+                    "name": "tactics",
+                    "value": "Reconnaissance"
+                  },
+                  {
+                    "name": "techniques",
+                    "value": "T1595"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('HuntingQuery-', last(split(resourceId('Microsoft.OperationalInsights/savedSearches', variables('huntingQueryObject1')._huntingQuerycontentId1),'/'))))]",
+              "properties": {
+                "description": "LocateRisk Hunting Query 1",
+                "parentId": "[resourceId('Microsoft.OperationalInsights/savedSearches', variables('huntingQueryObject1')._huntingQuerycontentId1)]",
+                "contentId": "[variables('huntingQueryObject1')._huntingQuerycontentId1]",
+                "kind": "HuntingQuery",
+                "version": "[variables('huntingQueryObject1').huntingQueryVersion1]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "LocateRisk",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "LocateRisk",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "LocateRisk",
+                  "tier": "Partner",
+                  "email": "support@locaterisk.com",
+                  "link": "https://www.locaterisk.com"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('huntingQueryObject1')._huntingQuerycontentId1]",
+        "contentKind": "HuntingQuery",
+        "displayName": "LocateRisk - External systems ranked by open findings",
+        "contentProductId": "[concat(take(variables('_solutionId'),50),'-','hq','-', uniqueString(concat(variables('_solutionId'),'-','HuntingQuery','-',variables('huntingQueryObject1')._huntingQuerycontentId1,'-', '1.0.0')))]",
+        "id": "[concat(take(variables('_solutionId'),50),'-','hq','-', uniqueString(concat(variables('_solutionId'),'-','HuntingQuery','-',variables('huntingQueryObject1')._huntingQuerycontentId1,'-', '1.0.0')))]",
+        "version": "1.0.0"
+      },
+      "condition": "[parameters('DeployHuntingQuery')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('huntingQueryObject2').huntingQueryTemplateSpecName2]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "LocateRisk_CertificateAndTlsIssues_HuntingQueries Hunting Query with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('huntingQueryObject2').huntingQueryVersion2]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.OperationalInsights/savedSearches",
+              "apiVersion": "2025-07-01",
+              "name": "LocateRisk_Hunting_Query_2",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "eTag": "*",
+                "displayName": "LocateRisk - Certificate and TLS issues on external systems",
+                "category": "Hunting Queries",
+                "query": "LocateRiskFindings_CL\n| where TimeGenerated > ago(90d)\n| where FindingType startswith \"ssl\" and Risk >= 3 and not(FalsePositive)\n| project TimeGenerated, Domain, Ip, Location, FindingId, Risk, Details, Link\n| order by Risk desc, TimeGenerated desc\n",
+                "version": 2,
+                "tags": [
+                  {
+                    "name": "description",
+                    "value": "Lists expired, invalid or weak certificates and TLS configurations that LocateRisk found on internet facing systems. Weak TLS can allow attackers to intercept or tamper with traffic."
+                  },
+                  {
+                    "name": "tactics",
+                    "value": "CredentialAccess"
+                  },
+                  {
+                    "name": "techniques",
+                    "value": "T1557"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('HuntingQuery-', last(split(resourceId('Microsoft.OperationalInsights/savedSearches', variables('huntingQueryObject2')._huntingQuerycontentId2),'/'))))]",
+              "properties": {
+                "description": "LocateRisk Hunting Query 2",
+                "parentId": "[resourceId('Microsoft.OperationalInsights/savedSearches', variables('huntingQueryObject2')._huntingQuerycontentId2)]",
+                "contentId": "[variables('huntingQueryObject2')._huntingQuerycontentId2]",
+                "kind": "HuntingQuery",
+                "version": "[variables('huntingQueryObject2').huntingQueryVersion2]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "LocateRisk",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "LocateRisk",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "LocateRisk",
+                  "tier": "Partner",
+                  "email": "support@locaterisk.com",
+                  "link": "https://www.locaterisk.com"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('huntingQueryObject2')._huntingQuerycontentId2]",
+        "contentKind": "HuntingQuery",
+        "displayName": "LocateRisk - Certificate and TLS issues on external systems",
+        "contentProductId": "[concat(take(variables('_solutionId'),50),'-','hq','-', uniqueString(concat(variables('_solutionId'),'-','HuntingQuery','-',variables('huntingQueryObject2')._huntingQuerycontentId2,'-', '1.0.0')))]",
+        "id": "[concat(take(variables('_solutionId'),50),'-','hq','-', uniqueString(concat(variables('_solutionId'),'-','HuntingQuery','-',variables('huntingQueryObject2')._huntingQuerycontentId2,'-', '1.0.0')))]",
+        "version": "1.0.0"
+      },
+      "condition": "[parameters('DeployHuntingQuery')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('workbookTemplateSpecName1')]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "LocateRiskEASM Workbook with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('workbookVersion1')]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.Insights/workbooks",
+              "name": "[variables('workbookContentId1')]",
+              "location": "[parameters('workspace-location')]",
+              "kind": "shared",
+              "apiVersion": "2021-08-01",
+              "metadata": {
+                "description": "Overview of the external attack surface findings that LocateRisk sends to Microsoft Sentinel: findings by category and severity, new findings over time, the systems with the most findings and all high risk findings with a link back to LocateRisk."
+              },
+              "properties": {
+                "displayName": "[parameters('workbook1-name')]",
+                "serializedData": "{\"version\":\"Notebook/1.0\",\"items\":[{\"type\":1,\"content\":{\"json\":\"## LocateRisk External Attack Surface\\nFindings that LocateRisk sent to this workspace. Each finding counts once, at the time it first arrived. False positives marked in LocateRisk are left out.\"},\"name\":\"intro\"},{\"type\":9,\"content\":{\"version\":\"KqlParameterItem/1.0\",\"parameters\":[{\"id\":\"6f1c1d2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f\",\"version\":\"KqlParameterItem/1.0\",\"name\":\"TimeRange\",\"label\":\"Time range\",\"type\":4,\"isRequired\":true,\"value\":{\"durationMs\":7776000000},\"typeSettings\":{\"selectableValues\":[{\"durationMs\":604800000},{\"durationMs\":2592000000},{\"durationMs\":7776000000},{\"durationMs\":15552000000}],\"allowCustom\":true}},{\"id\":\"7a2b3c4d-5e6f-4a1b-9c2d-3e4f5a6b7c8d\",\"version\":\"KqlParameterItem/1.0\",\"name\":\"Domain\",\"type\":2,\"multiSelect\":true,\"quote\":\"'\",\"delimiter\":\",\",\"query\":\"LocateRiskFindings_CL\\n| where TimeGenerated {TimeRange}\\n| distinct Domain\\n| order by Domain asc\",\"typeSettings\":{\"additionalResourceOptions\":[\"value::all\"],\"selectAllValue\":\"*\"},\"defaultValue\":\"value::all\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\"}],\"style\":\"pills\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\"},\"name\":\"parameters\"},{\"type\":3,\"content\":{\"version\":\"KqlItem/1.0\",\"query\":\"LocateRiskFindings_CL\\n| where TimeGenerated {TimeRange}\\n| where not(FalsePositive)\\n| summarize arg_min(TimeGenerated, *) by TaskId, Uid\\n| where '*' in ({Domain}) or Domain in ({Domain})\\n| summarize Findings = count(), HighRisk = countif(Risk >= 4), Systems = dcount(Ip), Domains = dcount(Domain)\\n| project Metric = pack_array(pack('Name','Findings','Value',Findings), pack('Name','High risk (4 to 5)','Value',HighRisk), pack('Name','Systems','Value',Systems), pack('Name','Domains','Value',Domains))\\n| mv-expand Metric\\n| project Name = tostring(Metric.Name), Value = tolong(Metric.Value)\",\"size\":4,\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"tiles\",\"tileSettings\":{\"titleContent\":{\"columnMatch\":\"Name\",\"formatter\":1},\"leftContent\":{\"columnMatch\":\"Value\",\"formatter\":12,\"formatOptions\":{\"palette\":\"auto\"}},\"showBorder\":true}},\"name\":\"tiles\"},{\"type\":3,\"content\":{\"version\":\"KqlItem/1.0\",\"query\":\"LocateRiskFindings_CL\\n| where TimeGenerated {TimeRange}\\n| where not(FalsePositive)\\n| summarize arg_min(TimeGenerated, *) by TaskId, Uid\\n| where '*' in ({Domain}) or Domain in ({Domain})\\n| extend Category = tostring(split(FindingType, '_')[0])\\n| summarize Findings = count() by Category\\n| order by Findings desc\",\"size\":0,\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"barchart\",\"title\":\"Findings by category\",\"customWidth\":\"50\"},\"name\":\"byType\"},{\"type\":3,\"content\":{\"version\":\"KqlItem/1.0\",\"query\":\"LocateRiskFindings_CL\\n| where TimeGenerated {TimeRange}\\n| where not(FalsePositive)\\n| summarize arg_min(TimeGenerated, *) by TaskId, Uid\\n| where '*' in ({Domain}) or Domain in ({Domain})\\n| extend Severity = case(Risk >= 4, 'High', Risk >= 3, 'Medium', Risk >= 1, 'Low', 'Informational')\\n| summarize Findings = count() by Severity\",\"size\":0,\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"piechart\",\"title\":\"Findings by severity\",\"customWidth\":\"50\"},\"name\":\"byRisk\"},{\"type\":3,\"content\":{\"version\":\"KqlItem/1.0\",\"query\":\"LocateRiskFindings_CL\\n| where TimeGenerated {TimeRange}\\n| where not(FalsePositive)\\n| summarize arg_min(TimeGenerated, *) by TaskId, Uid\\n| where '*' in ({Domain}) or Domain in ({Domain})\\n| summarize Findings = count() by bin(TimeGenerated, 1d), Severity = case(Risk >= 4, 'High', Risk >= 3, 'Medium', Risk >= 1, 'Low', 'Informational')\",\"size\":0,\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"columnchart\",\"title\":\"New findings per day\"},\"name\":\"trend\"},{\"type\":3,\"content\":{\"version\":\"KqlItem/1.0\",\"query\":\"LocateRiskFindings_CL\\n| where TimeGenerated {TimeRange}\\n| where not(FalsePositive)\\n| summarize arg_min(TimeGenerated, *) by TaskId, Uid\\n| where '*' in ({Domain}) or Domain in ({Domain})\\n| summarize Findings = count(), HighRisk = countif(Risk >= 4), MaxRisk = max(Risk), Types = make_set(FindingType, 10), Hostnames = take_any(Location) by Ip, Domain\\n| order by HighRisk desc, Findings desc\\n| take 50\",\"size\":0,\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"table\",\"title\":\"Systems with the most findings\",\"gridSettings\":{\"formatters\":[{\"columnMatch\":\"HighRisk\",\"formatter\":8,\"formatOptions\":{\"palette\":\"redBright\"}},{\"columnMatch\":\"MaxRisk\",\"formatter\":18,\"formatOptions\":{\"thresholdsOptions\":\"colors\",\"thresholdsGrid\":[{\"operator\":\">=\",\"thresholdValue\":\"4\",\"representation\":\"redBright\",\"text\":\"{0}\"},{\"operator\":\">=\",\"thresholdValue\":\"3\",\"representation\":\"orange\",\"text\":\"{0}\"},{\"operator\":\"Default\",\"representation\":\"green\",\"text\":\"{0}\"}]}}]}},\"name\":\"systems\"},{\"type\":3,\"content\":{\"version\":\"KqlItem/1.0\",\"query\":\"LocateRiskFindings_CL\\n| where TimeGenerated {TimeRange}\\n| where not(FalsePositive)\\n| summarize arg_min(TimeGenerated, *) by TaskId, Uid\\n| where '*' in ({Domain}) or Domain in ({Domain})\\n| where Risk >= 4\\n| project FirstSeen = TimeGenerated, Domain, Ip, Location, FindingType, FindingId, Risk, Details = substring(Details, 0, 200), Link\\n| order by Risk desc, FirstSeen desc\\n| take 200\",\"size\":0,\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\",\"visualization\":\"table\",\"title\":\"High risk findings\",\"gridSettings\":{\"formatters\":[{\"columnMatch\":\"Link\",\"formatter\":7,\"formatOptions\":{\"linkTarget\":\"Url\",\"linkLabel\":\"Open in LocateRisk\"}}]}},\"name\":\"high\"}],\"fromTemplateId\":\"sentinel-LocateRiskEASM\",\"$schema\":\"https://github.com/Microsoft/Application-Insights-Workbooks/blob/master/schema/workbook.json\"}\n",
+                "version": "1.0",
+                "sourceId": "[variables('workspaceResourceId')]",
+                "category": "sentinel"
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('Workbook-', last(split(variables('workbookId1'),'/'))))]",
+              "properties": {
+                "description": "Overview of the external attack surface findings that LocateRisk sends to Microsoft Sentinel: findings by category and severity, new findings over time, the systems with the most findings and all high risk findings with a link back to LocateRisk.",
+                "parentId": "[variables('workbookId1')]",
+                "contentId": "[variables('_workbookContentId1')]",
+                "kind": "Workbook",
+                "version": "[variables('workbookVersion1')]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "LocateRisk",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "LocateRisk",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "LocateRisk",
+                  "tier": "Partner",
+                  "email": "support@locaterisk.com",
+                  "link": "https://www.locaterisk.com"
+                },
+                "dependencies": {
+                  "operator": "AND",
+                  "criteria": [
+                    {
+                      "contentId": "LocateRiskFindings_CL",
+                      "kind": "DataType"
+                    },
+                    {
+                      "contentId": "LocateRiskPush",
+                      "kind": "DataConnector"
+                    }
+                  ]
+                }
+              },
+              "description": "Overview of the external attack surface findings that LocateRisk sends to Microsoft Sentinel: findings by category and severity, new findings over time, the systems with the most findings and all high risk findings with a link back to LocateRisk."
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('_workbookContentId1')]",
+        "contentKind": "Workbook",
+        "displayName": "[parameters('workbook1-name')]",
+        "contentProductId": "[variables('_workbookcontentProductId1')]",
+        "id": "[variables('_workbookcontentProductId1')]",
+        "version": "[variables('workbookVersion1')]"
+      },
+      "condition": "[parameters('DeployWorkbook')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentPackages",
+      "apiVersion": "2023-04-01-preview",
+      "location": "[parameters('workspace-location')]",
+      "properties": {
+        "version": "3.2.2",
+        "kind": "Solution",
+        "contentSchemaVersion": "3.0.0",
+        "displayName": "LocateRisk",
+        "publisherDisplayName": "LocateRisk",
+        "descriptionHtml": "<p><strong>Note:</strong> Please refer to the following before installing the solution:</p>\n<p>• Review the solution <a href=\"https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/LocateRisk/ReleaseNotes.md\">Release Notes</a></p>\n<p>• There may be <a href=\"https://aka.ms/sentinelsolutionsknownissues\">known issues</a> pertaining to this Solution, please refer to them before installing.</p>\n<p>The <a href=\"https://www.locaterisk.com\">LocateRisk</a> solution for Microsoft Sentinel brings the findings of the LocateRisk External Attack Surface Management (EASM) platform into Microsoft Sentinel. After every scan, LocateRisk pushes the findings that are new since the last push (exposed services, vulnerable or outdated software, certificate and TLS issues, DNS and web misconfigurations) into the <code>LocateRiskFindings_CL</code> table, using the Codeless Connector Framework (CCF) Push pattern.</p>\n<p><strong>Underlying Microsoft Technologies used:</strong></p>\n<p>This solution takes a dependency on the following technologies, and some may be in <a href=\"https://azure.microsoft.com/support/legal/preview-supplemental-terms/\">Preview</a> state or result in additional ingestion or operational costs:</p>\n<ol type=\"a\">\n<li><p><a href=\"https://learn.microsoft.com/azure/azure-monitor/logs/logs-ingestion-api-overview\">Azure Monitor Logs Ingestion API</a></p>\n</li>\n<li><p><a href=\"https://learn.microsoft.com/azure/azure-monitor/essentials/data-collection-rule-overview\">Data Collection Rules</a></p>\n</li>\n<li><p><a href=\"https://learn.microsoft.com/entra/identity-platform/quickstart-register-app\">Microsoft Entra application registrations</a></p>\n</li>\n</ol>\n<p><strong>Data Connectors:</strong> 1, <strong>Parsers:</strong> 1, <strong>Workbooks:</strong> 1, <strong>Analytic Rules:</strong> 3, <strong>Hunting Queries:</strong> 2</p>\n<p><a href=\"https://aka.ms/azuresentinel\">Learn more about Microsoft Sentinel</a> | <a href=\"https://aka.ms/azuresentinelsolutionsdoc\">Learn more about Solutions</a></p>\n",
+        "contentKind": "Solution",
+        "contentProductId": "[variables('_solutioncontentProductId')]",
+        "id": "[variables('_solutioncontentProductId')]",
+        "icon": "<img src=\"https://raw.githubusercontent.com/Azure/Azure-Sentinel/master/Logos/LocateRisk.svg\" width=\"75px\" height=\"75px\">",
+        "contentId": "[variables('_solutionId')]",
+        "parentId": "[variables('_solutionId')]",
+        "source": {
+          "kind": "Solution",
+          "name": "LocateRisk",
+          "sourceId": "[variables('_solutionId')]"
+        },
+        "author": {
+          "name": "LocateRisk",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "LocateRisk",
+          "email": "support@locaterisk.com",
+          "tier": "Partner",
+          "link": "https://www.locaterisk.com"
+        },
+        "dependencies": {
+          "operator": "AND",
+          "criteria": [
+            {
+              "kind": "DataConnector",
+              "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+              "version": "[variables('dataConnectorCCPVersion')]"
+            },
+            {
+              "kind": "Parser",
+              "contentId": "[variables('parserObject1').parserContentId1]",
+              "version": "[variables('parserObject1').parserVersion1]"
+            },
+            {
+              "kind": "AnalyticsRule",
+              "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+              "version": "[variables('analyticRuleObject1').analyticRuleVersion1]"
+            },
+            {
+              "kind": "AnalyticsRule",
+              "contentId": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+              "version": "[variables('analyticRuleObject2').analyticRuleVersion2]"
+            },
+            {
+              "kind": "AnalyticsRule",
+              "contentId": "[variables('analyticRuleObject3')._analyticRulecontentId3]",
+              "version": "[variables('analyticRuleObject3').analyticRuleVersion3]"
+            },
+            {
+              "kind": "HuntingQuery",
+              "contentId": "[variables('huntingQueryObject1')._huntingQuerycontentId1]",
+              "version": "[variables('huntingQueryObject1').huntingQueryVersion1]"
+            },
+            {
+              "kind": "HuntingQuery",
+              "contentId": "[variables('huntingQueryObject2')._huntingQuerycontentId2]",
+              "version": "[variables('huntingQueryObject2').huntingQueryVersion2]"
+            },
+            {
+              "kind": "Workbook",
+              "contentId": "[variables('_workbookContentId1')]",
+              "version": "[variables('workbookVersion1')]"
+            }
+          ]
+        },
+        "firstPublishDate": "2026-12-18",
+        "lastPublishDate": "2026-12-18",
+        "providers": [
+          "LocateRisk"
+        ],
+        "categories": {
+          "domains": [
+            "Security - Threat Protection",
+            "Security - Vulnerability Management"
+          ]
+        }
+      },
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('_solutionId'))]"
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "pid-239190b3-1778-4571-a409-7656a6df9011-partnercenter",
+      "properties": {
+        "mode": "Incremental",
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "resources": []
+        }
+      }
+    }
+  ],
+  "outputs": {}
+}

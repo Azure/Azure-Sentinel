@@ -8,7 +8,7 @@
 
 The complete ASIM schema field catalog, merging three sources:
 
-1. **Microsoft Learn documentation** — schema field tables for every ASIM schema.
+1. **Microsoft Learn documentation** — published Markdown field tables for every ASIM schema, discovered from the schema catalog's canonical **Schema Name for Tests** (with legacy catalog support).
 2. **`ASimTester.csv`** (`ASIM/dev/ASimTester/ASimTester.csv`) — fields used by the ASIM testing framework.
 3. **`table_schemas.csv`** — physical column schemas for ASIM tables (e.g., `ASimDnsActivityLogs`).
 
@@ -29,6 +29,7 @@ Tester and physical-table columns are only populated when they **differ** from t
 | Column | Description |
 |--------|-------------|
 | `schema` | Schema name (e.g., `Authentication`, `NetworkSession`) |
+| `schema_type` | `event` or `entity`, from the schema catalog section (e.g., `AssetEntity` is an entity schema) |
 | `field_name` | Field name (e.g., `EventType`, `SrcUsername`) |
 | `field_class` | `Mandatory`, `Recommended`, `Optional`, `Conditional`, or `Alias` |
 | `physical_type` | KQL type: `string`, `int`, `datetime`, `bool`, `dynamic` |
@@ -37,7 +38,7 @@ Tester and physical-table columns are only populated when they **differ** from t
 | `role` | `src`, `dst`, `target`, `actor`, `acting`, `parent`, `dvc` |
 | `field_group` | `entity`, `inspection`, `schema`, or `common` |
 | `source` | `SchemaDoc`, `CommonFieldsRef`, `TesterOnly`, `PhysicalTableOnly`, … |
-| `aliased_field` | For `Alias` fields: pipe-separated list of aliased fields |
+| `aliased_field` | For `Alias` fields: pipe-separated list of aliased fields, extracted from formatted links/backticks or explicit plain field-name references in published Markdown |
 | `allowed_values` | For `Enumerated` fields: pipe-separated allowed values |
 | `conditional_on` | For `Conditional` fields: the field this depends on |
 | `description` | Field description (cleaned markdown) |

@@ -1,0 +1,888 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "author": "Lumu Technologies - support@lumu.io",
+    "comments": "Solution template for Lumu Defender"
+  },
+  "parameters": {
+    "location": {
+      "type": "string",
+      "minLength": 1,
+      "defaultValue": "[resourceGroup().location]",
+      "metadata": {
+        "description": "Not used, but needed to pass arm-ttk test `Location-Should-Not-Be-Hardcoded`.  We instead use the `workspace-location` which is derived from the LA workspace"
+      }
+    },
+    "workspace-location": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "[concat('Region to deploy solution resources -- separate from location selection',parameters('location'))]"
+      }
+    },
+    "workspace": {
+      "defaultValue": "",
+      "type": "string",
+      "metadata": {
+        "description": "Workspace name for Log Analytics where Microsoft Sentinel is setup"
+      }
+    },
+    "resourceGroupName": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().name]",
+      "metadata": {
+        "description": "resource group name where Microsoft Sentinel is setup"
+      }
+    },
+    "subscription": {
+      "type": "string",
+      "defaultValue": "[last(split(subscription().id, '/'))]",
+      "metadata": {
+        "description": "subscription id where Microsoft Sentinel is setup"
+      }
+    }
+  },
+  "variables": {
+    "email": "support@lumu.io",
+    "_email": "[variables('email')]",
+    "_solutionName": "Lumu Defender",
+    "_solutionVersion": "3.0.0",
+    "solutionId": "lumutechnologies1604582972072.azure-sentinel-solution-lumu-defender",
+    "_solutionId": "[variables('solutionId')]",
+    "workspaceResourceId": "[resourceId('microsoft.OperationalInsights/Workspaces', parameters('workspace'))]",
+    "dataConnectorCCPVersion": "3.0.0",
+    "_dataConnectorContentIdConnectorDefinition1": "LumuDefender",
+    "dataConnectorTemplateNameConnectorDefinition1": "[concat(parameters('workspace'),'-dc-',uniquestring(variables('_dataConnectorContentIdConnectorDefinition1')))]",
+    "_dataConnectorContentIdConnections1": "LumuDefenderConnections",
+    "dataConnectorTemplateNameConnections1": "[concat(parameters('workspace'),'-dc-',uniquestring(variables('_dataConnectorContentIdConnections1')))]",
+    "blanks": "[replace('b', 'b', '')]",
+    "_solutioncontentProductId": "[concat(take(variables('_solutionId'),50),'-','sl','-', uniqueString(concat(variables('_solutionId'),'-','Solution','-',variables('_solutionId'),'-', variables('_solutionVersion'))))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('dataConnectorTemplateNameConnectorDefinition1'), variables('dataConnectorCCPVersion'))]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+        "displayName": "Lumu Defender",
+        "contentKind": "DataConnector",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('dataConnectorCCPVersion')]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',variables('_dataConnectorContentIdConnectorDefinition1'))]",
+              "apiVersion": "2022-09-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectorDefinitions",
+              "location": "[parameters('workspace-location')]",
+              "kind": "Customizable",
+              "properties": {
+                "connectorUiConfig": {
+                  "id": "LumuDefender",
+                  "title": "Lumu Defender",
+                  "publisher": "Lumu Technologies",
+                  "descriptionMarkdown": "Lumu Defender connector seamlessly incorporates Lumu's Continuous Compromise Assessment data into your Microsoft Sentinel SIEM security workflows. Ingest Lumu incident alerts and operating events, giving your security team unified, cross-domain visibility and the actionable context needed to neutralize threats faster.",
+                  "graphQueries": [
+                    {
+                      "metricName": "Events",
+                      "legend": "LumuEvents_CL",
+                      "baseQuery": "LumuEvents_CL"
+                    }
+                  ],
+                  "sampleQueries": [
+                    {
+                      "description": "All events",
+                      "query": "LumuEvents_CL\n | sort by TimeGenerated desc"
+                    }
+                  ],
+                  "dataTypes": [
+                    {
+                      "name": "LumuEvents_CL",
+                      "lastDataReceivedQuery": "LumuEvents_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+                    }
+                  ],
+                  "connectivityCriteria": [
+                    {
+                      "type": "IsConnectedQuery",
+                      "value": [
+                        "LumuEvents_CL\n| summarize LastLogReceived = max(TimeGenerated)\n| project IsConnected = LastLogReceived > ago(7d)"
+                      ]
+                    }
+                  ],
+                  "availability": {
+                    "status": 1
+                  },
+                  "permissions": {
+                    "resourceProvider": [
+                      {
+                        "provider": "Microsoft.OperationalInsights/workspaces",
+                        "permissionsDisplayText": "Read and write permissions are required.",
+                        "providerDisplayName": "Workspace",
+                        "scope": "Workspace",
+                        "requiredPermissions": {
+                          "write": true,
+                          "read": true,
+                          "delete": true
+                        }
+                      }
+                    ],
+                    "customs": [
+                      {
+                        "name": "Lumu Defender",
+                        "description": "An active Lumu Insights or Lumu Defender subscription"
+                      }
+                    ]
+                  },
+                  "instructionSteps": [
+                    {
+                      "title": "1. Deploy connector resources",
+                      "description": "This connector enables Lumu to push real-time detections and operating events directly to Microsoft Sentinel via the Azure Monitor Ingestion API.",
+                      "instructions": [
+                        {
+                          "type": "Markdown",
+                          "parameters": {
+                            "content": "#### Automated Configuration and Secure Data Ingestion with Entra Application \nClicking on **\"Deploy\"** will create:\n- Log Analytics table for Lumu events\n- Data Collection Rule (DCR)\n- Data Collection Endpoint (DCE) for ingestion\n- Microsoft Entra application with OAuth credentials\n- Required IAM role assignments (Monitoring Metrics Publisher)\nThis enables Lumu to securely push events using OAuth 2.0 client."
+                          }
+                        },
+                        {
+                          "type": "DeployPushConnectorButton",
+                          "parameters": {
+                            "label": "Deploy Lumu Defender Connector",
+                            "applicationDisplayName": "Lumu Defender Connector"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "title": "2. Configure Lumu",
+                      "description": "Use the following parameters to configure your Lumu integration to push events to the workspace.",
+                      "instructions": [
+                        {
+                          "type": "CopyableLabel",
+                          "parameters": {
+                            "label": "Tenant ID",
+                            "fillWith": [
+                              "TenantId"
+                            ]
+                          }
+                        },
+                        {
+                          "type": "CopyableLabel",
+                          "parameters": {
+                            "label": "Application ID",
+                            "fillWith": [
+                              "ApplicationId"
+                            ],
+                            "placeholder": "Deploy connector to get the Application ID"
+                          }
+                        },
+                        {
+                          "type": "CopyableLabel",
+                          "parameters": {
+                            "label": "Client Secret",
+                            "fillWith": [
+                              "ApplicationSecret"
+                            ],
+                            "placeholder": "Deploy connector to get the Client Secret"
+                          }
+                        },
+                        {
+                          "type": "CopyableLabel",
+                          "parameters": {
+                            "label": "Data Collection Endpoint URI",
+                            "fillWith": [
+                              "DataCollectionEndpoint"
+                            ],
+                            "placeholder": "Deploy connector to get the Data Collection Endpoint (DCE) URI"
+                          }
+                        },
+                        {
+                          "type": "CopyableLabel",
+                          "parameters": {
+                            "label": "Data Collection Rule Immutable ID",
+                            "fillWith": [
+                              "DataCollectionRuleId"
+                            ],
+                            "placeholder": "Deploy connector to get the Data Collection Rule (DCR) Immutable ID"
+                          }
+                        },
+                        {
+                          "type": "CopyableLabel",
+                          "parameters": {
+                            "label": "Stream Name",
+                            "value": "Custom-LumuEvents_CL"
+                          }
+                        },
+                        {
+                          "type": "Markdown",
+                          "parameters": {
+                            "content": "#### Create Lumu Integration\n1. Log in to [Lumu Portal](https://portal.lumu.io)\n2. Navigate to **Apps > Available Apps > SecOpsSIEM**\n3. Click the **Add** button in the **Microsoft Sentinel** tile. Then click **Activate**\n4. Select the **Content Hub Template** integration mode\n5. Enter all 6 values from above. Click **Next**\n6. Select the **Events** you want to send to Microsoft Sentinel\n7. Click **Activate** to enable the integration"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnectorDefinition1')))]",
+              "apiVersion": "2022-01-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "properties": {
+                "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectorDefinitions', variables('_dataConnectorContentIdConnectorDefinition1'))]",
+                "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+                "kind": "DataConnector",
+                "version": "[variables('dataConnectorCCPVersion')]",
+                "source": {
+                  "sourceId": "[variables('_solutionId')]",
+                  "name": "[variables('_solutionName')]",
+                  "kind": "Solution"
+                },
+                "author": {
+                  "name": "Lumu Technologies",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Lumu Technologies",
+                  "email": "support@lumu.io",
+                  "tier": "Partner",
+                  "link": "https://docs.lumu.io/portal/en/kb/articles/contact-us"
+                },
+                "dependencies": {
+                  "criteria": [
+                    {
+                      "version": "[variables('dataConnectorCCPVersion')]",
+                      "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+                      "kind": "ResourcesDataConnector"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "LumuDefenderDCR",
+              "apiVersion": "2022-06-01",
+              "type": "Microsoft.Insights/dataCollectionRules",
+              "location": "[parameters('workspace-location')]",
+              "kind": "[variables('blanks')]",
+              "properties": {
+                "dataCollectionEndpointId": "[concat('/subscriptions/',parameters('subscription'),'/resourceGroups/',parameters('resourceGroupName'),'/providers/Microsoft.Insights/dataCollectionEndpoints/',parameters('workspace'))]",
+                "streamDeclarations": {
+                  "Custom-LumuEvents_CL": {
+                    "columns": [
+                      {
+                        "name": "eventType",
+                        "type": "string",
+                        "description": "The event type reported by the Lumu integration"
+                      },
+                      {
+                        "name": "TimeGenerated",
+                        "type": "datetime",
+                        "description": "The time when the event was ingested by Microsoft Sentinel"
+                      },
+                      {
+                        "name": "incidentId",
+                        "type": "string",
+                        "description": "Unique incident identifier in Lumu"
+                      },
+                      {
+                        "name": "companyName",
+                        "type": "string",
+                        "description": "Name of the company / Lumu tenant reporting the event"
+                      },
+                      {
+                        "name": "timestamp",
+                        "type": "datetime",
+                        "description": "The time when the event occurred in Lumu"
+                      },
+                      {
+                        "name": "status",
+                        "type": "string",
+                        "description": "Status of the incident in Lumu"
+                      },
+                      {
+                        "name": "events",
+                        "type": "int",
+                        "description": "Number of related events with the Lumu incident"
+                      },
+                      {
+                        "name": "groupingFields",
+                        "type": "dynamic",
+                        "description": "Fields used to group the anomaly detected and reported by Lumu"
+                      },
+                      {
+                        "name": "offenders",
+                        "type": "dynamic",
+                        "description": "List of offenders associated with the activity detected and reported by Lumu"
+                      },
+                      {
+                        "name": "incidentTypes",
+                        "type": "dynamic",
+                        "description": "List of the matching incident types reported by Lumu"
+                      },
+                      {
+                        "name": "description",
+                        "type": "string",
+                        "description": "Short description of the incident reported by Lumu"
+                      },
+                      {
+                        "name": "environmentDistribution",
+                        "type": "dynamic",
+                        "description": "Incident event's distribution across Lumu labels"
+                      },
+                      {
+                        "name": "hasPlaybackEvents",
+                        "type": "boolean",
+                        "description": "Indicates if the incident was detected by Lumu Playback's Retrospective Threat Hunting"
+                      },
+                      {
+                        "name": "lastEvent",
+                        "type": "dynamic",
+                        "description": "Details of the last event associated with the incident"
+                      },
+                      {
+                        "name": "targets",
+                        "type": "dynamic",
+                        "description": "Entities targeted by the Lumu detected incident"
+                      },
+                      {
+                        "name": "affectedEndpoints",
+                        "type": "int",
+                        "description": "Number of endpoints affected by the Lumu detected incident"
+                      },
+                      {
+                        "name": "affectedUsers",
+                        "type": "int",
+                        "description": "Number of users affected by the Lumu detected incident"
+                      },
+                      {
+                        "name": "otherAffectedEntities",
+                        "type": "int",
+                        "description": "Number of other affected entities by the Lumu detected incident"
+                      },
+                      {
+                        "name": "comment",
+                        "type": "string",
+                        "description": "Comment added to the Lumu incident, if any"
+                      }
+                    ]
+                  }
+                },
+                "destinations": {
+                  "logAnalytics": [
+                    {
+                      "workspaceResourceId": "[variables('workspaceResourceId')]",
+                      "name": "clv2ws1"
+                    }
+                  ]
+                },
+                "dataFlows": [
+                  {
+                    "streams": [
+                      "Custom-LumuEvents_CL"
+                    ],
+                    "destinations": [
+                      "clv2ws1"
+                    ],
+                    "transformKql": "source\n| extend TimeGenerated = now()\n",
+                    "outputStream": "Custom-LumuEvents_CL"
+                  }
+                ]
+              }
+            },
+            {
+              "name": "LumuEvents_CL",
+              "apiVersion": "2022-10-01",
+              "type": "Microsoft.OperationalInsights/workspaces/tables",
+              "location": "[parameters('workspace-location')]",
+              "kind": null,
+              "properties": {
+                "schema": {
+                  "name": "LumuEvents_CL",
+                  "description": "Lumu Defender events",
+                  "columns": [
+                    {
+                      "name": "eventType",
+                      "type": "string",
+                      "description": "The event type reported by the Lumu integration"
+                    },
+                    {
+                      "name": "TimeGenerated",
+                      "type": "datetime",
+                      "description": "The time when the event was ingested by Microsoft Sentinel"
+                    },
+                    {
+                      "name": "incidentId",
+                      "type": "string",
+                      "description": "Unique incident identifier in Lumu"
+                    },
+                    {
+                      "name": "companyName",
+                      "type": "string",
+                      "description": "Name of the company / Lumu tenant reporting the event"
+                    },
+                    {
+                      "name": "timestamp",
+                      "type": "datetime",
+                      "description": "The time when the event occurred in Lumu"
+                    },
+                    {
+                      "name": "status",
+                      "type": "string",
+                      "description": "Status of the incident in Lumu"
+                    },
+                    {
+                      "name": "events",
+                      "type": "int",
+                      "description": "Number of related events with the Lumu incident"
+                    },
+                    {
+                      "name": "groupingFields",
+                      "type": "dynamic",
+                      "description": "Fields used to group the anomaly detected and reported by Lumu"
+                    },
+                    {
+                      "name": "offenders",
+                      "type": "dynamic",
+                      "description": "List of offenders associated with the activity detected and reported by Lumu"
+                    },
+                    {
+                      "name": "incidentTypes",
+                      "type": "dynamic",
+                      "description": "List of the matching incident types reported by Lumu"
+                    },
+                    {
+                      "name": "description",
+                      "type": "string",
+                      "description": "Short description of the incident reported by Lumu"
+                    },
+                    {
+                      "name": "environmentDistribution",
+                      "type": "dynamic",
+                      "description": "Incident event's distribution across Lumu labels"
+                    },
+                    {
+                      "name": "hasPlaybackEvents",
+                      "type": "boolean",
+                      "description": "Indicates if the incident was detected by Lumu Playback's Retrospective Threat Hunting"
+                    },
+                    {
+                      "name": "lastEvent",
+                      "type": "dynamic",
+                      "description": "Details of the last event associated with the incident"
+                    },
+                    {
+                      "name": "targets",
+                      "type": "dynamic",
+                      "description": "Entities targeted by the Lumu detected incident"
+                    },
+                    {
+                      "name": "affectedEndpoints",
+                      "type": "int",
+                      "description": "Number of endpoints affected by the Lumu detected incident"
+                    },
+                    {
+                      "name": "affectedUsers",
+                      "type": "int",
+                      "description": "Number of users affected by the Lumu detected incident"
+                    },
+                    {
+                      "name": "otherAffectedEntities",
+                      "type": "int",
+                      "description": "Number of other affected entities by the Lumu detected incident"
+                    },
+                    {
+                      "name": "comment",
+                      "type": "string",
+                      "description": "Comment added to the Lumu incident, if any"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "contentProductId": "[concat(take(variables('_solutionId'), 50),'-','dc','-', uniqueString(concat(variables('_solutionId'),'-','DataConnector','-',variables('_dataConnectorContentIdConnectorDefinition1'),'-', variables('dataConnectorCCPVersion'))))]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "version": "[variables('dataConnectorCCPVersion')]"
+      }
+    },
+    {
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',variables('_dataConnectorContentIdConnectorDefinition1'))]",
+      "apiVersion": "2022-09-01-preview",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectorDefinitions",
+      "location": "[parameters('workspace-location')]",
+      "kind": "Customizable",
+      "properties": {
+        "connectorUiConfig": {
+          "id": "LumuDefender",
+          "title": "Lumu Defender",
+          "publisher": "Lumu Technologies",
+          "descriptionMarkdown": "Lumu Defender connector seamlessly incorporates Lumu's Continuous Compromise Assessment data into your Microsoft Sentinel SIEM security workflows. Ingest Lumu incident alerts and operating events, giving your security team unified, cross-domain visibility and the actionable context needed to neutralize threats faster.",
+          "graphQueries": [
+            {
+              "metricName": "Events",
+              "legend": "LumuEvents_CL",
+              "baseQuery": "LumuEvents_CL"
+            }
+          ],
+          "sampleQueries": [
+            {
+              "description": "All events",
+              "query": "LumuEvents_CL\n | sort by TimeGenerated desc"
+            }
+          ],
+          "dataTypes": [
+            {
+              "name": "LumuEvents_CL",
+              "lastDataReceivedQuery": "LumuEvents_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+            }
+          ],
+          "connectivityCriteria": [
+            {
+              "type": "IsConnectedQuery",
+              "value": [
+                "LumuEvents_CL\n| summarize LastLogReceived = max(TimeGenerated)\n| project IsConnected = LastLogReceived > ago(7d)"
+              ]
+            }
+          ],
+          "availability": {
+            "status": 1
+          },
+          "permissions": {
+            "resourceProvider": [
+              {
+                "provider": "Microsoft.OperationalInsights/workspaces",
+                "permissionsDisplayText": "Read and write permissions are required.",
+                "providerDisplayName": "Workspace",
+                "scope": "Workspace",
+                "requiredPermissions": {
+                  "write": true,
+                  "read": true,
+                  "delete": true
+                }
+              }
+            ],
+            "customs": [
+              {
+                "name": "Lumu Defender",
+                "description": "An active Lumu Insights or Lumu Defender subscription"
+              }
+            ]
+          },
+          "instructionSteps": [
+            {
+              "title": "1. Deploy connector resources",
+              "description": "This connector enables Lumu to push real-time detections and operating events directly to Microsoft Sentinel via the Azure Monitor Ingestion API.",
+              "instructions": [
+                {
+                  "type": "Markdown",
+                  "parameters": {
+                    "content": "#### Automated Configuration and Secure Data Ingestion with Entra Application \nClicking on **\"Deploy\"** will create:\n- Log Analytics table for Lumu events\n- Data Collection Rule (DCR)\n- Data Collection Endpoint (DCE) for ingestion\n- Microsoft Entra application with OAuth credentials\n- Required IAM role assignments (Monitoring Metrics Publisher)\nThis enables Lumu to securely push events using OAuth 2.0 client."
+                  }
+                },
+                {
+                  "type": "DeployPushConnectorButton",
+                  "parameters": {
+                    "label": "Deploy Lumu Defender Connector",
+                    "applicationDisplayName": "Lumu Defender Connector"
+                  }
+                }
+              ]
+            },
+            {
+              "title": "2. Configure Lumu",
+              "description": "Use the following parameters to configure your Lumu integration to push events to the workspace.",
+              "instructions": [
+                {
+                  "type": "CopyableLabel",
+                  "parameters": {
+                    "label": "Tenant ID",
+                    "fillWith": [
+                      "TenantId"
+                    ]
+                  }
+                },
+                {
+                  "type": "CopyableLabel",
+                  "parameters": {
+                    "label": "Application ID",
+                    "fillWith": [
+                      "ApplicationId"
+                    ],
+                    "placeholder": "Deploy connector to get the Application ID"
+                  }
+                },
+                {
+                  "type": "CopyableLabel",
+                  "parameters": {
+                    "label": "Client Secret",
+                    "fillWith": [
+                      "ApplicationSecret"
+                    ],
+                    "placeholder": "Deploy connector to get the Client Secret"
+                  }
+                },
+                {
+                  "type": "CopyableLabel",
+                  "parameters": {
+                    "label": "Data Collection Endpoint URI",
+                    "fillWith": [
+                      "DataCollectionEndpoint"
+                    ],
+                    "placeholder": "Deploy connector to get the Data Collection Endpoint (DCE) URI"
+                  }
+                },
+                {
+                  "type": "CopyableLabel",
+                  "parameters": {
+                    "label": "Data Collection Rule Immutable ID",
+                    "fillWith": [
+                      "DataCollectionRuleId"
+                    ],
+                    "placeholder": "Deploy connector to get the Data Collection Rule (DCR) Immutable ID"
+                  }
+                },
+                {
+                  "type": "CopyableLabel",
+                  "parameters": {
+                    "label": "Stream Name",
+                    "value": "Custom-LumuEvents_CL"
+                  }
+                },
+                {
+                  "type": "Markdown",
+                  "parameters": {
+                    "content": "#### Create Lumu Integration\n1. Log in to [Lumu Portal](https://portal.lumu.io)\n2. Navigate to **Apps > Available Apps > SecOpsSIEM**\n3. Click the **Add** button in the **Microsoft Sentinel** tile. Then click **Activate**\n4. Select the **Content Hub Template** integration mode\n5. Enter all 6 values from above. Click **Next**\n6. Select the **Events** you want to send to Microsoft Sentinel\n7. Click **Activate** to enable the integration"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnectorDefinition1')))]",
+      "apiVersion": "2022-01-01-preview",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+      "properties": {
+        "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectorDefinitions', variables('_dataConnectorContentIdConnectorDefinition1'))]",
+        "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+        "kind": "DataConnector",
+        "version": "[variables('dataConnectorCCPVersion')]",
+        "source": {
+          "sourceId": "[variables('_solutionId')]",
+          "name": "[variables('_solutionName')]",
+          "kind": "Solution"
+        },
+        "author": {
+          "name": "Lumu Technologies",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Lumu Technologies",
+          "email": "support@lumu.io",
+          "tier": "Partner",
+          "link": "https://docs.lumu.io/portal/en/kb/articles/contact-us"
+        },
+        "dependencies": {
+          "criteria": [
+            {
+              "version": "[variables('dataConnectorCCPVersion')]",
+              "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+              "kind": "ResourcesDataConnector"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('dataConnectorTemplateNameConnections1'), variables('dataConnectorCCPVersion'))]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+        "displayName": "Lumu Defender",
+        "contentKind": "ResourcesDataConnector",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('dataConnectorCCPVersion')]",
+          "parameters": {
+            "guidValue": {
+              "defaultValue": "[[newGuid()]",
+              "type": "securestring"
+            },
+            "innerWorkspace": {
+              "defaultValue": "[parameters('workspace')]",
+              "type": "securestring"
+            },
+            "auth": {
+              "type": "object",
+              "defaultValue": {
+                "appId": "[[parameters('auth').appId]]",
+                "servicePrincipalId": "[[parameters('auth').servicePrincipalId]]"
+              }
+            },
+            "connectorDefinitionName": {
+              "defaultValue": "Lumu Defender",
+              "type": "securestring",
+              "minLength": 1
+            },
+            "workspace": {
+              "defaultValue": "[parameters('workspace')]",
+              "type": "securestring"
+            },
+            "dcrConfig": {
+              "defaultValue": {
+                "dataCollectionEndpoint": "data collection Endpoint",
+                "dataCollectionRuleImmutableId": "data collection rule immutableId"
+              },
+              "type": "object"
+            }
+          },
+          "variables": {
+            "_dataConnectorContentIdConnections1": "[variables('_dataConnectorContentIdConnections1')]"
+          },
+          "resources": [
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnections1')))]",
+              "apiVersion": "2022-01-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "properties": {
+                "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectors', variables('_dataConnectorContentIdConnections1'))]",
+                "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+                "kind": "ResourcesDataConnector",
+                "version": "[variables('dataConnectorCCPVersion')]",
+                "source": {
+                  "sourceId": "[variables('_solutionId')]",
+                  "name": "[variables('_solutionName')]",
+                  "kind": "Solution"
+                },
+                "author": {
+                  "name": "Lumu Technologies",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Lumu Technologies",
+                  "email": "support@lumu.io",
+                  "tier": "Partner",
+                  "link": "https://docs.lumu.io/portal/en/kb/articles/contact-us"
+                }
+              }
+            },
+            {
+              "name": "[[concat(parameters('innerWorkspace'),'/Microsoft.SecurityInsights/', 'LumuDefender', parameters('guidValue'))]",
+              "apiVersion": "2023-02-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectors",
+              "location": "[parameters('workspace-location')]",
+              "kind": "Push",
+              "properties": {
+                "connectorDefinitionName": "LumuDefender",
+                "dcrConfig": {
+                  "streamName": "Custom-LumuEvents_CL",
+                  "dataCollectionEndpoint": "[[parameters('dcrConfig').dataCollectionEndpoint]",
+                  "dataCollectionRuleImmutableId": "[[parameters('dcrConfig').dataCollectionRuleImmutableId]"
+                },
+                "auth": {
+                  "type": "Push",
+                  "AppId": "[[parameters('auth').appId]",
+                  "ServicePrincipalId": "[[parameters('auth').servicePrincipalId]"
+                },
+                "request": {
+                  "RetryCount": 1
+                },
+                "response": {
+                  "eventsJsonPaths": [
+                    "$"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "contentProductId": "[concat(take(variables('_solutionId'), 50),'-','rdc','-', uniqueString(concat(variables('_solutionId'),'-','ResourcesDataConnector','-',variables('_dataConnectorContentIdConnections1'),'-', variables('dataConnectorCCPVersion'))))]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "version": "[variables('dataConnectorCCPVersion')]"
+      }
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentPackages",
+      "apiVersion": "2023-04-01-preview",
+      "location": "[parameters('workspace-location')]",
+      "properties": {
+        "version": "3.0.0",
+        "kind": "Solution",
+        "contentSchemaVersion": "3.0.0",
+        "displayName": "Lumu Defender",
+        "publisherDisplayName": "Lumu Technologies",
+        "descriptionHtml": "<p><strong>Note:</strong> Please refer to the following before installing the solution:</p>\n<p>• Review the solution <a href=\"https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/Lumu%20Defender/ReleaseNotes.md\">Release Notes</a></p>\n<p>• There may be <a href=\"https://aka.ms/sentinelsolutionsknownissues\">known issues</a> pertaining to this Solution, please refer to them before installing.</p>\n<p>The <a href=\"https://lumu.io/product/\">Lumu Defender</a> solution for Microsoft Sentinel incorporates Lumu Continuous Compromise Assessment data, including incident alerts and operating events, giving your security team unified, cross-domain visibility and the actionable context to neutralize threats faster.</p>\n<p><strong>Data Connectors:</strong> 1</p>\n<p><a href=\"https://aka.ms/azuresentinel\">Learn more about Microsoft Sentinel</a> | <a href=\"https://aka.ms/azuresentinelsolutionsdoc\">Learn more about Solutions</a></p>\n",
+        "contentKind": "Solution",
+        "contentProductId": "[variables('_solutioncontentProductId')]",
+        "id": "[variables('_solutioncontentProductId')]",
+        "icon": "<img src=\"https://raw.githubusercontent.com/Azure/Azure-Sentinel/master/Logos/Lumu.svg\" width=\"75px\" height=\"75px\">",
+        "contentId": "[variables('_solutionId')]",
+        "parentId": "[variables('_solutionId')]",
+        "source": {
+          "kind": "Solution",
+          "name": "Lumu Defender",
+          "sourceId": "[variables('_solutionId')]"
+        },
+        "author": {
+          "name": "Lumu Technologies",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Lumu Technologies",
+          "email": "support@lumu.io",
+          "tier": "Partner",
+          "link": "https://docs.lumu.io/portal/en/kb/articles/contact-us"
+        },
+        "dependencies": {
+          "operator": "AND",
+          "criteria": [
+            {
+              "kind": "DataConnector",
+              "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+              "version": "[variables('dataConnectorCCPVersion')]"
+            }
+          ]
+        },
+        "firstPublishDate": "2026-12-07",
+        "lastPublishDate": "2026-12-07",
+        "providers": [
+          "Lumu Technologies"
+        ],
+        "categories": {
+          "domains": [
+            "Security - Threat Protection",
+            "Security - Network"
+          ]
+        }
+      },
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('_solutionId'))]"
+    }
+  ],
+  "outputs": {}
+}

@@ -1,0 +1,61 @@
+id: f9398de3-89c5-4fa6-9193-3bc04814d65a
+name: DugganUSA - file or process matched a file-hash indicator (Defender for Endpoint)
+description: |
+  'Files written or processes run whose SHA-256, SHA-1 or MD5 is a DugganUSA file-hash indicator, from DeviceFileEvents and DeviceProcessEvents.'
+requiredDataConnectors:
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceFileEvents
+      - DeviceProcessEvents
+  - connectorId: ThreatIntelligenceTaxii
+    dataTypes:
+      - ThreatIntelIndicators
+tactics:
+  - Execution
+relevantTechniques:
+  - T1204
+query: |
+  let dugganusa_identity = "identity--f4a8c3d2-1b9e-4f7a-8c2d-9e3f5b6a7c8d";
+  let confidence_floor = 80;
+  let lookback = 1d;
+  let DugganUSA_Hashes =
+      ThreatIntelIndicators
+      | where TimeGenerated > ago(14d)
+      | where SourceSystem has "DugganUSA" or tostring(Data.created_by_ref) == dugganusa_identity
+      | summarize arg_max(TimeGenerated, *) by Id
+      | where IsActive == true and IsDeleted == false
+      | where isempty(ValidUntil) or ValidUntil > now()
+      | where Confidence >= confidence_floor
+      | where ObservableKey startswith "file:hashes"
+      | project Hash = tolower(tostring(ObservableValue)), Confidence, IndicatorName = tostring(Data.name),
+          IndicatorDescription = tostring(Data.description), IndicatorStixId = tostring(Data.id), IndicatorTags = Tags
+      | summarize arg_max(Confidence, *) by Hash;
+  let FileActivity =
+      union
+          (DeviceFileEvents
+           | where Timestamp > ago(lookback)
+           | project Timestamp, DeviceId, DeviceName, ReportId, ActionType, FileName, FolderPath, SHA256, SHA1, MD5,
+               FileOriginUrl, AccountUpn = InitiatingProcessAccountUpn, InitiatingProcessFileName, Source = "DeviceFileEvents"),
+          (DeviceProcessEvents
+           | where Timestamp > ago(lookback)
+           | project Timestamp, DeviceId, DeviceName, ReportId, ActionType, FileName, FolderPath, SHA256, SHA1, MD5,
+               FileOriginUrl = "", AccountUpn, InitiatingProcessFileName, Source = "DeviceProcessEvents")
+      | extend Candidates = pack_array(tolower(SHA256), tolower(SHA1), tolower(MD5))
+      | mv-expand Hash = Candidates to typeof(string)
+      | where isnotempty(Hash);
+  DugganUSA_Hashes
+  | join kind=inner FileActivity on Hash
+  | project Timestamp, DeviceId, DeviceName, ReportId, Source, ActionType, FileName, FolderPath, SHA256, SHA1, MD5,
+      MatchedHash = Hash, FileOriginUrl, AccountUpn, InitiatingProcessFileName, Confidence, IndicatorName,
+      IndicatorDescription, IndicatorStixId, IndicatorTags
+  | order by Confidence desc, Timestamp desc
+entityMappings:
+  - entityType: FileHash
+    fieldMappings:
+      - identifier: Value
+        columnName: MatchedHash
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: DeviceName
+version: 1.0.0

@@ -17,21 +17,14 @@ query: |
   AuditLogs
   | where TimeGenerated >= ago(timeframe)
   | where Category =~ "RoleManagement"
-  | where OperationName in~ (
-        "Add member to role (PIM activation)",
-        "Add member to role. (PIM activation)",
-        "Add eligible member to role. (PIM activation)"
-    )
+  | where OperationName =~ "Add member to role completed (PIM activation)"
   | where Result =~ "success"
-  // Extract the activating user from TargetResources - PIM logs the subject as target
-  | extend ActivatingUserUpn = tostring(TargetResources[0].userPrincipalName)
-  | extend ActivatingUserId  = tostring(TargetResources[0].id)
-  // Extract role name from the second target resource entry
-  | extend RoleName = iff(
-        isnotempty(tostring(TargetResources[1].displayName)),
-        tostring(TargetResources[1].displayName),
-        tostring(TargetResources[0].displayName))
-  | extend ActorUpn = tostring(InitiatedBy.user.userPrincipalName)
+  // Self-activation: the person activating the role is the initiator of the event
+  | extend ActivatingUserUpn = tostring(InitiatedBy.user.userPrincipalName)
+  | extend ActivatingUserId  = tostring(InitiatedBy.user.id)
+  // The role is the first target resource; when that entry reads "Member" it is the fourth
+  | extend FirstTarget = tostring(TargetResources[0].displayName)
+  | extend RoleName = iff(FirstTarget =~ "Member", tostring(TargetResources[3].displayName), FirstTarget)
   | extend ActorIp  = iff(
         isnotempty(tostring(InitiatedBy.user.ipAddress)),
         tostring(InitiatedBy.user.ipAddress),
@@ -72,7 +65,7 @@ entityMappings:
     fieldMappings:
       - identifier: Address
         columnName: ActorIp
-version: 1.0.0
+version: 1.0.1
 metadata:
     source:
         kind: Community

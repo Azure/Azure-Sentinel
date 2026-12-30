@@ -1,0 +1,84 @@
+id: c5b7c243-690c-410f-93d9-b891aafb72fe
+name: AIBP - Malicious extension detected on many devices
+version: 1.2.2
+kind: Scheduled
+status: Available
+description: |-
+  Identifies malicious or unanalyzable browser extensions reported on at least 10 distinct devices in an alert. Adjust DeviceThreshold to suit the size of your fleet.
+severity: High
+requiredDataConnectors:
+  - connectorId: AmIBeingPwnedEventsConnector
+    dataTypes:
+      - AIBPEvents_CL
+queryFrequency: 1h
+queryPeriod: 1d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Persistence
+  - Collection
+relevantTechniques:
+  - T1176
+  - T1185
+query: |-
+  let DeviceThreshold = 10;
+  // Alerts carry the full distinct machine count. The affected array lists at most 50.
+  let Reasons = AIBPEvents_CL
+  | where EventType == "threat.detected" and isnotempty(ThreatId)
+  | summarize arg_max(TimeGenerated, Data) by ThreatId
+  | project ThreatId, FlaggedReason = iif(array_length(Data.threats) > 0, tostring(Data.threats[0].flaggedReason), "");
+  AIBPEvents_CL
+  | where ingestion_time() > ago(1h)
+  | where EventType == "alert.raised" and IssueKind in ("malicious", "unanalyzable")
+  | where isnotnull(AffectedMachines) and AffectedMachines >= DeviceThreshold
+  | summarize arg_max(TimeGenerated, *) by ThreatId
+  | join kind=leftouter Reasons on ThreatId
+  | extend MalwareName = iif(isnotempty(ExtensionName), ExtensionName, ExtensionId)
+  | extend Host1 = iif(array_length(Affected) > 0, tostring(Affected[0].machineName), ""), Host2 = iif(array_length(Affected) > 1, tostring(Affected[1].machineName), "")
+  | extend User1 = iif(array_length(Affected) > 0, tostring(Affected[0].userEmail), ""), User2 = iif(array_length(Affected) > 1, tostring(Affected[1].userEmail), "")
+  | project TimeGenerated, EventId, ThreatId, ExtensionId, ExtensionName, MalwareName, Severity, InstallCount, AffectedMachines, FlaggedReason, DashboardUrl, Host1, Host2, User1, User2
+entityMappings:
+  - entityType: Malware
+    fieldMappings:
+      - identifier: Name
+        columnName: MalwareName
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: Host1
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: Host2
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: User1
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: User2
+customDetails:
+  ExtensionId: ExtensionId
+  RiskRating: Severity
+  InstallCount: InstallCount
+  FlaggedReason: FlaggedReason
+  AffectedMachines: AffectedMachines
+  ThreatId: ThreatId
+alertDetailsOverride:
+  alertDisplayNameFormat: AIBP - {{MalwareName}} detected on {{AffectedMachines}} devices
+  alertDescriptionFormat: Am I Being Pwned detected the browser extension {{MalwareName}} ({{ExtensionId}}) on {{AffectedMachines}} devices. See custom details for the risk rating and the installation count across inventory sources.
+  alertDynamicProperties:
+    - alertProperty: AlertLink
+      value: DashboardUrl
+suppressionEnabled: false
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: 1d
+    matchingMethod: AllEntities
+suppressionDuration: 5h
+eventGroupingSettings:
+  aggregationKind: AlertPerResult

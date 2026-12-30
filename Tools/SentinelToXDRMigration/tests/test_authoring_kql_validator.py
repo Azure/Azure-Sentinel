@@ -31,6 +31,12 @@ class AuthoringKqlValidatorTests(unittest.TestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self.root, ignore_errors=True)
 
+    def test_backup_join_recognizes_only_the_registered_table(self) -> None:
+        query = "SecurityAlert | join kind=inner (CoreAzureBackup | where State =~ 'Deleted') on $left.CompromisedEntity == $right.BackupItemFriendlyName"
+        self.assertEqual([], validate_kql_query_static(query)["errors"])
+        typo = query.replace("CoreAzureBackup", "CoreAzureBackupTypo")
+        self.assertTrue(any("CoreAzureBackupTypo" in e for e in validate_kql_query_static(typo)["errors"]))
+
     def test_validate_kql_query_static_accepts_valid_advanced_hunting_query(self) -> None:
         query = """
         let lookback = 1h;
@@ -187,6 +193,37 @@ class AuthoringKqlValidatorTests(unittest.TestCase):
         det_res = validate_xdr_detection_kql(det_doc)
         self.assertFalse(det_res["valid"])
         self.assertTrue(any("AuthorInventedParserFunc" in err for err in det_res["errors"]))
+
+    def test_registered_ah_tables_and_graph_match_pass_static_validation(self) -> None:
+        graph_query = """
+        ExposureGraphEdges
+        | make-graph SourceNodeId --> TargetNodeId with ExposureGraphNodes on NodeId
+        | graph-match cycles=none (entry)-[e1]->(target)
+          where entry.NodeLabel == 'virtualmachine'
+          project EntryName = entry.NodeName, TargetName = target.NodeName
+        """
+        res_graph = validate_kql_query_static(graph_query, surface="advancedHunting")
+        self.assertTrue(res_graph["valid"], res_graph["errors"])
+
+        for table in (
+            "DeviceTvmSoftwareEvidenceBeta",
+            "EntraIdSignInEvents",
+            "ExposureGraphEdges",
+            "ExposureGraphNodes",
+        ):
+            res = validate_kql_query_static(f"{table} | take 5", surface="advancedHunting")
+            self.assertTrue(res["valid"], f"{table}: {res['errors']}")
+
+        invalid_graph = """
+        ExposureGraphEdges
+        | make-graph SourceNodeId --> TargetNodeId with ExposureGraphNodes on NodeId
+        | graph-match (entry)-[e1]->(target)
+          project EntryName = entry.NodeName
+        | frobnicate EntryName
+        """
+        res_invalid = validate_kql_query_static(invalid_graph, surface="advancedHunting")
+        self.assertFalse(res_invalid["valid"])
+        self.assertTrue(any("Unknown KQL tabular operator 'frobnicate'" in err for err in res_invalid["errors"]))
 
 
 if __name__ == "__main__":

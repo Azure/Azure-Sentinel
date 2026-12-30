@@ -35,6 +35,14 @@ resource "google_project_service" "enable_logging_api" {
   project = data.google_project.project.project_id
 }
 
+locals {
+  nat_log_filter = <<-EOT
+    (resource.type="nat_gateway" AND log_id("compute.googleapis.com/nat_flows"))
+    OR
+    (resource.type="gce_router" AND protoPayload.serviceName="compute.googleapis.com" AND protoPayload.methodName:"v1.compute.routers.")
+  EOT
+}
+
 resource "google_pubsub_topic" "sentinel_nat_topic" {
   count   = "${var.topic-name != "sentinel_nat_topic" ? 0 : 1}"
   name    = var.topic-name
@@ -66,9 +74,7 @@ resource "google_logging_project_sink" "sentinel_sink" {
   destination = "pubsub.googleapis.com/projects/${data.google_project.project.project_id}/topics/${var.topic-name}"
   depends_on = [google_pubsub_topic.sentinel_nat_topic]
 
- filter = <<EOT
-  logName="compute.googleapis.com%2Fnat_flows" OR (resource.type="gce_router" AND protoPayload.serviceName="compute.googleapis.com" AND protoPayload.methodName:"v1.compute.routers.")
-  EOT 
+  filter = local.nat_log_filter
   unique_writer_identity = true
 }
 
@@ -78,9 +84,7 @@ resource "google_logging_organization_sink" "sentinel_organization_sink" {
   org_id = var.organization-id
   destination = "pubsub.googleapis.com/projects/${data.google_project.project.project_id}/topics/${var.topic-name}"
 
- filter = <<EOT
-  logName="compute.googleapis.com%2Fnat_flows" OR (resource.type="gce_router" AND protoPayload.serviceName="compute.googleapis.com" AND protoPayload.methodName:"v1.compute.routers.")
-  EOT 
+  filter = local.nat_log_filter
 
   include_children = true
 }

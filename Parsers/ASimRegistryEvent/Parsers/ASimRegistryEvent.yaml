@@ -1,7 +1,7 @@
 Parser:
   Title: Registry Event ASIM Parser
-  Version: "0.1.5"
-  LastUpdated: Oct 08, 2026
+  Version: '0.1.6'
+  LastUpdated: Dec 03, 2026
 Product:
   Name: Source Agnostic
 Normalization:
@@ -33,7 +33,15 @@ Parsers:
   - _ASim_RegistryEvent_TrendMicroVisionOne
   - _ASim_RegistryEvent_VMwareCarbonBlackCloud
 ParserQuery: |
-  let DisabledParsers=materialize(_GetWatchlist('ASimDisabledParsers') | where SearchKey in ('Any', 'ExcludeASimRegistryEvent') | extend SourceSpecificParser=column_ifexists('SourceSpecificParser','') | distinct SourceSpecificParser| where isnotempty(SourceSpecificParser));
+  let ParserExclusions=materialize(_GetWatchlist('ASimDisabledParsers')
+    | where SearchKey in ('Any', 'ExcludeASimRegistryEvent')
+    | extend SourceSpecificParser=tostring(column_ifexists('SourceSpecificParser','')),
+        CutoffTimeUtc=todatetime(tostring(column_ifexists('CutoffTimeUtc','')))
+    | extend IsCutoff=isnotnull(CutoffTimeUtc) and SourceSpecificParser in ('ExcludeASimRegistryEventCrowdStrikeFalconDataReplicator'));
+  let DisabledParsers=materialize(ParserExclusions | where not(IsCutoff) | distinct SourceSpecificParser| where isnotempty(SourceSpecificParser));
+  let GetParserCutoff = (source: string) {
+    toscalar(ParserExclusions | where IsCutoff and SourceSpecificParser == source | summarize min(CutoffTimeUtc))
+  };
   let ASimBuiltInDisabled=toscalar('ExcludeASimRegistryEventBuiltIn' in (DisabledParsers) or 'Any' in (DisabledParsers));
   let parser=(pack:bool=false){
   union isfuzzy=true
@@ -47,6 +55,6 @@ ParserQuery: |
     ASimRegistryEventNative(disabled=(ASimBuiltInDisabled or ('ExcludeASimRegistryEventNative' in (DisabledParsers) ))),
     ASimRegistryEventVMwareCarbonBlackCloud(disabled=(ASimBuiltInDisabled or ('ExcludeASimRegistryEventVMwareCarbonBlackCloud' in (DisabledParsers) ))),
     ASimRegistryEventTrendMicroVisionOne(disabled=(ASimBuiltInDisabled or ('ExcludeASimRegistryEventTrendMicroVisionOne' in (DisabledParsers) ))),
-    ASimRegistryEventCrowdStrikeFalconDataReplicator(disabled=(ASimBuiltInDisabled or ('ExcludeASimRegistryEventCrowdStrikeFalconDataReplicator' in (DisabledParsers) )), pack=pack)
+    ASimRegistryEventCrowdStrikeFalconDataReplicator(disabled=(ASimBuiltInDisabled or ('ExcludeASimRegistryEventCrowdStrikeFalconDataReplicator' in (DisabledParsers) )), pack=pack, cutofftime=GetParserCutoff('ExcludeASimRegistryEventCrowdStrikeFalconDataReplicator'))
     };
     parser (pack=pack)
