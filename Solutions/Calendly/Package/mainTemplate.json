@@ -1,0 +1,1217 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "author": "Ali Zemour - ali.zemour@gmail.com",
+    "comments": "Solution template for Calendly"
+  },
+  "parameters": {
+    "location": {
+      "type": "string",
+      "minLength": 1,
+      "defaultValue": "[resourceGroup().location]",
+      "metadata": {
+        "description": "Not used, but needed to pass arm-ttk test `Location-Should-Not-Be-Hardcoded`.  We instead use the `workspace-location` which is derived from the LA workspace"
+      }
+    },
+    "workspace-location": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "[concat('Region to deploy solution resources -- separate from location selection',parameters('location'))]"
+      }
+    },
+    "workspace": {
+      "defaultValue": "",
+      "type": "string",
+      "metadata": {
+        "description": "Workspace name for Log Analytics where Microsoft Sentinel is setup"
+      }
+    },
+    "resourceGroupName": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().name]",
+      "metadata": {
+        "description": "resource group name where Microsoft Sentinel is setup"
+      }
+    },
+    "subscription": {
+      "type": "string",
+      "defaultValue": "[last(split(subscription().id, '/'))]",
+      "metadata": {
+        "description": "subscription id where Microsoft Sentinel is setup"
+      }
+    },
+    "DeployAnalyticsRule": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the Microsoft Sentinel analytic rules carried by this solution (ContentKind AnalyticsRule and its AnalyticsRuleTemplate registration face)."
+      }
+    },
+    "DeployDataConnector": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the data connectors carried by this solution, together with their metadata and catalog entries (ContentKind DataConnector, ResourceDataConnector and DataType)."
+      }
+    },
+    "DeployHuntingQuery": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the Microsoft Sentinel hunting queries carried by this solution."
+      }
+    },
+    "DeployParser": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the parsers and their registrations carried by this solution."
+      }
+    }
+  },
+  "variables": {
+    "email": "ali.zemour@gmail.com",
+    "_email": "[variables('email')]",
+    "_solutionName": "Calendly",
+    "_solutionVersion": "3.2.2",
+    "solutionId": "alizemour.azure-sentinel-solution-calendly",
+    "_solutionId": "[variables('solutionId')]",
+    "workspaceResourceId": "[resourceId('microsoft.OperationalInsights/Workspaces', parameters('workspace'))]",
+    "dataConnectorCCPVersion": "3.2.2",
+    "_dataConnectorContentIdConnectorDefinition1": "CalendlyCCF",
+    "dataConnectorTemplateNameConnectorDefinition1": "[concat(parameters('workspace'),'-dc-',uniquestring(variables('_dataConnectorContentIdConnectorDefinition1')))]",
+    "_dataConnectorContentIdConnections1": "CalendlyCCFConnections",
+    "dataConnectorTemplateNameConnections1": "[concat(parameters('workspace'),'-dc-',uniquestring(variables('_dataConnectorContentIdConnections1')))]",
+    "dataCollectionEndpointId1": "[concat('/subscriptions/',parameters('subscription'),'/resourceGroups/',parameters('resourceGroupName'),'/providers/Microsoft.Insights/dataCollectionEndpoints/',parameters('workspace'))]",
+    "blanks": "[replace('b', 'b', '')]",
+    "parserObject1": {
+      "_parserName1": "[concat(parameters('workspace'),'/','CalendlyAudit')]",
+      "_parserId1": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'CalendlyAudit')]",
+      "parserTemplateSpecName1": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-pr-',uniquestring('CalendlyAudit-Parser')))]",
+      "parserVersion1": "1.0.0",
+      "parserContentId1": "CalendlyAudit-Parser"
+    },
+    "analyticRuleObject1": {
+      "analyticRuleVersion1": "1.0.0",
+      "_analyticRulecontentId1": "02d80bb5-cc4b-55b8-89cc-041e364781e8",
+      "analyticRuleId1": "[resourceId('Microsoft.SecurityInsights/AlertRuleTemplates', '02d80bb5-cc4b-55b8-89cc-041e364781e8')]",
+      "analyticRuleTemplateSpecName1": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-ar-',uniquestring('02d80bb5-cc4b-55b8-89cc-041e364781e8')))]",
+      "_analyticRulecontentProductId1": "[concat(take(variables('_solutionId'),50),'-','ar','-', uniqueString(concat(variables('_solutionId'),'-','AnalyticsRule','-','02d80bb5-cc4b-55b8-89cc-041e364781e8','-', '1.0.0')))]"
+    },
+    "analyticRuleObject2": {
+      "analyticRuleVersion2": "1.0.0",
+      "_analyticRulecontentId2": "fe7a37fe-9879-576e-9b9c-87d945b3725b",
+      "analyticRuleId2": "[resourceId('Microsoft.SecurityInsights/AlertRuleTemplates', 'fe7a37fe-9879-576e-9b9c-87d945b3725b')]",
+      "analyticRuleTemplateSpecName2": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-ar-',uniquestring('fe7a37fe-9879-576e-9b9c-87d945b3725b')))]",
+      "_analyticRulecontentProductId2": "[concat(take(variables('_solutionId'),50),'-','ar','-', uniqueString(concat(variables('_solutionId'),'-','AnalyticsRule','-','fe7a37fe-9879-576e-9b9c-87d945b3725b','-', '1.0.0')))]"
+    },
+    "huntingQueryObject1": {
+      "huntingQueryVersion1": "1.0.0",
+      "_huntingQuerycontentId1": "016e605e-e43b-5429-a3fb-80fc1fe80c7d",
+      "huntingQueryTemplateSpecName1": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-hq-',uniquestring('016e605e-e43b-5429-a3fb-80fc1fe80c7d')))]"
+    },
+    "_solutioncontentProductId": "[concat(take(variables('_solutionId'),50),'-','sl','-', uniqueString(concat(variables('_solutionId'),'-','Solution','-',variables('_solutionId'),'-', variables('_solutionVersion'))))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('dataConnectorTemplateNameConnectorDefinition1'), variables('dataConnectorCCPVersion'))]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+        "displayName": "Calendly (via Codeless Connector Framework)",
+        "contentKind": "DataConnector",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('dataConnectorCCPVersion')]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',variables('_dataConnectorContentIdConnectorDefinition1'))]",
+              "apiVersion": "2022-09-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectorDefinitions",
+              "location": "[parameters('workspace-location')]",
+              "kind": "Customizable",
+              "properties": {
+                "connectorUiConfig": {
+                  "id": "CalendlyCCF",
+                  "title": "Calendly (via Codeless Connector Framework)",
+                  "publisher": "Community",
+                  "logo": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgd2lkdGg9Ijc1IiBoZWlnaHQ9Ijc1Ij48cGF0aCBmaWxsPSIjMDA2QkZGIiBkPSJNMTkuNjU1IDE0LjI2MmMuMjgxIDAgLjU1Ny4wMjMuODI4LjA2NCAwIC4wMDUtLjAwNS4wMS0uMDA1LjAxNC0uMTA1LjI2Ny0uMjM0LjUzNC0uMzgxLjc4NmwtMS4yMTkgMi4xMDZjLTEuMTEyIDEuOTM2LTMuMTc3IDMuMTI3LTUuNDExIDMuMTI3aC0yLjQzMmMtMi4yMyAwLTQuMjk0LTEuMTkxLTUuNDEyLTMuMTI3bC0xLjIxOC0yLjEwNmE2LjI1MSA2LjI1MSAwIDAgMSAwLTYuMjUybDEuMjE4LTIuMTA2QzYuNzM2IDQuODMyIDguOCAzLjY0MSAxMS4wMzUgMy42NDFoMi40MzJjMi4yMyAwIDQuMjk0IDEuMTkxIDUuNDExIDMuMTI3bDEuMjE5IDIuMTA2Yy4xNDcuMjUyLjI3MS41MTkuMzgxLjc4NiAwIC4wMDQuMDA1LjAwOS4wMDUuMDE0LS4yNjcuMDQxLS41NDMuMDY0LS44MjguMDY0LTEuODE2IDAtMi41MDEtLjYwNy0zLjI5MS0xLjMwNi0uNzY0LS42NzYtMS43MTEtMS41MTctMy40NC0xLjUxN2gtMS4wMjljLTEuMjUxIDAtMi4zODcuNDU1LTMuMiAxLjI3OC0uNzk2LjgwNS0xLjIzMyAxLjkwNC0xLjIzMyAzLjA5OXYxLjQxMWMwIDEuMTk2LjQzNyAyLjI5NSAxLjIzMyAzLjA5OS44MTMuODIzIDEuOTQ5IDEuMjc4IDMuMiAxLjI3OGgxLjAzNGMxLjcyOSAwIDIuNjc2LS44NDEgMy40MzktMS41MTcuNzkxLS43MDMgMS40NzEtMS4zMDYgMy4yODctMS4zMDFabS4wMDUtMy4yMzdjLjM5OSAwIC43OTQtLjAzNiAxLjE3OS0uMTEtLjAwMi0uMDA0LS4wMDItLjAxLS4wMDItLjAxNC0uMDczLS40MTQtLjE5My0uODIzLS4zNDktMS4yMTguNzMxLS4xMiAxLjQwNy0uMzk2IDEuOTg2LS44MTkgMC0uMDA0LS4wMDUtLjAxMy0uMDA1LS4wMTgtLjMzMS0xLjA4NS0uODMyLTIuMTAxLTEuNDg5LTMuMDMtLjY0OS0uOTE1LTEuNDM1LTEuNzE5LTIuMzMxLTIuMzk1LTEuODY3LTEuMzk4LTQuMDg4LTIuMTM4LTYuNDI4LTIuMTM4LTEuNDQ4IDAtMi44NTUuMjgtNC4xNzUuODQxLTEuMjczLjU0My0yLjQyMyAxLjMxNS0zLjQwNyAyLjI5OVMyLjg3OCA2LjU1MiAyLjM0MSA3LjgzYy0uNTU3IDEuMzI0LS44NDIgMi43MjYtLjg0MiA0LjE3NSAwIDEuNDQ4LjI4MSAyLjg1NS44NDIgNC4xNzQuNTQyIDEuMjc0IDEuMzE0IDIuNDIzIDIuMjk4IDMuNDA3czIuMTI5IDEuNzYxIDMuNDA3IDIuMjk5YzEuMzI0LjU1NiAyLjcyNy44NDEgNC4xNzUuODQxIDIuMzQgMCA0LjU2MS0uNzQgNi40MjgtMi4xMzdhMTAuODE1IDEwLjgxNSAwIDAgMCAyLjMzMS0yLjM5NmMuNjUyLS45MjkgMS4xNTgtMS45NDkgMS40ODktMy4wMyAwLS4wMDQuMDA1LS4wMTQuMDA1LS4wMTgtLjU3OS0uNDIzLTEuMjU1LS42OTktMS45ODYtLjgxOS4xNjEtLjM5NS4yNzYtLjgwNC4zNDktMS4yMTguMDA1LS4wMDkuMDA1LS4wMTQuMDA1LS4wMjMuODY5LjE2NiAxLjY5Mi41MDYgMi40MDQgMS4wMzUuNjg1LjUwNS41NTIgMS4wNzUuNDQ2IDEuNDE2QzIyLjE4NCAyMC40MzcgMTcuNjE5IDI0IDEyLjIyMSAyNGMtNi42MjUgMC0xMi01LjM3NS0xMi0xMnM1LjM3LTEyIDEyLTEyYzUuMzk4IDAgOS45NjMgMy41NjMgMTEuNDcxIDguNDY0LjEwNi4zNDEuMjM5LjkxNS0uNDQ2IDEuNDIxLS43MTcuNTI5LTEuNTM1Ljg3My0yLjQwNCAxLjAzNC4xMjguNzE2LjEyOCAxLjQ1IDAgMi4xNjYtLjM4Ny0uMDc0LS43ODItLjExLTEuMTgyLS4xMS00LjE4NCAwLTMuOTY4IDIuODIzLTYuNzM2IDIuODIzaC0xLjAyOWMtMS44OTkgMC0zLjE1LTEuMzU3LTMuMTUtMy4wOTV2LTEuNDExYzAtMS43MzggMS4yNTEtMy4wOTQgMy4xNS0zLjA5NGgxLjAzNGMyLjc2OCAwIDIuNTUyIDIuODIzIDYuNzMxIDIuODI3WiIvPjwvc3ZnPgo=",
+                  "descriptionMarkdown": "Collects the activity log of a Calendly organization (users, groups, event types, workflows, tokens and settings) from the Calendly API into Microsoft Sentinel. No Azure Function and no agent are needed.",
+                  "graphQueries": [
+                    {
+                      "metricName": "Audit events",
+                      "legend": "Calendly_Audit_CL",
+                      "baseQuery": "Calendly_Audit_CL"
+                    }
+                  ],
+                  "dataTypes": [
+                    {
+                      "name": "Calendly_Audit_CL",
+                      "lastDataReceivedQuery": "Calendly_Audit_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+                    }
+                  ],
+                  "sampleQueries": [
+                    {
+                      "description": "Latest events: Audit events",
+                      "query": "Calendly_Audit_CL\n| sort by TimeGenerated desc\n| take 100"
+                    }
+                  ],
+                  "connectivityCriteria": [
+                    {
+                      "type": "HasDataConnectors"
+                    }
+                  ],
+                  "availability": {
+                    "status": 1,
+                    "isPreview": true
+                  },
+                  "permissions": {
+                    "resourceProvider": [
+                      {
+                        "provider": "Microsoft.OperationalInsights/workspaces",
+                        "permissionsDisplayText": "Read and Write permissions are required.",
+                        "providerDisplayName": "Workspace",
+                        "scope": "Workspace",
+                        "requiredPermissions": {
+                          "write": true,
+                          "read": true,
+                          "delete": true
+                        }
+                      }
+                    ],
+                    "customs": [
+                      {
+                        "name": "Calendly credentials",
+                        "description": "1. Use a Calendly organization on the **Enterprise** plan.\n2. As an owner or an administrator, create a **personal access token** with the scope `activity_log:read`.\n3. Enter the token and the address of the organization, which the API gives in `GET /users/me` as `current_organization`."
+                      }
+                    ]
+                  },
+                  "instructionSteps": [
+                    {
+                      "title": "Connect Calendly",
+                      "description": "1. Use a Calendly organization on the **Enterprise** plan.\n2. As an owner or an administrator, create a **personal access token** with the scope `activity_log:read`.\n3. Enter the token and the address of the organization, which the API gives in `GET /users/me` as `current_organization`.",
+                      "instructions": [
+                        {
+                          "type": "Textbox",
+                          "parameters": {
+                            "label": "Organization URI",
+                            "placeholder": "https://api.calendly.com/organizations/XXXXXXXXXXXXXXXX",
+                            "type": "text",
+                            "name": "organizationUri"
+                          }
+                        },
+                        {
+                          "type": "Textbox",
+                          "parameters": {
+                            "label": "Personal access token",
+                            "placeholder": "Personal access token",
+                            "type": "password",
+                            "name": "apiToken"
+                          }
+                        },
+                        {
+                          "type": "ConnectionToggleButton",
+                          "parameters": {
+                            "connectLabel": "Connect",
+                            "disconnectLabel": "Disconnect",
+                            "name": "toggle"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              },
+              "condition": "[parameters('DeployDataConnector')]"
+            },
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnectorDefinition1')))]",
+              "apiVersion": "2022-01-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "properties": {
+                "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectorDefinitions', variables('_dataConnectorContentIdConnectorDefinition1'))]",
+                "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+                "kind": "DataConnector",
+                "version": "[variables('dataConnectorCCPVersion')]",
+                "source": {
+                  "sourceId": "[variables('_solutionId')]",
+                  "name": "[variables('_solutionName')]",
+                  "kind": "Solution"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-cloud-saas-integrations/issues"
+                },
+                "dependencies": {
+                  "criteria": [
+                    {
+                      "version": "[variables('dataConnectorCCPVersion')]",
+                      "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+                      "kind": "ResourcesDataConnector"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "CalendlyDCR",
+              "apiVersion": "2022-06-01",
+              "type": "Microsoft.Insights/dataCollectionRules",
+              "location": "[parameters('workspace-location')]",
+              "kind": "[variables('blanks')]",
+              "properties": {
+                "dataCollectionEndpointId": "[variables('dataCollectionEndpointId1')]",
+                "streamDeclarations": {
+                  "Custom-Calendly_Audit_CL": {
+                    "columns": [
+                      {
+                        "name": "occurred_at",
+                        "type": "string"
+                      },
+                      {
+                        "name": "uri",
+                        "type": "string"
+                      },
+                      {
+                        "name": "namespace",
+                        "type": "string"
+                      },
+                      {
+                        "name": "action",
+                        "type": "string"
+                      },
+                      {
+                        "name": "actor",
+                        "type": "dynamic"
+                      },
+                      {
+                        "name": "fully_qualified_name",
+                        "type": "string"
+                      },
+                      {
+                        "name": "details",
+                        "type": "dynamic"
+                      },
+                      {
+                        "name": "organization",
+                        "type": "string"
+                      }
+                    ]
+                  }
+                },
+                "destinations": {
+                  "logAnalytics": [
+                    {
+                      "workspaceResourceId": "[variables('workspaceResourceId')]",
+                      "name": "clv2ws1"
+                    }
+                  ]
+                },
+                "dataFlows": [
+                  {
+                    "streams": [
+                      "Custom-Calendly_Audit_CL"
+                    ],
+                    "destinations": [
+                      "clv2ws1"
+                    ],
+                    "transformKql": "source | project TimeGenerated = todatetime(['occurred_at']), EntryUri = ['uri'], Namespace = ['namespace'], Action = ['action'], FullyQualifiedName = ['fully_qualified_name'], ActorUri = tostring(['actor'].uri), ActorName = tostring(['actor'].display_name), ActorIdentifier = tostring(['actor'].alternative_identifier), ActorType = tostring(['actor'].['type']), ActorRole = tostring(['actor'].organization.role), Details = ['details'], Organization = ['organization']",
+                    "outputStream": "Custom-Calendly_Audit_CL"
+                  }
+                ]
+              }
+            },
+            {
+              "name": "Calendly_Audit_CL",
+              "apiVersion": "2022-10-01",
+              "type": "Microsoft.OperationalInsights/workspaces/tables",
+              "location": "[parameters('workspace-location')]",
+              "kind": null,
+              "properties": {
+                "schema": {
+                  "name": "Calendly_Audit_CL",
+                  "description": "Audit events of Calendly.",
+                  "columns": [
+                    {
+                      "name": "TimeGenerated",
+                      "type": "datetime",
+                      "description": "Time of the event (UTC)."
+                    },
+                    {
+                      "name": "EntryUri",
+                      "type": "string",
+                      "description": "Address of the entry."
+                    },
+                    {
+                      "name": "Namespace",
+                      "type": "string",
+                      "description": "Category of the entry, such as User."
+                    },
+                    {
+                      "name": "Action",
+                      "type": "string",
+                      "description": "Action, such as Add."
+                    },
+                    {
+                      "name": "FullyQualifiedName",
+                      "type": "string",
+                      "description": "Category and action, such as User.Add."
+                    },
+                    {
+                      "name": "ActorUri",
+                      "type": "string",
+                      "description": "Address of the actor."
+                    },
+                    {
+                      "name": "ActorName",
+                      "type": "string",
+                      "description": "Name of the actor."
+                    },
+                    {
+                      "name": "ActorIdentifier",
+                      "type": "string",
+                      "description": "Other identifier of the actor, usually the email address."
+                    },
+                    {
+                      "name": "ActorType",
+                      "type": "string",
+                      "description": "Type of actor."
+                    },
+                    {
+                      "name": "ActorRole",
+                      "type": "string",
+                      "description": "Role of the actor in the organization."
+                    },
+                    {
+                      "name": "Details",
+                      "type": "dynamic",
+                      "description": "Details of the entry."
+                    },
+                    {
+                      "name": "Organization",
+                      "type": "string",
+                      "description": "Address of the organization."
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "contentProductId": "[concat(take(variables('_solutionId'), 50),'-','dc','-', uniqueString(concat(variables('_solutionId'),'-','DataConnector','-',variables('_dataConnectorContentIdConnectorDefinition1'),'-', variables('dataConnectorCCPVersion'))))]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "version": "[variables('dataConnectorCCPVersion')]"
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',variables('_dataConnectorContentIdConnectorDefinition1'))]",
+      "apiVersion": "2022-09-01-preview",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectorDefinitions",
+      "location": "[parameters('workspace-location')]",
+      "kind": "Customizable",
+      "properties": {
+        "connectorUiConfig": {
+          "id": "CalendlyCCF",
+          "title": "Calendly (via Codeless Connector Framework)",
+          "publisher": "Community",
+          "logo": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgd2lkdGg9Ijc1IiBoZWlnaHQ9Ijc1Ij48cGF0aCBmaWxsPSIjMDA2QkZGIiBkPSJNMTkuNjU1IDE0LjI2MmMuMjgxIDAgLjU1Ny4wMjMuODI4LjA2NCAwIC4wMDUtLjAwNS4wMS0uMDA1LjAxNC0uMTA1LjI2Ny0uMjM0LjUzNC0uMzgxLjc4NmwtMS4yMTkgMi4xMDZjLTEuMTEyIDEuOTM2LTMuMTc3IDMuMTI3LTUuNDExIDMuMTI3aC0yLjQzMmMtMi4yMyAwLTQuMjk0LTEuMTkxLTUuNDEyLTMuMTI3bC0xLjIxOC0yLjEwNmE2LjI1MSA2LjI1MSAwIDAgMSAwLTYuMjUybDEuMjE4LTIuMTA2QzYuNzM2IDQuODMyIDguOCAzLjY0MSAxMS4wMzUgMy42NDFoMi40MzJjMi4yMyAwIDQuMjk0IDEuMTkxIDUuNDExIDMuMTI3bDEuMjE5IDIuMTA2Yy4xNDcuMjUyLjI3MS41MTkuMzgxLjc4NiAwIC4wMDQuMDA1LjAwOS4wMDUuMDE0LS4yNjcuMDQxLS41NDMuMDY0LS44MjguMDY0LTEuODE2IDAtMi41MDEtLjYwNy0zLjI5MS0xLjMwNi0uNzY0LS42NzYtMS43MTEtMS41MTctMy40NC0xLjUxN2gtMS4wMjljLTEuMjUxIDAtMi4zODcuNDU1LTMuMiAxLjI3OC0uNzk2LjgwNS0xLjIzMyAxLjkwNC0xLjIzMyAzLjA5OXYxLjQxMWMwIDEuMTk2LjQzNyAyLjI5NSAxLjIzMyAzLjA5OS44MTMuODIzIDEuOTQ5IDEuMjc4IDMuMiAxLjI3OGgxLjAzNGMxLjcyOSAwIDIuNjc2LS44NDEgMy40MzktMS41MTcuNzkxLS43MDMgMS40NzEtMS4zMDYgMy4yODctMS4zMDFabS4wMDUtMy4yMzdjLjM5OSAwIC43OTQtLjAzNiAxLjE3OS0uMTEtLjAwMi0uMDA0LS4wMDItLjAxLS4wMDItLjAxNC0uMDczLS40MTQtLjE5My0uODIzLS4zNDktMS4yMTguNzMxLS4xMiAxLjQwNy0uMzk2IDEuOTg2LS44MTkgMC0uMDA0LS4wMDUtLjAxMy0uMDA1LS4wMTgtLjMzMS0xLjA4NS0uODMyLTIuMTAxLTEuNDg5LTMuMDMtLjY0OS0uOTE1LTEuNDM1LTEuNzE5LTIuMzMxLTIuMzk1LTEuODY3LTEuMzk4LTQuMDg4LTIuMTM4LTYuNDI4LTIuMTM4LTEuNDQ4IDAtMi44NTUuMjgtNC4xNzUuODQxLTEuMjczLjU0My0yLjQyMyAxLjMxNS0zLjQwNyAyLjI5OVMyLjg3OCA2LjU1MiAyLjM0MSA3LjgzYy0uNTU3IDEuMzI0LS44NDIgMi43MjYtLjg0MiA0LjE3NSAwIDEuNDQ4LjI4MSAyLjg1NS44NDIgNC4xNzQuNTQyIDEuMjc0IDEuMzE0IDIuNDIzIDIuMjk4IDMuNDA3czIuMTI5IDEuNzYxIDMuNDA3IDIuMjk5YzEuMzI0LjU1NiAyLjcyNy44NDEgNC4xNzUuODQxIDIuMzQgMCA0LjU2MS0uNzQgNi40MjgtMi4xMzdhMTAuODE1IDEwLjgxNSAwIDAgMCAyLjMzMS0yLjM5NmMuNjUyLS45MjkgMS4xNTgtMS45NDkgMS40ODktMy4wMyAwLS4wMDQuMDA1LS4wMTQuMDA1LS4wMTgtLjU3OS0uNDIzLTEuMjU1LS42OTktMS45ODYtLjgxOS4xNjEtLjM5NS4yNzYtLjgwNC4zNDktMS4yMTguMDA1LS4wMDkuMDA1LS4wMTQuMDA1LS4wMjMuODY5LjE2NiAxLjY5Mi41MDYgMi40MDQgMS4wMzUuNjg1LjUwNS41NTIgMS4wNzUuNDQ2IDEuNDE2QzIyLjE4NCAyMC40MzcgMTcuNjE5IDI0IDEyLjIyMSAyNGMtNi42MjUgMC0xMi01LjM3NS0xMi0xMnM1LjM3LTEyIDEyLTEyYzUuMzk4IDAgOS45NjMgMy41NjMgMTEuNDcxIDguNDY0LjEwNi4zNDEuMjM5LjkxNS0uNDQ2IDEuNDIxLS43MTcuNTI5LTEuNTM1Ljg3My0yLjQwNCAxLjAzNC4xMjguNzE2LjEyOCAxLjQ1IDAgMi4xNjYtLjM4Ny0uMDc0LS43ODItLjExLTEuMTgyLS4xMS00LjE4NCAwLTMuOTY4IDIuODIzLTYuNzM2IDIuODIzaC0xLjAyOWMtMS44OTkgMC0zLjE1LTEuMzU3LTMuMTUtMy4wOTV2LTEuNDExYzAtMS43MzggMS4yNTEtMy4wOTQgMy4xNS0zLjA5NGgxLjAzNGMyLjc2OCAwIDIuNTUyIDIuODIzIDYuNzMxIDIuODI3WiIvPjwvc3ZnPgo=",
+          "descriptionMarkdown": "Collects the activity log of a Calendly organization (users, groups, event types, workflows, tokens and settings) from the Calendly API into Microsoft Sentinel. No Azure Function and no agent are needed.",
+          "graphQueries": [
+            {
+              "metricName": "Audit events",
+              "legend": "Calendly_Audit_CL",
+              "baseQuery": "Calendly_Audit_CL"
+            }
+          ],
+          "dataTypes": [
+            {
+              "name": "Calendly_Audit_CL",
+              "lastDataReceivedQuery": "Calendly_Audit_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+            }
+          ],
+          "sampleQueries": [
+            {
+              "description": "Latest events: Audit events",
+              "query": "Calendly_Audit_CL\n| sort by TimeGenerated desc\n| take 100"
+            }
+          ],
+          "connectivityCriteria": [
+            {
+              "type": "HasDataConnectors"
+            }
+          ],
+          "availability": {
+            "status": 1,
+            "isPreview": true
+          },
+          "permissions": {
+            "resourceProvider": [
+              {
+                "provider": "Microsoft.OperationalInsights/workspaces",
+                "permissionsDisplayText": "Read and Write permissions are required.",
+                "providerDisplayName": "Workspace",
+                "scope": "Workspace",
+                "requiredPermissions": {
+                  "write": true,
+                  "read": true,
+                  "delete": true
+                }
+              }
+            ],
+            "customs": [
+              {
+                "name": "Calendly credentials",
+                "description": "1. Use a Calendly organization on the **Enterprise** plan.\n2. As an owner or an administrator, create a **personal access token** with the scope `activity_log:read`.\n3. Enter the token and the address of the organization, which the API gives in `GET /users/me` as `current_organization`."
+              }
+            ]
+          },
+          "instructionSteps": [
+            {
+              "title": "Connect Calendly",
+              "description": "1. Use a Calendly organization on the **Enterprise** plan.\n2. As an owner or an administrator, create a **personal access token** with the scope `activity_log:read`.\n3. Enter the token and the address of the organization, which the API gives in `GET /users/me` as `current_organization`.",
+              "instructions": [
+                {
+                  "type": "Textbox",
+                  "parameters": {
+                    "label": "Organization URI",
+                    "placeholder": "https://api.calendly.com/organizations/XXXXXXXXXXXXXXXX",
+                    "type": "text",
+                    "name": "organizationUri"
+                  }
+                },
+                {
+                  "type": "Textbox",
+                  "parameters": {
+                    "label": "Personal access token",
+                    "placeholder": "Personal access token",
+                    "type": "password",
+                    "name": "apiToken"
+                  }
+                },
+                {
+                  "type": "ConnectionToggleButton",
+                  "parameters": {
+                    "connectLabel": "Connect",
+                    "disconnectLabel": "Disconnect",
+                    "name": "toggle"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnectorDefinition1')))]",
+      "apiVersion": "2022-01-01-preview",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+      "properties": {
+        "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectorDefinitions', variables('_dataConnectorContentIdConnectorDefinition1'))]",
+        "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+        "kind": "DataConnector",
+        "version": "[variables('dataConnectorCCPVersion')]",
+        "source": {
+          "sourceId": "[variables('_solutionId')]",
+          "name": "[variables('_solutionName')]",
+          "kind": "Solution"
+        },
+        "author": {
+          "name": "Ali Zemour",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Ali Zemour",
+          "email": "ali.zemour@gmail.com",
+          "tier": "Community",
+          "link": "https://github.com/zmour/elastic-cloud-saas-integrations/issues"
+        },
+        "dependencies": {
+          "criteria": [
+            {
+              "version": "[variables('dataConnectorCCPVersion')]",
+              "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+              "kind": "ResourcesDataConnector"
+            }
+          ]
+        }
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('dataConnectorTemplateNameConnections1'), variables('dataConnectorCCPVersion'))]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+        "displayName": "Calendly (via Codeless Connector Framework)",
+        "contentKind": "ResourcesDataConnector",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('dataConnectorCCPVersion')]",
+          "parameters": {
+            "guidValue": {
+              "defaultValue": "[[newGuid()]",
+              "type": "securestring"
+            },
+            "innerWorkspace": {
+              "defaultValue": "[parameters('workspace')]",
+              "type": "securestring"
+            },
+            "connectorDefinitionName": {
+              "defaultValue": "Calendly (via Codeless Connector Framework)",
+              "type": "securestring",
+              "minLength": 1
+            },
+            "workspace": {
+              "defaultValue": "[parameters('workspace')]",
+              "type": "securestring"
+            },
+            "dcrConfig": {
+              "defaultValue": {
+                "dataCollectionEndpoint": "data collection Endpoint",
+                "dataCollectionRuleImmutableId": "data collection rule immutableId"
+              },
+              "type": "object"
+            },
+            "organizationUri": {
+              "defaultValue": "organizationUri",
+              "type": "securestring",
+              "minLength": 1
+            },
+            "apiToken": {
+              "defaultValue": "apiToken",
+              "type": "securestring",
+              "minLength": 1
+            }
+          },
+          "variables": {
+            "_dataConnectorContentIdConnections1": "[variables('_dataConnectorContentIdConnections1')]"
+          },
+          "resources": [
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnections1')))]",
+              "apiVersion": "2022-01-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "properties": {
+                "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectors', variables('_dataConnectorContentIdConnections1'))]",
+                "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+                "kind": "ResourcesDataConnector",
+                "version": "[variables('dataConnectorCCPVersion')]",
+                "source": {
+                  "sourceId": "[variables('_solutionId')]",
+                  "name": "[variables('_solutionName')]",
+                  "kind": "Solution"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-cloud-saas-integrations/issues"
+                }
+              }
+            },
+            {
+              "name": "[[concat(parameters('innerWorkspace'),'/Microsoft.SecurityInsights/', 'CalendlyAuditPoller', parameters('guidValue'))]",
+              "apiVersion": "2023-02-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectors",
+              "location": "[parameters('workspace-location')]",
+              "kind": "RestApiPoller",
+              "properties": {
+                "connectorDefinitionName": "CalendlyCCF",
+                "dataType": "Calendly_Audit_CL",
+                "dcrConfig": {
+                  "dataCollectionEndpoint": "[[parameters('dcrConfig').dataCollectionEndpoint]",
+                  "dataCollectionRuleImmutableId": "[[parameters('dcrConfig').dataCollectionRuleImmutableId]",
+                  "streamName": "Custom-Calendly_Audit_CL"
+                },
+                "auth": {
+                  "type": "APIKey",
+                  "ApiKey": "[[parameters('apiToken')]",
+                  "ApiKeyName": "Authorization",
+                  "ApiKeyIdentifier": "Bearer"
+                },
+                "request": {
+                  "apiEndpoint": "[[concat('https://api.calendly.com', '/activity_log_entries')]",
+                  "httpMethod": "GET",
+                  "queryWindowInMin": 5,
+                  "queryTimeFormat": "yyyy-MM-ddTHH:mm:ss.fffZ",
+                  "startTimeAttributeName": "min_occurred_at",
+                  "endTimeAttributeName": "max_occurred_at",
+                  "rateLimitQps": 2,
+                  "retryCount": 3,
+                  "timeoutInSeconds": 60,
+                  "headers": {
+                    "Accept": "application/json"
+                  },
+                  "queryWindowDelayInMin": 5,
+                  "queryParameters": {
+                    "organization": "[[parameters('organizationUri')]",
+                    "count": "100",
+                    "sort": "occurred_at:asc"
+                  }
+                },
+                "response": {
+                  "eventsJsonPaths": [
+                    "$.collection"
+                  ],
+                  "format": "json"
+                },
+                "isActive": true,
+                "paging": {
+                  "pagingType": "NextPageToken",
+                  "nextPageTokenJsonPath": "$.pagination.next_page_token",
+                  "nextPageParaName": "page_token"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "contentProductId": "[concat(take(variables('_solutionId'), 50),'-','rdc','-', uniqueString(concat(variables('_solutionId'),'-','ResourcesDataConnector','-',variables('_dataConnectorContentIdConnections1'),'-', variables('dataConnectorCCPVersion'))))]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "version": "[variables('dataConnectorCCPVersion')]"
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('parserObject1').parserTemplateSpecName1]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "CalendlyAudit Data Parser with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('parserObject1').parserVersion1]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "name": "[variables('parserObject1')._parserName1]",
+              "apiVersion": "2025-07-01",
+              "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "eTag": "*",
+                "displayName": "Parser for CalendlyAudit",
+                "category": "Microsoft Sentinel Parser",
+                "functionAlias": "CalendlyAudit",
+                "query": "Calendly_Audit_CL\n| extend ActorUsername = coalesce(ActorIdentifier, ActorName, ActorUri), Operation = coalesce(FullyQualifiedName, strcat(Namespace, \".\", Action)), SrcIpAddr = \"\", Object = Namespace, ObjectType = Namespace\n| extend EventType = case(Operation has_any (\"delete\", \"remove\", \"revoke\", \"destroy\") or Operation contains \"delete\" or Operation contains \"remove\" or Operation contains \"revoke\" or Operation contains \"destroy\", \"Delete\", Operation contains \"create\" or Operation contains \"add\" or Operation contains \"invite\" or Operation contains \"grant\", \"Create\", Operation contains \"change\" or Operation contains \"update\" or Operation contains \"edit\" or Operation contains \"enable\" or Operation contains \"disable\", \"Set\", \"Other\")\n| extend EventVendor = \"Calendly\", EventProduct = \"Calendly\", EventSchema = \"AuditEvent\"\n",
+                "functionParameters": "",
+                "version": 2,
+                "tags": [
+                  {
+                    "name": "description",
+                    "value": ""
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('Parser-', last(split(variables('parserObject1')._parserId1,'/'))))]",
+              "dependsOn": [
+                "[variables('parserObject1')._parserId1]"
+              ],
+              "properties": {
+                "parentId": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'CalendlyAudit')]",
+                "contentId": "[variables('parserObject1').parserContentId1]",
+                "kind": "Parser",
+                "version": "[variables('parserObject1').parserVersion1]",
+                "source": {
+                  "name": "Calendly",
+                  "kind": "Solution",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-cloud-saas-integrations/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('parserObject1').parserContentId1]",
+        "contentKind": "Parser",
+        "displayName": "Parser for CalendlyAudit",
+        "contentProductId": "[concat(take(variables('_solutionId'),50),'-','pr','-', uniqueString(concat(variables('_solutionId'),'-','Parser','-',variables('parserObject1').parserContentId1,'-', '1.0.0')))]",
+        "id": "[concat(take(variables('_solutionId'),50),'-','pr','-', uniqueString(concat(variables('_solutionId'),'-','Parser','-',variables('parserObject1').parserContentId1,'-', '1.0.0')))]",
+        "version": "[variables('parserObject1').parserVersion1]"
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+      "apiVersion": "2025-07-01",
+      "name": "[variables('parserObject1')._parserName1]",
+      "location": "[parameters('workspace-location')]",
+      "properties": {
+        "eTag": "*",
+        "displayName": "Parser for CalendlyAudit",
+        "category": "Microsoft Sentinel Parser",
+        "functionAlias": "CalendlyAudit",
+        "query": "Calendly_Audit_CL\n| extend ActorUsername = coalesce(ActorIdentifier, ActorName, ActorUri), Operation = coalesce(FullyQualifiedName, strcat(Namespace, \".\", Action)), SrcIpAddr = \"\", Object = Namespace, ObjectType = Namespace\n| extend EventType = case(Operation has_any (\"delete\", \"remove\", \"revoke\", \"destroy\") or Operation contains \"delete\" or Operation contains \"remove\" or Operation contains \"revoke\" or Operation contains \"destroy\", \"Delete\", Operation contains \"create\" or Operation contains \"add\" or Operation contains \"invite\" or Operation contains \"grant\", \"Create\", Operation contains \"change\" or Operation contains \"update\" or Operation contains \"edit\" or Operation contains \"enable\" or Operation contains \"disable\", \"Set\", \"Other\")\n| extend EventVendor = \"Calendly\", EventProduct = \"Calendly\", EventSchema = \"AuditEvent\"\n",
+        "functionParameters": "",
+        "version": 2,
+        "tags": [
+          {
+            "name": "description",
+            "value": ""
+          }
+        ]
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+      "apiVersion": "2022-01-01-preview",
+      "location": "[parameters('workspace-location')]",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('Parser-', last(split(variables('parserObject1')._parserId1,'/'))))]",
+      "dependsOn": [
+        "[variables('parserObject1')._parserId1]"
+      ],
+      "properties": {
+        "parentId": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'CalendlyAudit')]",
+        "contentId": "[variables('parserObject1').parserContentId1]",
+        "kind": "Parser",
+        "version": "[variables('parserObject1').parserVersion1]",
+        "source": {
+          "kind": "Solution",
+          "name": "Calendly",
+          "sourceId": "[variables('_solutionId')]"
+        },
+        "author": {
+          "name": "Ali Zemour",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Ali Zemour",
+          "email": "ali.zemour@gmail.com",
+          "tier": "Community",
+          "link": "https://github.com/zmour/elastic-cloud-saas-integrations/issues"
+        }
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('analyticRuleObject1').analyticRuleTemplateSpecName1]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "CalendlyApiTokenChanged_AnalyticalRules Analytics Rule with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('analyticRuleObject1').analyticRuleVersion1]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+              "name": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+              "apiVersion": "2023-02-01-preview",
+              "kind": "Scheduled",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "description": "Somebody created or revoked a token of the Calendly API. A token reads the meetings and the contact details of the guests. Check that it was expected.",
+                "displayName": "Calendly - API token changed",
+                "enabled": false,
+                "query": "CalendlyAudit\n| where Operation contains \"token\" or Namespace =~ \"API\"\n| project TimeGenerated, ActorUsername, Operation, Object\n",
+                "queryFrequency": "PT1H",
+                "queryPeriod": "PT1H",
+                "severity": "Low",
+                "suppressionDuration": "PT1H",
+                "suppressionEnabled": false,
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "status": "Available",
+                "requiredDataConnectors": [
+                  {
+                    "dataTypes": [
+                      "Calendly_Audit_CL"
+                    ],
+                    "connectorId": "CalendlyCCF"
+                  }
+                ],
+                "tactics": [
+                  "Persistence"
+                ],
+                "techniques": [
+                  "T1098"
+                ],
+                "entityMappings": [
+                  {
+                    "fieldMappings": [
+                      {
+                        "columnName": "ActorUsername",
+                        "identifier": "Name"
+                      }
+                    ],
+                    "entityType": "Account"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('AnalyticsRule-', last(split(variables('analyticRuleObject1').analyticRuleId1,'/'))))]",
+              "properties": {
+                "description": "Calendly Analytics Rule 1",
+                "parentId": "[variables('analyticRuleObject1').analyticRuleId1]",
+                "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+                "kind": "AnalyticsRule",
+                "version": "[variables('analyticRuleObject1').analyticRuleVersion1]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "Calendly",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-cloud-saas-integrations/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+        "contentKind": "AnalyticsRule",
+        "displayName": "Calendly - API token changed",
+        "contentProductId": "[variables('analyticRuleObject1')._analyticRulecontentProductId1]",
+        "id": "[variables('analyticRuleObject1')._analyticRulecontentProductId1]",
+        "version": "[variables('analyticRuleObject1').analyticRuleVersion1]"
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('analyticRuleObject2').analyticRuleTemplateSpecName2]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "CalendlyManyUsersRemoved_AnalyticalRules Analytics Rule with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('analyticRuleObject2').analyticRuleVersion2]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+              "name": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+              "apiVersion": "2023-02-01-preview",
+              "kind": "Scheduled",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "description": "One person removed at least 10 users of the Calendly organization in one hour. Check that the change was expected.",
+                "displayName": "Calendly - Many users removed",
+                "enabled": false,
+                "query": "CalendlyAudit\n| where Namespace =~ \"User\" and EventType == \"Delete\"\n| summarize Events = count(), Operations = make_set(Operation, 20), Objects = make_set(Object, 50), StartTime = min(TimeGenerated), EndTime = max(TimeGenerated) by ActorUsername\n| where Events >= 10\n",
+                "queryFrequency": "PT1H",
+                "queryPeriod": "PT1H",
+                "severity": "Medium",
+                "suppressionDuration": "PT1H",
+                "suppressionEnabled": false,
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "status": "Available",
+                "requiredDataConnectors": [
+                  {
+                    "dataTypes": [
+                      "Calendly_Audit_CL"
+                    ],
+                    "connectorId": "CalendlyCCF"
+                  }
+                ],
+                "tactics": [
+                  "Impact"
+                ],
+                "techniques": [
+                  "T1531"
+                ],
+                "entityMappings": [
+                  {
+                    "fieldMappings": [
+                      {
+                        "columnName": "ActorUsername",
+                        "identifier": "Name"
+                      }
+                    ],
+                    "entityType": "Account"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('AnalyticsRule-', last(split(variables('analyticRuleObject2').analyticRuleId2,'/'))))]",
+              "properties": {
+                "description": "Calendly Analytics Rule 2",
+                "parentId": "[variables('analyticRuleObject2').analyticRuleId2]",
+                "contentId": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+                "kind": "AnalyticsRule",
+                "version": "[variables('analyticRuleObject2').analyticRuleVersion2]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "Calendly",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-cloud-saas-integrations/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+        "contentKind": "AnalyticsRule",
+        "displayName": "Calendly - Many users removed",
+        "contentProductId": "[variables('analyticRuleObject2')._analyticRulecontentProductId2]",
+        "id": "[variables('analyticRuleObject2')._analyticRulecontentProductId2]",
+        "version": "[variables('analyticRuleObject2').analyticRuleVersion2]"
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('huntingQueryObject1').huntingQueryTemplateSpecName1]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "CalendlyRareOperations_HuntingQueries Hunting Query with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('huntingQueryObject1').huntingQueryVersion1]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.OperationalInsights/savedSearches",
+              "apiVersion": "2025-07-01",
+              "name": "Calendly_Hunting_Query_1",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "eTag": "*",
+                "displayName": "Calendly - rare operations",
+                "category": "Hunting Queries",
+                "query": "let known = CalendlyAudit\n| where TimeGenerated between (ago(14d) .. ago(1d))\n| distinct Operation;\nCalendlyAudit\n| where TimeGenerated > ago(1d) and Operation !in (known)\n| summarize Events = count(), Operations = make_set(Operation, 50), LastEvent = max(TimeGenerated) by ActorUsername\n",
+                "version": 2,
+                "tags": [
+                  {
+                    "name": "description",
+                    "value": "Lists the operations seen in Calendly in the last day and not in the 13 days before."
+                  },
+                  {
+                    "name": "tactics",
+                    "value": "Persistence"
+                  },
+                  {
+                    "name": "techniques",
+                    "value": "T1098"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('HuntingQuery-', last(split(resourceId('Microsoft.OperationalInsights/savedSearches', variables('huntingQueryObject1')._huntingQuerycontentId1),'/'))))]",
+              "properties": {
+                "description": "Calendly Hunting Query 1",
+                "parentId": "[resourceId('Microsoft.OperationalInsights/savedSearches', variables('huntingQueryObject1')._huntingQuerycontentId1)]",
+                "contentId": "[variables('huntingQueryObject1')._huntingQuerycontentId1]",
+                "kind": "HuntingQuery",
+                "version": "[variables('huntingQueryObject1').huntingQueryVersion1]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "Calendly",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-cloud-saas-integrations/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('huntingQueryObject1')._huntingQuerycontentId1]",
+        "contentKind": "HuntingQuery",
+        "displayName": "Calendly - rare operations",
+        "contentProductId": "[concat(take(variables('_solutionId'),50),'-','hq','-', uniqueString(concat(variables('_solutionId'),'-','HuntingQuery','-',variables('huntingQueryObject1')._huntingQuerycontentId1,'-', '1.0.0')))]",
+        "id": "[concat(take(variables('_solutionId'),50),'-','hq','-', uniqueString(concat(variables('_solutionId'),'-','HuntingQuery','-',variables('huntingQueryObject1')._huntingQuerycontentId1,'-', '1.0.0')))]",
+        "version": "1.0.0"
+      },
+      "condition": "[parameters('DeployHuntingQuery')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentPackages",
+      "apiVersion": "2023-04-01-preview",
+      "location": "[parameters('workspace-location')]",
+      "properties": {
+        "version": "3.2.2",
+        "kind": "Solution",
+        "contentSchemaVersion": "3.0.0",
+        "displayName": "Calendly",
+        "publisherDisplayName": "Ali Zemour",
+        "descriptionHtml": "<p><strong>Note:</strong> Please refer to the following before installing the solution:</p>\n<p>• Review the solution <a href=\"https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/Calendly/ReleaseNotes.md\">Release Notes</a></p>\n<p>• There may be <a href=\"https://aka.ms/sentinelsolutionsknownissues\">known issues</a> pertaining to this Solution, please refer to them before installing.</p>\n<p>The Calendly solution for Microsoft Sentinel collects the activity log of a Calendly organization (users, groups, event types, workflows, tokens and settings) through the Codeless Connector Framework (CCF).</p>\n<p><strong>Data Connectors:</strong> 1, <strong>Parsers:</strong> 1, <strong>Analytic Rules:</strong> 2, <strong>Hunting Queries:</strong> 1</p>\n<p><a href=\"https://aka.ms/azuresentinel\">Learn more about Microsoft Sentinel</a> | <a href=\"https://aka.ms/azuresentinelsolutionsdoc\">Learn more about Solutions</a></p>\n",
+        "contentKind": "Solution",
+        "contentProductId": "[variables('_solutioncontentProductId')]",
+        "id": "[variables('_solutioncontentProductId')]",
+        "icon": "<img src=\"https://raw.githubusercontent.com/Azure/Azure-Sentinel/master/Logos/Calendly.svg\" width=\"75px\" height=\"75px\">",
+        "contentId": "[variables('_solutionId')]",
+        "parentId": "[variables('_solutionId')]",
+        "source": {
+          "kind": "Solution",
+          "name": "Calendly",
+          "sourceId": "[variables('_solutionId')]"
+        },
+        "author": {
+          "name": "Ali Zemour",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Ali Zemour",
+          "email": "ali.zemour@gmail.com",
+          "tier": "Community",
+          "link": "https://github.com/zmour/elastic-cloud-saas-integrations/issues"
+        },
+        "dependencies": {
+          "operator": "AND",
+          "criteria": [
+            {
+              "kind": "DataConnector",
+              "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+              "version": "[variables('dataConnectorCCPVersion')]"
+            },
+            {
+              "kind": "Parser",
+              "contentId": "[variables('parserObject1').parserContentId1]",
+              "version": "[variables('parserObject1').parserVersion1]"
+            },
+            {
+              "kind": "AnalyticsRule",
+              "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+              "version": "[variables('analyticRuleObject1').analyticRuleVersion1]"
+            },
+            {
+              "kind": "AnalyticsRule",
+              "contentId": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+              "version": "[variables('analyticRuleObject2').analyticRuleVersion2]"
+            },
+            {
+              "kind": "HuntingQuery",
+              "contentId": "[variables('huntingQueryObject1')._huntingQuerycontentId1]",
+              "version": "[variables('huntingQueryObject1').huntingQueryVersion1]"
+            }
+          ]
+        },
+        "firstPublishDate": "2026-12-30",
+        "providers": [
+          "Community"
+        ],
+        "categories": {
+          "domains": [
+            "Security - Others",
+            "Application"
+          ]
+        }
+      },
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('_solutionId'))]"
+    }
+  ],
+  "outputs": {}
+}
