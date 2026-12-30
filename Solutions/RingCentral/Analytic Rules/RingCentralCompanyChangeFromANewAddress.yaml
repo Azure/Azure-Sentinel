@@ -1,0 +1,41 @@
+id: 72b82b95-1843-592d-bdcd-d1c6591e4a3d
+name: 'RingCentral - Company change from a new address'
+description: |
+  Somebody changed a company setting from an IP address that this person did not use in the last 14 days. Check that the person made the change.
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: RingCentralCCF
+    dataTypes:
+      - RingCentral_Audit_CL
+queryFrequency: 1h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - InitialAccess
+  - Persistence
+relevantTechniques:
+  - T1078
+query: |
+  let lookback = 14d;
+  let known = RingCentralAuditEvent
+  | where TimeGenerated between (ago(lookback) .. ago(1h)) and isnotempty(ClientIp)
+  | distinct InitiatorId, ClientIp;
+  let people = known | distinct InitiatorId;
+  RingCentralAuditEvent
+  | where TimeGenerated > ago(1h) and ObjectType in~ ("Company", "Account") and isnotempty(ClientIp)
+  | where InitiatorId in (people)
+  | join kind=leftanti known on InitiatorId, ClientIp
+  | project TimeGenerated, ActorUsername, InitiatorRole, Operation, Object, Parameters, SrcIpAddr = ClientIp
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: ActorUsername
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: SrcIpAddr
+version: 1.0.0
+kind: Scheduled
