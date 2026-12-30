@@ -1,0 +1,76 @@
+id: 057b692e-10b2-4472-b305-d867d46bb0d3
+name: CTM360 - Connector Fails to Collect
+description: |
+  #DONT_CORR#
+  Identifies CTM360 data connectors that fail to collect for 90 minutes or more, for example because the API key expired. Needs the health monitoring of Microsoft Sentinel. One short failure does not create an alert.
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: CTM360CBSConnectorDefinition
+    dataTypes:
+      - CBSLog_AzureV2_CL
+  - connectorId: CTM360HackerViewConnectorDefinition
+    dataTypes:
+      - HackerViewLog_AzureV2_CL
+  - connectorId: CTM360DMARCConnectorDefinition
+    dataTypes:
+      - CTM360DMARC_CL
+queryFrequency: 3h
+queryPeriod: 1d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - DefenseEvasion
+relevantTechniques:
+  - T1562
+query: |
+  let FailingFor = 90m; // shorter failures do not create an alert
+  // the empty table lets the rule work before health monitoring is turned on
+  let Health = union isfuzzy=true SentinelHealth, (datatable(TimeGenerated:datetime, OperationName:string, SentinelResourceId:string, SentinelResourceName:string, SentinelResourceType:string, Status:string, Description:string, Reason:string, ExtendedProperties:dynamic)[])
+    | where SentinelResourceType =~ 'Data connector' and SentinelResourceName contains 'CTM360'
+    | extend Poller = extract(@'CTM360\w+', 0, SentinelResourceName);
+  Health
+  | where Status =~ 'Failure' or OperationName =~ 'Data fetch failure summary'
+  | join kind=leftouter (Health | where Status =~ 'Success' | summarize LastSuccess = max(TimeGenerated) by Poller) on Poller
+  | where isnull(LastSuccess) or TimeGenerated > LastSuccess
+  | extend Failure = ExtendedProperties.FailureSummary[0]
+  | extend Error = strcat(coalesce(tostring(Failure.StatusCode), Reason), ' ', coalesce(tostring(Failure.StatusMessage), Description))
+  | summarize FirstFailure = min(TimeGenerated), arg_max(TimeGenerated, Error, SentinelResourceId) by Poller
+  | where TimeGenerated - FirstFailure >= FailingFor
+  | extend Connector = case(Poller startswith 'CTM360CBS', 'CyberBlindspot', Poller startswith 'CTM360HackerView', 'HackerView', Poller startswith 'CTM360DMARC', 'DMARC', Poller)
+  // the name of a poller ends with 13 characters that identify the connection
+  | extend Feed = replace_regex(substring(Poller, 6), @'[a-z0-9]{13}$', '')
+  | summarize TimeGenerated = max(TimeGenerated), FailingSince = min(FirstFailure), Feeds = make_set(Feed, 20), Errors = make_set(trim(@'\s+', Error), 3), SentinelResourceId = take_any(SentinelResourceId) by Connector
+  | extend FeedList = strcat_array(Feeds, ', '), ErrorText = substring(strcat_array(Errors, '; '), 0, 500)
+  | extend AlertTitle = Connector
+  | extend AlertText = strcat('The CTM360 ', Connector, ' connector fails to collect, so new findings do not reach Microsoft Sentinel', ' | Feeds: ', FeedList, ' | Failing since at least: ', format_datetime(FailingSince, 'yyyy-MM-dd HH:mm'), ' UTC', iff(isempty(ErrorText), '', strcat(' | Error: ', ErrorText)))
+  | extend NextStep = '1. Open the page of this CTM360 connector in Microsoft Sentinel. 2. Check the API key. If it expired or changed, add the connection again with the same name and a new key. 3. If the key is valid, send the error to monitor@ctm360.com.'
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: P7D
+    matchingMethod: Selected
+    groupByCustomDetails:
+      - Connector
+customDetails:
+  Connector: Connector
+  Feeds: FeedList
+  FailingSince: FailingSince
+  Error: ErrorText
+alertDetailsOverride:
+  alertDisplayNameFormat: 'CTM360 connector fails to collect - {{AlertTitle}}'
+  alertDescriptionFormat: '{{AlertText}}'
+  alertDynamicProperties:
+    - alertProperty: RemediationSteps
+      value: NextStep
+entityMappings:
+  - entityType: AzureResource
+    fieldMappings:
+      - identifier: ResourceId
+        columnName: SentinelResourceId
+version: 1.0.0
+kind: Scheduled

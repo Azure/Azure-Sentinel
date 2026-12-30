@@ -1,0 +1,43 @@
+id: 2d5a9a52-0f0e-4b8b-9a55-3f6a1f4f7c01
+name: CTM360 - Sign-ins of accounts found in malware logs or breaches
+description: |
+  Searches Microsoft Entra ID for accounts that CyberBlindSpot found in malware logs or breached credentials and that signed in after the leak was reported. Choose a time range that includes the leak.
+requiredDataConnectors:
+  - connectorId: CTM360CBSConnectorDefinition
+    dataTypes:
+      - CBS_MalwareLogs_AzureV2_CL
+      - CBS_BreachedCredentials_AzureV2_CL
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - SigninLogs
+tactics:
+  - CredentialAccess
+  - InitialAccess
+relevantTechniques:
+  - T1555
+  - T1078
+query: |
+  let Leaked = materialize(union
+      (CBS_MalwareLogs | project TimeGenerated, Account = tolower(User), Source = 'Malware log', ComputerName),
+      (CBS_BreachedCredentials | project TimeGenerated, Account = tolower(Email), Source = 'Breached credential', ComputerName = '')
+    | where Account contains '@'
+    | summarize FirstReported = min(TimeGenerated), Sources = make_set(Source), Computers = make_set_if(ComputerName, isnotempty(ComputerName) and ComputerName !~ 'Not Found', 20) by Account);
+  SigninLogs
+  | extend Account = tolower(UserPrincipalName)
+  | join kind=inner Leaked on Account
+  | where TimeGenerated > FirstReported
+  | summarize FirstSignIn = min(TimeGenerated), LastSignIn = max(TimeGenerated), Successful = countif(ResultType == '0'), WrongPassword = countif(ResultType == '50126'), SingleFactor = countif(ResultType == '0' and AuthenticationRequirement == 'singleFactorAuthentication'), IPAddresses = make_set(IPAddress, 50), IPAddress = take_any(IPAddress) by Account, FirstReported, tostring(Sources), tostring(Computers)
+  | extend AccountName = tostring(split(Account, '@')[0]), UPNSuffix = tostring(split(Account, '@')[1])
+  | order by SingleFactor desc, Successful desc
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountName
+      - identifier: UPNSuffix
+        columnName: UPNSuffix
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPAddress
+version: 1.0.0

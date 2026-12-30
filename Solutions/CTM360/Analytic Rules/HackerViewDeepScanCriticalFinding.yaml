@@ -1,0 +1,80 @@
+id: 7c1f6a0e-3b52-4e0b-9d0c-5a4f2e8b6d31
+name: HackerView - High or Critical DeepScan Finding
+description: |
+  #DONT_CORR#
+  Identifies high and critical severity vulnerabilities that HackerView DeepScan confirmed on your internet-facing assets.
+severity: High
+status: Available
+requiredDataConnectors:
+  - connectorId: CTM360HackerViewConnectorDefinition
+    dataTypes:
+      - HackerViewDeepScan_CL
+queryFrequency: 5m
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Reconnaissance
+  - InitialAccess
+relevantTechniques:
+  - T1595
+  - T1190
+query: |
+  // a run sees rows that were stored after its window, and the next run sees them again: leave them to the next run
+  let Part = (Label:string, Value:string) { iff(isempty(Value), '', strcat(' | ', Label, ': ', Value)) };
+  HackerViewDeepScan_CL
+  | where ingestion_time() > ago(5m) and ingestion_time() <= now()
+  | summarize arg_max(TimeGenerated, *) by IssueId
+  | where Severity in~ ('high', 'critical')
+  | where Status !~ 'inactive'
+  | where replace_string(tolower(ProgressStatus), ' ', '_') !in ('fixed', 'false_positive', 'acceptable_risk', 'resolved', 'closed')
+  | extend HostName = iff(isnotempty(Host), Host, extract(@'^([^:/\[\]]+)(:\d+)?$', 1, AssetName))
+  | extend HostName = iff(isnotempty(parse_ipv6(HostName)), '', HostName)
+  // all custom details of an alert share 2 KB
+  | extend CveList = strcat(strcat_array(array_slice(Cves, 0, 19), ', '), iff(array_length(Cves) > 20, strcat(' and ', array_length(Cves) - 20, ' more'), '')), AssetName = substring(AssetName, 0, 500)
+  | extend Asset = coalesce(AssetName, Host, IpAddress), Exploited = coalesce(KnownExploited, false)
+  | extend AlertTitle = strcat(coalesce(Title, 'Finding without a title'), iff(isempty(Asset), '', strcat(' on ', Asset)))
+  | extend AlertTitle = iff(string_size(AlertTitle) > 230, strcat(substring(AlertTitle, 0, 75), '...'), AlertTitle)
+  | extend AlertText = strcat('HackerView DeepScan confirmed: ', coalesce(Title, 'finding without a title'), iff(Exploited, ' | Known to be exploited: attackers already use this vulnerability', ''), Part('Asset', Asset), Part('IP address', IpAddress), Part('Port', tostring(Port)), Part('URL', Uri), Part('Severity set by CTM360', Severity), Part('CVE', CveList), Part('CVSS score', tostring(CvssScore)), Part('Details', substring(Description, 0, 600)), Part('Brand', Brand), Part('Evidence', ExternalLink))
+  | extend NextStep = strcat(iff(Exploited, '1. Patch the asset now or take it off the internet, and check its logs for signs of an attack.', '1. Patch or correct the asset, and limit access to it until then.'), ' 2. Set the status with the playbook CTM360-UpdateHackerViewStatus or in HackerView.')
+  | extend Rank = iff(Severity =~ 'critical', 0, 1)
+  | order by Rank asc
+  | project TimeGenerated, IssueId, Title, Severity, Status, ProgressStatus, AssetName, HostName, IpAddress, Port, Uri, CveList, CvssScore, KnownExploited, ExternalLink, Brand, AlertTitle, AlertText, NextStep
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: P1D
+    matchingMethod: Selected
+    groupByCustomDetails:
+      - CTM360DeepScanId
+customDetails:
+  CTM360DeepScanId: IssueId
+  Cves: CveList
+  KnownExploited: KnownExploited
+  Brand: Brand
+  AssetName: AssetName
+  Port: Port
+  CvssScore: CvssScore
+alertDetailsOverride:
+  alertDisplayNameFormat: 'DeepScan: {{AlertTitle}}'
+  alertDescriptionFormat: '{{AlertText}}'
+  alertDynamicProperties:
+    - alertProperty: AlertLink
+      value: ExternalLink
+    - alertProperty: RemediationSteps
+      value: NextStep
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: HostName
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IpAddress
+version: 1.2.0
+kind: Scheduled

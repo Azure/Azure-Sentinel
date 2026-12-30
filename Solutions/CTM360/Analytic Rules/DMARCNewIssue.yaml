@@ -1,0 +1,61 @@
+id: 0b92bb1c-1091-47b8-8be9-8b4d18f6371e
+name: DMARC - New Email Authentication Issue
+description: |
+  #DONT_CORR#
+  Identifies new SPF, DKIM or DMARC issues that CTM360 DMARC reports on your active domains. Such an issue can let others send email in the name of the domain.
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: CTM360DMARCConnectorDefinition
+    dataTypes:
+      - CTM360DMARC_CL
+queryFrequency: 5m
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - InitialAccess
+relevantTechniques:
+  - T1566
+query: |
+  // a run sees rows that were stored after its window, and the next run sees them again: leave them to the next run
+  let Part = (Label:string, Value:string) { iff(isempty(Value), '', strcat(' | ', Label, ': ', Value)) };
+  CTM360DMARC_CL
+  | where ingestion_time() > ago(5m) and ingestion_time() <= now()
+  | mv-expand Event = Events
+  | where tostring(Event.event_type) == 'active_domains_new_issue'
+  | extend Change = tostring(Event.change_details)
+  | summarize TimeGenerated = max(TimeGenerated), EventTime = max(unixtime_milliseconds_todatetime(tolong(Event.time_of_event))), Changes = make_set_if(Change, Change !in ('', '{}', '[]', 'null'), 50) by Domain, Brand
+  | extend ChangeText = substring(strcat_array(Changes, '; '), 0, 500)
+  | extend AlertTitle = coalesce(Domain, 'domain not given')
+  | extend AlertText = strcat('CTM360 DMARC reported a new SPF, DKIM or DMARC issue. Others may be able to send email in the name of the domain', Part('Domain', Domain), Part('Brand', Brand), Part('Time', format_datetime(EventTime, 'yyyy-MM-dd HH:mm')), Part('Change', ChangeText))
+  | extend NextStep = '1. Compare the SPF, DKIM and DMARC records of the domain in your DNS with this alert. 2. Correct the wrong record. 3. Confirm in CTM360 DMARC that the issue is gone.'
+  | order by EventTime desc
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: P1D
+    matchingMethod: Selected
+    groupByCustomDetails:
+      - Domain
+customDetails:
+  Domain: Domain
+  Brand: Brand
+  Changes: ChangeText
+alertDetailsOverride:
+  alertDisplayNameFormat: 'New email authentication issue - {{AlertTitle}}'
+  alertDescriptionFormat: '{{AlertText}}'
+  alertDynamicProperties:
+    - alertProperty: RemediationSteps
+      value: NextStep
+entityMappings:
+  - entityType: DNS
+    fieldMappings:
+      - identifier: DomainName
+        columnName: Domain
+version: 1.1.0
+kind: Scheduled

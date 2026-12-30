@@ -1,0 +1,83 @@
+id: CTM360Findings_Parser
+Function:
+  Title: Parser for all CTM360 findings (one row per finding, its newest state)
+  Version: '1.0.0'
+  LastUpdated: '2026-12-29'
+Category: Microsoft Sentinel Parser
+FunctionName: CTM360Findings
+FunctionAlias: CTM360Findings
+FunctionQuery: |
+  let Join = (First:string, Second:string) { iff(isempty(Second), First, strcat(First, ': ', Second)) };
+  let DeepScan = union isfuzzy=true HackerViewDeepScan_CL, (datatable(TimeGenerated:datetime, IssueId:string, Title:string, Severity:string, Status:string, ProgressStatus:string, AssetName:string, Cves:dynamic, KnownExploited:bool, ExternalLink:string, Brand:string, EventTime:datetime)[]);
+  let SocialMediaFraud = union isfuzzy=true CBS_SocialMediaFraud_CL, (datatable(TimeGenerated:datetime, Id:string, IncidentType:string, Platform:string, Subject:string, Severity:string, Status:string, IncidentStatus:string, ExternalLink:string, Brand:string, EventTime:datetime)[]);
+  let GamblingSites = union isfuzzy=true CBS_GamblingSites_CL, (datatable(TimeGenerated:datetime, Id:string, IncidentType:string, SiteUrl:string, Severity:string, Status:string, ExternalLink:string, Brand:string, EventTime:datetime)[]);
+  let MoneyMules = union isfuzzy=true CBS_MoneyMules_CL, (datatable(TimeGenerated:datetime, Id:string, IncidentType:string, AccountIdentifier:string, BankName:string, Severity:string, Status:string, ExternalLink:string, Brand:string, EventTime:datetime)[]);
+  // the table of the earlier Azure Functions connector holds every finding type, so leave out what the other parsers return
+  let InOtherFeeds = union CBS_MalwareLogs, CBS_BreachedCredentials, CBS_CompromisedCards, CBS_DomainInfringement, CBS_SubdomainInfringement
+      | where SourceConnector == 'FunctionApp'
+      | project Id;
+  let Incidents = CBSLog
+      | where SourceConnector == 'CCF' or IncidentId !in (InOtherFeeds);
+  // the same social media case is often also an incident, with another ID and the same subject
+  let SharedSubjects = toscalar(Incidents
+      | where isnotempty(Subject) and tolower(Subject) in ((SocialMediaFraud | project tolower(Subject)))
+      | summarize make_set(tolower(Subject)));
+  // CTM360 sends no severity for malware logs and breached credentials, and not for every card
+  union
+      (Incidents
+      | extend Action = case(
+          IncidentType contains 'credential', 'Find the exposed accounts in the evidence and reset their passwords',
+          IncidentType contains 'exposed email', 'Warn the owner of the address about phishing, and reset the password if one is exposed',
+          IncidentType contains 'email', 'Block the sender on your mail gateway and warn your users',
+          IncidentType contains 'card', 'Block the cards that the evidence shows',
+          IncidentType contains 'phish' or IncidentType has_any ('twin', 'scam'), 'Block the URL on your mail and web gateways',
+          IncidentType contains 'domain', 'Block the domain on your mail and web gateways',
+          IncidentType has 'app', 'Check if your company published this app, and warn your users if it did not',
+          IncidentType contains 'leak', 'Check which data is exposed, and change every password or key in it',
+          IncidentType has 'job', 'Ask your HR team if this job posting is real',
+          IncidentType contains 'impersonation' or IncidentType has_any ('fake', 'abuse', 'association'), 'Confirm that the profile, page or ad is not yours',
+          'Open the incident in CyberBlindspot and check the evidence')
+      | extend Answer = case(Status !~ 'member feedback', '.', COA =~ 'takedown', ', then request the takedown or close the incident.', ', then close the incident.')
+      | project TimeGenerated, Feed = 'CyberBlindspot incidents', FindingId = IncidentId, Title = Join(coalesce(IncidentType, 'Incident'), Subject), Severity, Status, Progress = '', IncidentStatus = '', Asset = Subject, Brand, EventTime, Link = ExternalLink, NextStep = strcat(Action, Answer)),
+      (HackerViewLog
+      | project TimeGenerated, Feed = 'HackerView LightScan', FindingId = IssueId, Title = coalesce(Title, 'Issue without a title'), Severity, Status, Progress = ProgressStatus, IncidentStatus = '', Asset = coalesce(AssetName, Host, IpAddress), Brand, EventTime, Link = ExternalLink, NextStep = case(
+          coalesce(KnownExploited, false), 'Attackers already use this vulnerability: patch the asset now or take it off the internet.',
+          isnotempty(Cve), strcat('Check the version on the asset, then patch it against ', Cve, ' or limit access to it.'),
+          Title has_any ('certificate', 'TLS', 'SSL'), 'Renew or correct the certificate or TLS settings of the asset.',
+          Title has_any ('exposed', 'exposure', 'open port', 'open ports'), 'Check if this must be open to the internet, and close it or limit access if not.',
+          'Confirm the issue on the asset and correct it.')),
+      (DeepScan
+      | project TimeGenerated, Feed = 'HackerView DeepScan', FindingId = IssueId, Title = coalesce(Title, 'Finding without a title'), Severity, Status = coalesce(Status, ProgressStatus), Progress = ProgressStatus, IncidentStatus = '', Asset = AssetName, Brand, EventTime, Link = ExternalLink, NextStep = case(
+          coalesce(KnownExploited, false), 'Attackers already use this vulnerability: patch the asset now or take it off the internet.',
+          array_length(Cves) > 0, strcat('Patch the asset against ', strcat_array(array_slice(Cves, 0, 2), ', '), ' and limit access to it until then.'),
+          'Correct the weakness on the asset and limit access to it until then.')),
+      (CBS_MalwareLogs
+      | project TimeGenerated, Feed = 'Malware logs', FindingId = Id, Title = Join(coalesce(IncidentType, 'Stolen credentials'), Website), Severity = coalesce(Severity, iff(IncidentType startswith 'Employee', 'High', 'Medium')), Status, Progress = '', IncidentStatus = '', Asset = coalesce(User, ComputerName), Brand, EventTime, Link = ExternalLink, NextStep = case(
+          IncidentType startswith 'Employee', 'Reset the password of this employee account, end its sessions and scan the infected computer.',
+          IncidentType startswith 'User', 'Reset the password of this customer account and check it for fraud.',
+          'Find the owner of this account, reset the password and end its sessions.')),
+      (CBS_BreachedCredentials
+      | project TimeGenerated, Feed = 'Breached credentials', FindingId = Id, Title = Join(coalesce(IncidentType, 'Breached credential'), strcat_array(BreachSource, ', ')), Severity = coalesce(Severity, 'High'), Status, Progress = '', IncidentStatus = '', Asset = coalesce(Email, Username), Brand, EventTime, Link = ExternalLink, NextStep = 'Reset the password of this account wherever it was used again, and require MFA.'),
+      (CBS_CompromisedCards
+      | project TimeGenerated, Feed = 'Compromised cards', FindingId = Id, Title = Join(coalesce(IncidentType, 'Compromised card'), Website), Severity = coalesce(Severity, 'Medium'), Status, Progress = '', IncidentStatus = '', Asset = MaskedCardNumber, Brand, EventTime, Link = ExternalLink, NextStep = 'Block the card, issue a new one and check its recent transactions for fraud.'),
+      (CBS_DomainInfringement
+      | project TimeGenerated, Feed = 'Domain infringement', FindingId = Id, Title = Join('Domain imitating your brand', Subject), Severity, Status, Progress = '', IncidentStatus, Asset = Subject, Brand, EventTime, Link = ExternalLink, NextStep = 'Block this lookalike domain on your mail and web gateways and decide on a takedown.'),
+      (CBS_SubdomainInfringement
+      | project TimeGenerated, Feed = 'Subdomain infringement', FindingId = Id, Title = Join('Subdomain imitating your brand', Subject), Severity, Status, Progress = '', IncidentStatus, Asset = Subject, Brand, EventTime, Link = ExternalLink, NextStep = 'Block this lookalike subdomain on your mail and web gateways and decide on a takedown.'),
+      (SocialMediaFraud
+      // The page in the link that CTM360 sends does not exist: ads are under fake_ads
+      | extend ExternalLink = replace_string(ExternalLink, '/social_media_fraud/fake_ad/', iff(Id startswith 'SE-', '/fake_ads/search_engine/', '/fake_ads/social_media/'))
+      | project TimeGenerated, Feed = 'Social media fraud', FindingId = Id, Title = Join(coalesce(IncidentType, 'Social media fraud'), Platform), Severity, Status, Progress = '', IncidentStatus, Asset = Subject, Brand, EventTime, Link = ExternalLink, NextStep = 'Confirm that the profile is not yours, then answer its incident in CyberBlindspot.'),
+      (GamblingSites
+      | project TimeGenerated, Feed = 'Gambling sites', FindingId = Id, Title = Join(coalesce(IncidentType, 'Gambling site'), SiteUrl), Severity, Status, Progress = '', IncidentStatus = '', Asset = SiteUrl, Brand, EventTime, Link = ExternalLink, NextStep = 'Check if the gambling site uses your brand or services, and block it on your web gateway.'),
+      (MoneyMules
+      | project TimeGenerated, Feed = 'Money mules', FindingId = Id, Title = Join(coalesce(IncidentType, 'Money mule account'), BankName), Severity, Status, Progress = '', IncidentStatus = '', Asset = AccountIdentifier, Brand, EventTime, Link = ExternalLink, NextStep = 'Give this bank account to your fraud team, to stop and check transfers to it.')
+  | summarize arg_max(TimeGenerated, *), FirstSeen = min(EventTime) by Feed, FindingId
+  | extend SeverityRank = toint(case(Severity =~ 'critical', 0, Severity =~ 'high', 1, Severity =~ 'medium', 2, Severity =~ 'low', 3, 4))
+  | extend Severity = tostring(dynamic(['Critical', 'High', 'Medium', 'Low', 'Informational'])[SeverityRank])
+  | extend Product = iff(Feed startswith 'HackerView', 'HackerView', 'CyberBlindspot')
+  | extend IsOpen = Status !in~ ('resolved', 'closed', 'inactive', 'disregarded') and IncidentStatus !in~ ('resolved', 'closed') and replace_string(tolower(Progress), ' ', '_') !in ('fixed', 'false_positive', 'acceptable_risk', 'resolved', 'closed')
+  | extend WaitingOnYou = IsOpen and Product == 'CyberBlindspot' and Status =~ 'member feedback'
+  | extend IsDuplicate = Feed == 'Social media fraud' and tolower(Asset) in (SharedSubjects)
+  | extend NextStep = iff(IsOpen, NextStep, 'No action needed: this finding is closed.')
+  | project TimeGenerated, FindingId, Feed, Product, Title, Severity, SeverityRank, Status, IsOpen, WaitingOnYou, Asset, Brand, FirstSeen, Link, NextStep, IsDuplicate

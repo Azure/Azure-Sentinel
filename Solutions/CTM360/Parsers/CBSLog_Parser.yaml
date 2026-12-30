@@ -1,41 +1,36 @@
 id: CBSLog_Parser
 Function:
   Title: Parser for CBSLog (Incidents)
-  Version: '1.1.0'
-  LastUpdated: '2025-01-27'
+  Version: '1.3.0'
+  LastUpdated: '2026-12-29'
 Category: Microsoft Sentinel Parser
 FunctionName: CBSLog
 FunctionAlias: CBSLog
 FunctionQuery: |
-  let CBSV1_Empty = datatable(
-      id_s:string, subject_s:string, severity_s:string, type_s:string,
-      class_s:string, status_s:string, coa_s:string, remarks_s:string,
-      external_link_s:string, first_seen_s:string, last_seen_s:string,
-      brand_s:string, screenshots_g:dynamic
-  )[];
-  let CBSV1_view = union isfuzzy=true CBSLog_Azure_1_CL, CBSV1_Empty
+  let CBSV1_view = union isfuzzy=true CBSLog_Azure_1_CL, (datatable(TimeGenerated:datetime)[])
       | extend EventVendor = 'CTM360',
                EventProduct = 'CyberBlindSpot',
                SourceConnector = 'FunctionApp',
-               IncidentId = column_ifexists('id_s', ''),
-               Subject = column_ifexists('subject_s', ''),
                Severity = column_ifexists('severity_s', ''),
-               IncidentType = column_ifexists('type_s', ''),
-               Class = column_ifexists('class_s', ''),
                Status = column_ifexists('status_s', ''),
-               COA = column_ifexists('coa_s', ''),
-               Remarks = column_ifexists('remarks_s', ''),
-               ExternalLink = column_ifexists('external_link_s', ''),
-               FirstSeen = column_ifexists('first_seen_s', ''),
-               LastSeen = column_ifexists('last_seen_s', ''),
                Brand = column_ifexists('brand_s', ''),
-               Screenshots = column_ifexists('screenshots_g', dynamic(null)),
+               Remarks = column_ifexists('remarks_s', ''),
+               IncidentType = column_ifexists('type_s', ''),
+               ExternalLink = column_ifexists('external_link_s', ''),
+               EventTime = unixtime_milliseconds_todatetime(tolong(column_ifexists('timestamp_d', real(null)))),
+               IncidentId = coalesce(column_ifexists('id_s', ''), column_ifexists('id_g', '')),
+               Subject = column_ifexists('subject_s', ''),
+               Class = column_ifexists('class_s', ''),
+               COA = column_ifexists('coa_s', ''),
+               FirstSeen = coalesce(column_ifexists('first_seen_s', ''), tostring(column_ifexists('first_seen_t', datetime(null))), column_ifexists('created_date_s', '')),
+               LastSeen = coalesce(column_ifexists('last_seen_s', ''), tostring(column_ifexists('last_seen_t', datetime(null))), column_ifexists('updated_date_s', '')),
+               Screenshots = todynamic(column_ifexists('screenshots_s', '')),
                RawPayload = '';
-  let CBSV2_view = CBSLog_AzureV2_CL
+  let CBSV2_view = union isfuzzy=true CBSLog_AzureV2_CL, (datatable(TimeGenerated:datetime)[])
       | extend EventVendor = 'CTM360',
                EventProduct = 'CyberBlindSpot',
                SourceConnector = 'CCF',
                RawPayload = column_ifexists('RawPayload', '');
   union isfuzzy=true CBSV2_view, CBSV1_view
-  | extend RawPayload = column_ifexists('RawPayload', '')
-  | project TimeGenerated, EventVendor, EventProduct, SourceConnector, IncidentId, Subject, Severity, IncidentType, Class, Status, COA, Screenshots, Remarks, ExternalLink, FirstSeen, LastSeen, Brand, RawPayload
+  | extend RawPayload = column_ifexists('RawPayload', ''), IsUpdate = column_ifexists('IsUpdate', bool(null))
+  | project TimeGenerated, EventVendor, EventProduct, SourceConnector, IncidentId, Subject, Severity, IncidentType, Class, Status, COA, Screenshots, Remarks, ExternalLink, FirstSeen, LastSeen, Brand, RawPayload, EventTime, IsUpdate

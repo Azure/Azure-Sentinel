@@ -1,0 +1,30 @@
+id: b7f0f3fd-3f1c-4d9a-8c7b-5e1f6d2c9a03
+name: CTM360 - Your devices named in malware logs
+description: |
+  Searches Microsoft Defender for Endpoint for devices with the same name as a computer in the CyberBlindSpot malware logs. Common names can match by chance. Choose a time range that includes the leak.
+requiredDataConnectors:
+  - connectorId: CTM360CBSConnectorDefinition
+    dataTypes:
+      - CBS_MalwareLogs_AzureV2_CL
+  - connectorId: MicrosoftThreatProtection
+    dataTypes:
+      - DeviceInfo
+tactics:
+  - CredentialAccess
+relevantTechniques:
+  - T1555
+query: |
+  let Infected = CBS_MalwareLogs
+    | where strlen(ComputerName) > 3 and ComputerName !~ 'Not Found'
+    | summarize Accounts = make_set(User, 50), LastReported = max(TimeGenerated), ExternalLink = take_any(ExternalLink) by Computer = tolower(ComputerName);
+  DeviceInfo
+  | extend Computer = tolower(tostring(split(DeviceName, '.')[0]))
+  | join kind=inner Infected on Computer
+  | summarize arg_max(TimeGenerated, DeviceId, PublicIP, OSPlatform) by DeviceName, Computer, LastReported, ExternalLink, tostring(Accounts)
+  | order by LastReported desc
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: Computer
+version: 1.0.0

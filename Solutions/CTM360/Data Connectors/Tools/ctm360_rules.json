@@ -1,0 +1,792 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "workspace": {
+      "type": "string",
+      "metadata": {
+        "description": "Name of the Log Analytics workspace that has Microsoft Sentinel"
+      }
+    },
+    "cyberBlindspot": {
+      "type": "string",
+      "allowedValues": [
+        "Yes",
+        "No"
+      ],
+      "metadata": {
+        "description": "Yes only if this CTM360 connector is connected"
+      }
+    },
+    "hackerView": {
+      "type": "string",
+      "allowedValues": [
+        "Yes",
+        "No"
+      ],
+      "metadata": {
+        "description": "Yes only if this CTM360 connector is connected"
+      }
+    },
+    "dmarc": {
+      "type": "string",
+      "allowedValues": [
+        "Yes",
+        "No"
+      ],
+      "metadata": {
+        "description": "Yes only if this CTM360 connector is connected"
+      }
+    }
+  },
+  "resources": [
+    {
+      "condition": "[equals(parameters('hackerView'), 'Yes')]",
+      "type": "Microsoft.SecurityInsights/alertRules",
+      "apiVersion": "2023-02-01-preview",
+      "name": "abe1a663-d00d-482e-aa68-9394622ae03e",
+      "scope": "[resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace'))]",
+      "kind": "Scheduled",
+      "properties": {
+        "description": "#DONT_CORR#\nIdentifies new HackerView LightScan issues on your internet-facing assets, such as weak encryption, missing security headers, exposed services and known vulnerabilities, with the severity from HackerView. Updates do not alert again, except from the old Azure Functions connector. To get fewer alerts, change MinimumSeverity in the first line of the query.",
+        "displayName": "HackerView - Security Issue on an Internet-Facing Asset",
+        "enabled": true,
+        "query": "let MinimumSeverity = 'Informational'; // lowest severity that creates an alert: Critical, High, Medium, Low or Informational\nlet Part = (Label:string, Value:string) { iff(isempty(Value), '', strcat(' | ', Label, ': ', Value)) };\nHackerViewLog\n// a run sees rows that were stored after its window, and the next run sees them again: leave them to the next run\n| where ingestion_time() <= now()\n| extend IsRecent = ingestion_time() > ago(5m), IsUpdate = coalesce(column_ifexists('IsUpdate', bool(null)), false)\n| summarize arg_max(TimeGenerated, *), NewRows = countif(IsRecent and not(IsUpdate)), NewUpdates = countif(IsRecent and IsUpdate), EarlierRows = countif(not(IsRecent)), EarlierLate = countif(not(IsRecent) and IsUpdate and EventTime > ago(1d)) by IssueId\n// a finding that CTM360 publishes late arrives only as an update: it is new when it is at most one day old and has no earlier row\n| where (NewRows > 0 and EarlierLate == 0) or (NewUpdates > 0 and EarlierRows == 0 and EventTime > ago(1d))\n| where Status !~ 'inactive'\n| where replace_string(tolower(ProgressStatus), ' ', '_') !in ('fixed', 'false_positive', 'acceptable_risk', 'resolved', 'closed')\n| extend HostName = iff(AssetType =~ 'ip' or isnotempty(parse_ipv6(Host)), '', Host)\n| extend AlertSeverity = case(Severity in~ ('critical', 'high'), 'High', Severity =~ 'medium', 'Medium', Severity =~ 'low', 'Low', 'Informational')\n| extend Rank = case(Severity =~ 'critical', 0, Severity =~ 'high', 1, Severity =~ 'medium', 2, Severity =~ 'low', 3, 4)\n| where Rank <= case(MinimumSeverity =~ 'critical', 0, MinimumSeverity =~ 'high', 1, MinimumSeverity =~ 'medium', 2, MinimumSeverity =~ 'low', 3, 4)\n// all custom details of an alert share 2 KB\n| extend AssetName = substring(AssetName, 0, 500), Cve = substring(Cve, 0, 500), Exploited = coalesce(column_ifexists('KnownExploited', bool(null)), false)\n| extend Asset = coalesce(AssetName, Host, IpAddress)\n| extend AlertTitle = strcat(coalesce(Title, 'Issue without a title'), iff(isempty(Asset), '', strcat(' on ', Asset)))\n| extend AlertTitle = iff(string_size(AlertTitle) > 230, strcat(substring(AlertTitle, 0, 75), '...'), AlertTitle)\n| extend AlertText = strcat('HackerView LightScan found: ', coalesce(Title, 'issue without a title'), iff(Exploited, ' | Known to be exploited: attackers already use this vulnerability', ''), Part('Asset', Asset), Part('IP address', IpAddress), Part('Port', tostring(Port)), Part('Severity set by CTM360', Severity), Part('CVE', Cve), Part('CVSS score', tostring(CvssScore)), Part('Category', Category), Part('Details', substring(Description, 0, 600)), Part('Brand', Brand), Part('HackerView issue ID', IssueId), Part('Evidence', ExternalLink))\n| extend NextStep = strcat(case(\n    Exploited, '1. Patch the asset now or take it off the internet, and check its logs for signs of an attack.',\n    isnotempty(Cve), '1. Check the version on the asset, then patch it or limit access to it.',\n    Title has_any ('certificate', 'TLS', 'SSL'), '1. Renew or correct the certificate or TLS settings of the asset.',\n    Title has_any ('exposed', 'exposure', 'open port', 'open ports'), '1. Check if this must be open to the internet. If not, close it or limit access.',\n    '1. Confirm the issue on the asset and correct it.'), ' 2. Set the status with the playbook CTM360-UpdateHackerViewStatus or in HackerView.')\n| order by Rank asc, Exploited desc\n| project TimeGenerated, IssueId, Title, Severity, AlertSeverity, Status, ProgressStatus, Category, AssetName, AssetType, HostName, IpAddress, Port, Cve, CvssScore, ExternalLink, Brand, AlertTitle, AlertText, NextStep\n",
+        "queryFrequency": "PT5M",
+        "queryPeriod": "P1D",
+        "severity": "Informational",
+        "suppressionDuration": "PT1H",
+        "suppressionEnabled": false,
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "tactics": [
+          "Reconnaissance",
+          "Discovery"
+        ],
+        "techniques": [
+          "T1592",
+          "T1598"
+        ],
+        "entityMappings": [
+          {
+            "entityType": "Host",
+            "fieldMappings": [
+              {
+                "identifier": "HostName",
+                "columnName": "HostName"
+              }
+            ]
+          },
+          {
+            "entityType": "IP",
+            "fieldMappings": [
+              {
+                "identifier": "Address",
+                "columnName": "IpAddress"
+              }
+            ]
+          }
+        ],
+        "eventGroupingSettings": {
+          "aggregationKind": "AlertPerResult"
+        },
+        "customDetails": {
+          "IpAddress": "IpAddress",
+          "Cve": "Cve",
+          "AssetName": "AssetName",
+          "CvssScore": "CvssScore",
+          "Brand": "Brand",
+          "Severity": "Severity",
+          "CTM360IssueId": "IssueId",
+          "Port": "Port"
+        },
+        "alertDetailsOverride": {
+          "alertDynamicProperties": [
+            {
+              "value": "ExternalLink",
+              "alertProperty": "AlertLink"
+            },
+            {
+              "value": "NextStep",
+              "alertProperty": "RemediationSteps"
+            }
+          ],
+          "alertDisplayNameFormat": "HackerView: {{AlertTitle}}",
+          "alertSeverityColumnName": "AlertSeverity",
+          "alertDescriptionFormat": "{{AlertText}}"
+        },
+        "incidentConfiguration": {
+          "groupingConfiguration": {
+            "groupByCustomDetails": [
+              "CTM360IssueId"
+            ],
+            "reopenClosedIncident": false,
+            "lookbackDuration": "P1D",
+            "matchingMethod": "Selected",
+            "enabled": true
+          },
+          "createIncident": true
+        },
+        "alertRuleTemplateName": "abe1a663-d00d-482e-aa68-9394622ae03e",
+        "templateVersion": "1.2.0"
+      }
+    },
+    {
+      "condition": "[equals(parameters('cyberBlindspot'), 'Yes')]",
+      "type": "Microsoft.SecurityInsights/alertRules",
+      "apiVersion": "2023-02-01-preview",
+      "name": "abe1a662-d00d-482e-aa68-9394622ae02e",
+      "scope": "[resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace'))]",
+      "kind": "Scheduled",
+      "properties": {
+        "description": "#DONT_CORR#\nIdentifies new CyberBlindspot incidents, such as phishing sites, fake apps, fake ads, brand impersonation and data leaks, with the severity from CyberBlindspot. Updates do not alert again, except from the old Azure Functions connector. To get fewer alerts, change MinimumSeverity in the first line of the query.",
+        "displayName": "CyberBlindSpot - Phishing, Brand Abuse or Data Leak",
+        "enabled": true,
+        "query": "let MinimumSeverity = 'Informational'; // lowest severity that creates an alert: Critical, High, Medium, Low or Informational\nlet Part = (Label:string, Value:string) { iff(isempty(Value), '', strcat(' | ', Label, ': ', Value)) };\nCBSLog\n// a run sees rows that were stored after its window, and the next run sees them again: leave them to the next run\n| where ingestion_time() <= now()\n| extend IsRecent = ingestion_time() > ago(5m), IsUpdate = coalesce(column_ifexists('IsUpdate', bool(null)), false)\n| summarize arg_max(TimeGenerated, *), NewRows = countif(IsRecent and not(IsUpdate)), NewUpdates = countif(IsRecent and IsUpdate), EarlierRows = countif(not(IsRecent)), EarlierLate = countif(not(IsRecent) and IsUpdate and EventTime > ago(1d)) by IncidentId\n// a finding that CTM360 publishes late arrives only as an update: it is new when it is at most one day old and has no earlier row\n| where (NewRows > 0 and EarlierLate == 0) or (NewUpdates > 0 and EarlierRows == 0 and EventTime > ago(1d))\n| where Status !in~ ('resolved', 'closed')\n| extend SubjectUrl = iff(Subject matches regex @'(?i)^https?://', Subject, ''), SubjectDomain = iff(Subject matches regex @'^([\\p{L}\\p{N}_-]+\\.)+\\p{L}[\\p{L}\\p{N}-]+$', Subject, '')\n// all custom details of an alert share 2 KB\n| extend Subject = substring(Subject, 0, 500)\n| extend AlertSeverity = case(Severity in~ ('critical', 'high'), 'High', Severity =~ 'medium', 'Medium', Severity =~ 'low', 'Low', 'Informational')\n| extend Rank = case(Severity =~ 'critical', 0, Severity =~ 'high', 1, Severity =~ 'medium', 2, Severity =~ 'low', 3, 4)\n| where Rank <= case(MinimumSeverity =~ 'critical', 0, MinimumSeverity =~ 'high', 1, MinimumSeverity =~ 'medium', 2, MinimumSeverity =~ 'low', 3, 4)\n| extend AlertTitle = strcat(coalesce(IncidentType, 'Incident'), iff(isempty(Subject), '', strcat(' - ', Subject)), iff(isempty(Brand), '', strcat(' - ', Brand)))\n| extend AlertTitle = iff(string_size(AlertTitle) > 230, strcat(substring(AlertTitle, 0, 75), '...'), AlertTitle)\n// the first remark of an incident is often only its ID\n| extend RemarkText = iff(isempty(trim(@'[\\s\\p{P}]+', replace_string(Remarks, IncidentId, ''))), '', Remarks)\n| extend AlertText = strcat('CyberBlindspot reported a new incident: ', coalesce(IncidentType, 'type not given'), Part('Subject', Subject), Part('Brand', Brand), Part('Severity set by CTM360', Severity), Part('Status', Status), Part('Course of action', COA), Part('Remarks', substring(RemarkText, 0, 600)), Part('First seen', FirstSeen), Part('Evidence', ExternalLink))\n| extend WaitingOnYou = Status =~ 'member feedback'\n| extend NextStep = strcat('1. ', case(\n    IncidentType contains 'credential', 'Find the exposed accounts in the evidence and reset their passwords',\n    IncidentType contains 'exposed email', 'Warn the owner of the address about phishing, and reset the password if one is exposed',\n    IncidentType contains 'email', 'Block the sender on your mail gateway and warn your users',\n    IncidentType contains 'card', 'Block the cards that the evidence shows',\n    IncidentType contains 'phish' or IncidentType has_any ('twin', 'scam'), 'Block the URL on your mail and web gateways',\n    IncidentType contains 'domain', 'Block the domain on your mail and web gateways',\n    IncidentType has 'app', 'Check if your company published this app, and warn your users if it did not',\n    IncidentType contains 'leak', 'Check which data is exposed, and change every password or key in it',\n    IncidentType has 'job', 'Ask your HR team if this job posting is real',\n    IncidentType contains 'impersonation' or IncidentType has_any ('fake', 'abuse', 'association'), 'Confirm that the profile, page or ad is not yours',\n    'Open the incident in CyberBlindspot and check the evidence'), '.', case(\n    WaitingOnYou and COA =~ 'takedown', ' 2. CTM360 waits for your answer: request the takedown (playbook CTM360-RequestTakedown) or close the incident (CTM360-CloseCyberBlindspotIncident).',\n    WaitingOnYou, ' 2. CTM360 waits for your answer: when done, close the incident (playbook CTM360-CloseCyberBlindspotIncident).',\n    ' 2. Follow the incident in CyberBlindspot.'))\n| order by Rank asc\n| project TimeGenerated, IncidentId, Subject, SubjectUrl, SubjectDomain, Severity, AlertSeverity, IncidentType, Status, Class, COA, ExternalLink, Brand, FirstSeen, LastSeen, Remarks, AlertTitle, AlertText, NextStep\n",
+        "queryFrequency": "PT5M",
+        "queryPeriod": "P1D",
+        "severity": "Informational",
+        "suppressionDuration": "PT1H",
+        "suppressionEnabled": false,
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "tactics": [
+          "Reconnaissance",
+          "Discovery",
+          "ResourceDevelopment",
+          "InitialAccess"
+        ],
+        "techniques": [
+          "T1592",
+          "T1598",
+          "T1566"
+        ],
+        "entityMappings": [
+          {
+            "entityType": "URL",
+            "fieldMappings": [
+              {
+                "identifier": "Url",
+                "columnName": "SubjectUrl"
+              }
+            ]
+          },
+          {
+            "entityType": "DNS",
+            "fieldMappings": [
+              {
+                "identifier": "DomainName",
+                "columnName": "SubjectDomain"
+              }
+            ]
+          }
+        ],
+        "eventGroupingSettings": {
+          "aggregationKind": "AlertPerResult"
+        },
+        "customDetails": {
+          "CourseOfAction": "COA",
+          "Status": "Status",
+          "IncidentType": "IncidentType",
+          "CTM360IncidentId": "IncidentId",
+          "Brand": "Brand",
+          "Subject": "Subject"
+        },
+        "alertDetailsOverride": {
+          "alertDynamicProperties": [
+            {
+              "value": "ExternalLink",
+              "alertProperty": "AlertLink"
+            },
+            {
+              "value": "NextStep",
+              "alertProperty": "RemediationSteps"
+            }
+          ],
+          "alertDisplayNameFormat": "CyberBlindspot: {{AlertTitle}}",
+          "alertSeverityColumnName": "AlertSeverity",
+          "alertDescriptionFormat": "{{AlertText}}"
+        },
+        "incidentConfiguration": {
+          "groupingConfiguration": {
+            "groupByCustomDetails": [
+              "CTM360IncidentId"
+            ],
+            "reopenClosedIncident": false,
+            "lookbackDuration": "P1D",
+            "matchingMethod": "Selected",
+            "enabled": true
+          },
+          "createIncident": true
+        },
+        "alertRuleTemplateName": "abe1a662-d00d-482e-aa68-9394622ae02e",
+        "templateVersion": "1.2.0"
+      }
+    },
+    {
+      "condition": "[equals(parameters('hackerView'), 'Yes')]",
+      "type": "Microsoft.SecurityInsights/alertRules",
+      "apiVersion": "2023-02-01-preview",
+      "name": "7c1f6a0e-3b52-4e0b-9d0c-5a4f2e8b6d31",
+      "scope": "[resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace'))]",
+      "kind": "Scheduled",
+      "properties": {
+        "description": "#DONT_CORR#\nIdentifies high and critical severity vulnerabilities that HackerView DeepScan confirmed on your internet-facing assets.",
+        "displayName": "HackerView - High or Critical DeepScan Finding",
+        "enabled": true,
+        "query": "// a run sees rows that were stored after its window, and the next run sees them again: leave them to the next run\nlet Part = (Label:string, Value:string) { iff(isempty(Value), '', strcat(' | ', Label, ': ', Value)) };\nHackerViewDeepScan_CL\n| where ingestion_time() > ago(5m) and ingestion_time() <= now()\n| summarize arg_max(TimeGenerated, *) by IssueId\n| where Severity in~ ('high', 'critical')\n| where Status !~ 'inactive'\n| where replace_string(tolower(ProgressStatus), ' ', '_') !in ('fixed', 'false_positive', 'acceptable_risk', 'resolved', 'closed')\n| extend HostName = iff(isnotempty(Host), Host, extract(@'^([^:/\\[\\]]+)(:\\d+)?$', 1, AssetName))\n| extend HostName = iff(isnotempty(parse_ipv6(HostName)), '', HostName)\n// all custom details of an alert share 2 KB\n| extend CveList = strcat(strcat_array(array_slice(Cves, 0, 19), ', '), iff(array_length(Cves) > 20, strcat(' and ', array_length(Cves) - 20, ' more'), '')), AssetName = substring(AssetName, 0, 500)\n| extend Asset = coalesce(AssetName, Host, IpAddress), Exploited = coalesce(KnownExploited, false)\n| extend AlertTitle = strcat(coalesce(Title, 'Finding without a title'), iff(isempty(Asset), '', strcat(' on ', Asset)))\n| extend AlertTitle = iff(string_size(AlertTitle) > 230, strcat(substring(AlertTitle, 0, 75), '...'), AlertTitle)\n| extend AlertText = strcat('HackerView DeepScan confirmed: ', coalesce(Title, 'finding without a title'), iff(Exploited, ' | Known to be exploited: attackers already use this vulnerability', ''), Part('Asset', Asset), Part('IP address', IpAddress), Part('Port', tostring(Port)), Part('URL', Uri), Part('Severity set by CTM360', Severity), Part('CVE', CveList), Part('CVSS score', tostring(CvssScore)), Part('Details', substring(Description, 0, 600)), Part('Brand', Brand), Part('Evidence', ExternalLink))\n| extend NextStep = strcat(iff(Exploited, '1. Patch the asset now or take it off the internet, and check its logs for signs of an attack.', '1. Patch or correct the asset, and limit access to it until then.'), ' 2. Set the status with the playbook CTM360-UpdateHackerViewStatus or in HackerView.')\n| extend Rank = iff(Severity =~ 'critical', 0, 1)\n| order by Rank asc\n| project TimeGenerated, IssueId, Title, Severity, Status, ProgressStatus, AssetName, HostName, IpAddress, Port, Uri, CveList, CvssScore, KnownExploited, ExternalLink, Brand, AlertTitle, AlertText, NextStep\n",
+        "queryFrequency": "PT5M",
+        "queryPeriod": "PT1H",
+        "severity": "High",
+        "suppressionDuration": "PT1H",
+        "suppressionEnabled": false,
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "tactics": [
+          "Reconnaissance",
+          "InitialAccess"
+        ],
+        "techniques": [
+          "T1595",
+          "T1190"
+        ],
+        "entityMappings": [
+          {
+            "entityType": "Host",
+            "fieldMappings": [
+              {
+                "identifier": "HostName",
+                "columnName": "HostName"
+              }
+            ]
+          },
+          {
+            "entityType": "IP",
+            "fieldMappings": [
+              {
+                "identifier": "Address",
+                "columnName": "IpAddress"
+              }
+            ]
+          }
+        ],
+        "eventGroupingSettings": {
+          "aggregationKind": "AlertPerResult"
+        },
+        "customDetails": {
+          "AssetName": "AssetName",
+          "Cves": "CveList",
+          "CvssScore": "CvssScore",
+          "Brand": "Brand",
+          "KnownExploited": "KnownExploited",
+          "Port": "Port",
+          "CTM360DeepScanId": "IssueId"
+        },
+        "alertDetailsOverride": {
+          "alertDynamicProperties": [
+            {
+              "value": "ExternalLink",
+              "alertProperty": "AlertLink"
+            },
+            {
+              "value": "NextStep",
+              "alertProperty": "RemediationSteps"
+            }
+          ],
+          "alertDisplayNameFormat": "DeepScan: {{AlertTitle}}",
+          "alertDescriptionFormat": "{{AlertText}}"
+        },
+        "incidentConfiguration": {
+          "groupingConfiguration": {
+            "groupByCustomDetails": [
+              "CTM360DeepScanId"
+            ],
+            "reopenClosedIncident": false,
+            "lookbackDuration": "P1D",
+            "matchingMethod": "Selected",
+            "enabled": true
+          },
+          "createIncident": true
+        },
+        "alertRuleTemplateName": "7c1f6a0e-3b52-4e0b-9d0c-5a4f2e8b6d31",
+        "templateVersion": "1.2.0"
+      }
+    },
+    {
+      "condition": "[equals(parameters('cyberBlindspot'), 'Yes')]",
+      "type": "Microsoft.SecurityInsights/alertRules",
+      "apiVersion": "2023-02-01-preview",
+      "name": "9f3c2b71-6d0e-4c55-a1f7-2b8e4d6a0c05",
+      "scope": "[resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace'))]",
+      "kind": "Scheduled",
+      "properties": {
+        "description": "#DONT_CORR#\nIdentifies accounts from malware logs or breached credentials that signed in to Microsoft Entra ID with one factor only. The alerts end when all sign-ins of the account need MFA, or 14 days after the report.",
+        "displayName": "CyberBlindSpot - Leaked Account Signed In Without MFA",
+        "enabled": true,
+        "query": "// a run sees rows that were stored after its window, and the next run sees them again: leave them to the next run\nlet Part = (Label:string, Value:string) { iff(isempty(Value), '', strcat(' | ', Label, ': ', Value)) };\nlet Leaked = materialize(union\n    (CBS_MalwareLogs | summarize arg_max(TimeGenerated, User, Status, ExternalLink), Reported = min(coalesce(EventTime, TimeGenerated)) by Id | project Reported, Status, Account = tolower(User), Source = 'Malware log', ExternalLink),\n    (CBS_BreachedCredentials | summarize arg_max(TimeGenerated, Email, Status, ExternalLink), Reported = min(coalesce(EventTime, TimeGenerated)) by Id | project Reported, Status, Account = tolower(Email), Source = 'Breached credential', ExternalLink)\n  | where Status !in~ ('resolved', 'closed')\n  | where Account contains '@'\n  | summarize Reported = min(Reported), Sources = make_set(Source), ExternalLink = take_any(ExternalLink) by Account);\nSigninLogs\n| where ingestion_time() > ago(1h) and ingestion_time() <= now()\n| where ResultType == '0' and AuthenticationRequirement == 'singleFactorAuthentication'\n| extend Account = tolower(UserPrincipalName)\n| join kind=inner Leaked on Account\n| summarize TimeGenerated = max(TimeGenerated), SignIns = count(), IPAddresses = make_set(IPAddress, 20), IPAddress = take_any(IPAddress), Applications = make_set(AppDisplayName, 20) by Account, Reported, Sources = strcat_array(Sources, ', '), ExternalLink\n| extend AccountName = tostring(split(Account, '@')[0]), UPNSuffix = tostring(split(Account, '@')[1]), IPList = substring(strcat_array(IPAddresses, ', '), 0, 500), AppList = substring(strcat_array(Applications, ', '), 0, 500)\n| extend AlertTitle = Account\n| extend AlertTitle = iff(string_size(AlertTitle) > 230, strcat(substring(AlertTitle, 0, 75), '...'), AlertTitle)\n| extend AlertText = strcat('An account with leaked credentials signed in with one factor only, without MFA', Part('Account', Account), Part('Found in', Sources), Part('Leak reported', format_datetime(Reported, 'yyyy-MM-dd HH:mm')), Part('Sign-ins in this alert', tostring(SignIns)), Part('From', IPList), Part('Applications', AppList), Part('Evidence of the leak', ExternalLink), ' | These alerts end when all sign-ins of the account need MFA, when CTM360 sends the leak as closed, or 14 days after the report')\n| extend NextStep = '1. Reset the password and end all sessions of the account. 2. Require MFA for all its sign-ins: this also ends these alerts. 3. Ask the user if the addresses and applications in this alert are theirs.'\n| order by SignIns desc\n",
+        "queryFrequency": "PT1H",
+        "queryPeriod": "P14D",
+        "severity": "High",
+        "suppressionDuration": "PT1H",
+        "suppressionEnabled": false,
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "tactics": [
+          "CredentialAccess",
+          "InitialAccess"
+        ],
+        "techniques": [
+          "T1555",
+          "T1078"
+        ],
+        "entityMappings": [
+          {
+            "entityType": "Account",
+            "fieldMappings": [
+              {
+                "identifier": "Name",
+                "columnName": "AccountName"
+              },
+              {
+                "identifier": "UPNSuffix",
+                "columnName": "UPNSuffix"
+              }
+            ]
+          },
+          {
+            "entityType": "IP",
+            "fieldMappings": [
+              {
+                "identifier": "Address",
+                "columnName": "IPAddress"
+              }
+            ]
+          }
+        ],
+        "eventGroupingSettings": {
+          "aggregationKind": "AlertPerResult"
+        },
+        "customDetails": {
+          "IPAddresses": "IPList",
+          "Account": "Account",
+          "LeakSource": "Sources",
+          "Applications": "AppList"
+        },
+        "alertDetailsOverride": {
+          "alertDynamicProperties": [
+            {
+              "value": "ExternalLink",
+              "alertProperty": "AlertLink"
+            },
+            {
+              "value": "NextStep",
+              "alertProperty": "RemediationSteps"
+            }
+          ],
+          "alertDisplayNameFormat": "Leaked account signed in without MFA - {{AlertTitle}}",
+          "alertDescriptionFormat": "{{AlertText}}"
+        },
+        "incidentConfiguration": {
+          "groupingConfiguration": {
+            "groupByCustomDetails": [
+              "Account"
+            ],
+            "reopenClosedIncident": false,
+            "lookbackDuration": "P7D",
+            "matchingMethod": "Selected",
+            "enabled": true
+          },
+          "createIncident": true
+        },
+        "alertRuleTemplateName": "9f3c2b71-6d0e-4c55-a1f7-2b8e4d6a0c05",
+        "templateVersion": "1.1.0"
+      }
+    },
+    {
+      "condition": "[equals(parameters('cyberBlindspot'), 'Yes')]",
+      "type": "Microsoft.SecurityInsights/alertRules",
+      "apiVersion": "2023-02-01-preview",
+      "name": "7e3e129c-2b1b-4558-af18-e38d410bec8e",
+      "scope": "[resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace'))]",
+      "kind": "Scheduled",
+      "properties": {
+        "description": "#DONT_CORR#\nIdentifies domains and subdomains that CyberBlindspot reports as an imitation of your brand, with the severity that CyberBlindspot gave them. Disregarded and closed findings are left out.",
+        "displayName": "CyberBlindSpot - Domain Imitating Your Brand",
+        "enabled": true,
+        "query": "// a run sees rows that were stored after its window, and the next run sees them again: leave them to the next run\nlet Part = (Label:string, Value:string) { iff(isempty(Value), '', strcat(' | ', Label, ': ', Value)) };\nunion\n    (CBS_DomainInfringement\n    | where ingestion_time() > ago(5m) and ingestion_time() <= now()\n    | project TimeGenerated, Kind = 'Domain', Id, Subject, Severity, Status, IncidentStatus, Risks, ExternalLink, Brand),\n    (CBS_SubdomainInfringement\n    | where ingestion_time() > ago(5m) and ingestion_time() <= now()\n    | project TimeGenerated, Kind = 'Subdomain', Id, Subject, Severity, Status, IncidentStatus, Risks, ExternalLink, Brand)\n| summarize arg_max(TimeGenerated, *) by Kind, Id\n| where Status !in~ ('disregarded', 'resolved', 'closed') and IncidentStatus !in~ ('resolved', 'closed')\n| extend SubjectUrl = iff(Subject matches regex @'(?i)^https?://', Subject, ''), SubjectDomain = iff(Subject matches regex @'^([\\p{L}\\p{N}_-]+\\.)+\\p{L}[\\p{L}\\p{N}-]+$', Subject, '')\n| extend AlertSeverity = case(Severity in~ ('critical', 'high'), 'High', Severity =~ 'medium', 'Medium', Severity =~ 'low', 'Low', 'Informational')\n| extend Rank = case(Severity =~ 'critical', 0, Severity =~ 'high', 1, Severity =~ 'medium', 2, Severity =~ 'low', 3, 4)\n// all custom details of an alert share 2 KB\n| extend Subject = substring(Subject, 0, 500), RiskList = substring(strcat_array(Risks, ', '), 0, 500)\n| extend AlertTitle = strcat(Kind, ' imitating your brand - ', coalesce(Subject, Id))\n| extend AlertTitle = iff(string_size(AlertTitle) > 230, strcat(substring(AlertTitle, 0, 75), '...'), AlertTitle)\n| extend AlertText = strcat('CyberBlindspot reported an imitation of ', coalesce(Brand, 'your brand'), Part(Kind, Subject), Part('Severity set by CTM360', Severity), Part('Status', Status), Part('Risks', RiskList), Part('Evidence', ExternalLink))\n| extend NextStep = '1. Block the domain on your mail and web gateways. 2. Find visitors with the hunting query for DNS lookups of domains that imitate your brand. 3. Open the finding in CyberBlindspot and decide on a takedown.'\n| order by Rank asc\n| project-away Rank\n",
+        "queryFrequency": "PT5M",
+        "queryPeriod": "PT1H",
+        "severity": "Medium",
+        "suppressionDuration": "PT1H",
+        "suppressionEnabled": false,
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "tactics": [
+          "ResourceDevelopment",
+          "InitialAccess"
+        ],
+        "techniques": [
+          "T1583",
+          "T1566"
+        ],
+        "entityMappings": [
+          {
+            "entityType": "DNS",
+            "fieldMappings": [
+              {
+                "identifier": "DomainName",
+                "columnName": "SubjectDomain"
+              }
+            ]
+          },
+          {
+            "entityType": "URL",
+            "fieldMappings": [
+              {
+                "identifier": "Url",
+                "columnName": "SubjectUrl"
+              }
+            ]
+          }
+        ],
+        "eventGroupingSettings": {
+          "aggregationKind": "AlertPerResult"
+        },
+        "customDetails": {
+          "Status": "Status",
+          "Brand": "Brand",
+          "Kind": "Kind",
+          "Risks": "RiskList",
+          "FindingId": "Id",
+          "Subject": "Subject"
+        },
+        "alertDetailsOverride": {
+          "alertDynamicProperties": [
+            {
+              "value": "ExternalLink",
+              "alertProperty": "AlertLink"
+            },
+            {
+              "value": "NextStep",
+              "alertProperty": "RemediationSteps"
+            }
+          ],
+          "alertDisplayNameFormat": "{{AlertTitle}}",
+          "alertSeverityColumnName": "AlertSeverity",
+          "alertDescriptionFormat": "{{AlertText}}"
+        },
+        "incidentConfiguration": {
+          "groupingConfiguration": {
+            "groupByCustomDetails": [
+              "FindingId"
+            ],
+            "reopenClosedIncident": false,
+            "lookbackDuration": "P1D",
+            "matchingMethod": "Selected",
+            "enabled": true
+          },
+          "createIncident": true
+        },
+        "alertRuleTemplateName": "7e3e129c-2b1b-4558-af18-e38d410bec8e",
+        "templateVersion": "1.1.0"
+      }
+    },
+    {
+      "condition": "[equals(parameters('cyberBlindspot'), 'Yes')]",
+      "type": "Microsoft.SecurityInsights/alertRules",
+      "apiVersion": "2023-02-01-preview",
+      "name": "cf277733-3b1b-499b-a799-e90e700f8e87",
+      "scope": "[resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace'))]",
+      "kind": "Scheduled",
+      "properties": {
+        "description": "#DONT_CORR#\nIdentifies employee accounts that CyberBlindspot found in malware logs or breached credentials, one alert for each account.",
+        "displayName": "CyberBlindSpot - Employee Credentials Stolen",
+        "enabled": true,
+        "query": "// a run sees rows that were stored after its window, and the next run sees them again: leave them to the next run\nlet Part = (Label:string, Value:string) { iff(isempty(Value), '', strcat(' | ', Label, ': ', Value)) };\nunion\n    (CBS_MalwareLogs\n    | where ingestion_time() > ago(5m) and ingestion_time() <= now()\n    | where IncidentType startswith 'Employee Credentials'\n    | summarize arg_max(TimeGenerated, *) by Id\n    | project TimeGenerated, Id, Status, UserName = User, Source = 'Malware log', Stealer = replace_regex(MalwareFamily, @'[\\[\\]\"]', ''), ComputerName, Website, ExternalLink, Brand),\n    (CBS_BreachedCredentials\n    | where ingestion_time() > ago(5m) and ingestion_time() <= now()\n    | summarize arg_max(TimeGenerated, *) by Id\n    | project TimeGenerated, Id, Status, UserName = coalesce(Email, Username), Source = 'Breached credential', Stealer = '', ComputerName = '', Website = '', ExternalLink, Brand)\n| where Status !in~ ('resolved', 'closed')\n| extend Account = tolower(coalesce(UserName, Id))\n| summarize arg_max(TimeGenerated, UserName, ExternalLink, Brand), Findings = count(), Sources = make_set(Source), Stealers = make_set_if(Stealer, isnotempty(Stealer), 10), Computers = make_set_if(ComputerName, isnotempty(ComputerName) and ComputerName !~ 'Not Found', 20), Websites = make_set_if(Website, isnotempty(Website), 20) by Account\n| extend AccountName = iff(isempty(UserName), '', tostring(split(Account, '@')[0])), UPNSuffix = tostring(split(Account, '@')[1]), HostName = tostring(Computers[0])\n// all custom details of an alert share 2 KB\n| extend Account = substring(Account, 0, 300), SourceList = strcat_array(Sources, ', '), StealerList = substring(strcat_array(Stealers, ', '), 0, 200), ComputerList = substring(strcat_array(Computers, ', '), 0, 500), WebsiteList = substring(strcat_array(Websites, ', '), 0, 500)\n| extend AlertTitle = iff(isempty(UserName), strcat('finding ', Account), Account)\n| extend AlertTitle = iff(string_size(AlertTitle) > 230, strcat(substring(AlertTitle, 0, 75), '...'), AlertTitle)\n| extend AlertText = strcat('Stolen credentials of an employee account were found in: ', SourceList, Part('Account', AlertTitle), Part('Findings', tostring(Findings)), Part('Malware', StealerList), Part('Computer', ComputerList), Part('Website', WebsiteList), Part('Brand', Brand), ' | Severity is High because the password can give access to your systems', Part('Evidence', ExternalLink))\n| extend NextStep = strcat('1. Reset the password and end all sessions of the account. 2. Check its sign-ins since the leak.', iff(isempty(ComputerList), '', ' 3. Isolate the named computer and scan it for malware.'))\n| order by Findings desc\n",
+        "queryFrequency": "PT5M",
+        "queryPeriod": "PT1H",
+        "severity": "High",
+        "suppressionDuration": "PT1H",
+        "suppressionEnabled": false,
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "tactics": [
+          "CredentialAccess",
+          "InitialAccess"
+        ],
+        "techniques": [
+          "T1555",
+          "T1078"
+        ],
+        "entityMappings": [
+          {
+            "entityType": "Account",
+            "fieldMappings": [
+              {
+                "identifier": "Name",
+                "columnName": "AccountName"
+              },
+              {
+                "identifier": "UPNSuffix",
+                "columnName": "UPNSuffix"
+              }
+            ]
+          },
+          {
+            "entityType": "Host",
+            "fieldMappings": [
+              {
+                "identifier": "HostName",
+                "columnName": "HostName"
+              }
+            ]
+          }
+        ],
+        "eventGroupingSettings": {
+          "aggregationKind": "AlertPerResult"
+        },
+        "customDetails": {
+          "Computers": "ComputerList",
+          "Brand": "Brand",
+          "Websites": "WebsiteList",
+          "StealerFamily": "StealerList",
+          "Account": "Account",
+          "LeakSource": "SourceList"
+        },
+        "alertDetailsOverride": {
+          "alertDynamicProperties": [
+            {
+              "value": "ExternalLink",
+              "alertProperty": "AlertLink"
+            },
+            {
+              "value": "NextStep",
+              "alertProperty": "RemediationSteps"
+            }
+          ],
+          "alertDisplayNameFormat": "Employee credentials stolen - {{AlertTitle}}",
+          "alertDescriptionFormat": "{{AlertText}}"
+        },
+        "incidentConfiguration": {
+          "groupingConfiguration": {
+            "groupByCustomDetails": [
+              "Account"
+            ],
+            "reopenClosedIncident": false,
+            "lookbackDuration": "P1D",
+            "matchingMethod": "Selected",
+            "enabled": true
+          },
+          "createIncident": true
+        },
+        "alertRuleTemplateName": "cf277733-3b1b-499b-a799-e90e700f8e87",
+        "templateVersion": "1.1.0"
+      }
+    },
+    {
+      "condition": "[equals(parameters('cyberBlindspot'), 'Yes')]",
+      "type": "Microsoft.SecurityInsights/alertRules",
+      "apiVersion": "2023-02-01-preview",
+      "name": "ea6dab13-a9ba-4f09-9ce0-39078d9dc7c3",
+      "scope": "[resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace'))]",
+      "kind": "Scheduled",
+      "properties": {
+        "description": "#DONT_CORR#\nIdentifies payment cards that CyberBlindspot found in stolen data, one alert for each card. The title shows the masked card number, and the alert details have the full number.",
+        "displayName": "CyberBlindSpot - Compromised Payment Card",
+        "enabled": true,
+        "query": "// a run sees rows that were stored after its window, and the next run sees them again: leave them to the next run\nlet Part = (Label:string, Value:string) { iff(isempty(Value), '', strcat(' | ', Label, ': ', Value)) };\nCBS_CompromisedCards\n| where ingestion_time() > ago(5m) and ingestion_time() <= now()\n| summarize arg_max(TimeGenerated, *) by Id\n| where Status !in~ ('resolved', 'closed')\n| extend Severity = coalesce(Severity, 'Medium')\n| extend AlertSeverity = case(Severity in~ ('critical', 'high'), 'High', Severity =~ 'medium', 'Medium', Severity =~ 'low', 'Low', 'Informational')\n| extend Rank = case(Severity =~ 'critical', 0, Severity =~ 'high', 1, Severity =~ 'medium', 2, Severity =~ 'low', 3, 4)\n| extend AlertTitle = coalesce(MaskedCardNumber, strcat('finding ', Id))\n| extend AlertText = strcat('CyberBlindspot found a payment card in stolen data', Part('Card', MaskedCardNumber), Part('Brand', Brand), Part('Severity', Severity), Part('Status', Status), Part('Website', Website), Part('Evidence', ExternalLink))\n| extend NextStep = '1. Block the card and issue a new one. 2. Check its recent transactions for fraud. 3. Tell the card holder.'\n| order by Rank asc\n| project TimeGenerated, Id, CardNumber, Severity, AlertSeverity, Status, ExternalLink, Brand, AlertTitle, AlertText, NextStep\n",
+        "queryFrequency": "PT5M",
+        "queryPeriod": "PT1H",
+        "severity": "Medium",
+        "suppressionDuration": "PT1H",
+        "suppressionEnabled": false,
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "tactics": [
+          "CredentialAccess"
+        ],
+        "techniques": [
+          "T1555"
+        ],
+        "eventGroupingSettings": {
+          "aggregationKind": "AlertPerResult"
+        },
+        "customDetails": {
+          "FindingId": "Id",
+          "CardNumber": "CardNumber",
+          "Brand": "Brand",
+          "Status": "Status"
+        },
+        "alertDetailsOverride": {
+          "alertDynamicProperties": [
+            {
+              "value": "ExternalLink",
+              "alertProperty": "AlertLink"
+            },
+            {
+              "value": "NextStep",
+              "alertProperty": "RemediationSteps"
+            }
+          ],
+          "alertDisplayNameFormat": "Compromised payment card - {{AlertTitle}}",
+          "alertSeverityColumnName": "AlertSeverity",
+          "alertDescriptionFormat": "{{AlertText}}"
+        },
+        "incidentConfiguration": {
+          "groupingConfiguration": {
+            "groupByCustomDetails": [
+              "FindingId"
+            ],
+            "reopenClosedIncident": false,
+            "lookbackDuration": "P1D",
+            "matchingMethod": "Selected",
+            "enabled": true
+          },
+          "createIncident": true
+        },
+        "alertRuleTemplateName": "ea6dab13-a9ba-4f09-9ce0-39078d9dc7c3",
+        "templateVersion": "1.1.0"
+      }
+    },
+    {
+      "condition": "[equals(parameters('dmarc'), 'Yes')]",
+      "type": "Microsoft.SecurityInsights/alertRules",
+      "apiVersion": "2023-02-01-preview",
+      "name": "0b92bb1c-1091-47b8-8be9-8b4d18f6371e",
+      "scope": "[resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace'))]",
+      "kind": "Scheduled",
+      "properties": {
+        "description": "#DONT_CORR#\nIdentifies new SPF, DKIM or DMARC issues that CTM360 DMARC reports on your active domains. Such an issue can let others send email in the name of the domain.",
+        "displayName": "DMARC - New Email Authentication Issue",
+        "enabled": true,
+        "query": "// a run sees rows that were stored after its window, and the next run sees them again: leave them to the next run\nlet Part = (Label:string, Value:string) { iff(isempty(Value), '', strcat(' | ', Label, ': ', Value)) };\nCTM360DMARC_CL\n| where ingestion_time() > ago(5m) and ingestion_time() <= now()\n| mv-expand Event = Events\n| where tostring(Event.event_type) == 'active_domains_new_issue'\n| extend Change = tostring(Event.change_details)\n| summarize TimeGenerated = max(TimeGenerated), EventTime = max(unixtime_milliseconds_todatetime(tolong(Event.time_of_event))), Changes = make_set_if(Change, Change !in ('', '{}', '[]', 'null'), 50) by Domain, Brand\n| extend ChangeText = substring(strcat_array(Changes, '; '), 0, 500)\n| extend AlertTitle = coalesce(Domain, 'domain not given')\n| extend AlertText = strcat('CTM360 DMARC reported a new SPF, DKIM or DMARC issue. Others may be able to send email in the name of the domain', Part('Domain', Domain), Part('Brand', Brand), Part('Time', format_datetime(EventTime, 'yyyy-MM-dd HH:mm')), Part('Change', ChangeText))\n| extend NextStep = '1. Compare the SPF, DKIM and DMARC records of the domain in your DNS with this alert. 2. Correct the wrong record. 3. Confirm in CTM360 DMARC that the issue is gone.'\n| order by EventTime desc\n",
+        "queryFrequency": "PT5M",
+        "queryPeriod": "PT1H",
+        "severity": "Medium",
+        "suppressionDuration": "PT1H",
+        "suppressionEnabled": false,
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "tactics": [
+          "InitialAccess"
+        ],
+        "techniques": [
+          "T1566"
+        ],
+        "entityMappings": [
+          {
+            "entityType": "DNS",
+            "fieldMappings": [
+              {
+                "identifier": "DomainName",
+                "columnName": "Domain"
+              }
+            ]
+          }
+        ],
+        "eventGroupingSettings": {
+          "aggregationKind": "AlertPerResult"
+        },
+        "customDetails": {
+          "Changes": "ChangeText",
+          "Brand": "Brand",
+          "Domain": "Domain"
+        },
+        "alertDetailsOverride": {
+          "alertDynamicProperties": [
+            {
+              "value": "NextStep",
+              "alertProperty": "RemediationSteps"
+            }
+          ],
+          "alertDisplayNameFormat": "New email authentication issue - {{AlertTitle}}",
+          "alertDescriptionFormat": "{{AlertText}}"
+        },
+        "incidentConfiguration": {
+          "groupingConfiguration": {
+            "groupByCustomDetails": [
+              "Domain"
+            ],
+            "reopenClosedIncident": false,
+            "lookbackDuration": "P1D",
+            "matchingMethod": "Selected",
+            "enabled": true
+          },
+          "createIncident": true
+        },
+        "alertRuleTemplateName": "0b92bb1c-1091-47b8-8be9-8b4d18f6371e",
+        "templateVersion": "1.1.0"
+      }
+    },
+    {
+      "type": "Microsoft.SecurityInsights/alertRules",
+      "apiVersion": "2023-02-01-preview",
+      "name": "057b692e-10b2-4472-b305-d867d46bb0d3",
+      "scope": "[resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace'))]",
+      "kind": "Scheduled",
+      "properties": {
+        "description": "#DONT_CORR#\nIdentifies CTM360 data connectors that fail to collect for 90 minutes or more, for example because the API key expired. Needs the health monitoring of Microsoft Sentinel. One short failure does not create an alert.",
+        "displayName": "CTM360 - Connector Fails to Collect",
+        "enabled": true,
+        "query": "let FailingFor = 90m; // shorter failures do not create an alert\n// the empty table lets the rule work before health monitoring is turned on\nlet Health = union isfuzzy=true SentinelHealth, (datatable(TimeGenerated:datetime, OperationName:string, SentinelResourceId:string, SentinelResourceName:string, SentinelResourceType:string, Status:string, Description:string, Reason:string, ExtendedProperties:dynamic)[])\n  | where SentinelResourceType =~ 'Data connector' and SentinelResourceName contains 'CTM360'\n  | extend Poller = extract(@'CTM360\\w+', 0, SentinelResourceName);\nHealth\n| where Status =~ 'Failure' or OperationName =~ 'Data fetch failure summary'\n| join kind=leftouter (Health | where Status =~ 'Success' | summarize LastSuccess = max(TimeGenerated) by Poller) on Poller\n| where isnull(LastSuccess) or TimeGenerated > LastSuccess\n| extend Failure = ExtendedProperties.FailureSummary[0]\n| extend Error = strcat(coalesce(tostring(Failure.StatusCode), Reason), ' ', coalesce(tostring(Failure.StatusMessage), Description))\n| summarize FirstFailure = min(TimeGenerated), arg_max(TimeGenerated, Error, SentinelResourceId) by Poller\n| where TimeGenerated - FirstFailure >= FailingFor\n| extend Connector = case(Poller startswith 'CTM360CBS', 'CyberBlindspot', Poller startswith 'CTM360HackerView', 'HackerView', Poller startswith 'CTM360DMARC', 'DMARC', Poller)\n// the name of a poller ends with 13 characters that identify the connection\n| extend Feed = replace_regex(substring(Poller, 6), @'[a-z0-9]{13}$', '')\n| summarize TimeGenerated = max(TimeGenerated), FailingSince = min(FirstFailure), Feeds = make_set(Feed, 20), Errors = make_set(trim(@'\\s+', Error), 3), SentinelResourceId = take_any(SentinelResourceId) by Connector\n| extend FeedList = strcat_array(Feeds, ', '), ErrorText = substring(strcat_array(Errors, '; '), 0, 500)\n| extend AlertTitle = Connector\n| extend AlertText = strcat('The CTM360 ', Connector, ' connector fails to collect, so new findings do not reach Microsoft Sentinel', ' | Feeds: ', FeedList, ' | Failing since at least: ', format_datetime(FailingSince, 'yyyy-MM-dd HH:mm'), ' UTC', iff(isempty(ErrorText), '', strcat(' | Error: ', ErrorText)))\n| extend NextStep = '1. Open the page of this CTM360 connector in Microsoft Sentinel. 2. Check the API key. If it expired or changed, add the connection again with the same name and a new key. 3. If the key is valid, send the error to monitor@ctm360.com.'\n",
+        "queryFrequency": "PT3H",
+        "queryPeriod": "P1D",
+        "severity": "Medium",
+        "suppressionDuration": "PT1H",
+        "suppressionEnabled": false,
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "tactics": [
+          "DefenseEvasion"
+        ],
+        "techniques": [
+          "T1562"
+        ],
+        "entityMappings": [
+          {
+            "entityType": "AzureResource",
+            "fieldMappings": [
+              {
+                "identifier": "ResourceId",
+                "columnName": "SentinelResourceId"
+              }
+            ]
+          }
+        ],
+        "eventGroupingSettings": {
+          "aggregationKind": "AlertPerResult"
+        },
+        "customDetails": {
+          "FailingSince": "FailingSince",
+          "Feeds": "FeedList",
+          "Connector": "Connector",
+          "Error": "ErrorText"
+        },
+        "alertDetailsOverride": {
+          "alertDynamicProperties": [
+            {
+              "value": "NextStep",
+              "alertProperty": "RemediationSteps"
+            }
+          ],
+          "alertDisplayNameFormat": "CTM360 connector fails to collect - {{AlertTitle}}",
+          "alertDescriptionFormat": "{{AlertText}}"
+        },
+        "incidentConfiguration": {
+          "groupingConfiguration": {
+            "groupByCustomDetails": [
+              "Connector"
+            ],
+            "reopenClosedIncident": false,
+            "lookbackDuration": "P7D",
+            "matchingMethod": "Selected",
+            "enabled": true
+          },
+          "createIncident": true
+        },
+        "alertRuleTemplateName": "057b692e-10b2-4472-b305-d867d46bb0d3",
+        "templateVersion": "1.0.0"
+      }
+    }
+  ]
+}
