@@ -1,5 +1,9 @@
 # Changelog for imWebSession.yaml
 
+## Version 0.6.9
+
+- (2026-12-24) Add the Palo Alto PAN-OS native syslog (Syslog via AMA) Web Session filtering parser `vimWebSessionPaloAltoPanOSSyslog`.
+
 ## Version 0.6.8
 
 - (2026-12-03) Honor exact workspace watchlist keys and forward raw-event cutoffs without converting built-in identities. - [PR #15979](https://github.com/Azure/Azure-Sentinel/pull/15979)
