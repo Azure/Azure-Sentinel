@@ -339,6 +339,16 @@ def test_evaluate_outcome_runners_and_kql_precondition(
             "incomplete",
         ),
         (
+            lambda: (lambda wb, target: {"workbook": wb, "status": "passed", "executedQueryCount": True, "failedQueryCount": 0}),
+            "incomplete",
+            "incomplete",
+        ),
+        (
+            lambda: (lambda wb, target: {"workbook": wb, "status": "passed", "executedQueryCount": 1}),
+            "incomplete",
+            "incomplete",
+        ),
+        (
             lambda: (lambda wb, target: (_ for _ in ()).throw(RuntimeError("kql-boom"))),
             "failed",
             "failed",
@@ -348,6 +358,8 @@ def test_evaluate_outcome_runners_and_kql_precondition(
         "missing-kql-runner",
         "failed-kql-query",
         "incomplete-kql-zero-executed",
+        "incomplete-kql-boolean-count",
+        "incomplete-kql-missing-failure-count",
         "kql-runner-exception",
     ],
 )
