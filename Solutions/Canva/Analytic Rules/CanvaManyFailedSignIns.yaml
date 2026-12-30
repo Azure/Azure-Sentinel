@@ -1,0 +1,35 @@
+id: 802a062f-4152-598c-b483-bb3fd5ecc0a6
+name: 'Canva - Many failed sign-ins'
+description: |
+  At least 10 sign-ins failed from one IP address in one hour. Somebody may try passwords. Canva writes a failed sign-in with an anonymous actor.
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: CanvaCCF
+    dataTypes:
+      - Canva_Audit_CL
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - CredentialAccess
+relevantTechniques:
+  - T1110
+query: |
+  CanvaAuditEvent
+  | where Operation == "LOGIN" and (ActorType == "ANONYMOUS" or EventResult == "Failure") and isnotempty(IpAddress)
+  | summarize FailedSignIns = count(), ActorUsername = take_any(TargetUser), Users = make_set(TargetUser, 20), StartTime = min(TimeGenerated), EndTime = max(TimeGenerated) by SrcIpAddr = IpAddress
+  | where FailedSignIns >= 10
+  | project StartTime, EndTime, FailedSignIns, ActorUsername, Users, SrcIpAddr = SrcIpAddr
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: ActorUsername
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: SrcIpAddr
+version: 1.0.0
+kind: Scheduled
