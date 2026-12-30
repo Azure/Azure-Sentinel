@@ -100,6 +100,16 @@ class DependencyProvenanceTests(unittest.TestCase):
         self.assertEqual([], result["requiredDataConnectors"])
         self.assertTrue(result["reviewRequired"])
 
+    def test_backup_join_tracks_sentinel_tables_without_inventing_connector_coverage(self):
+        connectors = [{"connectorId": "AzureSecurityCenter", "dataTypes": ["SecurityAlert"]}]
+        query = "SecurityAlert | join kind=inner (CoreAzureBackup | where State =~ 'Deleted') on _ResourceId"
+        result = dependency_plan(query, target_query=query, connectors=connectors)
+        tables = ["CoreAzureBackup", "SecurityAlert"]
+        self.assertEqual(tables, result["dataTypes"])
+        self.assertEqual(tables, result["targetDataTypes"])
+        self.assertEqual([{"workload": "sentinel", "dataTypes": tables}], result["requiredWorkloads"])
+        self.assertEqual(connectors, result["requiredDataConnectors"])
+
     def test_shared_security_alert_does_not_invent_defender_or_connector_requirements(self):
         result = dependency_plan("SecurityAlert | take 1")
         self.assertEqual([{"workload": "sentinel", "dataTypes": ["SecurityAlert"]}], result["requiredWorkloads"])

@@ -1,5 +1,6 @@
- **Version** | **Date Modified (DD-MM-YYYY)**| **ChangeHistory**                                                                         |
+| **Version** | **Date Modified (DD-MM-YYYY)** | **Change History** |
 |------------|-------------------------------|-------------------------------------------------------------------------------------------|
+| 3.2.3      | 28-12-2026                    | Updated the **Defender XDR Workbook** to use its existing content ID as its installation ID and declared its dependency on the legacy `GCP_IAM_CL` table and connector. |
 | 3.2.2      | 21-10-2026                    | Migrated **Analytic Rules** to Defender XDR **Custom Detections** and the **Workbook** to an XDR Workbook; fixed `isnotempty` usage in the **Workbook** query.|
 | 3.0.7      | 28-08-2025                    | Improved type handling in the parser query by explicitly converting certain fields to bool and datetime.|
 | 3.0.6      | 31-07-2025                    | Removed deprecated **Data Connector** |

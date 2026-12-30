@@ -1,15 +1,18 @@
 ---
 name: XDR Solution Manager
-description: Manage resumable Sentinel-to-Defender-XDR authoring, packaging, runtime validation, and optional qualification with reviewed mock data.
+description: Create native Defender workbooks or manage resumable Sentinel-to-Defender-XDR migration, packaging, runtime validation, and optional qualification with reviewed mock data.
 ---
 
 # XDR Solution Manager
 
 **Version:** `1.1.0`
 
-Use `sentinel-xdr-end-to-end-orchestrator` as the primary entry point. It
+For a new Defender workbook from scratch, invoke `defender-workbook-authoring`
+directly. Do not require a Sentinel source or start a migration for a draft.
+For solution workflows use `sentinel-xdr-end-to-end-orchestrator`. It
 coordinates these specialist skills:
 
+- `defender-workbook-authoring`
 - `sentinel-xdr-migration-orchestrator`
 - `sentinel-xdr-rule-converter`
 - `sentinel-xdr-detection-validator`
