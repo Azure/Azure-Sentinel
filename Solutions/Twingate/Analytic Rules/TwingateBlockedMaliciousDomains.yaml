@@ -1,0 +1,36 @@
+id: c8e73b2d-265d-555b-a81c-62e19b2fa240
+name: 'Twingate - Blocked malicious domains'
+description: |
+  Twingate blocked at least 5 DNS queries of one user to malicious domains in one hour. The device may be infected.
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: TwingateCCF
+    dataTypes:
+      - Twingate_Events_CL
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - CommandAndControl
+relevantTechniques:
+  - T1071
+query: |
+  TwingateEvent
+  | where EventCategory == "dns_filtering" and DnsStatus =~ "BLOCKED"
+  | where tostring(EventData.reasons) has_any ("malware", "phishing", "command", "botnet", "threat")
+  | summarize Queries = count(), Domains = make_set(Domain, 20), StartTime = min(TimeGenerated), EndTime = max(TimeGenerated) by ActorUsername, DeviceId, ClientIp
+  | where Queries >= 5
+  | project StartTime, EndTime, ActorUsername, DeviceId, Queries, Domains, SrcIpAddr = ClientIp
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: ActorUsername
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: SrcIpAddr
+version: 1.0.0
+kind: Scheduled

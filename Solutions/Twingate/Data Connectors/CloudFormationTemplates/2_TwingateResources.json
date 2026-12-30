@@ -1,0 +1,250 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Microsoft Sentinel Twingate connector, template 2 of 2: the role that Microsoft Sentinel assumes, the queue and its dead-letter queue. The bucket must exist.",
+  "Parameters": {
+    "SentinelWorkspaceId": {
+      "Type": "String",
+      "Description": "Workspace ID shown on the connector page in Microsoft Sentinel.",
+      "AllowedPattern": "^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$"
+    },
+    "BucketName": {
+      "Type": "String",
+      "Description": "Name of the bucket that receives the Twingate audit log, without s3://.",
+      "AllowedPattern": "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+    },
+    "KeyPrefix": {
+      "Type": "String",
+      "Description": "S3 key prefix set in Twingate, exactly as written there. Leave empty if there is none.",
+      "Default": ""
+    },
+    "KmsKeyArn": {
+      "Type": "String",
+      "Description": "ARN of the KMS key, only if the bucket uses SSE-KMS or DSSE-KMS.",
+      "AllowedPattern": "^$|^arn:aws[a-z-]*:kms:.+$",
+      "Default": ""
+    },
+    "RoleName": {
+      "Type": "String",
+      "Description": "Name of the role. It must start with OIDC_.",
+      "AllowedPattern": "^OIDC_[A-Za-z0-9_-]+$",
+      "Default": "OIDC_MicrosoftSentinelTwingate"
+    },
+    "QueueName": {
+      "Type": "String",
+      "Description": "Name of the queue.",
+      "AllowedPattern": "^[A-Za-z0-9_-]{1,76}$",
+      "Default": "MicrosoftSentinelTwingate"
+    }
+  },
+  "Conditions": {
+    "HasPrefix": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "KeyPrefix"
+            },
+            ""
+          ]
+        }
+      ]
+    },
+    "HasKmsKey": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "KmsKeyArn"
+            },
+            ""
+          ]
+        }
+      ]
+    }
+  },
+  "Resources": {
+    "DeadLetterQueue": {
+      "Type": "AWS::SQS::Queue",
+      "Properties": {
+        "QueueName": {
+          "Fn::Sub": "${QueueName}-dlq"
+        },
+        "MessageRetentionPeriod": 1209600
+      }
+    },
+    "Queue": {
+      "Type": "AWS::SQS::Queue",
+      "Properties": {
+        "QueueName": {
+          "Ref": "QueueName"
+        },
+        "VisibilityTimeout": 600,
+        "MessageRetentionPeriod": 345600,
+        "RedrivePolicy": {
+          "deadLetterTargetArn": {
+            "Fn::GetAtt": [
+              "DeadLetterQueue",
+              "Arn"
+            ]
+          },
+          "maxReceiveCount": 5
+        }
+      }
+    },
+    "Role": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "RoleName": {
+          "Ref": "RoleName"
+        },
+        "Description": "Lets Microsoft Sentinel read the Twingate audit log.",
+        "AssumeRolePolicyDocument": {
+          "Fn::Sub": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"Federated\": \"arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/sts.windows.net/33e01921-4d64-4f8c-a055-5bdaffd5e33d/\"}, \"Action\": \"sts:AssumeRoleWithWebIdentity\", \"Condition\": {\"StringEquals\": {\"sts.windows.net/33e01921-4d64-4f8c-a055-5bdaffd5e33d/:aud\": \"api://1462b192-27f7-4cb9-8523-0f4ecb54b47e\", \"sts:RoleSessionName\": \"MicrosoftSentinel_${SentinelWorkspaceId}\"}}}]}"
+        },
+        "Policies": [
+          {
+            "PolicyName": "ReadTwingateAuditLog",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "ReadQueue",
+                  "Effect": "Allow",
+                  "Action": [
+                    "sqs:ReceiveMessage",
+                    "sqs:DeleteMessage",
+                    "sqs:ChangeMessageVisibility",
+                    "sqs:GetQueueAttributes",
+                    "sqs:GetQueueUrl"
+                  ],
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "Queue",
+                      "Arn"
+                    ]
+                  }
+                },
+                {
+                  "Sid": "ReadObjects",
+                  "Effect": "Allow",
+                  "Action": [
+                    "s3:GetObject"
+                  ],
+                  "Resource": {
+                    "Fn::If": [
+                      "HasPrefix",
+                      {
+                        "Fn::Sub": "arn:${AWS::Partition}:s3:::${BucketName}/${KeyPrefix}*"
+                      },
+                      {
+                        "Fn::Sub": "arn:${AWS::Partition}:s3:::${BucketName}/*"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "Sid": "FindBucket",
+                  "Effect": "Allow",
+                  "Action": [
+                    "s3:ListBucket",
+                    "s3:GetBucketLocation"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:s3:::${BucketName}"
+                  }
+                },
+                {
+                  "Fn::If": [
+                    "HasKmsKey",
+                    {
+                      "Sid": "Decrypt",
+                      "Effect": "Allow",
+                      "Action": [
+                        "kms:Decrypt"
+                      ],
+                      "Resource": {
+                        "Ref": "KmsKeyArn"
+                      }
+                    },
+                    {
+                      "Ref": "AWS::NoValue"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "QueuePolicy": {
+      "Type": "AWS::SQS::QueuePolicy",
+      "Properties": {
+        "Queues": [
+          {
+            "Ref": "Queue"
+          }
+        ],
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "BucketNotifications",
+              "Effect": "Allow",
+              "Action": [
+                "sqs:SendMessage"
+              ],
+              "Resource": {
+                "Fn::GetAtt": [
+                  "Queue",
+                  "Arn"
+                ]
+              },
+              "Principal": {
+                "Service": "s3.amazonaws.com"
+              },
+              "Condition": {
+                "StringEquals": {
+                  "aws:SourceAccount": {
+                    "Ref": "AWS::AccountId"
+                  }
+                },
+                "ArnLike": {
+                  "aws:SourceArn": {
+                    "Fn::Sub": "arn:${AWS::Partition}:s3:::${BucketName}"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "Outputs": {
+    "RoleArn": {
+      "Description": "Role ARN for the collector in Microsoft Sentinel.",
+      "Value": {
+        "Fn::GetAtt": [
+          "Role",
+          "Arn"
+        ]
+      }
+    },
+    "QueueUrl": {
+      "Description": "Queue URL for the collector in Microsoft Sentinel.",
+      "Value": {
+        "Ref": "Queue"
+      }
+    },
+    "QueueArn": {
+      "Description": "Queue to choose in the event notification of the bucket.",
+      "Value": {
+        "Fn::GetAtt": [
+          "Queue",
+          "Arn"
+        ]
+      }
+    }
+  }
+}
