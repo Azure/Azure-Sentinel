@@ -1,0 +1,40 @@
+id: 52266764-997a-5897-a113-7f746016a472
+name: 'Airtable - Activity from a new address'
+description: |
+  A person acted in Airtable from an IP address that this person did not use in the last 14 days.
+severity: Low
+status: Available
+requiredDataConnectors:
+  - connectorId: AirtableCCF
+    dataTypes:
+      - Airtable_Audit_CL
+queryFrequency: 1h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - InitialAccess
+relevantTechniques:
+  - T1078
+query: |
+  let lookback = 14d;
+  let known = AirtableAudit
+  | where TimeGenerated between (ago(lookback) .. ago(1h)) and isnotempty(SrcIpAddr)
+  | distinct ActorUsername, SrcIpAddr;
+  let people = known | distinct ActorUsername;
+  AirtableAudit
+  | where TimeGenerated > ago(1h) and isnotempty(SrcIpAddr) and ActorUsername in (people) and true
+  | join kind=leftanti known on ActorUsername, SrcIpAddr
+  | summarize Actions = count(), Operations = make_set(Operation, 20), StartTime = min(TimeGenerated) by ActorUsername, SrcIpAddr
+  | project StartTime, ActorUsername, Actions, Operations, SrcIpAddr = SrcIpAddr
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: ActorUsername
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: SrcIpAddr
+version: 1.0.0
+kind: Scheduled
