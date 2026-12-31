@@ -1,0 +1,40 @@
+id: 42efb939-fe41-5173-9730-6de95b699fd3
+name: 'Weights and Biases - API key created from a new address'
+description: |
+  An account created an API key from an address that it did not use in the 14 days before. A stolen session can be used to keep an access.
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: WeightsAndBiasesCCF
+    dataTypes:
+      - WeightsAndBiases_Audit_CL
+queryFrequency: 1h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Persistence
+  - CredentialAccess
+relevantTechniques:
+  - T1098
+  - T1528
+query: |
+  let lookback = 14d;
+  let known = WeightsAndBiasesAuditEvent
+  | where TimeGenerated > ago(lookback) and IngestedAt <= ago(1h)
+  | distinct ActorUsername, SrcIpAddr;
+  WeightsAndBiasesAuditEvent
+  | where IngestedAt > ago(1h) and Action == "user:create_api_key" and EventResult == "Success"
+  | join kind=leftanti known on ActorUsername, SrcIpAddr
+  | project TimeGenerated, ActorUsername, Operation, TargetUsername, SrcIpAddr = SrcIpAddr
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: ActorUsername
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: SrcIpAddr
+version: 1.0.0
+kind: Scheduled

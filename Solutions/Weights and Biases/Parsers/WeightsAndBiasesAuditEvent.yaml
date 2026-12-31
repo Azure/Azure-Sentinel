@@ -1,0 +1,18 @@
+id: 10c9f104-fc39-55a1-be4f-7de80487002e
+Function:
+  Title: Parser for WeightsAndBiasesAuditEvent
+  Version: '1.0.0'
+  LastUpdated: '2026-12-29'
+Category: Microsoft Sentinel Parser
+FunctionName: WeightsAndBiasesAuditEvent
+FunctionAlias: WeightsAndBiasesAuditEvent
+FunctionQuery: |
+    WeightsAndBiases_Audit_CL
+    | extend IngestedAt = ingestion_time()
+    | extend Operation = Action, L = tostring(split(Action, ":")[1])
+    | extend EventType = case(L in ("login", "logout", "initiate_login"), "Execute", L in ("delete", "delete_many", "delete_integration", "delete_api_key", "permanently_delete", "uninvite"), "Delete", L startswith "create" or L == "invite_user", "Create", L == "read", "Read", L startswith "test", "Execute", "Set")
+    | extend EventResult = iff(ResponseCode >= 400, "Failure", "Success"), EventResultDetails = tostring(ResponseCode)
+    | extend ActorUsername = coalesce(ActorEmail, ActorUserId), SrcIpAddr = ActorIp, TargetUsername = coalesce(UserEmail, UserAsset)
+    | extend Object = coalesce(ArtifactQualifiedName, ReportName, RunPath, WebhookHost, TargetUsername, ProjectName, EntityName), ObjectType = tostring(split(Action, ":")[0])
+    | extend EventVendor = "Weights & Biases", EventProduct = "Weights & Biases", EventSchema = "AuditEvent"
+    | project-away L
