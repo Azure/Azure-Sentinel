@@ -1,7 +1,7 @@
 Parser:
   Title: Authentication ASIM parser for Salesforce Service Cloud
-  Version: "0.2.2"
-  LastUpdated: Nov 10, 2026
+  Version: "0.2.3"
+  LastUpdated: Dec 09, 2026
 Product:
   Name: Salesforce Service Cloud
 Normalization:
@@ -152,14 +152,13 @@ ParserQuery: |
           "LOGIN_SAML_SITE_INACTIVE", "Blocked", "Other", "Failure", "Informational",
           "LOGIN_TWOFACTOR_REQ", "Blocked", "Logon violates policy", "Failure", "Informational",
           "OAUTH_APP_ACCESS_DENIED", "Blocked", "Logon violates policy", "Failure", "Informational",
-          "OAUTH_TOKEN_IN_PROCESS", "Allowed", "Other", "Success", "Informational",
-          "", "Allowed", "", "Success", "Informational"
+          "OAUTH_TOKEN_IN_PROCESS", "Allowed", "Other", "Success", "Informational"
       ];
       let SalesforceEventType = dynamic(['Login', 'LoginAs', 'Logout']);
       let DvcOsLookup = datatable(
           PlatformType: string,
-          DvcOs: string,
-          DvcOsVersion: string
+          LookupDvcOs: string,
+          LookupDvcOsVersion: string
       )[
           "1000", "Windows", "",
           "1008", "Windows", "2003",
@@ -301,7 +300,9 @@ ParserQuery: |
                   , DelegatedUserName = delegated_user_name_s
                   , DelegatedUserId = delegated_user_id_s
                   , PlatformType = platform_type_s
-              | extend TimeGenerated = todatetime(tostring(split(Timestamp, '.', 0)[0]))
+              | extend
+                  TimeGenerated = todatetime(tostring(split(Timestamp, '.', 0)[0]))
+                  , UserName = column_ifexists("user_name_s", "")
           )
       | where not(disabled)
       | lookup LogonMethodLookup on LoginType
@@ -352,14 +353,18 @@ ParserQuery: |
           Src = SrcIpAddr,
           IpAddr = SrcIpAddr,
           Dvc = EventProduct,
-          EventResult = coalesce(EventResult, TempEventResult),
+          EventResult = coalesce(EventResult, TempEventResult, iff(EventOriginalType in~ ("Logout", "LoginAs") and isempty(EventOriginalResultDetails) and isempty(RequestStatus), "Success", "NA")),
           Application = TargetAppName,
           EventStartTime = TimeGenerated,
           EventEndTime = TimeGenerated
-      | extend ParsedHttpUserAgent = parse_user_agent(HttpUserAgent, "os")
       | extend
-          DvcOs = coalesce(tostring(ParsedHttpUserAgent.OperatingSystem.Family), column_ifexists("DvcOs", ""))
-          , DvcOsVersion = coalesce(tostring(ParsedHttpUserAgent.OperatingSystem.MajorVersion), column_ifexists("DvcOsVersion", ""))
+          DvcAction = coalesce(DvcAction, case(EventResult == "Success", "Allowed", EventResult == "Failure", "Blocked", "")),
+          EventSeverity = coalesce(EventSeverity, "Informational")
+      | extend ParsedHttpUserAgent = parse_user_agent(HttpUserAgent, "os")
+      | extend ParsedDvcOs = tostring(ParsedHttpUserAgent.OperatingSystem.Family)
+      | extend
+          DvcOs = coalesce(iff(ParsedDvcOs == "Other", "", ParsedDvcOs), LookupDvcOs, column_ifexists("DvcOs", ""))
+          , DvcOsVersion = coalesce(tostring(ParsedHttpUserAgent.OperatingSystem.MajorVersion), LookupDvcOsVersion, column_ifexists("DvcOsVersion", ""))
           , AdditionalFields = iif(
               pack, bag_pack(
                   "SessionType", column_ifexists("SessionType", ""),
