@@ -1,0 +1,39 @@
+id: 8b172e92-4d46-582a-88bd-7605faf12328
+name: 'Docker Hub - Image pushed by an actor not seen before'
+description: |
+  An account pushed an image to a repository where it had not pushed in the last 14 days. A stolen token is a common way to publish a trojanized image.
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: DockerHubCCF
+    dataTypes:
+      - DockerHub_Audit_CL
+queryFrequency: 1h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - InitialAccess
+  - Persistence
+relevantTechniques:
+  - T1195
+  - T1525
+query: |
+  let lookback = 14d;
+  let recent = 1h;
+  let known = DockerHubAuditEvent
+      | where TimeGenerated between (ago(lookback) .. ago(recent))
+      | where Operation == "repo.tag.push"
+      | distinct ActorUsername, Object;
+  DockerHubAuditEvent
+  | where TimeGenerated > ago(recent)
+  | where Operation == "repo.tag.push"
+  | join kind=leftanti known on ActorUsername, Object
+  | summarize Tags = make_set(ImageTag, 20), Digests = make_set(ImageDigest, 20), FirstPush = min(TimeGenerated) by ActorUsername, Object, Account
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: ActorUsername
+version: 1.0.0
+kind: Scheduled
