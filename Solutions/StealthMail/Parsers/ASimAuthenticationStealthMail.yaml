@@ -1,0 +1,92 @@
+id: 2c00ff27-ad6e-41f2-a998-b61ebe5ef9ca
+Function:
+  Title: Authentication ASIM parser for StealthMail
+  Version: '1.0.0'
+  LastUpdated: '2026-12-24'
+Category: Microsoft Sentinel Parser
+FunctionName: ASimAuthenticationStealthMail
+FunctionAlias: ASimAuthenticationStealthMail
+FunctionParams:
+  - Name: disabled
+    Type: bool
+    Default: false
+FunctionQuery: |
+  let Parser = (
+   disabled : bool = false
+  ) {
+   StealthMailAnomalousAuth_CL
+   | where not(disabled)
+   | where (isnull(datetime(null)) or TimeGenerated >= datetime(null))
+   and (isnull(datetime(null)) or TimeGenerated <= datetime(null))
+   | extend
+   _OriginalEventType = EventType,
+   _EventResult = iff(EventType == 'MultiFailLogin', 'Failure', 'Success')
+   | where ('*' == '*' or _EventResult =~ '*')
+   | where (array_length(dynamic([])) == 0
+   or UserId has_any (dynamic([])))
+   | where (array_length(dynamic([])) == 0
+   or has_any_ipv4_prefix(IpAddress, dynamic([])))
+   | where (array_length(dynamic([])) == 0
+   or 'Logon' in~ (dynamic([])))
+   | extend
+   EventSchemaVersion = '0.1.3',
+   EventSchema = 'Authentication',
+   EventProduct = 'StealthMail',
+   EventVendor = 'StealthMail',
+   EventType = 'Logon',
+   EventResult = _EventResult,
+   EventCount = int(1),
+   EventStartTime = TimeGenerated,
+   EventEndTime = TimeGenerated,
+   EventUid = RawEventId,
+   EventSeverity = case(
+   Severity == 'High', 'High',
+   Severity == 'Medium', 'Medium',
+   Severity == 'Low', 'Low',
+   'Informational'
+   ),
+   EventResultDetails = case(
+   _OriginalEventType == 'MultiFailLogin',
+   strcat('Failed attempts: ', tostring(PassedAttempts), ', blocked for: ', tostring(LoginBlockingSeconds), 's'),
+   _OriginalEventType == 'GeoAnomalyLogin',
+   strcat('Login from ', LoginCity, ' (', LoginCountry, '), assigned: ', AssignedCity, ' (', AssignedCountry, ')'),
+   _OriginalEventType == 'NewDeviceLogin',
+   strcat('New device: ', NewDeviceId, ', OS: ', NewDeviceOS),
+   _OriginalEventType == 'OffHoursLogin',
+   strcat('Deviation: ', tostring(DeviationMinutes), ' min, weekend: ', tostring(IsWeekend)),
+   ''
+   ),
+   EventOriginalType = _OriginalEventType,
+   TargetUserId = UserId,
+   TargetUserIdType = 'Other',
+   TargetUsername = UserId,
+   TargetUsernameType = 'Other',
+   SrcDeviceId = DeviceId,
+   SrcIpAddr = iff(isnotempty(IpAddress), IpAddress, ''),
+   SrcGeoCountry = iff(isnotempty(LoginCountry), LoginCountry, ''),
+   SrcGeoCity = iff(isnotempty(LoginCity), LoginCity, ''),
+   AdditionalFields = bag_pack(
+   'AppVersion', AppVersion,
+   'AssignedCountry', AssignedCountry,
+   'AssignedCity', AssignedCity,
+   'NewDeviceId', NewDeviceId,
+   'NewDeviceOS', NewDeviceOS,
+   'DeviationMinutes', DeviationMinutes,
+   'IsWeekend', IsWeekend,
+   'PassedAttempts', PassedAttempts,
+   'LoginBlockingSeconds', LoginBlockingSeconds,
+   'WorkingHoursStart', WorkingHoursStart,
+   'WorkingHoursEnd', WorkingHoursEnd
+   )
+   | where (array_length(dynamic([])) == 0
+   or EventResultDetails in (dynamic([])))
+   | project
+   TimeGenerated, EventSchemaVersion, EventSchema, EventProduct, EventVendor,
+   EventType, EventResult, EventResultDetails, EventSeverity, EventOriginalType,
+   EventCount, EventStartTime, EventEndTime, EventUid,
+   TargetUserId, TargetUserIdType, TargetUsername, TargetUsernameType,
+   SrcDeviceId, SrcIpAddr, SrcGeoCountry, SrcGeoCity, AdditionalFields
+  };
+  Parser(
+   disabled = disabled
+  )

@@ -1,0 +1,3 @@
+| **Version** | **Date Modified (DD-MM-YYYY)** | **Change History**                                                                                                                                          |
+|-------------|--------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| 3.0.0       | 10-12-2026                     | Initial public release with the StealthMail data connector, 4 analytic rules, 3 hunting queries, ASIM Authentication parsers, workbook, and Teams playbook. |
