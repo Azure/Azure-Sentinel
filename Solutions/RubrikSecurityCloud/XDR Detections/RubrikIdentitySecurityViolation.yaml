@@ -1,0 +1,109 @@
+schemaVersion: 1.0.0
+version: 3.5.7
+kind: CustomDetection
+resourceType: Microsoft.Security/detectionRules
+apiVersion: 2026-06-01-preview
+requiredDataConnectors:
+- connectorId: RubrikSecurityCloudAzureFunctions
+  dataTypes:
+  - RubrikViolationData
+contentProvenance:
+  requiredWorkloads:
+  - workload: sentinel
+    dataTypes:
+    - Rubrik_Violation_Data_CL
+  requiredDataConnectors:
+  - connectorId: RubrikSecurityCloudAzureFunctions
+    dataTypes:
+    - RubrikViolationData
+  dependencyReviewRequired: false
+  source:
+    platform: Microsoft Sentinel
+    kind: AnalyticsRule
+    id: 77e7519f-be7e-41fc-8f02-76bb0a7d5496
+    path: Analytic Rules/RubrikIdentitySecurityViolation.yaml
+    version: 1.0.0
+    querySha256: bcb10fefec62fd26834d28fc6eaa7323871be60d65cc73905244fc7b4e4b75d5
+    schedule:
+      queryFrequency: 5m
+      queryPeriod: 5m
+  conversion:
+    tool: sentinel-to-xdr-migration
+    version: 0.1.0
+    status: converted
+    reviewRequired: false
+    reviewReasons: []
+    requiredWorkloads:
+    - sentinel
+    warnings:
+    - 'Schedule assessment: source frequency=5m, lookback=5m; target frequency=PT5M, native lookback=unknown/unconfigured;
+      mixed, Sentinel-only, or unknown query surface; no custom lookback is configured in the payload. See https://learn.microsoft.com/en-us/defender-xdr/custom-detection-rules#lookback'
+    - customDetails 'ObjectName' column `custom_details_objectName_s` requires runtime output-schema binding verification
+    - customDetails 'ObjectType' column `custom_details_objectType_s` requires runtime output-schema binding verification
+    - customDetails 'EventType' column `class_s` requires runtime output-schema binding verification
+    - customDetails 'EventName' column `custom_details_eventName_s` requires runtime output-schema binding verification
+    - customDetails 'Summary' column `summary_s` requires runtime output-schema binding verification
+    - customDetails 'EventTimestamp' column `timestamp_t` requires runtime output-schema binding verification
+    - customDetails 'Severity' column `severity_s` requires runtime output-schema binding verification
+    - Custom-detail values must remain within the documented combined 4 KB per-alert limit; runtime values are unverified
+      and the service drops all custom details if exceeded
+    - 'Severity parity: Graph alertTemplate severity, title, and description are static. Sentinel alertSeverityColumnName and alert title/description formats cannot be carried over. The gap is stated in the detection description, and mapped severity remains in customDetails.'
+    - 'Entity mapping: HostName is set only for device-like object types. The detection rules API requires an entity mapping and has no conditional mapping, so non-device objects keep a blank HostName and remain in custom details.'
+    informational: []
+    errors: []
+    originalTactics:
+    - InitialAccess
+    originalTechniques:
+    - T1078
+    reviewScope:
+      sourceDocumentSha256: 8089f3d0fb99206da47676211f19311a012bb3a01d2c0fa63e9061a98ad9505c
+      targetQuerySha256: 62986c3a47a15d418cc6c1bb21f1999c4123f32fa2b6f2361e0b9f3b01d81e92
+properties:
+  id: xdr-77e7519f-be7e-41fc-8f02-76bb0a7d5496
+  displayName: Create Incident for Identity Security Violation and Identity Alerts events for IR violations
+  status: disabled
+  queryCondition:
+    queryText: |-
+      Rubrik_Violation_Data_CL
+      | where (class_s == "IdentityViolation" and custom_details_eventName_s in ("CriticalSeverityDataViolationDetected",
+      "CriticalSeverityDataViolationReOpen", "HighSeverityDataViolationDetected",
+      "HighSeverityDataViolationReOpen", "LowOrMediumSeverityDataViolationDetected",
+      "LowOrMediumSeverityDataViolationReOpen")) or
+      (class_s == "IdentityAlerts" and custom_details_eventName_s in ("CriticalSeverityIdentityAlertDetected",
+      "CriticalSeverityIdentityAlertReOpened", "HighSeverityIdentityAlertDetected",
+      "HighSeverityIdentityAlertReOpened", "LowOrMediumSeverityIdentityAlertDetected",
+      "LowOrMediumSeverityIdentityAlertReOpened"
+      ))
+      | extend NewSeverity = case(severity_s=="info", "Low",
+                                  severity_s=="warning", "Medium",
+                                  severity_s=="critical", "High",
+                                  "Informational"),
+               ObjectId = iff(isnotempty(custom_details_objectId_s), custom_details_objectId_s, tostring(custom_details_objectId_g)),
+               ViolationId = iff(isnotempty(custom_details_seriesId_s), custom_details_seriesId_s, tostring(custom_details_seriesId_g))
+      | extend HostName = case(custom_details_objectType_s has_any ("FILESET", "Fileset", "SHAREPOINT", "SharePoint", "ONEDRIVE", "OneDrive", "S3", "DATABASE", "Database", "IDENTITY", "Identity", "USER", "User", "MAILBOX", "Mailbox"), "", custom_details_objectType_s has_any ("VIRTUAL_MACHINE", "VirtualMachine", "HOST", "Host", "EC2"), custom_details_objectName_s, "")
+  schedule:
+    frequency: PT5M
+  detectionAction:
+    alertTemplate:
+      title: Create Incident for Identity Security Violation and Identity Alerts events for IR violations
+      description: 'Creates an incident for Identity Security Violation and Identity Alert events. Defender XDR cannot set per-alert severity, title, or description, so critical events surface as Medium. Host is mapped only when object type looks like a device or virtual machine. Identity objects stay in custom details.'
+      severity: medium
+      entityMappings:
+        hosts:
+        - id: host1
+          nameColumn: HostName
+      tactics:
+      - tactic: InitialAccess
+        techniques:
+        - technique: T1078
+      customDetails:
+        ObjectId: ObjectId
+        ObjectName: custom_details_objectName_s
+        ObjectType: custom_details_objectType_s
+        EventType: class_s
+        EventName: custom_details_eventName_s
+        ViolationId: ViolationId
+        Summary: summary_s
+        EventTimestamp: timestamp_t
+        Severity: severity_s
+        MappedSeverity: NewSeverity

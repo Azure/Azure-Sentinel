@@ -1,5 +1,6 @@
 | **Version** | **Date Modified (DD-MM-YYYY)** | **Change History**                          |
 |-------------|--------------------------------|---------------------------------------------|
+| 3.5.7       | 27-12-2026                     | Added five disabled Defender XDR Custom Detections migrated from Analytic Rules. Severity and title stay static because the detection rules API has no per-alert columns, and Host is mapped only for device-like object types. Added descriptions to the existing Rubrik custom tables. |
 | 3.5.6       | 18-11-2026                     | Removed the unreleased RubrikSecurityCloud CCF (Protection Status) data connector. Marked the Azure Function based Rubrik Security Cloud data connector as deprecated, with guidance to migrate to the Rubrik Security Cloud Security Events (Push) CCF data connector. |
 | 3.5.5       | 26-10-2026                     | Added support of DSPM & IR Violation events collection as part of Azure function app based dta connector, Added analytic rules and playbooks rleated DSPM & IR Violation and quarntine.
 | 3.5.4       | 12-10-2026                     | Updated Events Data table schema for CCF Connector.
