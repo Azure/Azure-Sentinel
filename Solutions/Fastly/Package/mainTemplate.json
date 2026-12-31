@@ -1,0 +1,1428 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "author": "Ali Zemour - ali.zemour@gmail.com",
+    "comments": "Solution template for Fastly"
+  },
+  "parameters": {
+    "location": {
+      "type": "string",
+      "minLength": 1,
+      "defaultValue": "[resourceGroup().location]",
+      "metadata": {
+        "description": "Not used, but needed to pass arm-ttk test `Location-Should-Not-Be-Hardcoded`.  We instead use the `workspace-location` which is derived from the LA workspace"
+      }
+    },
+    "workspace-location": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "[concat('Region to deploy solution resources -- separate from location selection',parameters('location'))]"
+      }
+    },
+    "workspace": {
+      "defaultValue": "",
+      "type": "string",
+      "metadata": {
+        "description": "Workspace name for Log Analytics where Microsoft Sentinel is setup"
+      }
+    },
+    "resourceGroupName": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().name]",
+      "metadata": {
+        "description": "resource group name where Microsoft Sentinel is setup"
+      }
+    },
+    "subscription": {
+      "type": "string",
+      "defaultValue": "[last(split(subscription().id, '/'))]",
+      "metadata": {
+        "description": "subscription id where Microsoft Sentinel is setup"
+      }
+    },
+    "DeployAnalyticsRule": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the Microsoft Sentinel analytic rules carried by this solution (ContentKind AnalyticsRule and its AnalyticsRuleTemplate registration face)."
+      }
+    },
+    "DeployDataConnector": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the data connectors carried by this solution, together with their metadata and catalog entries (ContentKind DataConnector, ResourceDataConnector and DataType)."
+      }
+    },
+    "DeployHuntingQuery": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the Microsoft Sentinel hunting queries carried by this solution."
+      }
+    },
+    "DeployParser": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the parsers and their registrations carried by this solution."
+      }
+    }
+  },
+  "variables": {
+    "email": "ali.zemour@gmail.com",
+    "_email": "[variables('email')]",
+    "_solutionName": "Fastly",
+    "_solutionVersion": "3.2.2",
+    "solutionId": "alizemour.azure-sentinel-solution-fastly",
+    "_solutionId": "[variables('solutionId')]",
+    "workspaceResourceId": "[resourceId('microsoft.OperationalInsights/Workspaces', parameters('workspace'))]",
+    "dataConnectorCCPVersion": "3.2.2",
+    "_dataConnectorContentIdConnectorDefinition1": "FastlyCCF",
+    "dataConnectorTemplateNameConnectorDefinition1": "[concat(parameters('workspace'),'-dc-',uniquestring(variables('_dataConnectorContentIdConnectorDefinition1')))]",
+    "_dataConnectorContentIdConnections1": "FastlyCCFConnections",
+    "dataConnectorTemplateNameConnections1": "[concat(parameters('workspace'),'-dc-',uniquestring(variables('_dataConnectorContentIdConnections1')))]",
+    "dataCollectionEndpointId1": "[concat('/subscriptions/',parameters('subscription'),'/resourceGroups/',parameters('resourceGroupName'),'/providers/Microsoft.Insights/dataCollectionEndpoints/',parameters('workspace'))]",
+    "blanks": "[replace('b', 'b', '')]",
+    "parserObject1": {
+      "_parserName1": "[concat(parameters('workspace'),'/','FastlyAudit')]",
+      "_parserId1": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'FastlyAudit')]",
+      "parserTemplateSpecName1": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-pr-',uniquestring('FastlyAudit-Parser')))]",
+      "parserVersion1": "1.0.0",
+      "parserContentId1": "FastlyAudit-Parser"
+    },
+    "analyticRuleObject1": {
+      "analyticRuleVersion1": "1.0.0",
+      "_analyticRulecontentId1": "c7629506-3f84-5a27-b490-5e2193bb4c49",
+      "analyticRuleId1": "[resourceId('Microsoft.SecurityInsights/AlertRuleTemplates', 'c7629506-3f84-5a27-b490-5e2193bb4c49')]",
+      "analyticRuleTemplateSpecName1": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-ar-',uniquestring('c7629506-3f84-5a27-b490-5e2193bb4c49')))]",
+      "_analyticRulecontentProductId1": "[concat(take(variables('_solutionId'),50),'-','ar','-', uniqueString(concat(variables('_solutionId'),'-','AnalyticsRule','-','c7629506-3f84-5a27-b490-5e2193bb4c49','-', '1.0.0')))]"
+    },
+    "analyticRuleObject2": {
+      "analyticRuleVersion2": "1.0.0",
+      "_analyticRulecontentId2": "0e58ada1-ea55-5e9d-9893-d83836d8887c",
+      "analyticRuleId2": "[resourceId('Microsoft.SecurityInsights/AlertRuleTemplates', '0e58ada1-ea55-5e9d-9893-d83836d8887c')]",
+      "analyticRuleTemplateSpecName2": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-ar-',uniquestring('0e58ada1-ea55-5e9d-9893-d83836d8887c')))]",
+      "_analyticRulecontentProductId2": "[concat(take(variables('_solutionId'),50),'-','ar','-', uniqueString(concat(variables('_solutionId'),'-','AnalyticsRule','-','0e58ada1-ea55-5e9d-9893-d83836d8887c','-', '1.0.0')))]"
+    },
+    "analyticRuleObject3": {
+      "analyticRuleVersion3": "1.0.0",
+      "_analyticRulecontentId3": "ba5c327c-f514-5f81-9752-3cc28fb6a241",
+      "analyticRuleId3": "[resourceId('Microsoft.SecurityInsights/AlertRuleTemplates', 'ba5c327c-f514-5f81-9752-3cc28fb6a241')]",
+      "analyticRuleTemplateSpecName3": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-ar-',uniquestring('ba5c327c-f514-5f81-9752-3cc28fb6a241')))]",
+      "_analyticRulecontentProductId3": "[concat(take(variables('_solutionId'),50),'-','ar','-', uniqueString(concat(variables('_solutionId'),'-','AnalyticsRule','-','ba5c327c-f514-5f81-9752-3cc28fb6a241','-', '1.0.0')))]"
+    },
+    "analyticRuleObject4": {
+      "analyticRuleVersion4": "1.0.0",
+      "_analyticRulecontentId4": "f178abb0-6118-5f38-ba73-3a23fc5fb9eb",
+      "analyticRuleId4": "[resourceId('Microsoft.SecurityInsights/AlertRuleTemplates', 'f178abb0-6118-5f38-ba73-3a23fc5fb9eb')]",
+      "analyticRuleTemplateSpecName4": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-ar-',uniquestring('f178abb0-6118-5f38-ba73-3a23fc5fb9eb')))]",
+      "_analyticRulecontentProductId4": "[concat(take(variables('_solutionId'),50),'-','ar','-', uniqueString(concat(variables('_solutionId'),'-','AnalyticsRule','-','f178abb0-6118-5f38-ba73-3a23fc5fb9eb','-', '1.0.0')))]"
+    },
+    "huntingQueryObject1": {
+      "huntingQueryVersion1": "1.0.0",
+      "_huntingQuerycontentId1": "f10a423f-9afb-53bc-8241-59dc4a5ccc67",
+      "huntingQueryTemplateSpecName1": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-hq-',uniquestring('f10a423f-9afb-53bc-8241-59dc4a5ccc67')))]"
+    },
+    "_solutioncontentProductId": "[concat(take(variables('_solutionId'),50),'-','sl','-', uniqueString(concat(variables('_solutionId'),'-','Solution','-',variables('_solutionId'),'-', variables('_solutionVersion'))))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('dataConnectorTemplateNameConnectorDefinition1'), variables('dataConnectorCCPVersion'))]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+        "displayName": "Fastly (via Codeless Connector Framework)",
+        "contentKind": "DataConnector",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('dataConnectorCCPVersion')]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',variables('_dataConnectorContentIdConnectorDefinition1'))]",
+              "apiVersion": "2022-09-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectorDefinitions",
+              "location": "[parameters('workspace-location')]",
+              "kind": "Customizable",
+              "properties": {
+                "connectorUiConfig": {
+                  "id": "FastlyCCF",
+                  "title": "Fastly (via Codeless Connector Framework)",
+                  "publisher": "Community",
+                  "logo": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgd2lkdGg9Ijc1IiBoZWlnaHQ9Ijc1Ij48cGF0aCBmaWxsPSIjRkYyODJEIiBkPSJNMTMuOTE5IDMuMDM2VjEuM2guNjMyVjBIOS4zNzd2MS4zaC42MzF2MS43NDlhMTAuNTcyIDEwLjU3MiAwIDAwLTguNTc1IDEwLjM4NEMxLjQzMyAxOS4yNzUgNi4xNyAyNCAxMiAyNGM1Ljg0MiAwIDEwLjU2Ny00LjczNyAxMC41NjctMTAuNTY3IDAtNS4xODYtMy43MjktOS40ODYtOC42NDgtMTAuMzk3em0tMS42MjggMTUuODI2di0uNjA3aC0uNjE5di42MDdjLTIuNzU3LS4xNTgtNC45NTUtMi4zOC01LjEwMS01LjEzN2guNjA3di0uNjJoLS42MDdhNS40MzYgNS40MzYgMCAwMTUuMTAxLTUuMDg5di42MDdoLjYydi0uNjA3YTUuNDM1IDUuNDM1IDAgMDE1LjEzNyA1LjExNGgtLjYwN3YuNjE5aC42MDdhNS40NDQgNS40NDQgMCAwMS01LjEzOCA1LjExM3ptMi4yNi03LjcxMmwtLjM5LS4zODktMS45NzkgMS43MjVhLjkxMi45MTIgMCAwMC0uMzE2LS4wNmMtLjUzNCAwLS45NzEuNDQ4LS45NzEuOTk1IDAgLjU0Ny40MzcuOTk2Ljk3MS45OTYuNTM1IDAgLjk3Mi0uNDUuOTcyLS45OTZhLjgzOS44MzkgMCAwMC0uMDQ5LS4zMDRaIi8+PC9zdmc+Cg==",
+                  "descriptionMarkdown": "Collects the audit log of a Fastly account (sign-ins, users, tokens, services and versions) from the Fastly API into Microsoft Sentinel. No Azure Function and no agent are needed.",
+                  "graphQueries": [
+                    {
+                      "metricName": "Audit events",
+                      "legend": "Fastly_Audit_CL",
+                      "baseQuery": "Fastly_Audit_CL"
+                    }
+                  ],
+                  "dataTypes": [
+                    {
+                      "name": "Fastly_Audit_CL",
+                      "lastDataReceivedQuery": "Fastly_Audit_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+                    }
+                  ],
+                  "sampleQueries": [
+                    {
+                      "description": "Latest events: Audit events",
+                      "query": "Fastly_Audit_CL\n| sort by TimeGenerated desc\n| take 100"
+                    }
+                  ],
+                  "connectivityCriteria": [
+                    {
+                      "type": "HasDataConnectors"
+                    }
+                  ],
+                  "availability": {
+                    "status": 1,
+                    "isPreview": true
+                  },
+                  "permissions": {
+                    "resourceProvider": [
+                      {
+                        "provider": "Microsoft.OperationalInsights/workspaces",
+                        "permissionsDisplayText": "Read and Write permissions are required.",
+                        "providerDisplayName": "Workspace",
+                        "scope": "Workspace",
+                        "requiredPermissions": {
+                          "write": true,
+                          "read": true,
+                          "delete": true
+                        }
+                      }
+                    ],
+                    "customs": [
+                      {
+                        "name": "Fastly credentials",
+                        "description": "1. As a **superuser** of the Fastly account, open **Account > API tokens** and create a token with the scope `global:read`.\n2. Enter the token."
+                      }
+                    ]
+                  },
+                  "instructionSteps": [
+                    {
+                      "title": "Connect Fastly",
+                      "description": "1. As a **superuser** of the Fastly account, open **Account > API tokens** and create a token with the scope `global:read`.\n2. Enter the token.",
+                      "instructions": [
+                        {
+                          "type": "Textbox",
+                          "parameters": {
+                            "label": "API token",
+                            "placeholder": "API token",
+                            "type": "password",
+                            "name": "apiToken"
+                          }
+                        },
+                        {
+                          "type": "ConnectionToggleButton",
+                          "parameters": {
+                            "connectLabel": "Connect",
+                            "disconnectLabel": "Disconnect",
+                            "name": "toggle"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              },
+              "condition": "[parameters('DeployDataConnector')]"
+            },
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnectorDefinition1')))]",
+              "apiVersion": "2022-01-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "properties": {
+                "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectorDefinitions', variables('_dataConnectorContentIdConnectorDefinition1'))]",
+                "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+                "kind": "DataConnector",
+                "version": "[variables('dataConnectorCCPVersion')]",
+                "source": {
+                  "sourceId": "[variables('_solutionId')]",
+                  "name": "[variables('_solutionName')]",
+                  "kind": "Solution"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-cloud-saas-integrations/issues"
+                },
+                "dependencies": {
+                  "criteria": [
+                    {
+                      "version": "[variables('dataConnectorCCPVersion')]",
+                      "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+                      "kind": "ResourcesDataConnector"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "FastlyDCR",
+              "apiVersion": "2022-06-01",
+              "type": "Microsoft.Insights/dataCollectionRules",
+              "location": "[parameters('workspace-location')]",
+              "kind": "[variables('blanks')]",
+              "properties": {
+                "dataCollectionEndpointId": "[variables('dataCollectionEndpointId1')]",
+                "streamDeclarations": {
+                  "Custom-Fastly_Audit_CL": {
+                    "columns": [
+                      {
+                        "name": "id",
+                        "type": "string"
+                      },
+                      {
+                        "name": "type",
+                        "type": "string"
+                      },
+                      {
+                        "name": "attributes",
+                        "type": "dynamic"
+                      }
+                    ]
+                  }
+                },
+                "destinations": {
+                  "logAnalytics": [
+                    {
+                      "workspaceResourceId": "[variables('workspaceResourceId')]",
+                      "name": "clv2ws1"
+                    }
+                  ]
+                },
+                "dataFlows": [
+                  {
+                    "streams": [
+                      "Custom-Fastly_Audit_CL"
+                    ],
+                    "destinations": [
+                      "clv2ws1"
+                    ],
+                    "transformKql": "source | project TimeGenerated = todatetime(['attributes'].created_at), EventId = ['id'], ActionType = tostring(['attributes'].event_type), Description = tostring(['attributes'].description), UserId = tostring(['attributes'].user_id), TokenId = tostring(['attributes'].token_id), ServiceId = tostring(['attributes'].service_id), CustomerId = tostring(['attributes'].customer_id), ClientIp = tostring(['attributes'].ip), IsFastlyStaff = tobool(['attributes'].admin), ActionDetails = todynamic(['attributes'].metadata)",
+                    "outputStream": "Custom-Fastly_Audit_CL"
+                  }
+                ]
+              }
+            },
+            {
+              "name": "Fastly_Audit_CL",
+              "apiVersion": "2022-10-01",
+              "type": "Microsoft.OperationalInsights/workspaces/tables",
+              "location": "[parameters('workspace-location')]",
+              "kind": null,
+              "properties": {
+                "schema": {
+                  "name": "Fastly_Audit_CL",
+                  "description": "Audit events of Fastly.",
+                  "columns": [
+                    {
+                      "name": "TimeGenerated",
+                      "type": "datetime",
+                      "description": "Time of the event (UTC)."
+                    },
+                    {
+                      "name": "EventId",
+                      "type": "string",
+                      "description": "Identifier of the event."
+                    },
+                    {
+                      "name": "ActionType",
+                      "type": "string",
+                      "description": "Type of event, such as version.activate."
+                    },
+                    {
+                      "name": "Description",
+                      "type": "string",
+                      "description": "Description of the event."
+                    },
+                    {
+                      "name": "UserId",
+                      "type": "string",
+                      "description": "Identifier of the user."
+                    },
+                    {
+                      "name": "TokenId",
+                      "type": "string",
+                      "description": "Identifier of the token."
+                    },
+                    {
+                      "name": "ServiceId",
+                      "type": "string",
+                      "description": "Identifier of the service."
+                    },
+                    {
+                      "name": "CustomerId",
+                      "type": "string",
+                      "description": "Identifier of the account."
+                    },
+                    {
+                      "name": "ClientIp",
+                      "type": "string",
+                      "description": "IP address of the request."
+                    },
+                    {
+                      "name": "IsFastlyStaff",
+                      "type": "boolean",
+                      "description": "Whether Fastly did the action."
+                    },
+                    {
+                      "name": "ActionDetails",
+                      "type": "dynamic",
+                      "description": "Other details."
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "contentProductId": "[concat(take(variables('_solutionId'), 50),'-','dc','-', uniqueString(concat(variables('_solutionId'),'-','DataConnector','-',variables('_dataConnectorContentIdConnectorDefinition1'),'-', variables('dataConnectorCCPVersion'))))]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "version": "[variables('dataConnectorCCPVersion')]"
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',variables('_dataConnectorContentIdConnectorDefinition1'))]",
+      "apiVersion": "2022-09-01-preview",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectorDefinitions",
+      "location": "[parameters('workspace-location')]",
+      "kind": "Customizable",
+      "properties": {
+        "connectorUiConfig": {
+          "id": "FastlyCCF",
+          "title": "Fastly (via Codeless Connector Framework)",
+          "publisher": "Community",
+          "logo": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgd2lkdGg9Ijc1IiBoZWlnaHQ9Ijc1Ij48cGF0aCBmaWxsPSIjRkYyODJEIiBkPSJNMTMuOTE5IDMuMDM2VjEuM2guNjMyVjBIOS4zNzd2MS4zaC42MzF2MS43NDlhMTAuNTcyIDEwLjU3MiAwIDAwLTguNTc1IDEwLjM4NEMxLjQzMyAxOS4yNzUgNi4xNyAyNCAxMiAyNGM1Ljg0MiAwIDEwLjU2Ny00LjczNyAxMC41NjctMTAuNTY3IDAtNS4xODYtMy43MjktOS40ODYtOC42NDgtMTAuMzk3em0tMS42MjggMTUuODI2di0uNjA3aC0uNjE5di42MDdjLTIuNzU3LS4xNTgtNC45NTUtMi4zOC01LjEwMS01LjEzN2guNjA3di0uNjJoLS42MDdhNS40MzYgNS40MzYgMCAwMTUuMTAxLTUuMDg5di42MDdoLjYydi0uNjA3YTUuNDM1IDUuNDM1IDAgMDE1LjEzNyA1LjExNGgtLjYwN3YuNjE5aC42MDdhNS40NDQgNS40NDQgMCAwMS01LjEzOCA1LjExM3ptMi4yNi03LjcxMmwtLjM5LS4zODktMS45NzkgMS43MjVhLjkxMi45MTIgMCAwMC0uMzE2LS4wNmMtLjUzNCAwLS45NzEuNDQ4LS45NzEuOTk1IDAgLjU0Ny40MzcuOTk2Ljk3MS45OTYuNTM1IDAgLjk3Mi0uNDUuOTcyLS45OTZhLjgzOS44MzkgMCAwMC0uMDQ5LS4zMDRaIi8+PC9zdmc+Cg==",
+          "descriptionMarkdown": "Collects the audit log of a Fastly account (sign-ins, users, tokens, services and versions) from the Fastly API into Microsoft Sentinel. No Azure Function and no agent are needed.",
+          "graphQueries": [
+            {
+              "metricName": "Audit events",
+              "legend": "Fastly_Audit_CL",
+              "baseQuery": "Fastly_Audit_CL"
+            }
+          ],
+          "dataTypes": [
+            {
+              "name": "Fastly_Audit_CL",
+              "lastDataReceivedQuery": "Fastly_Audit_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+            }
+          ],
+          "sampleQueries": [
+            {
+              "description": "Latest events: Audit events",
+              "query": "Fastly_Audit_CL\n| sort by TimeGenerated desc\n| take 100"
+            }
+          ],
+          "connectivityCriteria": [
+            {
+              "type": "HasDataConnectors"
+            }
+          ],
+          "availability": {
+            "status": 1,
+            "isPreview": true
+          },
+          "permissions": {
+            "resourceProvider": [
+              {
+                "provider": "Microsoft.OperationalInsights/workspaces",
+                "permissionsDisplayText": "Read and Write permissions are required.",
+                "providerDisplayName": "Workspace",
+                "scope": "Workspace",
+                "requiredPermissions": {
+                  "write": true,
+                  "read": true,
+                  "delete": true
+                }
+              }
+            ],
+            "customs": [
+              {
+                "name": "Fastly credentials",
+                "description": "1. As a **superuser** of the Fastly account, open **Account > API tokens** and create a token with the scope `global:read`.\n2. Enter the token."
+              }
+            ]
+          },
+          "instructionSteps": [
+            {
+              "title": "Connect Fastly",
+              "description": "1. As a **superuser** of the Fastly account, open **Account > API tokens** and create a token with the scope `global:read`.\n2. Enter the token.",
+              "instructions": [
+                {
+                  "type": "Textbox",
+                  "parameters": {
+                    "label": "API token",
+                    "placeholder": "API token",
+                    "type": "password",
+                    "name": "apiToken"
+                  }
+                },
+                {
+                  "type": "ConnectionToggleButton",
+                  "parameters": {
+                    "connectLabel": "Connect",
+                    "disconnectLabel": "Disconnect",
+                    "name": "toggle"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnectorDefinition1')))]",
+      "apiVersion": "2022-01-01-preview",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+      "properties": {
+        "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectorDefinitions', variables('_dataConnectorContentIdConnectorDefinition1'))]",
+        "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+        "kind": "DataConnector",
+        "version": "[variables('dataConnectorCCPVersion')]",
+        "source": {
+          "sourceId": "[variables('_solutionId')]",
+          "name": "[variables('_solutionName')]",
+          "kind": "Solution"
+        },
+        "author": {
+          "name": "Ali Zemour",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Ali Zemour",
+          "email": "ali.zemour@gmail.com",
+          "tier": "Community",
+          "link": "https://github.com/zmour/elastic-cloud-saas-integrations/issues"
+        },
+        "dependencies": {
+          "criteria": [
+            {
+              "version": "[variables('dataConnectorCCPVersion')]",
+              "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+              "kind": "ResourcesDataConnector"
+            }
+          ]
+        }
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('dataConnectorTemplateNameConnections1'), variables('dataConnectorCCPVersion'))]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+        "displayName": "Fastly (via Codeless Connector Framework)",
+        "contentKind": "ResourcesDataConnector",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('dataConnectorCCPVersion')]",
+          "parameters": {
+            "guidValue": {
+              "defaultValue": "[[newGuid()]",
+              "type": "securestring"
+            },
+            "innerWorkspace": {
+              "defaultValue": "[parameters('workspace')]",
+              "type": "securestring"
+            },
+            "connectorDefinitionName": {
+              "defaultValue": "Fastly (via Codeless Connector Framework)",
+              "type": "securestring",
+              "minLength": 1
+            },
+            "workspace": {
+              "defaultValue": "[parameters('workspace')]",
+              "type": "securestring"
+            },
+            "dcrConfig": {
+              "defaultValue": {
+                "dataCollectionEndpoint": "data collection Endpoint",
+                "dataCollectionRuleImmutableId": "data collection rule immutableId"
+              },
+              "type": "object"
+            },
+            "apiToken": {
+              "defaultValue": "apiToken",
+              "type": "securestring",
+              "minLength": 1
+            }
+          },
+          "variables": {
+            "_dataConnectorContentIdConnections1": "[variables('_dataConnectorContentIdConnections1')]"
+          },
+          "resources": [
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnections1')))]",
+              "apiVersion": "2022-01-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "properties": {
+                "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectors', variables('_dataConnectorContentIdConnections1'))]",
+                "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+                "kind": "ResourcesDataConnector",
+                "version": "[variables('dataConnectorCCPVersion')]",
+                "source": {
+                  "sourceId": "[variables('_solutionId')]",
+                  "name": "[variables('_solutionName')]",
+                  "kind": "Solution"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-cloud-saas-integrations/issues"
+                }
+              }
+            },
+            {
+              "name": "[[concat(parameters('innerWorkspace'),'/Microsoft.SecurityInsights/', 'FastlyAuditPoller', parameters('guidValue'))]",
+              "apiVersion": "2023-02-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectors",
+              "location": "[parameters('workspace-location')]",
+              "kind": "RestApiPoller",
+              "properties": {
+                "connectorDefinitionName": "FastlyCCF",
+                "dataType": "Fastly_Audit_CL",
+                "dcrConfig": {
+                  "dataCollectionEndpoint": "[[parameters('dcrConfig').dataCollectionEndpoint]",
+                  "dataCollectionRuleImmutableId": "[[parameters('dcrConfig').dataCollectionRuleImmutableId]",
+                  "streamName": "Custom-Fastly_Audit_CL"
+                },
+                "auth": {
+                  "type": "APIKey",
+                  "ApiKey": "[[parameters('apiToken')]",
+                  "ApiKeyName": "Fastly-Key"
+                },
+                "request": {
+                  "apiEndpoint": "[[concat('https://api.fastly.com', '/events')]",
+                  "httpMethod": "GET",
+                  "queryWindowInMin": 5,
+                  "queryTimeFormat": "yyyy-MM-ddTHH:mm:ssZ",
+                  "startTimeAttributeName": "filter[created_at][gte]",
+                  "endTimeAttributeName": "filter[created_at][lt]",
+                  "rateLimitQps": 2,
+                  "retryCount": 3,
+                  "timeoutInSeconds": 60,
+                  "headers": {
+                    "Accept": "application/vnd.api+json"
+                  },
+                  "queryWindowDelayInMin": 5,
+                  "queryParameters": {
+                    "page[size]": "100",
+                    "sort": "created_at"
+                  }
+                },
+                "response": {
+                  "eventsJsonPaths": [
+                    "$.data"
+                  ],
+                  "format": "json"
+                },
+                "isActive": true,
+                "paging": {
+                  "pagingType": "NextPageUrl",
+                  "nextPageTokenJsonPath": "$.links.next"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "contentProductId": "[concat(take(variables('_solutionId'), 50),'-','rdc','-', uniqueString(concat(variables('_solutionId'),'-','ResourcesDataConnector','-',variables('_dataConnectorContentIdConnections1'),'-', variables('dataConnectorCCPVersion'))))]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "version": "[variables('dataConnectorCCPVersion')]"
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('parserObject1').parserTemplateSpecName1]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "FastlyAudit Data Parser with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('parserObject1').parserVersion1]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "name": "[variables('parserObject1')._parserName1]",
+              "apiVersion": "2025-07-01",
+              "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "eTag": "*",
+                "displayName": "Parser for FastlyAudit",
+                "category": "Microsoft Sentinel Parser",
+                "functionAlias": "FastlyAudit",
+                "query": "Fastly_Audit_CL\n| extend ActorUsername = coalesce(UserId, TokenId), Operation = ActionType, SrcIpAddr = ClientIp, Object = coalesce(ServiceId, Description), ObjectType = tostring(split(ActionType, \".\")[0])\n| extend EventType = case(Operation has_any (\"delete\", \"remove\", \"revoke\", \"destroy\") or Operation contains \"delete\" or Operation contains \"remove\" or Operation contains \"revoke\" or Operation contains \"destroy\", \"Delete\", Operation contains \"create\" or Operation contains \"add\" or Operation contains \"invite\" or Operation contains \"grant\", \"Create\", Operation contains \"change\" or Operation contains \"update\" or Operation contains \"edit\" or Operation contains \"enable\" or Operation contains \"disable\", \"Set\", \"Other\")\n| extend EventVendor = \"Fastly\", EventProduct = \"Fastly\", EventSchema = \"AuditEvent\"\n",
+                "functionParameters": "",
+                "version": 2,
+                "tags": [
+                  {
+                    "name": "description",
+                    "value": ""
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('Parser-', last(split(variables('parserObject1')._parserId1,'/'))))]",
+              "dependsOn": [
+                "[variables('parserObject1')._parserId1]"
+              ],
+              "properties": {
+                "parentId": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'FastlyAudit')]",
+                "contentId": "[variables('parserObject1').parserContentId1]",
+                "kind": "Parser",
+                "version": "[variables('parserObject1').parserVersion1]",
+                "source": {
+                  "name": "Fastly",
+                  "kind": "Solution",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-cloud-saas-integrations/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('parserObject1').parserContentId1]",
+        "contentKind": "Parser",
+        "displayName": "Parser for FastlyAudit",
+        "contentProductId": "[concat(take(variables('_solutionId'),50),'-','pr','-', uniqueString(concat(variables('_solutionId'),'-','Parser','-',variables('parserObject1').parserContentId1,'-', '1.0.0')))]",
+        "id": "[concat(take(variables('_solutionId'),50),'-','pr','-', uniqueString(concat(variables('_solutionId'),'-','Parser','-',variables('parserObject1').parserContentId1,'-', '1.0.0')))]",
+        "version": "[variables('parserObject1').parserVersion1]"
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+      "apiVersion": "2025-07-01",
+      "name": "[variables('parserObject1')._parserName1]",
+      "location": "[parameters('workspace-location')]",
+      "properties": {
+        "eTag": "*",
+        "displayName": "Parser for FastlyAudit",
+        "category": "Microsoft Sentinel Parser",
+        "functionAlias": "FastlyAudit",
+        "query": "Fastly_Audit_CL\n| extend ActorUsername = coalesce(UserId, TokenId), Operation = ActionType, SrcIpAddr = ClientIp, Object = coalesce(ServiceId, Description), ObjectType = tostring(split(ActionType, \".\")[0])\n| extend EventType = case(Operation has_any (\"delete\", \"remove\", \"revoke\", \"destroy\") or Operation contains \"delete\" or Operation contains \"remove\" or Operation contains \"revoke\" or Operation contains \"destroy\", \"Delete\", Operation contains \"create\" or Operation contains \"add\" or Operation contains \"invite\" or Operation contains \"grant\", \"Create\", Operation contains \"change\" or Operation contains \"update\" or Operation contains \"edit\" or Operation contains \"enable\" or Operation contains \"disable\", \"Set\", \"Other\")\n| extend EventVendor = \"Fastly\", EventProduct = \"Fastly\", EventSchema = \"AuditEvent\"\n",
+        "functionParameters": "",
+        "version": 2,
+        "tags": [
+          {
+            "name": "description",
+            "value": ""
+          }
+        ]
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+      "apiVersion": "2022-01-01-preview",
+      "location": "[parameters('workspace-location')]",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('Parser-', last(split(variables('parserObject1')._parserId1,'/'))))]",
+      "dependsOn": [
+        "[variables('parserObject1')._parserId1]"
+      ],
+      "properties": {
+        "parentId": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'FastlyAudit')]",
+        "contentId": "[variables('parserObject1').parserContentId1]",
+        "kind": "Parser",
+        "version": "[variables('parserObject1').parserVersion1]",
+        "source": {
+          "kind": "Solution",
+          "name": "Fastly",
+          "sourceId": "[variables('_solutionId')]"
+        },
+        "author": {
+          "name": "Ali Zemour",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Ali Zemour",
+          "email": "ali.zemour@gmail.com",
+          "tier": "Community",
+          "link": "https://github.com/zmour/elastic-cloud-saas-integrations/issues"
+        }
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('analyticRuleObject1').analyticRuleTemplateSpecName1]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "FastlyManyFailedSignIns_AnalyticalRules Analytics Rule with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('analyticRuleObject1').analyticRuleVersion1]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+              "name": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+              "apiVersion": "2023-02-01-preview",
+              "kind": "Scheduled",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "description": "At least 10 sign-ins to Fastly failed in one hour from the same address. Someone may be guessing a password.",
+                "displayName": "Fastly - Many failed sign-ins",
+                "enabled": false,
+                "query": "FastlyAudit\n| where Description has \"failed\" and (Description has \"login\" or Operation contains \"login\")\n| summarize FailedSignIns = count(), ActorUsername = take_any(ActorUsername), StartTime = min(TimeGenerated), EndTime = max(TimeGenerated) by SrcIpAddr\n| where FailedSignIns >= 10\n",
+                "queryFrequency": "PT1H",
+                "queryPeriod": "PT1H",
+                "severity": "Medium",
+                "suppressionDuration": "PT1H",
+                "suppressionEnabled": false,
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "status": "Available",
+                "requiredDataConnectors": [
+                  {
+                    "connectorId": "FastlyCCF",
+                    "dataTypes": [
+                      "Fastly_Audit_CL"
+                    ]
+                  }
+                ],
+                "tactics": [
+                  "CredentialAccess"
+                ],
+                "techniques": [
+                  "T1110"
+                ],
+                "entityMappings": [
+                  {
+                    "entityType": "Account",
+                    "fieldMappings": [
+                      {
+                        "identifier": "Name",
+                        "columnName": "ActorUsername"
+                      }
+                    ]
+                  },
+                  {
+                    "entityType": "IP",
+                    "fieldMappings": [
+                      {
+                        "identifier": "Address",
+                        "columnName": "SrcIpAddr"
+                      }
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('AnalyticsRule-', last(split(variables('analyticRuleObject1').analyticRuleId1,'/'))))]",
+              "properties": {
+                "description": "Fastly Analytics Rule 1",
+                "parentId": "[variables('analyticRuleObject1').analyticRuleId1]",
+                "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+                "kind": "AnalyticsRule",
+                "version": "[variables('analyticRuleObject1').analyticRuleVersion1]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "Fastly",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-cloud-saas-integrations/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+        "contentKind": "AnalyticsRule",
+        "displayName": "Fastly - Many failed sign-ins",
+        "contentProductId": "[variables('analyticRuleObject1')._analyticRulecontentProductId1]",
+        "id": "[variables('analyticRuleObject1')._analyticRulecontentProductId1]",
+        "version": "[variables('analyticRuleObject1').analyticRuleVersion1]"
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('analyticRuleObject2').analyticRuleTemplateSpecName2]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "FastlyTwoFactorAuthenticationChanged_AnalyticalRules Analytics Rule with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('analyticRuleObject2').analyticRuleVersion2]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+              "name": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+              "apiVersion": "2023-02-01-preview",
+              "kind": "Scheduled",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "description": "Somebody changed the two-factor authentication of a Fastly user. An attacker disables it to keep access. Check with the user.",
+                "displayName": "Fastly - Two-factor authentication changed",
+                "enabled": false,
+                "query": "FastlyAudit\n| where Operation contains \"two_factor\" or Description has_any (\"2FA\", \"two-factor\", \"two factor\")\n| project TimeGenerated, ActorUsername, Operation, Object, SrcIpAddr = SrcIpAddr\n",
+                "queryFrequency": "PT1H",
+                "queryPeriod": "PT1H",
+                "severity": "High",
+                "suppressionDuration": "PT1H",
+                "suppressionEnabled": false,
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "status": "Available",
+                "requiredDataConnectors": [
+                  {
+                    "connectorId": "FastlyCCF",
+                    "dataTypes": [
+                      "Fastly_Audit_CL"
+                    ]
+                  }
+                ],
+                "tactics": [
+                  "DefenseEvasion",
+                  "Persistence"
+                ],
+                "techniques": [
+                  "T1556"
+                ],
+                "entityMappings": [
+                  {
+                    "entityType": "Account",
+                    "fieldMappings": [
+                      {
+                        "identifier": "Name",
+                        "columnName": "ActorUsername"
+                      }
+                    ]
+                  },
+                  {
+                    "entityType": "IP",
+                    "fieldMappings": [
+                      {
+                        "identifier": "Address",
+                        "columnName": "SrcIpAddr"
+                      }
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('AnalyticsRule-', last(split(variables('analyticRuleObject2').analyticRuleId2,'/'))))]",
+              "properties": {
+                "description": "Fastly Analytics Rule 2",
+                "parentId": "[variables('analyticRuleObject2').analyticRuleId2]",
+                "contentId": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+                "kind": "AnalyticsRule",
+                "version": "[variables('analyticRuleObject2').analyticRuleVersion2]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "Fastly",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-cloud-saas-integrations/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+        "contentKind": "AnalyticsRule",
+        "displayName": "Fastly - Two-factor authentication changed",
+        "contentProductId": "[variables('analyticRuleObject2')._analyticRulecontentProductId2]",
+        "id": "[variables('analyticRuleObject2')._analyticRulecontentProductId2]",
+        "version": "[variables('analyticRuleObject2').analyticRuleVersion2]"
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('analyticRuleObject3').analyticRuleTemplateSpecName3]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "FastlyManyVersionsActivated_AnalyticalRules Analytics Rule with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('analyticRuleObject3').analyticRuleVersion3]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+              "name": "[variables('analyticRuleObject3')._analyticRulecontentId3]",
+              "apiVersion": "2023-02-01-preview",
+              "kind": "Scheduled",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "description": "One account activated at least 15 versions of Fastly services in one hour. A change at the edge can redirect or stop the traffic of a site.",
+                "displayName": "Fastly - Many versions activated",
+                "enabled": false,
+                "query": "FastlyAudit\n| where Operation == \"version.activate\"\n| summarize Events = count(), Operations = make_set(Operation, 20), Objects = make_set(Object, 50), StartTime = min(TimeGenerated), EndTime = max(TimeGenerated) by ActorUsername\n| where Events >= 15\n",
+                "queryFrequency": "PT1H",
+                "queryPeriod": "PT1H",
+                "severity": "Medium",
+                "suppressionDuration": "PT1H",
+                "suppressionEnabled": false,
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "status": "Available",
+                "requiredDataConnectors": [
+                  {
+                    "connectorId": "FastlyCCF",
+                    "dataTypes": [
+                      "Fastly_Audit_CL"
+                    ]
+                  }
+                ],
+                "tactics": [
+                  "Impact"
+                ],
+                "techniques": [
+                  "T1565"
+                ],
+                "entityMappings": [
+                  {
+                    "entityType": "Account",
+                    "fieldMappings": [
+                      {
+                        "identifier": "Name",
+                        "columnName": "ActorUsername"
+                      }
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('AnalyticsRule-', last(split(variables('analyticRuleObject3').analyticRuleId3,'/'))))]",
+              "properties": {
+                "description": "Fastly Analytics Rule 3",
+                "parentId": "[variables('analyticRuleObject3').analyticRuleId3]",
+                "contentId": "[variables('analyticRuleObject3')._analyticRulecontentId3]",
+                "kind": "AnalyticsRule",
+                "version": "[variables('analyticRuleObject3').analyticRuleVersion3]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "Fastly",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-cloud-saas-integrations/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('analyticRuleObject3')._analyticRulecontentId3]",
+        "contentKind": "AnalyticsRule",
+        "displayName": "Fastly - Many versions activated",
+        "contentProductId": "[variables('analyticRuleObject3')._analyticRulecontentProductId3]",
+        "id": "[variables('analyticRuleObject3')._analyticRulecontentProductId3]",
+        "version": "[variables('analyticRuleObject3').analyticRuleVersion3]"
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('analyticRuleObject4').analyticRuleTemplateSpecName4]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "FastlyActivityFromANewAddress_AnalyticalRules Analytics Rule with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('analyticRuleObject4').analyticRuleVersion4]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+              "name": "[variables('analyticRuleObject4')._analyticRulecontentId4]",
+              "apiVersion": "2023-02-01-preview",
+              "kind": "Scheduled",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "description": "A person acted in Fastly from an IP address that this person did not use in the last 14 days.",
+                "displayName": "Fastly - Activity from a new address",
+                "enabled": false,
+                "query": "let lookback = 14d;\nlet known = FastlyAudit\n| where TimeGenerated between (ago(lookback) .. ago(1h)) and isnotempty(SrcIpAddr)\n| distinct ActorUsername, SrcIpAddr;\nlet people = known | distinct ActorUsername;\nFastlyAudit\n| where TimeGenerated > ago(1h) and isnotempty(SrcIpAddr) and ActorUsername in (people) and true\n| join kind=leftanti known on ActorUsername, SrcIpAddr\n| summarize Actions = count(), Operations = make_set(Operation, 20), StartTime = min(TimeGenerated) by ActorUsername, SrcIpAddr\n| project StartTime, ActorUsername, Actions, Operations, SrcIpAddr = SrcIpAddr\n",
+                "queryFrequency": "PT1H",
+                "queryPeriod": "P14D",
+                "severity": "Low",
+                "suppressionDuration": "PT1H",
+                "suppressionEnabled": false,
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "status": "Available",
+                "requiredDataConnectors": [
+                  {
+                    "connectorId": "FastlyCCF",
+                    "dataTypes": [
+                      "Fastly_Audit_CL"
+                    ]
+                  }
+                ],
+                "tactics": [
+                  "InitialAccess"
+                ],
+                "techniques": [
+                  "T1078"
+                ],
+                "entityMappings": [
+                  {
+                    "entityType": "Account",
+                    "fieldMappings": [
+                      {
+                        "identifier": "Name",
+                        "columnName": "ActorUsername"
+                      }
+                    ]
+                  },
+                  {
+                    "entityType": "IP",
+                    "fieldMappings": [
+                      {
+                        "identifier": "Address",
+                        "columnName": "SrcIpAddr"
+                      }
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('AnalyticsRule-', last(split(variables('analyticRuleObject4').analyticRuleId4,'/'))))]",
+              "properties": {
+                "description": "Fastly Analytics Rule 4",
+                "parentId": "[variables('analyticRuleObject4').analyticRuleId4]",
+                "contentId": "[variables('analyticRuleObject4')._analyticRulecontentId4]",
+                "kind": "AnalyticsRule",
+                "version": "[variables('analyticRuleObject4').analyticRuleVersion4]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "Fastly",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-cloud-saas-integrations/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('analyticRuleObject4')._analyticRulecontentId4]",
+        "contentKind": "AnalyticsRule",
+        "displayName": "Fastly - Activity from a new address",
+        "contentProductId": "[variables('analyticRuleObject4')._analyticRulecontentProductId4]",
+        "id": "[variables('analyticRuleObject4')._analyticRulecontentProductId4]",
+        "version": "[variables('analyticRuleObject4').analyticRuleVersion4]"
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('huntingQueryObject1').huntingQueryTemplateSpecName1]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "FastlyActivityByPerson_HuntingQueries Hunting Query with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('huntingQueryObject1').huntingQueryVersion1]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.OperationalInsights/savedSearches",
+              "apiVersion": "2025-07-01",
+              "name": "Fastly_Hunting_Query_1",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "eTag": "*",
+                "displayName": "Fastly - activity by person",
+                "category": "Hunting Queries",
+                "query": "FastlyAudit\n| where true\n| summarize Events = count(), Operations = make_set(Operation, 50), Addresses = make_set(SrcIpAddr, 20), LastEvent = max(TimeGenerated) by ActorUsername\n",
+                "version": 2,
+                "tags": [
+                  {
+                    "name": "description",
+                    "value": "Counts the audit events of each person in Fastly, with the operations and the addresses used."
+                  },
+                  {
+                    "name": "tactics",
+                    "value": "Persistence"
+                  },
+                  {
+                    "name": "techniques",
+                    "value": "T1098"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('HuntingQuery-', last(split(resourceId('Microsoft.OperationalInsights/savedSearches', variables('huntingQueryObject1')._huntingQuerycontentId1),'/'))))]",
+              "properties": {
+                "description": "Fastly Hunting Query 1",
+                "parentId": "[resourceId('Microsoft.OperationalInsights/savedSearches', variables('huntingQueryObject1')._huntingQuerycontentId1)]",
+                "contentId": "[variables('huntingQueryObject1')._huntingQuerycontentId1]",
+                "kind": "HuntingQuery",
+                "version": "[variables('huntingQueryObject1').huntingQueryVersion1]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "Fastly",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-cloud-saas-integrations/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('huntingQueryObject1')._huntingQuerycontentId1]",
+        "contentKind": "HuntingQuery",
+        "displayName": "Fastly - activity by person",
+        "contentProductId": "[concat(take(variables('_solutionId'),50),'-','hq','-', uniqueString(concat(variables('_solutionId'),'-','HuntingQuery','-',variables('huntingQueryObject1')._huntingQuerycontentId1,'-', '1.0.0')))]",
+        "id": "[concat(take(variables('_solutionId'),50),'-','hq','-', uniqueString(concat(variables('_solutionId'),'-','HuntingQuery','-',variables('huntingQueryObject1')._huntingQuerycontentId1,'-', '1.0.0')))]",
+        "version": "1.0.0"
+      },
+      "condition": "[parameters('DeployHuntingQuery')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentPackages",
+      "apiVersion": "2023-04-01-preview",
+      "location": "[parameters('workspace-location')]",
+      "properties": {
+        "version": "3.2.2",
+        "kind": "Solution",
+        "contentSchemaVersion": "3.0.0",
+        "displayName": "Fastly",
+        "publisherDisplayName": "Ali Zemour",
+        "descriptionHtml": "<p><strong>Note:</strong> Please refer to the following before installing the solution:</p>\n<p>• Review the solution <a href=\"https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/Fastly/ReleaseNotes.md\">Release Notes</a></p>\n<p>• There may be <a href=\"https://aka.ms/sentinelsolutionsknownissues\">known issues</a> pertaining to this Solution, please refer to them before installing.</p>\n<p>The Fastly solution for Microsoft Sentinel collects the audit log of a Fastly account (sign-ins, users, tokens, services and versions) through the Codeless Connector Framework (CCF).</p>\n<p><strong>Data Connectors:</strong> 1, <strong>Parsers:</strong> 1, <strong>Analytic Rules:</strong> 4, <strong>Hunting Queries:</strong> 1</p>\n<p><a href=\"https://aka.ms/azuresentinel\">Learn more about Microsoft Sentinel</a> | <a href=\"https://aka.ms/azuresentinelsolutionsdoc\">Learn more about Solutions</a></p>\n",
+        "contentKind": "Solution",
+        "contentProductId": "[variables('_solutioncontentProductId')]",
+        "id": "[variables('_solutioncontentProductId')]",
+        "icon": "<img src=\"https://raw.githubusercontent.com/Azure/Azure-Sentinel/master/Logos/Fastly.svg\" width=\"75px\" height=\"75px\">",
+        "contentId": "[variables('_solutionId')]",
+        "parentId": "[variables('_solutionId')]",
+        "source": {
+          "kind": "Solution",
+          "name": "Fastly",
+          "sourceId": "[variables('_solutionId')]"
+        },
+        "author": {
+          "name": "Ali Zemour",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Ali Zemour",
+          "email": "ali.zemour@gmail.com",
+          "tier": "Community",
+          "link": "https://github.com/zmour/elastic-cloud-saas-integrations/issues"
+        },
+        "dependencies": {
+          "operator": "AND",
+          "criteria": [
+            {
+              "kind": "DataConnector",
+              "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+              "version": "[variables('dataConnectorCCPVersion')]"
+            },
+            {
+              "kind": "Parser",
+              "contentId": "[variables('parserObject1').parserContentId1]",
+              "version": "[variables('parserObject1').parserVersion1]"
+            },
+            {
+              "kind": "AnalyticsRule",
+              "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+              "version": "[variables('analyticRuleObject1').analyticRuleVersion1]"
+            },
+            {
+              "kind": "AnalyticsRule",
+              "contentId": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+              "version": "[variables('analyticRuleObject2').analyticRuleVersion2]"
+            },
+            {
+              "kind": "AnalyticsRule",
+              "contentId": "[variables('analyticRuleObject3')._analyticRulecontentId3]",
+              "version": "[variables('analyticRuleObject3').analyticRuleVersion3]"
+            },
+            {
+              "kind": "AnalyticsRule",
+              "contentId": "[variables('analyticRuleObject4')._analyticRulecontentId4]",
+              "version": "[variables('analyticRuleObject4').analyticRuleVersion4]"
+            },
+            {
+              "kind": "HuntingQuery",
+              "contentId": "[variables('huntingQueryObject1')._huntingQuerycontentId1]",
+              "version": "[variables('huntingQueryObject1').huntingQueryVersion1]"
+            }
+          ]
+        },
+        "firstPublishDate": "2026-12-30",
+        "providers": [
+          "Community"
+        ],
+        "categories": {
+          "domains": [
+            "Networking",
+            "Security - Others"
+          ]
+        }
+      },
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('_solutionId'))]"
+    }
+  ],
+  "outputs": {}
+}
