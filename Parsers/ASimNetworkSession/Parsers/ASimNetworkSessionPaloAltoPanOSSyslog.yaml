@@ -1,0 +1,328 @@
+Parser:
+  Title: Network Session ASIM parser for Palo Alto PAN-OS native syslog
+  Version: '0.1.0'
+  LastUpdated: Dec 23, 2026
+Product:
+  Name: Palo Alto PAN-OS
+Normalization:
+  Schema: NetworkSession
+  Version: '1.0.0'
+References:
+- Title: ASIM Network Session Schema
+  Link: https://aka.ms/ASimNetworkSessionDoc
+- Title: ASIM
+  Link: https://aka.ms/AboutASIM
+- Title: PAN-OS Traffic Log Fields
+  Link: https://docs.paloaltonetworks.com/pan-os/11-1/pan-os-admin/monitoring/use-syslog-for-monitoring/syslog-field-descriptions/traffic-log-fields
+- Title: Ingest syslog and CEF messages to Microsoft Sentinel with the Azure Monitor Agent
+  Link: https://learn.microsoft.com/azure/sentinel/connect-cef-syslog-ama
+Description: |
+  This ASIM parser supports normalizing Palo Alto PAN-OS TRAFFIC logs sent in the native PAN-OS syslog format to the ASIM Network Session normalized schema.
+  The parser reads the default PAN-OS syslog format (comma-separated values, not CEF) collected in the Syslog table by the Azure Monitor Agent (Syslog via AMA). Only TRAFFIC records are normalized. The CSV parsing is self-contained and does not depend on any other function.
+  PAN-OS writes times in the firewall's local time zone. EventStartTime and EventEndTime are converted to UTC with the offset in the high-resolution timestamp (PAN-OS 10.1 and later). When that timestamp is missing, EventEndTime falls back to TimeGenerated and EventStartTime is derived from the elapsed time.
+ParserName: ASimNetworkSessionPaloAltoPanOSSyslog
+EquivalentBuiltInParser: _ASim_NetworkSession_PaloAltoPanOSSyslog
+ParserParams:
+  - Name: disabled
+    Type: bool
+    Default: false
+  - Name: pack
+    Type: bool
+    Default: false
+ParserQuery: |
+  let ActionLookup = datatable(DvcOriginalAction: string, DvcAction: string)
+  [
+      "allow", "Allow",
+      "deny", "Deny",
+      "drop", "Drop",
+      "drop-icmp", "Drop ICMP",
+      "drop ICMP", "Drop ICMP",
+      "reset-client", "Reset Source",
+      "reset client", "Reset Source",
+      "reset-server", "Reset Destination",
+      "reset server", "Reset Destination",
+      "reset-both", "Reset",
+      "reset both", "Reset"
+  ];
+  let parser = (disabled: bool = false, pack: bool = false) {
+    Syslog
+    | where not(disabled)
+    // Keep only PAN-OS TRAFFIC records before any parsing (TRAFFIC is a whole term in the CSV record)
+    | where SyslogMessage has_cs "TRAFFIC"
+    // The syslog daemon can cut the start of the CSV record into ProcessName ("1,2026/11/01") and leave
+    // the rest in SyslogMessage. Re-join them and locate the start of the record.
+    | extend _PanRaw = extract(@"(?s)([^\s,]+,\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2},.*)", 1,
+        strcat(ProcessName, " ", trim_start(@"\s+", SyslogMessage)))
+    | where isnotempty(_PanRaw)
+    | extend _F = parse_csv(_PanRaw)
+    | where tostring(_F[3]) == "TRAFFIC"
+    // PAN-OS writes times in the firewall's local time zone. The UTC offset is only present in the
+    // high-resolution timestamp (PAN-OS 10.1 and later), so take it from there to convert to UTC.
+    | extend _PanOffset = extract(@"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?([+-]\d{2}:\d{2}|Z)$", 1, tostring(_F[102]))
+    | extend
+        _GeneratedTime = replace_string(replace_string(tostring(_F[6]), "/", "-"), " ", "T"),
+        _StartTime = replace_string(replace_string(tostring(_F[35]), "/", "-"), " ", "T"),
+        _Elapsed = tolong(tostring(_F[36]))
+    | extend
+        EventEndTime = coalesce(
+            iff(isnotempty(_PanOffset), todatetime(strcat(_GeneratedTime, _PanOffset)), datetime(null)),
+            TimeGenerated)
+    | extend
+        EventStartTime = coalesce(
+            iff(isnotempty(_PanOffset), todatetime(strcat(_StartTime, _PanOffset)), datetime(null)),
+            iff(isnotnull(_Elapsed), EventEndTime - _Elapsed * 1s, datetime(null)),
+            EventEndTime)
+    // ---- Fields used by the filters and by several mappings
+    | extend
+        SrcIpAddr = tostring(_F[7]),
+        DstIpAddr = tostring(_F[8]),
+        DstPortNumber = toint(tostring(_F[25])),
+        DvcOriginalAction = tostring(_F[30]),
+        _SrcHostname = tostring(_F[82]),
+        _DstHostname = tostring(_F[90])
+    | extend
+        SrcHostname = iff(_SrcHostname == SrcIpAddr or _SrcHostname == "0.0.0.0", "", _SrcHostname),
+        DstHostname = iff(_DstHostname == DstIpAddr or _DstHostname == "0.0.0.0", "", _DstHostname)
+    | lookup ActionLookup on DvcOriginalAction
+    | extend
+        EventResult = case(
+            DvcAction == "Allow", "Success",
+            isnotempty(DvcAction), "Failure",
+            "NA")
+    | extend
+        _SessionEndReason = tostring(_F[46]),
+        _SrcNatIpAddr = tostring(_F[9]),
+        _DstNatIpAddr = tostring(_F[10]),
+        _SrcCountry = tostring(_F[41]),
+        _DstCountry = tostring(_F[42]),
+        _DeviceName = tostring(_F[52]),
+        _SrcUsername = tostring(_F[12]),
+        _DstUsername = tostring(_F[13]),
+        _RepeatCount = toint(tostring(_F[23]))
+    // ---- Event fields
+    | extend
+        EventCount = iff(_RepeatCount > 0, _RepeatCount, int(1)),
+        EventType = "NetworkSession",
+        EventSubType = case(
+            tostring(_F[4]) == "start", "Start",
+            tostring(_F[4]) == "end", "End",
+            ""),
+        EventOriginalType = "TRAFFIC",
+        EventOriginalSubType = tostring(_F[4]),
+        EventOriginalUid = tostring(_F[39]),
+        EventOriginalResultDetails = _SessionEndReason,
+        EventResultDetails = case(
+            _SessionEndReason in ("", "n/a"), "NA",
+            _SessionEndReason == "aged-out", "Timeout",
+            _SessionEndReason in ("tcp-rst-from-client", "tcp-rst-from-server"), "Reset",
+            _SessionEndReason in ("tcp-fin", "tcp-reuse", "threat", "policy-deny", "decoder"), "Terminated",
+            _SessionEndReason == "resources-unavailable", "Transient error",
+            "Unknown"),
+        EventSeverity = iff(EventResult == "Failure", "Low", "Informational"),
+        EventUid = _ItemId,
+        EventVendor = "Palo Alto",
+        EventProduct = "PanOS",
+        EventSchema = "NetworkSession",
+        EventSchemaVersion = "1.0.0"
+    // ---- Reporting device fields
+    | extend
+        Dvc = coalesce(_DeviceName, Computer),
+        DvcIpAddr = iff(isnotnull(parse_ipv4(HostIP)) or isnotempty(parse_ipv6(HostIP)), HostIP, ""),
+        DvcId = tostring(_F[2]),
+        DvcIdType = iff(isnotempty(tostring(_F[2])), "Other", ""),
+        DvcInboundInterface = tostring(_F[18]),
+        DvcOutboundInterface = tostring(_F[19])
+    | extend
+        DvcHostname = tostring(split(Dvc, ".")[0]),
+        DvcDomain = iff(Dvc contains ".", strcat_array(array_slice(split(Dvc, "."), 1, -1), "."), ""),
+        DvcDomainType = iff(Dvc contains ".", "FQDN", ""),
+        DvcFQDN = iff(Dvc contains ".", Dvc, ""),
+        DvcInterface = DvcInboundInterface
+    // ---- Session fields
+    | extend
+        NetworkSessionId = tostring(_F[22]),
+        NetworkRuleName = tostring(_F[11]),
+        NetworkApplicationProtocol = tostring(_F[14]),
+        NetworkProtocol = toupper(tostring(_F[29])),
+        NetworkProtocolVersion = case(
+            SrcIpAddr contains ":", "IPv6",
+            isnotempty(SrcIpAddr), "IPv4",
+            ""),
+        NetworkBytes = tolong(tostring(_F[31])),
+        SrcBytes = tolong(tostring(_F[32])),
+        DstBytes = tolong(tostring(_F[33])),
+        NetworkPackets = tolong(tostring(_F[34])),
+        SrcPackets = tolong(tostring(_F[44])),
+        DstPackets = tolong(tostring(_F[45])),
+        NetworkDuration = toint(_Elapsed * 1000)
+    // ---- Source and destination fields
+    | extend
+        SrcPortNumber = toint(tostring(_F[24])),
+        SrcNatIpAddr = iff(_SrcNatIpAddr in ("", "0.0.0.0", "::"), "", _SrcNatIpAddr),
+        DstNatIpAddr = iff(_DstNatIpAddr in ("", "0.0.0.0", "::"), "", _DstNatIpAddr),
+        SrcZone = tostring(_F[16]),
+        DstZone = tostring(_F[17]),
+        SrcUsername = _SrcUsername,
+        SrcUsernameType = case(
+            isempty(_SrcUsername), "",
+            _SrcUsername contains "@", "UPN",
+            _SrcUsername contains "\\", "Windows",
+            "Simple"),
+        DstUsername = _DstUsername,
+        DstUsernameType = case(
+            isempty(_DstUsername), "",
+            _DstUsername contains "@", "UPN",
+            _DstUsername contains "\\", "Windows",
+            "Simple"),
+        // Private ranges are logged as an address range in place of a country name
+        SrcGeoCountry = iff(isnotnull(parse_ipv4(tostring(split(_SrcCountry, "-")[0]))) or _SrcCountry contains ":", "", _SrcCountry),
+        DstGeoCountry = iff(isnotnull(parse_ipv4(tostring(split(_DstCountry, "-")[0]))) or _DstCountry contains ":", "", _DstCountry),
+        SrcMacAddr = tostring(_F[83]),
+        DstMacAddr = tostring(_F[91])
+    | extend
+        SrcNatPortNumber = iff(isempty(SrcNatIpAddr), int(null), toint(tostring(_F[26]))),
+        DstNatPortNumber = iff(isempty(DstNatIpAddr), int(null), toint(tostring(_F[27])))
+    // ---- Split FQDN host names into host name and domain
+    | extend
+        SrcFQDN = iff(SrcHostname contains ".", SrcHostname, ""),
+        SrcDomain = iff(SrcHostname contains ".", strcat_array(array_slice(split(SrcHostname, "."), 1, -1), "."), ""),
+        SrcDomainType = iff(SrcHostname contains ".", "FQDN", ""),
+        DstFQDN = iff(DstHostname contains ".", DstHostname, ""),
+        DstDomain = iff(DstHostname contains ".", strcat_array(array_slice(split(DstHostname, "."), 1, -1), "."), ""),
+        DstDomainType = iff(DstHostname contains ".", "FQDN", "")
+    | extend
+        SrcHostname = tostring(split(SrcHostname, ".")[0]),
+        DstHostname = tostring(split(DstHostname, ".")[0])
+    // ---- Placeholder entity fields
+    | extend
+        DvcEntityKey = "",
+        SrcSystemEntityKey = "",
+        DstSystemEntityKey = "",
+        SrcUserEntityKey = "",
+        DstUserEntityKey = "",
+        SrcApplicationEntityKey = "",
+        DstApplicationEntityKey = "",
+        SrcUserAdditionalIds = dynamic([]),
+        DstUserAdditionalIds = dynamic([]),
+        AdditionalEntities = dynamic([])
+    // ---- Aliases
+    | extend
+        Src = SrcIpAddr,
+        Dst = DstIpAddr,
+        IpAddr = SrcIpAddr,
+        Hostname = DstHostname,
+        User = DstUsername,
+        Rule = NetworkRuleName,
+        SessionId = NetworkSessionId,
+        Duration = NetworkDuration
+    | extend
+        AdditionalFields = iff(pack, bag_pack(
+            "VirtualSystem", tostring(_F[15]),
+            "VirtualSystemName", tostring(_F[51]),
+            "URLCategory", tostring(_F[37]),
+            "LogAction", tostring(_F[20]),
+            "Flags", tostring(_F[28]),
+            "ActionFlags", tostring(_F[40]),
+            "ActionSource", tostring(_F[53]),
+            "RuleUUID", tostring(_F[65]),
+            "TunnelType", tostring(_F[60]),
+            "DynamicUserGroup", tostring(_F[74]),
+            "SourceDeviceCategory", tostring(_F[76]),
+            "DestinationDeviceCategory", tostring(_F[84]),
+            "ApplicationCategory", tostring(_F[106]),
+            "ApplicationSubcategory", tostring(_F[105]),
+            "ApplicationTechnology", tostring(_F[107]),
+            "ApplicationRisk", tostring(_F[108])
+            ), dynamic(null))
+    | project
+        TimeGenerated,
+        Type,
+        EventCount,
+        EventStartTime,
+        EventEndTime,
+        EventType,
+        EventSubType,
+        EventResult,
+        EventResultDetails,
+        EventOriginalType,
+        EventOriginalSubType,
+        EventOriginalUid,
+        EventOriginalResultDetails,
+        EventSeverity,
+        EventUid,
+        EventVendor,
+        EventProduct,
+        EventSchema,
+        EventSchemaVersion,
+        Dvc,
+        DvcHostname,
+        DvcDomain,
+        DvcDomainType,
+        DvcFQDN,
+        DvcIpAddr,
+        DvcId,
+        DvcIdType,
+        DvcAction,
+        DvcOriginalAction,
+        DvcInboundInterface,
+        DvcOutboundInterface,
+        DvcInterface,
+        NetworkSessionId,
+        NetworkRuleName,
+        NetworkApplicationProtocol,
+        NetworkProtocol,
+        NetworkProtocolVersion,
+        NetworkBytes,
+        NetworkPackets,
+        NetworkDuration,
+        SrcBytes,
+        DstBytes,
+        SrcPackets,
+        DstPackets,
+        SrcIpAddr,
+        SrcPortNumber,
+        SrcNatIpAddr,
+        SrcNatPortNumber,
+        SrcZone,
+        SrcHostname,
+        SrcDomain,
+        SrcDomainType,
+        SrcFQDN,
+        SrcMacAddr,
+        SrcGeoCountry,
+        SrcUsername,
+        SrcUsernameType,
+        DstIpAddr,
+        DstPortNumber,
+        DstNatIpAddr,
+        DstNatPortNumber,
+        DstZone,
+        DstHostname,
+        DstDomain,
+        DstDomainType,
+        DstFQDN,
+        DstMacAddr,
+        DstGeoCountry,
+        DstUsername,
+        DstUsernameType,
+        DvcEntityKey,
+        SrcSystemEntityKey,
+        DstSystemEntityKey,
+        SrcUserEntityKey,
+        DstUserEntityKey,
+        SrcApplicationEntityKey,
+        DstApplicationEntityKey,
+        SrcUserAdditionalIds,
+        DstUserAdditionalIds,
+        AdditionalEntities,
+        Src,
+        Dst,
+        IpAddr,
+        Hostname,
+        User,
+        Rule,
+        SessionId,
+        Duration,
+        AdditionalFields
+  };
+  parser(disabled = disabled, pack = pack)
