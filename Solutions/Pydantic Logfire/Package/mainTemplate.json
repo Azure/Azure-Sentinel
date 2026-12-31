@@ -1,0 +1,1468 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "author": "Ali Zemour - ali.zemour@gmail.com",
+    "comments": "Solution template for Pydantic Logfire"
+  },
+  "parameters": {
+    "location": {
+      "type": "string",
+      "minLength": 1,
+      "defaultValue": "[resourceGroup().location]",
+      "metadata": {
+        "description": "Not used, but needed to pass arm-ttk test `Location-Should-Not-Be-Hardcoded`.  We instead use the `workspace-location` which is derived from the LA workspace"
+      }
+    },
+    "workspace-location": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "[concat('Region to deploy solution resources -- separate from location selection',parameters('location'))]"
+      }
+    },
+    "workspace": {
+      "defaultValue": "",
+      "type": "string",
+      "metadata": {
+        "description": "Workspace name for Log Analytics where Microsoft Sentinel is setup"
+      }
+    },
+    "resourceGroupName": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().name]",
+      "metadata": {
+        "description": "resource group name where Microsoft Sentinel is setup"
+      }
+    },
+    "subscription": {
+      "type": "string",
+      "defaultValue": "[last(split(subscription().id, '/'))]",
+      "metadata": {
+        "description": "subscription id where Microsoft Sentinel is setup"
+      }
+    },
+    "DeployAnalyticsRule": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the Microsoft Sentinel analytic rules carried by this solution (ContentKind AnalyticsRule and its AnalyticsRuleTemplate registration face)."
+      }
+    },
+    "DeployDataConnector": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the data connectors carried by this solution, together with their metadata and catalog entries (ContentKind DataConnector, ResourceDataConnector and DataType)."
+      }
+    },
+    "DeployHuntingQuery": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the Microsoft Sentinel hunting queries carried by this solution."
+      }
+    },
+    "DeployParser": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the parsers and their registrations carried by this solution."
+      }
+    }
+  },
+  "variables": {
+    "email": "ali.zemour@gmail.com",
+    "_email": "[variables('email')]",
+    "_solutionName": "Pydantic Logfire",
+    "_solutionVersion": "3.2.2",
+    "solutionId": "alizemour.azure-sentinel-solution-pydantic-logfire",
+    "_solutionId": "[variables('solutionId')]",
+    "workspaceResourceId": "[resourceId('microsoft.OperationalInsights/Workspaces', parameters('workspace'))]",
+    "dataConnectorCCPVersion": "3.2.2",
+    "_dataConnectorContentIdConnectorDefinition1": "LogfireCCF",
+    "dataConnectorTemplateNameConnectorDefinition1": "[concat(parameters('workspace'),'-dc-',uniquestring(variables('_dataConnectorContentIdConnectorDefinition1')))]",
+    "_dataConnectorContentIdConnections1": "LogfireCCFConnections",
+    "dataConnectorTemplateNameConnections1": "[concat(parameters('workspace'),'-dc-',uniquestring(variables('_dataConnectorContentIdConnections1')))]",
+    "dataCollectionEndpointId1": "[concat('/subscriptions/',parameters('subscription'),'/resourceGroups/',parameters('resourceGroupName'),'/providers/Microsoft.Insights/dataCollectionEndpoints/',parameters('workspace'))]",
+    "blanks": "[replace('b', 'b', '')]",
+    "parserObject1": {
+      "_parserName1": "[concat(parameters('workspace'),'/','LogfireAuditEvent')]",
+      "_parserId1": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'LogfireAuditEvent')]",
+      "parserTemplateSpecName1": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-pr-',uniquestring('LogfireAuditEvent-Parser')))]",
+      "parserVersion1": "1.0.0",
+      "parserContentId1": "LogfireAuditEvent-Parser"
+    },
+    "analyticRuleObject1": {
+      "analyticRuleVersion1": "1.0.0",
+      "_analyticRulecontentId1": "db673240-fcf7-5b39-9425-1773ae13e359",
+      "analyticRuleId1": "[resourceId('Microsoft.SecurityInsights/AlertRuleTemplates', 'db673240-fcf7-5b39-9425-1773ae13e359')]",
+      "analyticRuleTemplateSpecName1": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-ar-',uniquestring('db673240-fcf7-5b39-9425-1773ae13e359')))]",
+      "_analyticRulecontentProductId1": "[concat(take(variables('_solutionId'),50),'-','ar','-', uniqueString(concat(variables('_solutionId'),'-','AnalyticsRule','-','db673240-fcf7-5b39-9425-1773ae13e359','-', '1.0.0')))]"
+    },
+    "analyticRuleObject2": {
+      "analyticRuleVersion2": "1.0.0",
+      "_analyticRulecontentId2": "c509c319-acc7-5997-b56d-a9e54039bab9",
+      "analyticRuleId2": "[resourceId('Microsoft.SecurityInsights/AlertRuleTemplates', 'c509c319-acc7-5997-b56d-a9e54039bab9')]",
+      "analyticRuleTemplateSpecName2": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-ar-',uniquestring('c509c319-acc7-5997-b56d-a9e54039bab9')))]",
+      "_analyticRulecontentProductId2": "[concat(take(variables('_solutionId'),50),'-','ar','-', uniqueString(concat(variables('_solutionId'),'-','AnalyticsRule','-','c509c319-acc7-5997-b56d-a9e54039bab9','-', '1.0.0')))]"
+    },
+    "analyticRuleObject3": {
+      "analyticRuleVersion3": "1.0.0",
+      "_analyticRulecontentId3": "16346388-67a1-5516-bbd9-df4a7fe1779d",
+      "analyticRuleId3": "[resourceId('Microsoft.SecurityInsights/AlertRuleTemplates', '16346388-67a1-5516-bbd9-df4a7fe1779d')]",
+      "analyticRuleTemplateSpecName3": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-ar-',uniquestring('16346388-67a1-5516-bbd9-df4a7fe1779d')))]",
+      "_analyticRulecontentProductId3": "[concat(take(variables('_solutionId'),50),'-','ar','-', uniqueString(concat(variables('_solutionId'),'-','AnalyticsRule','-','16346388-67a1-5516-bbd9-df4a7fe1779d','-', '1.0.0')))]"
+    },
+    "analyticRuleObject4": {
+      "analyticRuleVersion4": "1.0.0",
+      "_analyticRulecontentId4": "b97c8923-704a-50bf-a62d-d1685ca0a329",
+      "analyticRuleId4": "[resourceId('Microsoft.SecurityInsights/AlertRuleTemplates', 'b97c8923-704a-50bf-a62d-d1685ca0a329')]",
+      "analyticRuleTemplateSpecName4": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-ar-',uniquestring('b97c8923-704a-50bf-a62d-d1685ca0a329')))]",
+      "_analyticRulecontentProductId4": "[concat(take(variables('_solutionId'),50),'-','ar','-', uniqueString(concat(variables('_solutionId'),'-','AnalyticsRule','-','b97c8923-704a-50bf-a62d-d1685ca0a329','-', '1.0.0')))]"
+    },
+    "huntingQueryObject1": {
+      "huntingQueryVersion1": "1.0.0",
+      "_huntingQuerycontentId1": "50e768f3-8e13-523c-895b-756b8102c445",
+      "huntingQueryTemplateSpecName1": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-hq-',uniquestring('50e768f3-8e13-523c-895b-756b8102c445')))]"
+    },
+    "_solutioncontentProductId": "[concat(take(variables('_solutionId'),50),'-','sl','-', uniqueString(concat(variables('_solutionId'),'-','Solution','-',variables('_solutionId'),'-', variables('_solutionVersion'))))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('dataConnectorTemplateNameConnectorDefinition1'), variables('dataConnectorCCPVersion'))]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+        "displayName": "Pydantic Logfire (via Codeless Connector Framework)",
+        "contentKind": "DataConnector",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('dataConnectorCCPVersion')]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',variables('_dataConnectorContentIdConnectorDefinition1'))]",
+              "apiVersion": "2022-09-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectorDefinitions",
+              "location": "[parameters('workspace-location')]",
+              "kind": "Customizable",
+              "properties": {
+                "connectorUiConfig": {
+                  "id": "LogfireCCF",
+                  "title": "Pydantic Logfire (via Codeless Connector Framework)",
+                  "publisher": "Community",
+                  "logo": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgd2lkdGg9Ijc1IiBoZWlnaHQ9Ijc1Ij48cGF0aCBmaWxsPSIjRTkyMDYzIiBkPSJtMjMuODI2IDE3LjMxNi00LjIzLTUuODY2LTYuODQ3LTkuNDk2Yy0uMzQ4LS40OC0xLjE1MS0uNDgtMS40OTcgMGwtNi44NDUgOS40OTQtNC4yMzMgNS44NjhhLjkyNS45MjUgMCAwIDAgLjQ2IDEuNDE3bDExLjA3OCAzLjYyNmguMDAyYS45Mi45MiAwIDAgMCAuNTcyIDBoLjAwMmwxMS4wNzctMy42MjZjLjI4LS4wOTIuNS0uMzEuNTktLjU5MmEuOTE2LjkxNiAwIDAgMC0uMTMtLjgyNWguMDAyWk0xMi4wMDEgNC4wN2w0LjQ0IDYuMTU4LTQuMTUyLTEuMzZjLS4wMzItLjAxLS4wNjYtLjAwOC0uMDk4LS4wMTZhLjguOCAwIDAgMC0uMDk2LS4wMTZjLS4wMzItLjAwNC0uMDYyLS4wMTYtLjA5NC0uMDE2cy0uMDYyLjAxMi0uMDk0LjAxNmEuNzQuNzQgMCAwIDAtLjA5Ni4wMTZjLS4wMzIuMDA2LS4wNjYuMDA2LS4wOTYuMDE2TDcuNTkgMTAuMjIxbC0uMDI2LjAwOCA0LjQ0LTYuMTU4aC0uMDAyWm0tNi4yNzMgOC43IDQuODM0LTEuNTgzLjUxNi0uMTY4djkuMTlMMi40MSAxNy4zNzJsMy4zMTctNC42Wm03LjE5NyA3LjQzN1YxMS4wMmw1LjM1IDEuNzUyIDMuMzE2IDQuNTk4LTguNjY2IDIuODM4WiIvPjwvc3ZnPgo=",
+                  "descriptionMarkdown": "Collects the audit logs of a Pydantic Logfire organization (sign-ins, tokens, projects, invitations and secrets viewed) from the Pydantic Logfire API into Microsoft Sentinel. No Azure Function and no agent are needed.",
+                  "graphQueries": [
+                    {
+                      "metricName": "Audit log",
+                      "legend": "Logfire_Audit_CL",
+                      "baseQuery": "Logfire_Audit_CL"
+                    }
+                  ],
+                  "dataTypes": [
+                    {
+                      "name": "Logfire_Audit_CL",
+                      "lastDataReceivedQuery": "Logfire_Audit_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+                    }
+                  ],
+                  "sampleQueries": [
+                    {
+                      "description": "Latest events: Audit log",
+                      "query": "Logfire_Audit_CL\n| sort by TimeGenerated desc\n| take 100"
+                    }
+                  ],
+                  "connectivityCriteria": [
+                    {
+                      "type": "HasDataConnectors"
+                    }
+                  ],
+                  "availability": {
+                    "status": 1,
+                    "isPreview": true
+                  },
+                  "permissions": {
+                    "resourceProvider": [
+                      {
+                        "provider": "Microsoft.OperationalInsights/workspaces",
+                        "permissionsDisplayText": "Read and Write permissions are required.",
+                        "providerDisplayName": "Workspace",
+                        "scope": "Workspace",
+                        "requiredPermissions": {
+                          "write": true,
+                          "read": true,
+                          "delete": true
+                        }
+                      }
+                    ],
+                    "customs": [
+                      {
+                        "name": "Pydantic Logfire credentials",
+                        "description": "Audit logs need the Logfire Enterprise plan.\n\n1. In the settings of the organization, create an API key with the scope `organization:auditlog`.\n2. Enter the address of your region (`https://api-us.pydantic.dev/api` or `https://api-eu.pydantic.dev/api`) and the key."
+                      }
+                    ]
+                  },
+                  "instructionSteps": [
+                    {
+                      "title": "Connect Pydantic Logfire",
+                      "description": "Audit logs need the Logfire Enterprise plan.\n\n1. In the settings of the organization, create an API key with the scope `organization:auditlog`.\n2. Enter the address of your region (`https://api-us.pydantic.dev/api` or `https://api-eu.pydantic.dev/api`) and the key.",
+                      "instructions": [
+                        {
+                          "type": "Textbox",
+                          "parameters": {
+                            "label": "API URL",
+                            "placeholder": "https://api-us.pydantic.dev/api",
+                            "type": "text",
+                            "name": "apiUrl"
+                          }
+                        },
+                        {
+                          "type": "Textbox",
+                          "parameters": {
+                            "label": "API token",
+                            "placeholder": "API token",
+                            "type": "password",
+                            "name": "apiToken"
+                          }
+                        },
+                        {
+                          "type": "ConnectionToggleButton",
+                          "parameters": {
+                            "connectLabel": "Connect",
+                            "disconnectLabel": "Disconnect",
+                            "name": "toggle"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              },
+              "condition": "[parameters('DeployDataConnector')]"
+            },
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnectorDefinition1')))]",
+              "apiVersion": "2022-01-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "properties": {
+                "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectorDefinitions', variables('_dataConnectorContentIdConnectorDefinition1'))]",
+                "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+                "kind": "DataConnector",
+                "version": "[variables('dataConnectorCCPVersion')]",
+                "source": {
+                  "sourceId": "[variables('_solutionId')]",
+                  "name": "[variables('_solutionName')]",
+                  "kind": "Solution"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-devsecops-integrations/issues"
+                },
+                "dependencies": {
+                  "criteria": [
+                    {
+                      "version": "[variables('dataConnectorCCPVersion')]",
+                      "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+                      "kind": "ResourcesDataConnector"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "LogfireDCR",
+              "apiVersion": "2022-06-01",
+              "type": "Microsoft.Insights/dataCollectionRules",
+              "location": "[parameters('workspace-location')]",
+              "kind": "[variables('blanks')]",
+              "properties": {
+                "dataCollectionEndpointId": "[variables('dataCollectionEndpointId1')]",
+                "streamDeclarations": {
+                  "Custom-Logfire_Audit_CL": {
+                    "columns": [
+                      {
+                        "name": "id",
+                        "type": "string"
+                      },
+                      {
+                        "name": "created_at",
+                        "type": "datetime"
+                      },
+                      {
+                        "name": "organization_name",
+                        "type": "string"
+                      },
+                      {
+                        "name": "project_name",
+                        "type": "string"
+                      },
+                      {
+                        "name": "user_name",
+                        "type": "string"
+                      },
+                      {
+                        "name": "action",
+                        "type": "string"
+                      },
+                      {
+                        "name": "resource_type",
+                        "type": "string"
+                      },
+                      {
+                        "name": "record_id",
+                        "type": "string"
+                      },
+                      {
+                        "name": "ip_address",
+                        "type": "string"
+                      }
+                    ]
+                  }
+                },
+                "destinations": {
+                  "logAnalytics": [
+                    {
+                      "workspaceResourceId": "[variables('workspaceResourceId')]",
+                      "name": "clv2ws1"
+                    }
+                  ]
+                },
+                "dataFlows": [
+                  {
+                    "streams": [
+                      "Custom-Logfire_Audit_CL"
+                    ],
+                    "destinations": [
+                      "clv2ws1"
+                    ],
+                    "transformKql": "source | project TimeGenerated = ['created_at'], AuditId = ['id'], OrganizationName = ['organization_name'], ProjectName = ['project_name'], ActorName = ['user_name'], ActionName = ['action'], ResourceType = ['resource_type'], RecordId = ['record_id'], IpAddress = ['ip_address']",
+                    "outputStream": "Custom-Logfire_Audit_CL"
+                  }
+                ]
+              }
+            },
+            {
+              "name": "Logfire_Audit_CL",
+              "apiVersion": "2022-10-01",
+              "type": "Microsoft.OperationalInsights/workspaces/tables",
+              "location": "[parameters('workspace-location')]",
+              "kind": null,
+              "properties": {
+                "schema": {
+                  "name": "Logfire_Audit_CL",
+                  "description": "Audit logs of a Pydantic Logfire organization, one row per event.",
+                  "columns": [
+                    {
+                      "name": "TimeGenerated",
+                      "type": "datetime",
+                      "description": "Time of the event (UTC)."
+                    },
+                    {
+                      "name": "AuditId",
+                      "type": "string",
+                      "description": "Identifier of the event."
+                    },
+                    {
+                      "name": "OrganizationName",
+                      "type": "string",
+                      "description": "Name of the organization."
+                    },
+                    {
+                      "name": "ProjectName",
+                      "type": "string",
+                      "description": "Name of the project."
+                    },
+                    {
+                      "name": "ActorName",
+                      "type": "string",
+                      "description": "Name of the user."
+                    },
+                    {
+                      "name": "ActionName",
+                      "type": "string",
+                      "description": "Action, such as INSERT or LOGIN."
+                    },
+                    {
+                      "name": "ResourceType",
+                      "type": "string",
+                      "description": "Type of the object concerned, such as read_tokens."
+                    },
+                    {
+                      "name": "RecordId",
+                      "type": "string",
+                      "description": "Identifier of the object concerned."
+                    },
+                    {
+                      "name": "IpAddress",
+                      "type": "string",
+                      "description": "IP address of the user."
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "contentProductId": "[concat(take(variables('_solutionId'), 50),'-','dc','-', uniqueString(concat(variables('_solutionId'),'-','DataConnector','-',variables('_dataConnectorContentIdConnectorDefinition1'),'-', variables('dataConnectorCCPVersion'))))]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "version": "[variables('dataConnectorCCPVersion')]"
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',variables('_dataConnectorContentIdConnectorDefinition1'))]",
+      "apiVersion": "2022-09-01-preview",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectorDefinitions",
+      "location": "[parameters('workspace-location')]",
+      "kind": "Customizable",
+      "properties": {
+        "connectorUiConfig": {
+          "id": "LogfireCCF",
+          "title": "Pydantic Logfire (via Codeless Connector Framework)",
+          "publisher": "Community",
+          "logo": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgd2lkdGg9Ijc1IiBoZWlnaHQ9Ijc1Ij48cGF0aCBmaWxsPSIjRTkyMDYzIiBkPSJtMjMuODI2IDE3LjMxNi00LjIzLTUuODY2LTYuODQ3LTkuNDk2Yy0uMzQ4LS40OC0xLjE1MS0uNDgtMS40OTcgMGwtNi44NDUgOS40OTQtNC4yMzMgNS44NjhhLjkyNS45MjUgMCAwIDAgLjQ2IDEuNDE3bDExLjA3OCAzLjYyNmguMDAyYS45Mi45MiAwIDAgMCAuNTcyIDBoLjAwMmwxMS4wNzctMy42MjZjLjI4LS4wOTIuNS0uMzEuNTktLjU5MmEuOTE2LjkxNiAwIDAgMC0uMTMtLjgyNWguMDAyWk0xMi4wMDEgNC4wN2w0LjQ0IDYuMTU4LTQuMTUyLTEuMzZjLS4wMzItLjAxLS4wNjYtLjAwOC0uMDk4LS4wMTZhLjguOCAwIDAgMC0uMDk2LS4wMTZjLS4wMzItLjAwNC0uMDYyLS4wMTYtLjA5NC0uMDE2cy0uMDYyLjAxMi0uMDk0LjAxNmEuNzQuNzQgMCAwIDAtLjA5Ni4wMTZjLS4wMzIuMDA2LS4wNjYuMDA2LS4wOTYuMDE2TDcuNTkgMTAuMjIxbC0uMDI2LjAwOCA0LjQ0LTYuMTU4aC0uMDAyWm0tNi4yNzMgOC43IDQuODM0LTEuNTgzLjUxNi0uMTY4djkuMTlMMi40MSAxNy4zNzJsMy4zMTctNC42Wm03LjE5NyA3LjQzN1YxMS4wMmw1LjM1IDEuNzUyIDMuMzE2IDQuNTk4LTguNjY2IDIuODM4WiIvPjwvc3ZnPgo=",
+          "descriptionMarkdown": "Collects the audit logs of a Pydantic Logfire organization (sign-ins, tokens, projects, invitations and secrets viewed) from the Pydantic Logfire API into Microsoft Sentinel. No Azure Function and no agent are needed.",
+          "graphQueries": [
+            {
+              "metricName": "Audit log",
+              "legend": "Logfire_Audit_CL",
+              "baseQuery": "Logfire_Audit_CL"
+            }
+          ],
+          "dataTypes": [
+            {
+              "name": "Logfire_Audit_CL",
+              "lastDataReceivedQuery": "Logfire_Audit_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+            }
+          ],
+          "sampleQueries": [
+            {
+              "description": "Latest events: Audit log",
+              "query": "Logfire_Audit_CL\n| sort by TimeGenerated desc\n| take 100"
+            }
+          ],
+          "connectivityCriteria": [
+            {
+              "type": "HasDataConnectors"
+            }
+          ],
+          "availability": {
+            "status": 1,
+            "isPreview": true
+          },
+          "permissions": {
+            "resourceProvider": [
+              {
+                "provider": "Microsoft.OperationalInsights/workspaces",
+                "permissionsDisplayText": "Read and Write permissions are required.",
+                "providerDisplayName": "Workspace",
+                "scope": "Workspace",
+                "requiredPermissions": {
+                  "write": true,
+                  "read": true,
+                  "delete": true
+                }
+              }
+            ],
+            "customs": [
+              {
+                "name": "Pydantic Logfire credentials",
+                "description": "Audit logs need the Logfire Enterprise plan.\n\n1. In the settings of the organization, create an API key with the scope `organization:auditlog`.\n2. Enter the address of your region (`https://api-us.pydantic.dev/api` or `https://api-eu.pydantic.dev/api`) and the key."
+              }
+            ]
+          },
+          "instructionSteps": [
+            {
+              "title": "Connect Pydantic Logfire",
+              "description": "Audit logs need the Logfire Enterprise plan.\n\n1. In the settings of the organization, create an API key with the scope `organization:auditlog`.\n2. Enter the address of your region (`https://api-us.pydantic.dev/api` or `https://api-eu.pydantic.dev/api`) and the key.",
+              "instructions": [
+                {
+                  "type": "Textbox",
+                  "parameters": {
+                    "label": "API URL",
+                    "placeholder": "https://api-us.pydantic.dev/api",
+                    "type": "text",
+                    "name": "apiUrl"
+                  }
+                },
+                {
+                  "type": "Textbox",
+                  "parameters": {
+                    "label": "API token",
+                    "placeholder": "API token",
+                    "type": "password",
+                    "name": "apiToken"
+                  }
+                },
+                {
+                  "type": "ConnectionToggleButton",
+                  "parameters": {
+                    "connectLabel": "Connect",
+                    "disconnectLabel": "Disconnect",
+                    "name": "toggle"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnectorDefinition1')))]",
+      "apiVersion": "2022-01-01-preview",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+      "properties": {
+        "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectorDefinitions', variables('_dataConnectorContentIdConnectorDefinition1'))]",
+        "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+        "kind": "DataConnector",
+        "version": "[variables('dataConnectorCCPVersion')]",
+        "source": {
+          "sourceId": "[variables('_solutionId')]",
+          "name": "[variables('_solutionName')]",
+          "kind": "Solution"
+        },
+        "author": {
+          "name": "Ali Zemour",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Ali Zemour",
+          "email": "ali.zemour@gmail.com",
+          "tier": "Community",
+          "link": "https://github.com/zmour/elastic-devsecops-integrations/issues"
+        },
+        "dependencies": {
+          "criteria": [
+            {
+              "version": "[variables('dataConnectorCCPVersion')]",
+              "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+              "kind": "ResourcesDataConnector"
+            }
+          ]
+        }
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('dataConnectorTemplateNameConnections1'), variables('dataConnectorCCPVersion'))]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+        "displayName": "Pydantic Logfire (via Codeless Connector Framework)",
+        "contentKind": "ResourcesDataConnector",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('dataConnectorCCPVersion')]",
+          "parameters": {
+            "guidValue": {
+              "defaultValue": "[[newGuid()]",
+              "type": "securestring"
+            },
+            "innerWorkspace": {
+              "defaultValue": "[parameters('workspace')]",
+              "type": "securestring"
+            },
+            "connectorDefinitionName": {
+              "defaultValue": "Pydantic Logfire (via Codeless Connector Framework)",
+              "type": "securestring",
+              "minLength": 1
+            },
+            "workspace": {
+              "defaultValue": "[parameters('workspace')]",
+              "type": "securestring"
+            },
+            "dcrConfig": {
+              "defaultValue": {
+                "dataCollectionEndpoint": "data collection Endpoint",
+                "dataCollectionRuleImmutableId": "data collection rule immutableId"
+              },
+              "type": "object"
+            },
+            "apiUrl": {
+              "defaultValue": "apiUrl",
+              "type": "securestring",
+              "minLength": 1
+            },
+            "apiToken": {
+              "defaultValue": "apiToken",
+              "type": "securestring",
+              "minLength": 1
+            }
+          },
+          "variables": {
+            "_dataConnectorContentIdConnections1": "[variables('_dataConnectorContentIdConnections1')]"
+          },
+          "resources": [
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnections1')))]",
+              "apiVersion": "2022-01-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "properties": {
+                "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectors', variables('_dataConnectorContentIdConnections1'))]",
+                "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+                "kind": "ResourcesDataConnector",
+                "version": "[variables('dataConnectorCCPVersion')]",
+                "source": {
+                  "sourceId": "[variables('_solutionId')]",
+                  "name": "[variables('_solutionName')]",
+                  "kind": "Solution"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-devsecops-integrations/issues"
+                }
+              }
+            },
+            {
+              "name": "[[concat(parameters('innerWorkspace'),'/Microsoft.SecurityInsights/', 'LogfireAuditPoller', parameters('guidValue'))]",
+              "apiVersion": "2023-02-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectors",
+              "location": "[parameters('workspace-location')]",
+              "kind": "RestApiPoller",
+              "properties": {
+                "connectorDefinitionName": "LogfireCCF",
+                "dataType": "Logfire_Audit_CL",
+                "dcrConfig": {
+                  "dataCollectionEndpoint": "[[parameters('dcrConfig').dataCollectionEndpoint]",
+                  "dataCollectionRuleImmutableId": "[[parameters('dcrConfig').dataCollectionRuleImmutableId]",
+                  "streamName": "Custom-Logfire_Audit_CL"
+                },
+                "auth": {
+                  "type": "APIKey",
+                  "ApiKey": "[[parameters('apiToken')]",
+                  "ApiKeyName": "Authorization",
+                  "ApiKeyIdentifier": "Bearer"
+                },
+                "request": {
+                  "apiEndpoint": "[[concat(parameters('apiUrl'), '/v1/audit-logs/')]",
+                  "httpMethod": "GET",
+                  "queryWindowInMin": 5,
+                  "queryTimeFormat": "yyyy-MM-ddTHH:mm:ssZ",
+                  "startTimeAttributeName": "start_time",
+                  "endTimeAttributeName": "end_time",
+                  "rateLimitQps": 2,
+                  "retryCount": 3,
+                  "timeoutInSeconds": 60,
+                  "headers": {
+                    "Accept": "application/json"
+                  },
+                  "queryWindowDelayInMin": 10
+                },
+                "response": {
+                  "eventsJsonPaths": [
+                    "$"
+                  ],
+                  "format": "json"
+                },
+                "isActive": true
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "contentProductId": "[concat(take(variables('_solutionId'), 50),'-','rdc','-', uniqueString(concat(variables('_solutionId'),'-','ResourcesDataConnector','-',variables('_dataConnectorContentIdConnections1'),'-', variables('dataConnectorCCPVersion'))))]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "version": "[variables('dataConnectorCCPVersion')]"
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('parserObject1').parserTemplateSpecName1]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "LogfireAuditEvent Data Parser with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('parserObject1').parserVersion1]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "name": "[variables('parserObject1')._parserName1]",
+              "apiVersion": "2025-07-01",
+              "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "eTag": "*",
+                "displayName": "Parser for LogfireAuditEvent",
+                "category": "Microsoft Sentinel Parser",
+                "functionAlias": "LogfireAuditEvent",
+                "query": "Logfire_Audit_CL\n| summarize arg_max(TimeGenerated, *) by AuditId\n| extend Operation = iff(isempty(ResourceType), ActionName, strcat(ResourceType, \".\", ActionName)), EventOriginalUid = AuditId, SrcIpAddr = IpAddress, ActorUsername = ActorName, Object = RecordId, ObjectType = ResourceType\n| extend EventResult = iff(ActionName == \"FAILED_LOGIN\", \"Failure\", \"Success\")\n| extend EventType = case(ActionName in (\"LOGIN\", \"FAILED_LOGIN\", \"SSO_SIGN_IN_ATTEMPT\"), \"Logon\", ActionName == \"LOGOUT\", \"Logoff\", ActionName == \"INSERT\", \"Create\", ActionName in (\"DELETE\", \"REVOKE_INVITATION\"), \"Delete\", ActionName == \"UPDATE\", \"Set\", ActionName in (\"VIEW\", \"VIEW_SECRET\"), \"Read\", \"Other\")\n| extend EventVendor = \"Pydantic Logfire\", EventProduct = \"Pydantic Logfire\", EventSchema = \"AuditEvent\", EventCount = 1\n",
+                "functionParameters": "",
+                "version": 2,
+                "tags": [
+                  {
+                    "name": "description",
+                    "value": ""
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('Parser-', last(split(variables('parserObject1')._parserId1,'/'))))]",
+              "dependsOn": [
+                "[variables('parserObject1')._parserId1]"
+              ],
+              "properties": {
+                "parentId": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'LogfireAuditEvent')]",
+                "contentId": "[variables('parserObject1').parserContentId1]",
+                "kind": "Parser",
+                "version": "[variables('parserObject1').parserVersion1]",
+                "source": {
+                  "name": "Pydantic Logfire",
+                  "kind": "Solution",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-devsecops-integrations/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('parserObject1').parserContentId1]",
+        "contentKind": "Parser",
+        "displayName": "Parser for LogfireAuditEvent",
+        "contentProductId": "[concat(take(variables('_solutionId'),50),'-','pr','-', uniqueString(concat(variables('_solutionId'),'-','Parser','-',variables('parserObject1').parserContentId1,'-', '1.0.0')))]",
+        "id": "[concat(take(variables('_solutionId'),50),'-','pr','-', uniqueString(concat(variables('_solutionId'),'-','Parser','-',variables('parserObject1').parserContentId1,'-', '1.0.0')))]",
+        "version": "[variables('parserObject1').parserVersion1]"
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+      "apiVersion": "2025-07-01",
+      "name": "[variables('parserObject1')._parserName1]",
+      "location": "[parameters('workspace-location')]",
+      "properties": {
+        "eTag": "*",
+        "displayName": "Parser for LogfireAuditEvent",
+        "category": "Microsoft Sentinel Parser",
+        "functionAlias": "LogfireAuditEvent",
+        "query": "Logfire_Audit_CL\n| summarize arg_max(TimeGenerated, *) by AuditId\n| extend Operation = iff(isempty(ResourceType), ActionName, strcat(ResourceType, \".\", ActionName)), EventOriginalUid = AuditId, SrcIpAddr = IpAddress, ActorUsername = ActorName, Object = RecordId, ObjectType = ResourceType\n| extend EventResult = iff(ActionName == \"FAILED_LOGIN\", \"Failure\", \"Success\")\n| extend EventType = case(ActionName in (\"LOGIN\", \"FAILED_LOGIN\", \"SSO_SIGN_IN_ATTEMPT\"), \"Logon\", ActionName == \"LOGOUT\", \"Logoff\", ActionName == \"INSERT\", \"Create\", ActionName in (\"DELETE\", \"REVOKE_INVITATION\"), \"Delete\", ActionName == \"UPDATE\", \"Set\", ActionName in (\"VIEW\", \"VIEW_SECRET\"), \"Read\", \"Other\")\n| extend EventVendor = \"Pydantic Logfire\", EventProduct = \"Pydantic Logfire\", EventSchema = \"AuditEvent\", EventCount = 1\n",
+        "functionParameters": "",
+        "version": 2,
+        "tags": [
+          {
+            "name": "description",
+            "value": ""
+          }
+        ]
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+      "apiVersion": "2022-01-01-preview",
+      "location": "[parameters('workspace-location')]",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('Parser-', last(split(variables('parserObject1')._parserId1,'/'))))]",
+      "dependsOn": [
+        "[variables('parserObject1')._parserId1]"
+      ],
+      "properties": {
+        "parentId": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'LogfireAuditEvent')]",
+        "contentId": "[variables('parserObject1').parserContentId1]",
+        "kind": "Parser",
+        "version": "[variables('parserObject1').parserVersion1]",
+        "source": {
+          "kind": "Solution",
+          "name": "Pydantic Logfire",
+          "sourceId": "[variables('_solutionId')]"
+        },
+        "author": {
+          "name": "Ali Zemour",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Ali Zemour",
+          "email": "ali.zemour@gmail.com",
+          "tier": "Community",
+          "link": "https://github.com/zmour/elastic-devsecops-integrations/issues"
+        }
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('analyticRuleObject1').analyticRuleTemplateSpecName1]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "LogfireReadTokenCreated_AnalyticalRules Analytics Rule with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('analyticRuleObject1').analyticRuleVersion1]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+              "name": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+              "apiVersion": "2023-02-01-preview",
+              "kind": "Scheduled",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "description": "A read token was created. It gives access to the logs and the traces of your applications. Check that the change was requested.",
+                "displayName": "Pydantic Logfire - Read token created",
+                "enabled": false,
+                "query": "LogfireAuditEvent\n| where ResourceType == \"read_tokens\" and ActionName == \"INSERT\"\n| project TimeGenerated, ActorUsername, Operation, ResourceType, RecordId, ProjectName, SrcIpAddr = IpAddress\n",
+                "queryFrequency": "PT1H",
+                "queryPeriod": "PT1H",
+                "severity": "Medium",
+                "suppressionDuration": "PT1H",
+                "suppressionEnabled": false,
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "status": "Available",
+                "requiredDataConnectors": [
+                  {
+                    "connectorId": "LogfireCCF",
+                    "dataTypes": [
+                      "Logfire_Audit_CL"
+                    ]
+                  }
+                ],
+                "tactics": [
+                  "Persistence",
+                  "CredentialAccess"
+                ],
+                "techniques": [
+                  "T1098",
+                  "T1528"
+                ],
+                "entityMappings": [
+                  {
+                    "fieldMappings": [
+                      {
+                        "columnName": "ActorUsername",
+                        "identifier": "Name"
+                      }
+                    ],
+                    "entityType": "Account"
+                  },
+                  {
+                    "fieldMappings": [
+                      {
+                        "columnName": "SrcIpAddr",
+                        "identifier": "Address"
+                      }
+                    ],
+                    "entityType": "IP"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('AnalyticsRule-', last(split(variables('analyticRuleObject1').analyticRuleId1,'/'))))]",
+              "properties": {
+                "description": "Pydantic Logfire Analytics Rule 1",
+                "parentId": "[variables('analyticRuleObject1').analyticRuleId1]",
+                "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+                "kind": "AnalyticsRule",
+                "version": "[variables('analyticRuleObject1').analyticRuleVersion1]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "Pydantic Logfire",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-devsecops-integrations/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+        "contentKind": "AnalyticsRule",
+        "displayName": "Pydantic Logfire - Read token created",
+        "contentProductId": "[variables('analyticRuleObject1')._analyticRulecontentProductId1]",
+        "id": "[variables('analyticRuleObject1')._analyticRulecontentProductId1]",
+        "version": "[variables('analyticRuleObject1').analyticRuleVersion1]"
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('analyticRuleObject2').analyticRuleTemplateSpecName2]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "LogfireSecretViewed_AnalyticalRules Analytics Rule with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('analyticRuleObject2').analyticRuleVersion2]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+              "name": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+              "apiVersion": "2023-02-01-preview",
+              "kind": "Scheduled",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "description": "Somebody displayed a secret in the interface. Check that the access was planned.",
+                "displayName": "Pydantic Logfire - Secret viewed",
+                "enabled": false,
+                "query": "LogfireAuditEvent\n| where ActionName == \"VIEW_SECRET\"\n| project TimeGenerated, ActorUsername, Operation, ResourceType, RecordId, ProjectName, SrcIpAddr = IpAddress\n",
+                "queryFrequency": "PT1H",
+                "queryPeriod": "PT1H",
+                "severity": "Medium",
+                "suppressionDuration": "PT1H",
+                "suppressionEnabled": false,
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "status": "Available",
+                "requiredDataConnectors": [
+                  {
+                    "connectorId": "LogfireCCF",
+                    "dataTypes": [
+                      "Logfire_Audit_CL"
+                    ]
+                  }
+                ],
+                "tactics": [
+                  "CredentialAccess"
+                ],
+                "techniques": [
+                  "T1552"
+                ],
+                "entityMappings": [
+                  {
+                    "fieldMappings": [
+                      {
+                        "columnName": "ActorUsername",
+                        "identifier": "Name"
+                      }
+                    ],
+                    "entityType": "Account"
+                  },
+                  {
+                    "fieldMappings": [
+                      {
+                        "columnName": "SrcIpAddr",
+                        "identifier": "Address"
+                      }
+                    ],
+                    "entityType": "IP"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('AnalyticsRule-', last(split(variables('analyticRuleObject2').analyticRuleId2,'/'))))]",
+              "properties": {
+                "description": "Pydantic Logfire Analytics Rule 2",
+                "parentId": "[variables('analyticRuleObject2').analyticRuleId2]",
+                "contentId": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+                "kind": "AnalyticsRule",
+                "version": "[variables('analyticRuleObject2').analyticRuleVersion2]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "Pydantic Logfire",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-devsecops-integrations/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+        "contentKind": "AnalyticsRule",
+        "displayName": "Pydantic Logfire - Secret viewed",
+        "contentProductId": "[variables('analyticRuleObject2')._analyticRulecontentProductId2]",
+        "id": "[variables('analyticRuleObject2')._analyticRulecontentProductId2]",
+        "version": "[variables('analyticRuleObject2').analyticRuleVersion2]"
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('analyticRuleObject3').analyticRuleTemplateSpecName3]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "LogfireProjectDeleted_AnalyticalRules Analytics Rule with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('analyticRuleObject3').analyticRuleVersion3]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+              "name": "[variables('analyticRuleObject3')._analyticRulecontentId3]",
+              "apiVersion": "2023-02-01-preview",
+              "kind": "Scheduled",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "description": "A project was deleted with its logs. Check that the change was requested.",
+                "displayName": "Pydantic Logfire - Project deleted",
+                "enabled": false,
+                "query": "LogfireAuditEvent\n| where ResourceType == \"projects\" and ActionName == \"DELETE\"\n| project TimeGenerated, ActorUsername, Operation, ResourceType, RecordId, ProjectName, SrcIpAddr = IpAddress\n",
+                "queryFrequency": "PT1H",
+                "queryPeriod": "PT1H",
+                "severity": "High",
+                "suppressionDuration": "PT1H",
+                "suppressionEnabled": false,
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "status": "Available",
+                "requiredDataConnectors": [
+                  {
+                    "connectorId": "LogfireCCF",
+                    "dataTypes": [
+                      "Logfire_Audit_CL"
+                    ]
+                  }
+                ],
+                "tactics": [
+                  "Impact"
+                ],
+                "techniques": [
+                  "T1485"
+                ],
+                "entityMappings": [
+                  {
+                    "fieldMappings": [
+                      {
+                        "columnName": "ActorUsername",
+                        "identifier": "Name"
+                      }
+                    ],
+                    "entityType": "Account"
+                  },
+                  {
+                    "fieldMappings": [
+                      {
+                        "columnName": "SrcIpAddr",
+                        "identifier": "Address"
+                      }
+                    ],
+                    "entityType": "IP"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('AnalyticsRule-', last(split(variables('analyticRuleObject3').analyticRuleId3,'/'))))]",
+              "properties": {
+                "description": "Pydantic Logfire Analytics Rule 3",
+                "parentId": "[variables('analyticRuleObject3').analyticRuleId3]",
+                "contentId": "[variables('analyticRuleObject3')._analyticRulecontentId3]",
+                "kind": "AnalyticsRule",
+                "version": "[variables('analyticRuleObject3').analyticRuleVersion3]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "Pydantic Logfire",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-devsecops-integrations/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('analyticRuleObject3')._analyticRulecontentId3]",
+        "contentKind": "AnalyticsRule",
+        "displayName": "Pydantic Logfire - Project deleted",
+        "contentProductId": "[variables('analyticRuleObject3')._analyticRulecontentProductId3]",
+        "id": "[variables('analyticRuleObject3')._analyticRulecontentProductId3]",
+        "version": "[variables('analyticRuleObject3').analyticRuleVersion3]"
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('analyticRuleObject4').analyticRuleTemplateSpecName4]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "LogfireManyFailedSignInsFromOneIpAddress_AnalyticalRules Analytics Rule with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('analyticRuleObject4').analyticRuleVersion4]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+              "name": "[variables('analyticRuleObject4')._analyticRulecontentId4]",
+              "apiVersion": "2023-02-01-preview",
+              "kind": "Scheduled",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "description": "At least 10 sign-ins failed from the same address in one hour. This is typical of password guessing.",
+                "displayName": "Pydantic Logfire - Many failed sign-ins from one IP address",
+                "enabled": false,
+                "query": "LogfireAuditEvent\n| where ActionName == \"FAILED_LOGIN\" and isnotempty(SrcIpAddr)\n| summarize Failures = count(), Users = make_set(ActorUsername, 50), ActorUsername = take_any(ActorUsername), StartTime = min(TimeGenerated), EndTime = max(TimeGenerated) by SrcIpAddr\n| where Failures >= 10\n",
+                "queryFrequency": "PT1H",
+                "queryPeriod": "PT1H",
+                "severity": "Medium",
+                "suppressionDuration": "PT1H",
+                "suppressionEnabled": false,
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "status": "Available",
+                "requiredDataConnectors": [
+                  {
+                    "connectorId": "LogfireCCF",
+                    "dataTypes": [
+                      "Logfire_Audit_CL"
+                    ]
+                  }
+                ],
+                "tactics": [
+                  "CredentialAccess"
+                ],
+                "techniques": [
+                  "T1110"
+                ],
+                "entityMappings": [
+                  {
+                    "fieldMappings": [
+                      {
+                        "columnName": "ActorUsername",
+                        "identifier": "Name"
+                      }
+                    ],
+                    "entityType": "Account"
+                  },
+                  {
+                    "fieldMappings": [
+                      {
+                        "columnName": "SrcIpAddr",
+                        "identifier": "Address"
+                      }
+                    ],
+                    "entityType": "IP"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('AnalyticsRule-', last(split(variables('analyticRuleObject4').analyticRuleId4,'/'))))]",
+              "properties": {
+                "description": "Pydantic Logfire Analytics Rule 4",
+                "parentId": "[variables('analyticRuleObject4').analyticRuleId4]",
+                "contentId": "[variables('analyticRuleObject4')._analyticRulecontentId4]",
+                "kind": "AnalyticsRule",
+                "version": "[variables('analyticRuleObject4').analyticRuleVersion4]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "Pydantic Logfire",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-devsecops-integrations/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('analyticRuleObject4')._analyticRulecontentId4]",
+        "contentKind": "AnalyticsRule",
+        "displayName": "Pydantic Logfire - Many failed sign-ins from one IP address",
+        "contentProductId": "[variables('analyticRuleObject4')._analyticRulecontentProductId4]",
+        "id": "[variables('analyticRuleObject4')._analyticRulecontentProductId4]",
+        "version": "[variables('analyticRuleObject4').analyticRuleVersion4]"
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('huntingQueryObject1').huntingQueryTemplateSpecName1]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "LogfireNewAddressesByUser_HuntingQueries Hunting Query with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('huntingQueryObject1').huntingQueryVersion1]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.OperationalInsights/savedSearches",
+              "apiVersion": "2025-07-01",
+              "name": "Pydantic_Logfire_Hunting_Query_1",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "eTag": "*",
+                "displayName": "Pydantic Logfire - new addresses by user",
+                "category": "Hunting Queries",
+                "query": "LogfireAuditEvent\n| where isnotempty(IpAddress)\n| summarize FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), Events = count(), Operations = make_set(Operation, 25) by ActorUsername, SrcIpAddr = IpAddress\n| where FirstSeen > ago(1d)\n",
+                "version": 2,
+                "tags": [
+                  {
+                    "name": "description",
+                    "value": "Lists the addresses first seen in the last day for each user."
+                  },
+                  {
+                    "name": "tactics",
+                    "value": "InitialAccess"
+                  },
+                  {
+                    "name": "techniques",
+                    "value": "T1078"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('HuntingQuery-', last(split(resourceId('Microsoft.OperationalInsights/savedSearches', variables('huntingQueryObject1')._huntingQuerycontentId1),'/'))))]",
+              "properties": {
+                "description": "Pydantic Logfire Hunting Query 1",
+                "parentId": "[resourceId('Microsoft.OperationalInsights/savedSearches', variables('huntingQueryObject1')._huntingQuerycontentId1)]",
+                "contentId": "[variables('huntingQueryObject1')._huntingQuerycontentId1]",
+                "kind": "HuntingQuery",
+                "version": "[variables('huntingQueryObject1').huntingQueryVersion1]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "Pydantic Logfire",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-devsecops-integrations/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('huntingQueryObject1')._huntingQuerycontentId1]",
+        "contentKind": "HuntingQuery",
+        "displayName": "Pydantic Logfire - new addresses by user",
+        "contentProductId": "[concat(take(variables('_solutionId'),50),'-','hq','-', uniqueString(concat(variables('_solutionId'),'-','HuntingQuery','-',variables('huntingQueryObject1')._huntingQuerycontentId1,'-', '1.0.0')))]",
+        "id": "[concat(take(variables('_solutionId'),50),'-','hq','-', uniqueString(concat(variables('_solutionId'),'-','HuntingQuery','-',variables('huntingQueryObject1')._huntingQuerycontentId1,'-', '1.0.0')))]",
+        "version": "1.0.0"
+      },
+      "condition": "[parameters('DeployHuntingQuery')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentPackages",
+      "apiVersion": "2023-04-01-preview",
+      "location": "[parameters('workspace-location')]",
+      "properties": {
+        "version": "3.2.2",
+        "kind": "Solution",
+        "contentSchemaVersion": "3.0.0",
+        "displayName": "Pydantic Logfire",
+        "publisherDisplayName": "Ali Zemour",
+        "descriptionHtml": "<p><strong>Note:</strong> Please refer to the following before installing the solution:</p>\n<p>• Review the solution <a href=\"https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/Pydantic%20Logfire/ReleaseNotes.md\">Release Notes</a></p>\n<p>• There may be <a href=\"https://aka.ms/sentinelsolutionsknownissues\">known issues</a> pertaining to this Solution, please refer to them before installing.</p>\n<p>The Pydantic Logfire solution for Microsoft Sentinel collects the audit logs of a Pydantic Logfire organization (sign-ins, tokens, projects, invitations and secrets viewed) through the Codeless Connector Framework (CCF).</p>\n<p><strong>Data Connectors:</strong> 1, <strong>Parsers:</strong> 1, <strong>Analytic Rules:</strong> 4, <strong>Hunting Queries:</strong> 1</p>\n<p><a href=\"https://aka.ms/azuresentinel\">Learn more about Microsoft Sentinel</a> | <a href=\"https://aka.ms/azuresentinelsolutionsdoc\">Learn more about Solutions</a></p>\n",
+        "contentKind": "Solution",
+        "contentProductId": "[variables('_solutioncontentProductId')]",
+        "id": "[variables('_solutioncontentProductId')]",
+        "icon": "<img src=\"https://raw.githubusercontent.com/Azure/Azure-Sentinel/master/Logos/Logfire.svg\" width=\"75px\" height=\"75px\">",
+        "contentId": "[variables('_solutionId')]",
+        "parentId": "[variables('_solutionId')]",
+        "source": {
+          "kind": "Solution",
+          "name": "Pydantic Logfire",
+          "sourceId": "[variables('_solutionId')]"
+        },
+        "author": {
+          "name": "Ali Zemour",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Ali Zemour",
+          "email": "ali.zemour@gmail.com",
+          "tier": "Community",
+          "link": "https://github.com/zmour/elastic-devsecops-integrations/issues"
+        },
+        "dependencies": {
+          "operator": "AND",
+          "criteria": [
+            {
+              "kind": "DataConnector",
+              "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+              "version": "[variables('dataConnectorCCPVersion')]"
+            },
+            {
+              "kind": "Parser",
+              "contentId": "[variables('parserObject1').parserContentId1]",
+              "version": "[variables('parserObject1').parserVersion1]"
+            },
+            {
+              "kind": "AnalyticsRule",
+              "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+              "version": "[variables('analyticRuleObject1').analyticRuleVersion1]"
+            },
+            {
+              "kind": "AnalyticsRule",
+              "contentId": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+              "version": "[variables('analyticRuleObject2').analyticRuleVersion2]"
+            },
+            {
+              "kind": "AnalyticsRule",
+              "contentId": "[variables('analyticRuleObject3')._analyticRulecontentId3]",
+              "version": "[variables('analyticRuleObject3').analyticRuleVersion3]"
+            },
+            {
+              "kind": "AnalyticsRule",
+              "contentId": "[variables('analyticRuleObject4')._analyticRulecontentId4]",
+              "version": "[variables('analyticRuleObject4').analyticRuleVersion4]"
+            },
+            {
+              "kind": "HuntingQuery",
+              "contentId": "[variables('huntingQueryObject1')._huntingQuerycontentId1]",
+              "version": "[variables('huntingQueryObject1').huntingQueryVersion1]"
+            }
+          ]
+        },
+        "firstPublishDate": "2026-12-31",
+        "providers": [
+          "Community"
+        ],
+        "categories": {
+          "domains": [
+            "DevOps",
+            "Application"
+          ]
+        }
+      },
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('_solutionId'))]"
+    }
+  ],
+  "outputs": {}
+}
