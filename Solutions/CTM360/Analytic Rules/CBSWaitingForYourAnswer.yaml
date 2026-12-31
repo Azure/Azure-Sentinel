@@ -1,0 +1,82 @@
+id: 3d8e5b14-92c7-4f6a-8b1d-7e0c5a9f2463
+name: CyberBlindSpot - Incident Waiting for Your Answer
+description: |
+  #DONT_CORR#
+  Identifies CyberBlindspot incidents whose status changes to Member Feedback, for example when CTM360 opens a closed incident again. CTM360 cannot continue without your answer. Later changes do not alert again while the incident waits, unless nothing changed for 14 days. Needs the connector of solution 3.2.2 or later, not the old Azure Functions connector. Incidents that already wait when they are published are reported by the rule CyberBlindSpot - Phishing, Brand Abuse or Data Leak.
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: CTM360CBSConnectorDefinition
+    dataTypes:
+      - CBSLog_AzureV2_CL
+queryFrequency: 1h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Reconnaissance
+  - Discovery
+  - ResourceDevelopment
+  - InitialAccess
+relevantTechniques:
+  - T1592
+  - T1598
+  - T1566
+query: |
+  let Part = (Label:string, Value:string) { iff(isempty(Value), '', strcat(' | ', Label, ': ', Value)) };
+  CBSLog
+  // a run sees rows that were stored after its window, and the next run sees them again: leave them to the next run
+  | where ingestion_time() <= now()
+  | extend Stored = ingestion_time(), IsUpdate = coalesce(column_ifexists('IsUpdate', bool(null)), false), IsWaiting = Status =~ 'member feedback'
+  | summarize arg_max(Stored, *), LastOther = maxif(Stored, not(IsWaiting)), EarlierWaiting = maxif(Stored, IsWaiting and Stored <= ago(1h)), FirstStored = min(Stored), NewRows = countif(not(IsUpdate)), Changes = countif(IsUpdate and IsWaiting and Stored > ago(1h)) by IncidentId
+  | where IsWaiting and Changes > 0
+  | where isnull(EarlierWaiting) or EarlierWaiting < LastOther
+  // without an earlier status, the rule for new incidents already reported it, unless the incident is older than the connection
+  | where isnotnull(LastOther) or (NewRows == 0 and coalesce(EventTime, datetime(2000-01-01)) <= FirstStored - 1d)
+  // all custom details of an alert share 2 KB
+  | extend SubjectUrl = iff(Subject matches regex @'(?i)^https?://', Subject, ''), SubjectDomain = iff(Subject matches regex @'^([\p{L}\p{N}_-]+\.)+\p{L}[\p{L}\p{N}-]+$', Subject, ''), Subject = substring(Subject, 0, 500)
+  | extend AlertSeverity = case(Severity in~ ('critical', 'high'), 'High', Severity =~ 'medium', 'Medium', Severity =~ 'low', 'Low', 'Informational')
+  | extend AlertTitle = strcat(coalesce(IncidentType, 'Incident'), iff(isempty(Subject), '', strcat(' - ', Subject)), iff(isempty(Brand), '', strcat(' - ', Brand)))
+  | extend AlertTitle = iff(string_size(AlertTitle) > 230, strcat(substring(AlertTitle, 0, 75), '...'), AlertTitle)
+  | extend AlertText = strcat('CTM360 waits for your answer to this CyberBlindspot incident: ', coalesce(IncidentType, 'type not given'), Part('CTM360 ID', IncidentId), Part('Subject', Subject), Part('Brand', Brand), Part('Severity set by CTM360', Severity), Part('Course of action', COA), Part('Remarks', substring(Remarks, 0, 600)), Part('Evidence', ExternalLink))
+  | extend NextStep = strcat('1. Open the incident in CyberBlindspot and read what CTM360 asks. 2. ', iff(COA =~ 'takedown', 'Request the takedown (playbook CTM360-RequestTakedown) or close the incident (CTM360-CloseCyberBlindspotIncident).', 'When done, close the incident (playbook CTM360-CloseCyberBlindspotIncident).'))
+  | order by case(Severity =~ 'critical', 0, AlertSeverity == 'High', 1, AlertSeverity == 'Medium', 2, AlertSeverity == 'Low', 3, 4) asc
+  | project TimeGenerated, IncidentId, Subject, SubjectUrl, SubjectDomain, Severity, AlertSeverity, IncidentType, Status, COA, ExternalLink, Brand, Remarks, AlertTitle, AlertText, NextStep
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: P1D
+    matchingMethod: Selected
+    groupByCustomDetails:
+      - CTM360IncidentId
+customDetails:
+  CTM360IncidentId: IncidentId
+  Subject: Subject
+  IncidentType: IncidentType
+  Brand: Brand
+  Status: Status
+  CourseOfAction: COA
+alertDetailsOverride:
+  alertDisplayNameFormat: 'Waiting for you: {{AlertTitle}}'
+  alertDescriptionFormat: '{{AlertText}}'
+  alertSeverityColumnName: AlertSeverity
+  alertDynamicProperties:
+    - alertProperty: AlertLink
+      value: ExternalLink
+    - alertProperty: RemediationSteps
+      value: NextStep
+entityMappings:
+  - entityType: URL
+    fieldMappings:
+      - identifier: Url
+        columnName: SubjectUrl
+  - entityType: DNS
+    fieldMappings:
+      - identifier: DomainName
+        columnName: SubjectDomain
+version: 1.0.0
+kind: Scheduled

@@ -1,17 +1,18 @@
 id: abe1a662-d00d-482e-aa68-9394622ae02e
-name: CyberBlindSpot - Any Issue Detected
-description: Generic alert that triggers when ANY CyberBlindSpot issue/incident is detected in the logs. Extracts nested metadata from RawPayload.
+name: CyberBlindSpot - Phishing, Brand Abuse or Data Leak
+description: |
+  #DONT_CORR#
+  Identifies new CyberBlindspot incidents, such as phishing sites, fake apps, fake ads, brand impersonation and data leaks, with the severity from CyberBlindspot. Updates do not alert again, except from the old Azure Functions connector. To get fewer alerts, change MinimumSeverity in the first line of the query.
 severity: Informational
 status: Available
 requiredDataConnectors:
   - connectorId: CTM360CBSConnectorDefinition
     dataTypes:
-      - CBS_MalwareLogs_AzureV2_CL
-      - CBS_BreachedCredentials_AzureV2_CL
-      - CBS_CompromisedCards_AzureV2_CL
-      - CBS_DomainInfringement_AzureV2_CL
-      - CBS_SubdomainInfringement_AzureV2_CL
       - CBSLog_AzureV2_CL
+queryFrequency: 5m
+queryPeriod: 1d
+triggerOperator: gt
+triggerThreshold: 0
 tactics:
   - Reconnaissance
   - Discovery
@@ -22,27 +23,80 @@ relevantTechniques:
   - T1598
   - T1566
 query: |
+  let MinimumSeverity = 'Informational'; // lowest severity that creates an alert: Critical, High, Medium, Low or Informational
+  let Part = (Label:string, Value:string) { iff(isempty(Value), '', strcat(' | ', Label, ': ', Value)) };
   CBSLog
-  | project TimeGenerated, IncidentId, Subject, Severity, IncidentType, Status, Class, ExternalLink, Brand, FirstSeen, LastSeen, Remarks
+  // a run sees rows that were stored after its window, and the next run sees them again: leave them to the next run
+  | where ingestion_time() <= now()
+  | extend IsRecent = ingestion_time() > ago(5m), IsUpdate = coalesce(column_ifexists('IsUpdate', bool(null)), false)
+  | summarize arg_max(TimeGenerated, *), NewRows = countif(IsRecent and not(IsUpdate)), NewUpdates = countif(IsRecent and IsUpdate), EarlierRows = countif(not(IsRecent)), EarlierLate = countif(not(IsRecent) and IsUpdate and EventTime > ago(1d)) by IncidentId
+  // a finding that CTM360 publishes late arrives only as an update: it is new when it is at most one day old and has no earlier row
+  | where (NewRows > 0 and EarlierLate == 0) or (NewUpdates > 0 and EarlierRows == 0 and EventTime > ago(1d))
+  | where Status !in~ ('resolved', 'closed')
+  | extend SubjectUrl = iff(Subject matches regex @'(?i)^https?://', Subject, ''), SubjectDomain = iff(Subject matches regex @'^([\p{L}\p{N}_-]+\.)+\p{L}[\p{L}\p{N}-]+$', Subject, '')
+  // all custom details of an alert share 2 KB
+  | extend Subject = substring(Subject, 0, 500)
+  | extend AlertSeverity = case(Severity in~ ('critical', 'high'), 'High', Severity =~ 'medium', 'Medium', Severity =~ 'low', 'Low', 'Informational')
+  | extend Rank = case(Severity =~ 'critical', 0, Severity =~ 'high', 1, Severity =~ 'medium', 2, Severity =~ 'low', 3, 4)
+  | where Rank <= case(MinimumSeverity =~ 'critical', 0, MinimumSeverity =~ 'high', 1, MinimumSeverity =~ 'medium', 2, MinimumSeverity =~ 'low', 3, 4)
+  | extend AlertTitle = strcat(coalesce(IncidentType, 'Incident'), iff(isempty(Subject), '', strcat(' - ', Subject)), iff(isempty(Brand), '', strcat(' - ', Brand)))
+  | extend AlertTitle = iff(string_size(AlertTitle) > 230, strcat(substring(AlertTitle, 0, 75), '...'), AlertTitle)
+  // the first remark of an incident is often only its ID
+  | extend RemarkText = iff(isempty(trim(@'[\s\p{P}]+', replace_string(Remarks, IncidentId, ''))), '', Remarks)
+  | extend AlertText = strcat('CyberBlindspot reported a new incident: ', coalesce(IncidentType, 'type not given'), Part('Subject', Subject), Part('Brand', Brand), Part('Severity set by CTM360', Severity), Part('Status', Status), Part('Course of action', COA), Part('Remarks', substring(RemarkText, 0, 600)), Part('First seen', FirstSeen), Part('Evidence', ExternalLink))
+  | extend WaitingOnYou = Status =~ 'member feedback'
+  | extend NextStep = strcat('1. ', case(
+      IncidentType contains 'credential', 'Find the exposed accounts in the evidence and reset their passwords',
+      IncidentType contains 'exposed email', 'Warn the owner of the address about phishing, and reset the password if one is exposed',
+      IncidentType contains 'email', 'Block the sender on your mail gateway and warn your users',
+      IncidentType contains 'card', 'Block the cards that the evidence shows',
+      IncidentType contains 'phish' or IncidentType has_any ('twin', 'scam'), 'Block the URL on your mail and web gateways',
+      IncidentType contains 'domain', 'Block the domain on your mail and web gateways',
+      IncidentType has 'app', 'Check if your company published this app, and warn your users if it did not',
+      IncidentType contains 'leak', 'Check which data is exposed, and change every password or key in it',
+      IncidentType has 'job', 'Ask your HR team if this job posting is real',
+      IncidentType contains 'impersonation' or IncidentType has_any ('fake', 'abuse', 'association'), 'Confirm that the profile, page or ad is not yours',
+      'Open the incident in CyberBlindspot and check the evidence'), '.', case(
+      WaitingOnYou and COA =~ 'takedown', ' 2. CTM360 waits for your answer: request the takedown (playbook CTM360-RequestTakedown) or close the incident (CTM360-CloseCyberBlindspotIncident).',
+      WaitingOnYou, ' 2. CTM360 waits for your answer: when done, close the incident (playbook CTM360-CloseCyberBlindspotIncident).',
+      ' 2. Follow the incident in CyberBlindspot.'))
+  | order by Rank asc
+  | project TimeGenerated, IncidentId, Subject, SubjectUrl, SubjectDomain, Severity, AlertSeverity, IncidentType, Status, Class, COA, ExternalLink, Brand, FirstSeen, LastSeen, Remarks, AlertTitle, AlertText, NextStep
 eventGroupingSettings:
   aggregationKind: AlertPerResult
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: P1D
+    matchingMethod: Selected
+    groupByCustomDetails:
+      - CTM360IncidentId
 customDetails:
+  CTM360IncidentId: IncidentId
   Subject: Subject
   IncidentType: IncidentType
   Brand: Brand
+  Status: Status
+  CourseOfAction: COA
 alertDetailsOverride:
-  alertDisplayNameFormat: CyberBlindSpot Alert - {{IncidentType}} on {{Subject}} - {{Brand}}
-  alertDescriptionFormat: Type {{IncidentType}} | Subject {{Subject}} | Severity {{Severity}} 
+  alertDisplayNameFormat: 'CyberBlindspot: {{AlertTitle}}'
+  alertDescriptionFormat: '{{AlertText}}'
+  alertSeverityColumnName: AlertSeverity
+  alertDynamicProperties:
+    - alertProperty: AlertLink
+      value: ExternalLink
+    - alertProperty: RemediationSteps
+      value: NextStep
 entityMappings:
   - entityType: URL
     fieldMappings:
       - identifier: Url
-        columnName: Subject
+        columnName: SubjectUrl
+  - entityType: DNS
+    fieldMappings:
+      - identifier: DomainName
+        columnName: SubjectDomain
+version: 1.2.0
 kind: Scheduled
-queryFrequency: 5m
-queryPeriod: 5m
-triggerOperator: GreaterThan
-triggerThreshold: 0
-suppressionDuration: PT5H
-suppressionEnabled: false
-version: 1.0.0

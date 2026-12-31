@@ -1,0 +1,49 @@
+id: 6a0c6c5e-7a53-4f0a-8a1e-0b0d2a9f8e02
+name: CTM360 - DNS lookups of domains that imitate your brand
+description: |
+  Searches your DNS logs for lookups of the domains, subdomains and gambling sites that CyberBlindspot reported against your brands, and of their subdomains. Uses every DNS source that ASIM normalizes. Choose a time range that includes the report.
+requiredDataConnectors:
+  - connectorId: CTM360CBSConnectorDefinition
+    dataTypes:
+      - CBS_DomainInfringement_AzureV2_CL
+      - CBS_SubdomainInfringement_AzureV2_CL
+      - CBS_GamblingSites_CL
+  - connectorId: DNS
+    dataTypes:
+      - DnsEvents
+tactics:
+  - InitialAccess
+relevantTechniques:
+  - T1566
+query: |
+  // ends at a path: a lookup of a shared site such as sites.example.com says nothing about one page on it
+  let DomainPattern = @'^(?:[a-z][a-z0-9+.-]*://)?([^/?#:@\s]+)\.?(?::\d+)?/?$';
+  let Reported = materialize(union isfuzzy=true
+      (CBS_DomainInfringement | project TimeGenerated, Id, Value = Subject, Status, IncidentStatus, Source = 'Domain infringement', ExternalLink),
+      (CBS_SubdomainInfringement | project TimeGenerated, Id, Value = Subject, Status, IncidentStatus, Source = 'Subdomain infringement', ExternalLink),
+      (CBS_GamblingSites_CL | project TimeGenerated, Id, Value = SiteUrl, Status, IncidentStatus = '', Source = 'Gambling site', ExternalLink)
+    | summarize arg_max(TimeGenerated, *) by Source, Id
+    | where Status !in~ ('disregarded', 'resolved', 'closed') and IncidentStatus !in~ ('resolved', 'closed')
+    | extend Domain = trim_end(@'\.', extract(DomainPattern, 1, tolower(Value)))
+    | where Domain contains '.'
+    | summarize Source = take_any(Source), ExternalLink = take_any(ExternalLink) by Domain);
+  // with an empty list the DNS function would read all DNS logs
+  let Domains = toscalar(Reported | summarize List = make_set(Domain, 10000) | project iff(array_length(List) == 0, dynamic(['none.invalid']), List));
+  _Im_Dns(domain_has_any = Domains)
+  | summarize FirstLookup = min(TimeGenerated), LastLookup = max(TimeGenerated), Lookups = count() by Query = tolower(trim_end(@'\.', DnsQuery)), SrcIpAddr
+  | extend Labels = split(Query, '.')
+  | mv-expand Level = range(0, array_length(Labels) - 2) to typeof(long)
+  | extend Domain = strcat_array(array_slice(Labels, Level, -1), '.')
+  | join kind=inner Reported on Domain
+  | summarize FirstLookup = min(FirstLookup), LastLookup = max(LastLookup), Lookups = sum(Lookups), Names = make_set(Query, 50), Clients = make_set(SrcIpAddr, 50), ClientIP = take_any(SrcIpAddr) by Domain, Source, ExternalLink
+  | order by Lookups desc
+entityMappings:
+  - entityType: DNS
+    fieldMappings:
+      - identifier: DomainName
+        columnName: Domain
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: ClientIP
+version: 1.1.0

@@ -1,0 +1,83 @@
+id: 7e3e129c-2b1b-4558-af18-e38d410bec8e
+name: CyberBlindSpot - Domain Imitating Your Brand
+description: |
+  #DONT_CORR#
+  Identifies domains and subdomains that CyberBlindspot reports as an imitation of your brand, with the severity that CyberBlindspot gave them. Disregarded and closed findings are left out.
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: CTM360CBSConnectorDefinition
+    dataTypes:
+      - CBS_DomainInfringement_AzureV2_CL
+      - CBS_SubdomainInfringement_AzureV2_CL
+queryFrequency: 5m
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - ResourceDevelopment
+  - InitialAccess
+relevantTechniques:
+  - T1583
+  - T1566
+query: |
+  // a run sees rows that were stored after its window, and the next run sees them again: leave them to the next run
+  let Part = (Label:string, Value:string) { iff(isempty(Value), '', strcat(' | ', Label, ': ', Value)) };
+  union
+      (CBS_DomainInfringement
+      | where ingestion_time() > ago(5m) and ingestion_time() <= now()
+      | project TimeGenerated, Kind = 'Domain', Id, Subject, Severity, Status, IncidentStatus, Risks, ExternalLink, Brand),
+      (CBS_SubdomainInfringement
+      | where ingestion_time() > ago(5m) and ingestion_time() <= now()
+      | project TimeGenerated, Kind = 'Subdomain', Id, Subject, Severity, Status, IncidentStatus, Risks, ExternalLink, Brand)
+  | summarize arg_max(TimeGenerated, *) by Kind, Id
+  | where Status !in~ ('disregarded', 'resolved', 'closed') and IncidentStatus !in~ ('resolved', 'closed')
+  | extend SubjectUrl = iff(Subject matches regex @'(?i)^https?://', Subject, ''), SubjectDomain = iff(Subject matches regex @'^([\p{L}\p{N}_-]+\.)+\p{L}[\p{L}\p{N}-]+$', Subject, '')
+  | extend AlertSeverity = case(Severity in~ ('critical', 'high'), 'High', Severity =~ 'medium', 'Medium', Severity =~ 'low', 'Low', 'Informational')
+  | extend Rank = case(Severity =~ 'critical', 0, Severity =~ 'high', 1, Severity =~ 'medium', 2, Severity =~ 'low', 3, 4)
+  // all custom details of an alert share 2 KB
+  | extend Subject = substring(Subject, 0, 500), RiskList = substring(strcat_array(Risks, ', '), 0, 500)
+  | extend AlertTitle = strcat(Kind, ' imitating your brand - ', coalesce(Subject, Id))
+  | extend AlertTitle = iff(string_size(AlertTitle) > 230, strcat(substring(AlertTitle, 0, 75), '...'), AlertTitle)
+  | extend AlertText = strcat('CyberBlindspot reported an imitation of ', coalesce(Brand, 'your brand'), Part(Kind, Subject), Part('Severity set by CTM360', Severity), Part('Status', Status), Part('Risks', RiskList), Part('Evidence', ExternalLink))
+  | extend NextStep = '1. Block the domain on your mail and web gateways. 2. Find visitors with the hunting query for DNS lookups of domains that imitate your brand. 3. Open the finding in CyberBlindspot and decide on a takedown.'
+  | order by Rank asc
+  | project-away Rank
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: P1D
+    matchingMethod: Selected
+    groupByCustomDetails:
+      - FindingId
+customDetails:
+  FindingId: Id
+  Subject: Subject
+  Kind: Kind
+  Status: Status
+  Brand: Brand
+  Risks: RiskList
+alertDetailsOverride:
+  alertDisplayNameFormat: '{{AlertTitle}}'
+  alertDescriptionFormat: '{{AlertText}}'
+  alertSeverityColumnName: AlertSeverity
+  alertDynamicProperties:
+    - alertProperty: AlertLink
+      value: ExternalLink
+    - alertProperty: RemediationSteps
+      value: NextStep
+entityMappings:
+  - entityType: DNS
+    fieldMappings:
+      - identifier: DomainName
+        columnName: SubjectDomain
+  - entityType: URL
+    fieldMappings:
+      - identifier: Url
+        columnName: SubjectUrl
+version: 1.1.0
+kind: Scheduled

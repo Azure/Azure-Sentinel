@@ -1,0 +1,69 @@
+id: ea6dab13-a9ba-4f09-9ce0-39078d9dc7c3
+name: CyberBlindSpot - Compromised Payment Card
+description: |
+  #DONT_CORR#
+  Identifies payment cards that CyberBlindspot found in stolen data, one alert for each card. The alert shows the masked card number. The full number is only in the table and the workbook.
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: CTM360CBSConnectorDefinition
+    dataTypes:
+      - CBS_CompromisedCards_AzureV2_CL
+queryFrequency: 5m
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - CredentialAccess
+relevantTechniques:
+  - T1555
+query: |
+  // a run sees rows that were stored after its window, and the next run sees them again: leave them to the next run
+  let Part = (Label:string, Value:string) { iff(isempty(Value), '', strcat(' | ', Label, ': ', Value)) };
+  CBS_CompromisedCards
+  | where ingestion_time() > ago(5m) and ingestion_time() <= now()
+  | summarize arg_max(TimeGenerated, *) by Id
+  | where Status !in~ ('resolved', 'closed')
+  | extend Severity = coalesce(Severity, 'Medium')
+  | extend AlertSeverity = case(Severity in~ ('critical', 'high'), 'High', Severity =~ 'medium', 'Medium', Severity =~ 'low', 'Low', 'Informational')
+  | extend Rank = case(Severity =~ 'critical', 0, Severity =~ 'high', 1, Severity =~ 'medium', 2, Severity =~ 'low', 3, 4)
+  // CTM360 often sends no website: the link to the finding is then the entity
+  | extend EntityUrl = iff(Website matches regex @'(?i)^https?://', Website, ExternalLink)
+  | extend AlertTitle = coalesce(MaskedCardNumber, strcat('finding ', Id))
+  // Azure reads the description as Markdown, where ****** disappears
+  | extend AlertText = strcat('CyberBlindspot found a payment card in stolen data', Part('Card', replace_string(MaskedCardNumber, '*', 'X')), Part('Brand', Brand), Part('Severity', Severity), Part('Status', Status), Part('Website', Website), Part('Evidence', ExternalLink))
+  | extend NextStep = strcat('1. Get the full card number in Logs: CBS_CompromisedCards | where Id == "', Id, '" | project CardNumber. 2. Block the card and issue a new one. 3. Check its recent transactions for fraud. 4. Tell the card holder.')
+  | order by Rank asc
+  | project TimeGenerated, Id, MaskedCardNumber, EntityUrl, Severity, AlertSeverity, Status, ExternalLink, Brand, AlertTitle, AlertText, NextStep
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: P1D
+    matchingMethod: Selected
+    groupByCustomDetails:
+      - FindingId
+customDetails:
+  FindingId: Id
+  MaskedCardNumber: MaskedCardNumber
+  Status: Status
+  Brand: Brand
+alertDetailsOverride:
+  alertDisplayNameFormat: 'Compromised payment card - {{AlertTitle}}'
+  alertDescriptionFormat: '{{AlertText}}'
+  alertSeverityColumnName: AlertSeverity
+  alertDynamicProperties:
+    - alertProperty: AlertLink
+      value: ExternalLink
+    - alertProperty: RemediationSteps
+      value: NextStep
+entityMappings:
+  - entityType: URL
+    fieldMappings:
+      - identifier: Url
+        columnName: EntityUrl
+version: 1.1.0
+kind: Scheduled

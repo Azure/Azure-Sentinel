@@ -1,6 +1,6 @@
 [
   {
-    "name": "CTM360CBSIncidents",
+    "name": "[[concat(parameters('innerWorkspace'), '/Microsoft.SecurityInsights/', 'CTM360CBSIncidents', uniqueString(parameters('connectionName')))]",
     "apiVersion": "2023-12-01-preview",
     "type": "Microsoft.SecurityInsights/dataConnectors",
     "location": "{{location}}",
@@ -8,6 +8,9 @@
     "properties": {
       "connectorDefinitionName": "CTM360CBSConnectorDefinition",
       "dataType": "CBSLog_AzureV2_CL",
+      "addOnAttributes": {
+        "connectionName": "[[parameters('connectionName')]"
+      },
       "auth": {
         "type": "APIKey",
         "ApiKey": "[[parameters('apiKey')]",
@@ -15,22 +18,29 @@
         "IsApiKeyInPostPayload": false
       },
       "request": {
-        "apiEndpoint": "https://cbs.ctm360.com/api/v2/sentinel",
+        "apiEndpoint": "https://cbs.ctm360.com/api/v2/incidents/xsoar",
         "httpMethod": "GET",
         "queryTimeFormat": "UnixTimestampInMills",
         "queryWindowInMin": 5,
-        "retryCount": 3,
-        "timeoutInSeconds": 60,
-        "headers": {
-          "accept": "application/json"
-        },
+        "queryWindowDelayInMin": 10,
         "queryParameters": {
           "date_from": "{_QueryWindowStartTime}",
           "date_to": "{_QueryWindowEndTime}",
           "module_type": "incidents",
-          "max_hits": "10000"
+          "order": "asc",
+          "max_hits": "200",
+          "paginate": "search_after"
         },
-        "rateLimitQPS": 2
+        "retryCount": 3,
+        "timeoutInSeconds": 60,
+        "rateLimitQPS": 2,
+        "headers": {
+          "Accept": "application/json",
+          "User-Agent": "CTM360-Sentinel/3.2.2 (Microsoft Sentinel integration)",
+          "X-Integration": "ctm360-sentinel",
+          "X-Integration-Version": "3.2.2",
+          "X-Integration-Platform": "microsoft-sentinel"
+        }
       },
       "response": {
         "eventsJsonPaths": [
@@ -42,18 +52,27 @@
         "dataCollectionEndpoint": "{{dataCollectionEndpoint}}",
         "dataCollectionRuleImmutableId": "{{dataCollectionRuleImmutableId}}",
         "streamName": "Custom-CBSLog_Azure_1_CL"
+      },
+      "paging": {
+        "pagingType": "NextPageToken",
+        "nextPageParaName": "cursor",
+        "nextPageTokenJsonPath": "$.next_cursor",
+        "hasNextFlagJsonPath": "$.has_more"
       }
     }
   },
   {
-    "name": "CTM360CBSMalwareLogs",
+    "name": "[[concat(parameters('innerWorkspace'), '/Microsoft.SecurityInsights/', 'CTM360CBSIncidentUpdates', uniqueString(parameters('connectionName')))]",
     "apiVersion": "2023-12-01-preview",
     "type": "Microsoft.SecurityInsights/dataConnectors",
     "location": "{{location}}",
     "kind": "RestApiPoller",
     "properties": {
       "connectorDefinitionName": "CTM360CBSConnectorDefinition",
-      "dataType": "CBS_MalwareLogs_AzureV2_CL",
+      "dataType": "CBSLog_AzureV2_CL",
+      "addOnAttributes": {
+        "connectionName": "[[parameters('connectionName')]"
+      },
       "auth": {
         "type": "APIKey",
         "ApiKey": "[[parameters('apiKey')]",
@@ -61,22 +80,82 @@
         "IsApiKeyInPostPayload": false
       },
       "request": {
-        "apiEndpoint": "https://cbs.ctm360.com/api/v2/sentinel",
+        "apiEndpoint": "https://cbs.ctm360.com/api/v2/incidents",
+        "httpMethod": "GET",
+        "queryTimeFormat": "dd-MM-yyyy HH:mm",
+        "queryWindowInMin": 5,
+        "queryWindowDelayInMin": 10,
+        "queryParameters": {
+          "date_field": "updated_date",
+          "date_from": "{_QueryWindowStartTime}",
+          "date_to": "{_QueryWindowEndTime}"
+        },
+        "retryCount": 3,
+        "timeoutInSeconds": 60,
+        "rateLimitQPS": 2,
+        "headers": {
+          "Accept": "application/json",
+          "User-Agent": "CTM360-Sentinel/3.2.2 (Microsoft Sentinel integration)",
+          "X-Integration": "ctm360-sentinel",
+          "X-Integration-Version": "3.2.2",
+          "X-Integration-Platform": "microsoft-sentinel"
+        }
+      },
+      "response": {
+        "eventsJsonPaths": [
+          "$.incident_list"
+        ],
+        "format": "json"
+      },
+      "dcrConfig": {
+        "dataCollectionEndpoint": "{{dataCollectionEndpoint}}",
+        "dataCollectionRuleImmutableId": "{{dataCollectionRuleImmutableId}}",
+        "streamName": "Custom-CBSLog_Updates_CL"
+      }
+    }
+  },
+  {
+    "name": "[[concat(parameters('innerWorkspace'), '/Microsoft.SecurityInsights/', 'CTM360CBSMalwareLogs', uniqueString(parameters('connectionName')))]",
+    "apiVersion": "2023-12-01-preview",
+    "type": "Microsoft.SecurityInsights/dataConnectors",
+    "location": "{{location}}",
+    "kind": "RestApiPoller",
+    "properties": {
+      "connectorDefinitionName": "CTM360CBSConnectorDefinition",
+      "dataType": "CBS_MalwareLogs_AzureV2_CL",
+      "addOnAttributes": {
+        "connectionName": "[[parameters('connectionName')]"
+      },
+      "auth": {
+        "type": "APIKey",
+        "ApiKey": "[[parameters('apiKey')]",
+        "ApiKeyName": "api-key",
+        "IsApiKeyInPostPayload": false
+      },
+      "request": {
+        "apiEndpoint": "https://cbs.ctm360.com/api/v2/incidents/xsoar",
         "httpMethod": "GET",
         "queryTimeFormat": "UnixTimestampInMills",
         "queryWindowInMin": 5,
-        "retryCount": 3,
-        "timeoutInSeconds": 60,
-        "headers": {
-          "accept": "application/json"
-        },
+        "queryWindowDelayInMin": 10,
         "queryParameters": {
           "date_from": "{_QueryWindowStartTime}",
           "date_to": "{_QueryWindowEndTime}",
           "module_type": "malware_logs",
-          "max_hits": "10000"
+          "order": "asc",
+          "max_hits": "200",
+          "paginate": "search_after"
         },
-        "rateLimitQPS": 2
+        "retryCount": 3,
+        "timeoutInSeconds": 60,
+        "rateLimitQPS": 2,
+        "headers": {
+          "Accept": "application/json",
+          "User-Agent": "CTM360-Sentinel/3.2.2 (Microsoft Sentinel integration)",
+          "X-Integration": "ctm360-sentinel",
+          "X-Integration-Version": "3.2.2",
+          "X-Integration-Platform": "microsoft-sentinel"
+        }
       },
       "response": {
         "eventsJsonPaths": [
@@ -88,11 +167,17 @@
         "dataCollectionEndpoint": "{{dataCollectionEndpoint}}",
         "dataCollectionRuleImmutableId": "{{dataCollectionRuleImmutableId}}",
         "streamName": "Custom-CBS_MalwareLogs_CL"
+      },
+      "paging": {
+        "pagingType": "NextPageToken",
+        "nextPageParaName": "cursor",
+        "nextPageTokenJsonPath": "$.next_cursor",
+        "hasNextFlagJsonPath": "$.has_more"
       }
     }
   },
   {
-    "name": "CTM360CBSBreachedCredentials",
+    "name": "[[concat(parameters('innerWorkspace'), '/Microsoft.SecurityInsights/', 'CTM360CBSBreachedCredentials', uniqueString(parameters('connectionName')))]",
     "apiVersion": "2023-12-01-preview",
     "type": "Microsoft.SecurityInsights/dataConnectors",
     "location": "{{location}}",
@@ -100,6 +185,9 @@
     "properties": {
       "connectorDefinitionName": "CTM360CBSConnectorDefinition",
       "dataType": "CBS_BreachedCredentials_AzureV2_CL",
+      "addOnAttributes": {
+        "connectionName": "[[parameters('connectionName')]"
+      },
       "auth": {
         "type": "APIKey",
         "ApiKey": "[[parameters('apiKey')]",
@@ -107,22 +195,29 @@
         "IsApiKeyInPostPayload": false
       },
       "request": {
-        "apiEndpoint": "https://cbs.ctm360.com/api/v2/sentinel",
+        "apiEndpoint": "https://cbs.ctm360.com/api/v2/incidents/xsoar",
         "httpMethod": "GET",
         "queryTimeFormat": "UnixTimestampInMills",
         "queryWindowInMin": 5,
-        "retryCount": 3,
-        "timeoutInSeconds": 60,
-        "headers": {
-          "accept": "application/json"
-        },
+        "queryWindowDelayInMin": 10,
         "queryParameters": {
           "date_from": "{_QueryWindowStartTime}",
           "date_to": "{_QueryWindowEndTime}",
           "module_type": "breached_credentials",
-          "max_hits": "10000"
+          "order": "asc",
+          "max_hits": "200",
+          "paginate": "search_after"
         },
-        "rateLimitQPS": 2
+        "retryCount": 3,
+        "timeoutInSeconds": 60,
+        "rateLimitQPS": 2,
+        "headers": {
+          "Accept": "application/json",
+          "User-Agent": "CTM360-Sentinel/3.2.2 (Microsoft Sentinel integration)",
+          "X-Integration": "ctm360-sentinel",
+          "X-Integration-Version": "3.2.2",
+          "X-Integration-Platform": "microsoft-sentinel"
+        }
       },
       "response": {
         "eventsJsonPaths": [
@@ -134,11 +229,17 @@
         "dataCollectionEndpoint": "{{dataCollectionEndpoint}}",
         "dataCollectionRuleImmutableId": "{{dataCollectionRuleImmutableId}}",
         "streamName": "Custom-CBS_BreachedCredentials_CL"
+      },
+      "paging": {
+        "pagingType": "NextPageToken",
+        "nextPageParaName": "cursor",
+        "nextPageTokenJsonPath": "$.next_cursor",
+        "hasNextFlagJsonPath": "$.has_more"
       }
     }
   },
   {
-    "name": "CTM360CBSCompromisedCards",
+    "name": "[[concat(parameters('innerWorkspace'), '/Microsoft.SecurityInsights/', 'CTM360CBSCompromisedCards', uniqueString(parameters('connectionName')))]",
     "apiVersion": "2023-12-01-preview",
     "type": "Microsoft.SecurityInsights/dataConnectors",
     "location": "{{location}}",
@@ -146,6 +247,9 @@
     "properties": {
       "connectorDefinitionName": "CTM360CBSConnectorDefinition",
       "dataType": "CBS_CompromisedCards_AzureV2_CL",
+      "addOnAttributes": {
+        "connectionName": "[[parameters('connectionName')]"
+      },
       "auth": {
         "type": "APIKey",
         "ApiKey": "[[parameters('apiKey')]",
@@ -153,22 +257,29 @@
         "IsApiKeyInPostPayload": false
       },
       "request": {
-        "apiEndpoint": "https://cbs.ctm360.com/api/v2/sentinel",
+        "apiEndpoint": "https://cbs.ctm360.com/api/v2/incidents/xsoar",
         "httpMethod": "GET",
         "queryTimeFormat": "UnixTimestampInMills",
         "queryWindowInMin": 5,
-        "retryCount": 3,
-        "timeoutInSeconds": 60,
-        "headers": {
-          "accept": "application/json"
-        },
+        "queryWindowDelayInMin": 10,
         "queryParameters": {
           "date_from": "{_QueryWindowStartTime}",
           "date_to": "{_QueryWindowEndTime}",
           "module_type": "compromised_cards",
-          "max_hits": "10000"
+          "order": "asc",
+          "max_hits": "200",
+          "paginate": "search_after"
         },
-        "rateLimitQPS": 2
+        "retryCount": 3,
+        "timeoutInSeconds": 60,
+        "rateLimitQPS": 2,
+        "headers": {
+          "Accept": "application/json",
+          "User-Agent": "CTM360-Sentinel/3.2.2 (Microsoft Sentinel integration)",
+          "X-Integration": "ctm360-sentinel",
+          "X-Integration-Version": "3.2.2",
+          "X-Integration-Platform": "microsoft-sentinel"
+        }
       },
       "response": {
         "eventsJsonPaths": [
@@ -180,11 +291,17 @@
         "dataCollectionEndpoint": "{{dataCollectionEndpoint}}",
         "dataCollectionRuleImmutableId": "{{dataCollectionRuleImmutableId}}",
         "streamName": "Custom-CBS_CompromisedCards_CL"
+      },
+      "paging": {
+        "pagingType": "NextPageToken",
+        "nextPageParaName": "cursor",
+        "nextPageTokenJsonPath": "$.next_cursor",
+        "hasNextFlagJsonPath": "$.has_more"
       }
     }
   },
   {
-    "name": "CTM360CBSDomainInfringement",
+    "name": "[[concat(parameters('innerWorkspace'), '/Microsoft.SecurityInsights/', 'CTM360CBSDomainInfringement', uniqueString(parameters('connectionName')))]",
     "apiVersion": "2023-12-01-preview",
     "type": "Microsoft.SecurityInsights/dataConnectors",
     "location": "{{location}}",
@@ -192,6 +309,9 @@
     "properties": {
       "connectorDefinitionName": "CTM360CBSConnectorDefinition",
       "dataType": "CBS_DomainInfringement_AzureV2_CL",
+      "addOnAttributes": {
+        "connectionName": "[[parameters('connectionName')]"
+      },
       "auth": {
         "type": "APIKey",
         "ApiKey": "[[parameters('apiKey')]",
@@ -199,24 +319,29 @@
         "IsApiKeyInPostPayload": false
       },
       "request": {
-        "apiEndpoint": "https://cbs.ctm360.com/api/v2/sentinel",
+        "apiEndpoint": "https://cbs.ctm360.com/api/v2/incidents/xsoar",
         "httpMethod": "GET",
         "queryTimeFormat": "UnixTimestampInMills",
         "queryWindowInMin": 5,
-        "retryCount": 3,
-        "timeoutInSeconds": 60,
-        "headers": {
-          "accept": "application/json"
-        },
+        "queryWindowDelayInMin": 10,
         "queryParameters": {
           "date_from": "{_QueryWindowStartTime}",
           "date_to": "{_QueryWindowEndTime}",
           "module_type": "domain_infringement",
-          "max_hits": "10000",
-          "risk_score_min": "0",
-          "risk_score_max": "100"
+          "order": "asc",
+          "max_hits": "200",
+          "paginate": "search_after"
         },
-        "rateLimitQPS": 2
+        "retryCount": 3,
+        "timeoutInSeconds": 60,
+        "rateLimitQPS": 2,
+        "headers": {
+          "Accept": "application/json",
+          "User-Agent": "CTM360-Sentinel/3.2.2 (Microsoft Sentinel integration)",
+          "X-Integration": "ctm360-sentinel",
+          "X-Integration-Version": "3.2.2",
+          "X-Integration-Platform": "microsoft-sentinel"
+        }
       },
       "response": {
         "eventsJsonPaths": [
@@ -228,11 +353,17 @@
         "dataCollectionEndpoint": "{{dataCollectionEndpoint}}",
         "dataCollectionRuleImmutableId": "{{dataCollectionRuleImmutableId}}",
         "streamName": "Custom-CBS_DomainInfringement_CL"
+      },
+      "paging": {
+        "pagingType": "NextPageToken",
+        "nextPageParaName": "cursor",
+        "nextPageTokenJsonPath": "$.next_cursor",
+        "hasNextFlagJsonPath": "$.has_more"
       }
     }
   },
   {
-    "name": "CTM360CBSSubdomainInfringement",
+    "name": "[[concat(parameters('innerWorkspace'), '/Microsoft.SecurityInsights/', 'CTM360CBSSubdomainInfringement', uniqueString(parameters('connectionName')))]",
     "apiVersion": "2023-12-01-preview",
     "type": "Microsoft.SecurityInsights/dataConnectors",
     "location": "{{location}}",
@@ -240,6 +371,9 @@
     "properties": {
       "connectorDefinitionName": "CTM360CBSConnectorDefinition",
       "dataType": "CBS_SubdomainInfringement_AzureV2_CL",
+      "addOnAttributes": {
+        "connectionName": "[[parameters('connectionName')]"
+      },
       "auth": {
         "type": "APIKey",
         "ApiKey": "[[parameters('apiKey')]",
@@ -247,24 +381,29 @@
         "IsApiKeyInPostPayload": false
       },
       "request": {
-        "apiEndpoint": "https://cbs.ctm360.com/api/v2/sentinel",
+        "apiEndpoint": "https://cbs.ctm360.com/api/v2/incidents/xsoar",
         "httpMethod": "GET",
         "queryTimeFormat": "UnixTimestampInMills",
         "queryWindowInMin": 5,
-        "retryCount": 3,
-        "timeoutInSeconds": 60,
-        "headers": {
-          "accept": "application/json"
-        },
+        "queryWindowDelayInMin": 10,
         "queryParameters": {
           "date_from": "{_QueryWindowStartTime}",
           "date_to": "{_QueryWindowEndTime}",
           "module_type": "subdomain_infringement",
-          "max_hits": "10000",
-          "risk_score_min": "0",
-          "risk_score_max": "100"
+          "order": "asc",
+          "max_hits": "200",
+          "paginate": "search_after"
         },
-        "rateLimitQPS": 2
+        "retryCount": 3,
+        "timeoutInSeconds": 60,
+        "rateLimitQPS": 2,
+        "headers": {
+          "Accept": "application/json",
+          "User-Agent": "CTM360-Sentinel/3.2.2 (Microsoft Sentinel integration)",
+          "X-Integration": "ctm360-sentinel",
+          "X-Integration-Version": "3.2.2",
+          "X-Integration-Platform": "microsoft-sentinel"
+        }
       },
       "response": {
         "eventsJsonPaths": [
@@ -276,6 +415,199 @@
         "dataCollectionEndpoint": "{{dataCollectionEndpoint}}",
         "dataCollectionRuleImmutableId": "{{dataCollectionRuleImmutableId}}",
         "streamName": "Custom-CBS_SubdomainInfringement_CL"
+      },
+      "paging": {
+        "pagingType": "NextPageToken",
+        "nextPageParaName": "cursor",
+        "nextPageTokenJsonPath": "$.next_cursor",
+        "hasNextFlagJsonPath": "$.has_more"
+      }
+    }
+  },
+  {
+    "name": "[[concat(parameters('innerWorkspace'), '/Microsoft.SecurityInsights/', 'CTM360CBSSocialMediaFraud', uniqueString(parameters('connectionName')))]",
+    "apiVersion": "2023-12-01-preview",
+    "type": "Microsoft.SecurityInsights/dataConnectors",
+    "location": "{{location}}",
+    "kind": "RestApiPoller",
+    "properties": {
+      "connectorDefinitionName": "CTM360CBSConnectorDefinition",
+      "dataType": "CBS_SocialMediaFraud_CL",
+      "addOnAttributes": {
+        "connectionName": "[[parameters('connectionName')]"
+      },
+      "auth": {
+        "type": "APIKey",
+        "ApiKey": "[[parameters('apiKey')]",
+        "ApiKeyName": "api-key",
+        "IsApiKeyInPostPayload": false
+      },
+      "request": {
+        "apiEndpoint": "https://cbs.ctm360.com/api/v2/incidents/xsoar",
+        "httpMethod": "GET",
+        "queryTimeFormat": "UnixTimestampInMills",
+        "queryWindowInMin": 5,
+        "queryWindowDelayInMin": 10,
+        "queryParameters": {
+          "date_from": "{_QueryWindowStartTime}",
+          "date_to": "{_QueryWindowEndTime}",
+          "module_type": "social_media_fraud",
+          "order": "asc",
+          "max_hits": "200",
+          "paginate": "search_after"
+        },
+        "retryCount": 3,
+        "timeoutInSeconds": 60,
+        "rateLimitQPS": 2,
+        "headers": {
+          "Accept": "application/json",
+          "User-Agent": "CTM360-Sentinel/3.2.2 (Microsoft Sentinel integration)",
+          "X-Integration": "ctm360-sentinel",
+          "X-Integration-Version": "3.2.2",
+          "X-Integration-Platform": "microsoft-sentinel"
+        }
+      },
+      "response": {
+        "eventsJsonPaths": [
+          "$.hits"
+        ],
+        "format": "json"
+      },
+      "dcrConfig": {
+        "dataCollectionEndpoint": "{{dataCollectionEndpoint}}",
+        "dataCollectionRuleImmutableId": "{{dataCollectionRuleImmutableId}}",
+        "streamName": "Custom-CBS_SocialMediaFraud_CL"
+      },
+      "paging": {
+        "pagingType": "NextPageToken",
+        "nextPageParaName": "cursor",
+        "nextPageTokenJsonPath": "$.next_cursor",
+        "hasNextFlagJsonPath": "$.has_more"
+      }
+    }
+  },
+  {
+    "name": "[[concat(parameters('innerWorkspace'), '/Microsoft.SecurityInsights/', 'CTM360CBSGamblingSites', uniqueString(parameters('connectionName')))]",
+    "apiVersion": "2023-12-01-preview",
+    "type": "Microsoft.SecurityInsights/dataConnectors",
+    "location": "{{location}}",
+    "kind": "RestApiPoller",
+    "properties": {
+      "connectorDefinitionName": "CTM360CBSConnectorDefinition",
+      "dataType": "CBS_GamblingSites_CL",
+      "addOnAttributes": {
+        "connectionName": "[[parameters('connectionName')]"
+      },
+      "auth": {
+        "type": "APIKey",
+        "ApiKey": "[[parameters('apiKey')]",
+        "ApiKeyName": "api-key",
+        "IsApiKeyInPostPayload": false
+      },
+      "request": {
+        "apiEndpoint": "https://cbs.ctm360.com/api/v2/incidents/xsoar",
+        "httpMethod": "GET",
+        "queryTimeFormat": "UnixTimestampInMills",
+        "queryWindowInMin": 5,
+        "queryWindowDelayInMin": 10,
+        "queryParameters": {
+          "date_from": "{_QueryWindowStartTime}",
+          "date_to": "{_QueryWindowEndTime}",
+          "module_type": "gambling_sites",
+          "order": "asc",
+          "max_hits": "200",
+          "paginate": "search_after"
+        },
+        "retryCount": 3,
+        "timeoutInSeconds": 60,
+        "rateLimitQPS": 2,
+        "headers": {
+          "Accept": "application/json",
+          "User-Agent": "CTM360-Sentinel/3.2.2 (Microsoft Sentinel integration)",
+          "X-Integration": "ctm360-sentinel",
+          "X-Integration-Version": "3.2.2",
+          "X-Integration-Platform": "microsoft-sentinel"
+        }
+      },
+      "response": {
+        "eventsJsonPaths": [
+          "$.hits"
+        ],
+        "format": "json"
+      },
+      "dcrConfig": {
+        "dataCollectionEndpoint": "{{dataCollectionEndpoint}}",
+        "dataCollectionRuleImmutableId": "{{dataCollectionRuleImmutableId}}",
+        "streamName": "Custom-CBS_GamblingSites_CL"
+      },
+      "paging": {
+        "pagingType": "NextPageToken",
+        "nextPageParaName": "cursor",
+        "nextPageTokenJsonPath": "$.next_cursor",
+        "hasNextFlagJsonPath": "$.has_more"
+      }
+    }
+  },
+  {
+    "name": "[[concat(parameters('innerWorkspace'), '/Microsoft.SecurityInsights/', 'CTM360CBSMoneyMules', uniqueString(parameters('connectionName')))]",
+    "apiVersion": "2023-12-01-preview",
+    "type": "Microsoft.SecurityInsights/dataConnectors",
+    "location": "{{location}}",
+    "kind": "RestApiPoller",
+    "properties": {
+      "connectorDefinitionName": "CTM360CBSConnectorDefinition",
+      "dataType": "CBS_MoneyMules_CL",
+      "addOnAttributes": {
+        "connectionName": "[[parameters('connectionName')]"
+      },
+      "auth": {
+        "type": "APIKey",
+        "ApiKey": "[[parameters('apiKey')]",
+        "ApiKeyName": "api-key",
+        "IsApiKeyInPostPayload": false
+      },
+      "request": {
+        "apiEndpoint": "https://cbs.ctm360.com/api/v2/incidents/xsoar",
+        "httpMethod": "GET",
+        "queryTimeFormat": "UnixTimestampInMills",
+        "queryWindowInMin": 5,
+        "queryWindowDelayInMin": 180,
+        "queryParameters": {
+          "date_from": "{_QueryWindowStartTime}",
+          "date_to": "{_QueryWindowEndTime}",
+          "module_type": "money_mules",
+          "date_field": "last_seen",
+          "order": "asc",
+          "max_hits": "200",
+          "paginate": "search_after"
+        },
+        "retryCount": 3,
+        "timeoutInSeconds": 60,
+        "rateLimitQPS": 2,
+        "headers": {
+          "Accept": "application/json",
+          "User-Agent": "CTM360-Sentinel/3.2.2 (Microsoft Sentinel integration)",
+          "X-Integration": "ctm360-sentinel",
+          "X-Integration-Version": "3.2.2",
+          "X-Integration-Platform": "microsoft-sentinel"
+        }
+      },
+      "response": {
+        "eventsJsonPaths": [
+          "$.hits"
+        ],
+        "format": "json"
+      },
+      "dcrConfig": {
+        "dataCollectionEndpoint": "{{dataCollectionEndpoint}}",
+        "dataCollectionRuleImmutableId": "{{dataCollectionRuleImmutableId}}",
+        "streamName": "Custom-CBS_MoneyMules_CL"
+      },
+      "paging": {
+        "pagingType": "NextPageToken",
+        "nextPageParaName": "cursor",
+        "nextPageTokenJsonPath": "$.next_cursor",
+        "hasNextFlagJsonPath": "$.has_more"
       }
     }
   }

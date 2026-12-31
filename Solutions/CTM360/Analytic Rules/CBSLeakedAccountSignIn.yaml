@@ -1,0 +1,83 @@
+id: 9f3c2b71-6d0e-4c55-a1f7-2b8e4d6a0c05
+name: CyberBlindSpot - Leaked Account Signed In Without MFA
+description: |
+  #DONT_CORR#
+  Identifies accounts from malware logs or breached credentials that signed in to Microsoft Entra ID with one factor only. The alerts end when all sign-ins of the account need MFA, or 14 days after the report.
+severity: High
+status: Available
+requiredDataConnectors:
+  - connectorId: CTM360CBSConnectorDefinition
+    dataTypes:
+      - CBS_MalwareLogs_AzureV2_CL
+      - CBS_BreachedCredentials_AzureV2_CL
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - SigninLogs
+queryFrequency: 1h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - CredentialAccess
+  - InitialAccess
+relevantTechniques:
+  - T1555
+  - T1078
+query: |
+  // a run sees rows that were stored after its window, and the next run sees them again: leave them to the next run
+  let Part = (Label:string, Value:string) { iff(isempty(Value), '', strcat(' | ', Label, ': ', Value)) };
+  let Leaked = materialize(union
+      (CBS_MalwareLogs | summarize arg_max(TimeGenerated, User, Status, ExternalLink), Reported = min(coalesce(EventTime, TimeGenerated)) by Id | project Reported, Status, Account = tolower(User), Source = 'Malware log', ExternalLink),
+      (CBS_BreachedCredentials | summarize arg_max(TimeGenerated, Email, Status, ExternalLink), Reported = min(coalesce(EventTime, TimeGenerated)) by Id | project Reported, Status, Account = tolower(Email), Source = 'Breached credential', ExternalLink)
+    | where Status !in~ ('resolved', 'closed')
+    | where Account contains '@'
+    | summarize Reported = min(Reported), Sources = make_set(Source), ExternalLink = take_any(ExternalLink) by Account);
+  SigninLogs
+  | where ingestion_time() > ago(1h) and ingestion_time() <= now()
+  | where ResultType == '0' and AuthenticationRequirement == 'singleFactorAuthentication'
+  | extend Account = tolower(UserPrincipalName)
+  | join kind=inner Leaked on Account
+  | summarize TimeGenerated = max(TimeGenerated), SignIns = count(), IPAddresses = make_set(IPAddress, 20), IPAddress = take_any(IPAddress), Applications = make_set(AppDisplayName, 20) by Account, Reported, Sources = strcat_array(Sources, ', '), ExternalLink
+  | extend AccountName = tostring(split(Account, '@')[0]), UPNSuffix = tostring(split(Account, '@')[1]), IPList = substring(strcat_array(IPAddresses, ', '), 0, 500), AppList = substring(strcat_array(Applications, ', '), 0, 500)
+  | extend AlertTitle = Account
+  | extend AlertTitle = iff(string_size(AlertTitle) > 230, strcat(substring(AlertTitle, 0, 75), '...'), AlertTitle)
+  | extend AlertText = strcat('An account with leaked credentials signed in with one factor only, without MFA', Part('Account', Account), Part('Found in', Sources), Part('Leak reported', format_datetime(Reported, 'yyyy-MM-dd HH:mm')), Part('Sign-ins in this alert', tostring(SignIns)), Part('From', IPList), Part('Applications', AppList), Part('Evidence of the leak', ExternalLink), ' | These alerts end when all sign-ins of the account need MFA, when CTM360 sends the leak as closed, or 14 days after the report')
+  | extend NextStep = '1. Reset the password and end all sessions of the account. 2. Require MFA for all its sign-ins: this also ends these alerts. 3. Ask the user if the addresses and applications in this alert are theirs.'
+  | order by SignIns desc
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: P7D
+    matchingMethod: Selected
+    groupByCustomDetails:
+      - Account
+customDetails:
+  Account: Account
+  LeakSource: Sources
+  IPAddresses: IPList
+  Applications: AppList
+alertDetailsOverride:
+  alertDisplayNameFormat: 'Leaked account signed in without MFA - {{AlertTitle}}'
+  alertDescriptionFormat: '{{AlertText}}'
+  alertDynamicProperties:
+    - alertProperty: AlertLink
+      value: ExternalLink
+    - alertProperty: RemediationSteps
+      value: NextStep
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountName
+      - identifier: UPNSuffix
+        columnName: UPNSuffix
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPAddress
+version: 1.1.0
+kind: Scheduled

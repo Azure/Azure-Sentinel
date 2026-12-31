@@ -1,7 +1,7 @@
 {
   "name": "CTM360HackerViewConnectorDefinition",
-  "apiVersion": "2022-09-01-preview",
   "type": "Microsoft.SecurityInsights/dataConnectorDefinitions",
+  "apiVersion": "2022-09-01-preview",
   "location": "{{location}}",
   "kind": "Customizable",
   "properties": {
@@ -9,33 +9,38 @@
       "id": "CTM360HackerViewConnectorDefinition",
       "title": "CTM360 HackerView (Serverless)",
       "publisher": "CTM360",
-      "descriptionMarkdown": "The CTM360 HackerView connector enables you to ingest security issues and vulnerabilities from your HackerView External Attack Surface Management platform into Microsoft Sentinel. This serverless connector uses the REST API to automatically pull issue data for analysis and correlation with other security events.",
+      "descriptionMarkdown": "CTM360 HackerView is CTM360's external attack surface management platform. This connector ingests its Light Scan issues and its DeepScan findings. A Light Scan issue that changes later, for example becomes inactive, is sent again with its new status, marked with IsUpdate = true.\n\nIt uses the Codeless Connector Framework (CCF), so there is nothing to host. You can add several connections, each with its own CTM360 API key.\n\n**Tables:**\n- HackerViewLog_AzureV2_CL\n- HackerViewDeepScan_CL",
       "graphQueriesTableName": "HackerViewLog_AzureV2_CL",
       "graphQueries": [
         {
-          "metricName": "Total Issues Received",
-          "legend": "HackerView Issues",
+          "metricName": "Light Scan",
+          "legend": "HackerViewLog_AzureV2_CL",
           "baseQuery": "HackerViewLog_AzureV2_CL"
+        },
+        {
+          "metricName": "DeepScan",
+          "legend": "HackerViewDeepScan_CL",
+          "baseQuery": "HackerViewDeepScan_CL"
         }
       ],
       "sampleQueries": [
         {
-          "description": "All HackerView Issues",
-          "query": "HackerViewLog_AzureV2_CL\n| take 10"
+          "description": "Latest Light Scan",
+          "query": "HackerViewLog_AzureV2_CL\n| sort by TimeGenerated desc\n| take 10"
         },
         {
-          "description": "High Severity Issues",
-          "query": "HackerViewLog_AzureV2_CL\n| where Severity == 'High'\n| summarize count() by Category"
-        },
-        {
-          "description": "Recent Issues (Last 24 Hours)",
-          "query": "HackerViewLog_AzureV2_CL\n| where TimeGenerated > ago(24h)\n| project TimeGenerated, Title, Severity, Status, Category"
+          "description": "Latest DeepScan",
+          "query": "HackerViewDeepScan_CL\n| sort by TimeGenerated desc\n| take 10"
         }
       ],
       "dataTypes": [
         {
           "name": "HackerViewLog_AzureV2_CL",
           "lastDataReceivedQuery": "HackerViewLog_AzureV2_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+        },
+        {
+          "name": "HackerViewDeepScan_CL",
+          "lastDataReceivedQuery": "HackerViewDeepScan_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
         }
       ],
       "connectivityCriteria": [
@@ -43,10 +48,6 @@
           "type": "HasDataConnectors"
         }
       ],
-      "availability": {
-        "status": 1,
-        "isPreview": false
-      },
       "permissions": {
         "resourceProvider": [
           {
@@ -55,67 +56,84 @@
             "providerDisplayName": "Workspace",
             "scope": "Workspace",
             "requiredPermissions": {
-              "read": true,
               "write": true,
-              "delete": false
+              "read": true,
+              "delete": true
             }
           }
         ],
         "customs": [
           {
-            "name": "HackerView API Key",
-            "description": "A valid HackerView API key with permissions to access issues data is required."
+            "name": "CTM360 HackerView API key",
+            "description": "A CTM360 API key with access to HackerView is required."
           }
         ]
       },
       "instructionSteps": [
         {
-          "title": "Connect CTM360 HackerView to Microsoft Sentinel",
-          "description": "This connector uses the HackerView REST API to automatically ingest security issues into Microsoft Sentinel.",
-          "instructions": [
-            {
-              "type": "InfoMessage",
-              "parameters": {
-                "text": "This is a serverless connector that uses Azure's Codeless Connector Platform (CCP). No Azure Function deployment is required."
-              }
-            }
-          ]
+          "title": "1. Get your CTM360 API key",
+          "description": "Sign in to the CTM360 platform and copy the key from https://platform.ctm360.com/start/integrations\n\nThe [client guide](https://github.com/Azure/Azure-Sentinel/blob/master/Solutions/CTM360/README.md) explains the setup, the upgrade and every table."
         },
         {
-          "title": "Step 1: Obtain CTM360 API Keys",
-          "description": "To setup this integration, you will need HackerView API Key. You can get these keys using the following links:\n\nHackerView API Key found from this link: https://platform.ctm360.com/start/integrations after logging with you account"
-        },
-        {
-          "title": "Step 2: Configure the Connector",
-          "description": "Enter your HackerView API key and click Connect to begin data ingestion.",
+          "title": "2. Add a connection",
+          "description": "Add one connection for each CTM360 account. The name identifies the connection in the list below: use a different name for each one, and never put the API key in it. Adding a connection with a name that is already in use replaces the existing one.\n\nThe list has one row per table, and a second one for HackerViewLog_AzureV2_CL, which receives the changes of Light Scan issues. To remove a connection, delete every row with its name.\n\nRows without a connection name are from version 3.0.x. After you add your connection, delete them, or you receive every finding twice.",
           "instructions": [
             {
-              "type": "Textbox",
+              "type": "DataConnectorsGrid",
               "parameters": {
-                "label": "API Key",
-                "placeholder": "Enter your HackerView API Key",
-                "type": "password",
-                "name": "apiKey"
+                "mapping": [
+                  {
+                    "columnName": "Connection",
+                    "columnValue": "properties.addOnAttributes.connectionName"
+                  },
+                  {
+                    "columnName": "Table",
+                    "columnValue": "properties.dataType"
+                  }
+                ],
+                "menuItems": [
+                  "DeleteConnector"
+                ]
               }
             },
             {
-              "type": "ConnectionToggleButton",
+              "type": "ContextPane",
               "parameters": {
-                "connectLabel": "Connect",
-                "disconnectLabel": "Disconnect",
-                "name": "connect"
-              }
-            }
-          ]
-        },
-        {
-          "title": "Step 3: Verify Data Ingestion",
-          "description": "After connecting, data should start flowing within 5-10 minutes. Run the following query to verify:",
-          "instructions": [
-            {
-              "type": "InfoMessage",
-              "parameters": {
-                "text": "HackerViewLog_AzureV2_CL\n| take 10"
+                "label": "Add connection",
+                "title": "Add a CTM360 HackerView connection",
+                "subtitle": "Connect a CTM360 account to Microsoft Sentinel",
+                "contextPaneType": "DataConnectorsContextPane",
+                "isPrimary": true,
+                "instructionSteps": [
+                  {
+                    "instructions": [
+                      {
+                        "type": "Textbox",
+                        "parameters": {
+                          "label": "Connection name",
+                          "placeholder": "For example: Head office",
+                          "type": "text",
+                          "name": "connectionName",
+                          "validations": {
+                            "required": true
+                          }
+                        }
+                      },
+                      {
+                        "type": "Textbox",
+                        "parameters": {
+                          "label": "CTM360 API key",
+                          "placeholder": "Enter your CTM360 API key",
+                          "type": "password",
+                          "name": "apiKey",
+                          "validations": {
+                            "required": true
+                          }
+                        }
+                      }
+                    ]
+                  }
+                ]
               }
             }
           ]
