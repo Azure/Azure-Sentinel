@@ -1,0 +1,40 @@
+id: a6040cf5-0c2b-507c-b699-a952e37f63af
+name: 'Cisco Webex Control Hub - Administrator from a new address'
+description: |
+  An administrator acted in Webex Control Hub from an IP address that this person did not use in the last 14 days.
+severity: Low
+status: Available
+requiredDataConnectors:
+  - connectorId: CiscoWebexCCF
+    dataTypes:
+      - CiscoWebex_AdminAudit_CL
+queryFrequency: 1h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - InitialAccess
+relevantTechniques:
+  - T1078
+query: |
+  let lookback = 14d;
+  let known = CiscoWebexAdminAudit
+  | where TimeGenerated between (ago(lookback) .. ago(1h)) and isnotempty(ActorIp)
+  | distinct ActorId, ActorIp;
+  let people = known | distinct ActorId;
+  CiscoWebexAdminAudit
+  | where TimeGenerated > ago(1h) and isnotempty(ActorIp) and ActorId in (people)
+  | join kind=leftanti known on ActorId, ActorIp
+  | summarize Actions = count(), Operations = make_set(Operation, 20), StartTime = min(TimeGenerated) by ActorUsername, ActorIp
+  | project StartTime, ActorUsername, Actions, Operations, SrcIpAddr = ActorIp
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: ActorUsername
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: SrcIpAddr
+version: 1.0.0
+kind: Scheduled
