@@ -29,7 +29,9 @@ query: |
       "Set domain authentication.",
       "Set domain authentication",
       "Add policy.",
-      "Delete policy."
+      "Add policy",
+      "Delete policy.",
+      "Delete policy"
   ]);
   // Guest accounts with successful sign-ins in the window
   let GuestAccounts =
@@ -37,10 +39,9 @@ query: |
       | where TimeGenerated >= ago(timeframe)
       | where UserType =~ "Guest"
       | where ResultType == 0
-      | extend UserUpn = tolower(UserPrincipalName)
-      | where isnotempty(UserUpn)
-      | summarize arg_max(TimeGenerated, IPAddress) by UserUpn
-      | project UserUpn, LastSignIn = TimeGenerated, SignInIp = IPAddress;
+      | where isnotempty(UserId)
+      | summarize arg_max(TimeGenerated, IPAddress) by UserId
+      | project UserId, LastSignIn = TimeGenerated, SignInIp = IPAddress;
   // Privileged audit operations initiated by those guest accounts
   AuditLogs
   | where TimeGenerated >= ago(timeframe)
@@ -51,8 +52,10 @@ query: |
         isnotempty(tostring(InitiatedBy.user.ipAddress)),
         tostring(InitiatedBy.user.ipAddress),
         tostring(InitiatedBy.app.ipAddress))
-  | where isnotempty(ActorUpn)
-  | join kind=inner GuestAccounts on $left.ActorUpn == $right.UserUpn
+  | extend ActorId = tostring(InitiatedBy.user.id)
+  | where isnotempty(ActorId)
+  // Join on the object id: for external accounts the two tables write the name differently
+  | join kind=inner GuestAccounts on $left.ActorId == $right.UserId
   | extend AccountName      = tostring(split(ActorUpn, "@")[0])
   | extend AccountUPNSuffix = tostring(split(ActorUpn, "@")[1])
   | mv-expand TargetResource = TargetResources
@@ -78,7 +81,7 @@ entityMappings:
     fieldMappings:
       - identifier: Address
         columnName: ActorIp
-version: 1.0.1
+version: 1.0.2
 metadata:
     source:
         kind: Community

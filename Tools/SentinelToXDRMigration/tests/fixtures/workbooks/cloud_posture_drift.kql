@@ -1,0 +1,17 @@
+let CloudAssets = ExposureGraphNodes
+| where Categories has "environmentCloud" and NodeLabel !in ("mdcSecurityRecommendation", "Cve")
+| mv-expand eid = EntityIds
+| where tostring(eid.type) == "AzureResourceId"
+| extend ResourceId = tolower(tostring(eid.id)), IsExposed = isnotempty(NodeProperties.rawData.exposedToInternet), CritNum = toint(NodeProperties.rawData.criticalityLevel.criticalityLevel), HasCrit = isnotempty(NodeProperties.rawData.criticalityLevel)
+| extend Criticality = case(HasCrit and CritNum == 0, "Very High (0)", CritNum == 1, "High (1)", CritNum == 2, "Medium (2)", CritNum == 3, "Low (3)", "Unclassified")
+| summarize arg_max(IsExposed, NodeName, NodeLabel, Criticality) by ResourceId;
+AzureActivity
+| where TimeGenerated > ago(30d)
+| where ActivityStatusValue =~ "Success"
+| where OperationNameValue has_any ("listKeys/action", "listAccountSas/action", "roleAssignments/write", "roleAssignments/delete", "virtualMachines/runCommand/action", "networkSecurityGroups", "securityRules", "firewallRules", "Microsoft.Security/defenderForStorageSettings/write", "Microsoft.Security/advancedThreatProtectionSettings/write", "Microsoft.Security/pricings/write", "vaults/write", "vaults/accessPolicies", "policyExemptions/write", "listClusterAdminCredential")
+| extend ResourceId = tolower(coalesce(_ResourceId, ResourceId))
+| extend RiskCategory = case(OperationNameValue has_any ("listKeys", "listAccountSas", "listClusterAdminCredential"), "Credential/Key Access", OperationNameValue has "roleAssignments", "RBAC Change", OperationNameValue has "runCommand", "Remote Execution", OperationNameValue has "Microsoft.Security/", "Defender Settings Drift", OperationNameValue has_any ("networkSecurityGroups", "securityRules", "firewallRules"), "Network Exposure Drift", "Other High-Risk Control Plane")
+| join kind=leftouter CloudAssets on ResourceId
+| summarize Events=count(), Callers=make_set(Caller, 5), DistinctCallers=dcount(Caller), FirstSeen=min(TimeGenerated), LastSeen=max(TimeGenerated) by RiskCategory, OperationNameValue, TargetResource=coalesce(NodeName, Resource), ResourceType=coalesce(NodeLabel, ResourceProviderValue), IsExposed=coalesce(IsExposed, false), Criticality=coalesce(Criticality, "Unclassified")
+| order by IsExposed desc, Events desc
+| take 50
