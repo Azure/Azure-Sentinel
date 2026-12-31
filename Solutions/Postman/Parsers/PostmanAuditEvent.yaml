@@ -1,0 +1,19 @@
+id: b7234bbd-8b53-5286-8307-00d63fe5eb38
+Function:
+  Title: Parser for PostmanAuditEvent
+  Version: '1.0.0'
+  LastUpdated: '2026-12-29'
+Category: Microsoft Sentinel Parser
+FunctionName: PostmanAuditEvent
+FunctionAlias: PostmanAuditEvent
+FunctionQuery: |
+    Postman_Audit_CL
+    | extend IngestedAt = ingestion_time()
+    | summarize arg_min(IngestedAt, *) by EventId
+    | extend L = replace_string(Action, "_", " ")
+    | extend EventType = case(Action startswith "user.login_" or Action == "user.account_logout", "Execute", L has_any ("delete", "deleted", "remove", "revoke", "revoked"), "Delete", L has_any ("create", "add"), "Create", "Set")
+    | extend EventResult = iff(Action endswith "_error", "Failure", "Success")
+    | extend ActorUserId = tostring(Actor.id), ActorUsername = coalesce(tostring(Actor.email), tostring(Actor.username), tostring(Actor.name)), TargetUsername = coalesce(tostring(TargetUser.email), tostring(TargetUser.username), tostring(TargetUser.name))
+    | extend Operation = Action, Object = coalesce(tostring(Variables.groupName), TargetUsername, tostring(Team.name)), SrcIpAddr = IpAddress, HttpUserAgent = UserAgent
+    | extend EventVendor = "Postman", EventProduct = "Postman", EventSchema = "AuditEvent", EventOriginalUid = EventId, EventMessage = Message
+    | project-away L
