@@ -82,4 +82,4 @@ All four rules emit `Account` (UserId), `Host` (DeviceId), and where relevant `I
 
 ## Support
 
-This is a partner-published Microsoft Sentinel Solution. For support contact **support@stealthmail.com** or open a ticket at https://support.stealthmail.com/.
+This is a partner-published Microsoft Sentinel Solution. For support contact **support@stealthmail.com** or open a ticket at https://stealthmail.com/support.
