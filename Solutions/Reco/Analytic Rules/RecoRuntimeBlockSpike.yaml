@@ -1,7 +1,7 @@
 id: 23ee9248-cc86-4e50-b1e3-20dc1090b596
-name: Reco - Spike of blocked AI runtime violations by user
+name: Reco - Spike of blocked AI runtime violations by user or session
 description: |
-  'Detects a user whose AI prompts, responses or tool calls were blocked by Reco runtime policies several times within an hour. Repeated blocks can indicate an attempt to send sensitive data to an AI tool or to bypass an AI usage policy. Prompt content is masked by Reco and is not available in this table.'
+  'Detects a user, or a session when the source does not report a user, whose AI prompts, responses or tool calls were blocked by Reco runtime policies several times within an hour. Repeated blocks can indicate an attempt to send sensitive data to an AI tool or to bypass an AI usage policy. Prompt content is masked by Reco and is not available in this table.'
 severity: Medium
 status: Available
 requiredDataConnectors:
@@ -21,18 +21,24 @@ query: |
   RecoRuntimeViolations_CL
   | where TimeGenerated > ago(1h)
   | where Action == "RUNTIME_ACTION_BLOCK"
-  | where isnotempty(UserEmail)
+  | extend Subject = case(
+      isnotempty(UserEmail), UserEmail,
+      isnotempty(ActorEmail), ActorEmail,
+      isnotempty(SessionId), strcat("session ", SessionId),
+      "unknown")
   | summarize
-      BlockCount = sum(coalesce(RepeatedCount, 1)),
+      BlockCount = sum(iff(RepeatedCount > 0, RepeatedCount, 1)),
       FirstBlock = min(EvaluatedAt),
       LastBlock = max(EvaluatedAt),
       Policies = make_set(PolicyId, 20),
       Agents = make_set(AgentName, 20),
       Tools = make_set(ToolName, 20),
       TargetApps = make_set(TargetApp, 20)
-      by UserEmail
+      by Subject
   | where BlockCount >= blockThreshold
-  | extend AccountName = tostring(split(UserEmail, "@")[0]), UPNSuffix = tostring(split(UserEmail, "@")[1])
+  | extend
+      AccountName = iff(Subject contains "@", tostring(split(Subject, "@")[0]), ""),
+      UPNSuffix = iff(Subject contains "@", tostring(split(Subject, "@")[1]), "")
 entityMappings:
   - entityType: Account
     fieldMappings:
@@ -44,9 +50,9 @@ customDetails:
   BlockCount: BlockCount
   TargetApps: TargetApps
 alertDetailsOverride:
-  alertDisplayNameFormat: 'Reco: {{BlockCount}} blocked AI runtime events for {{UserEmail}}'
-  alertDescriptionFormat: 'Reco runtime policies blocked {{BlockCount}} events for {{UserEmail}} since {{FirstBlock}}.'
+  alertDisplayNameFormat: 'Reco: {{BlockCount}} blocked AI runtime events for {{Subject}}'
+  alertDescriptionFormat: 'Reco runtime policies blocked {{BlockCount}} events for {{Subject}} since {{FirstBlock}}.'
 eventGroupingSettings:
   aggregationKind: SingleAlert
-version: 1.0.0
+version: 1.0.1
 kind: Scheduled

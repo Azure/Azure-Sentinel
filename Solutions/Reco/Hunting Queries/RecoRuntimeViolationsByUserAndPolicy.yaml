@@ -1,7 +1,7 @@
 id: 8eb6e0e7-4a50-4195-a328-7dbcb48f5505
-name: Reco - AI runtime violations by user and policy
+name: Reco - AI runtime violations by user or session and policy
 description: |
-  'Summarizes AI runtime security violations over the last 7 days by user, policy and action to find the users and policies that generate the most violations.'
+  'Summarizes AI runtime security violations over the last 7 days by user (or session when no user is reported), policy and action to find the users and policies that generate the most violations.'
 requiredDataConnectors:
   - connectorId: RecoPlatformConnector
     dataTypes:
@@ -13,13 +13,20 @@ relevantTechniques:
 query: |
   RecoRuntimeViolations_CL
   | where TimeGenerated > ago(7d)
+  | extend Subject = case(
+      isnotempty(UserEmail), UserEmail,
+      isnotempty(ActorEmail), ActorEmail,
+      isnotempty(SessionId), strcat("session ", SessionId),
+      "unknown")
   | summarize
-      Violations = sum(coalesce(RepeatedCount, 1)),
+      Violations = sum(iff(RepeatedCount > 0, RepeatedCount, 1)),
       LastSeen = max(EvaluatedAt),
       TargetApps = make_set(TargetApp, 20)
-      by UserEmail, PolicyId, Action
+      by Subject, PolicyId, Action
   | order by Violations desc
-  | extend AccountName = tostring(split(UserEmail, "@")[0]), UPNSuffix = tostring(split(UserEmail, "@")[1])
+  | extend
+      AccountName = iff(Subject contains "@", tostring(split(Subject, "@")[0]), ""),
+      UPNSuffix = iff(Subject contains "@", tostring(split(Subject, "@")[1]), "")
 entityMappings:
   - entityType: Account
     fieldMappings:
@@ -27,5 +34,5 @@ entityMappings:
         columnName: AccountName
       - identifier: UPNSuffix
         columnName: UPNSuffix
-version: 1.0.0
+version: 1.0.1
 kind: Scheduled
