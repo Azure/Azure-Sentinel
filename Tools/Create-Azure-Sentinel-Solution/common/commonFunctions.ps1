@@ -1,20 +1,60 @@
 $jsonConversionDepth = 50
 
+function Test-DisplayTitleExceptionFolder {
+    param([Parameter(Mandatory = $true)][string]$SelectedSolutionName)
+
+    # ADO 66312794: only these folders may use a data-file display title.
+    $displayTitleFolders = @(
+        'MicrosoftDefenderForEndpoint'
+        'Microsoft Defender for Office 365'
+        'Microsoft Defender For Identity'
+        'Microsoft Defender for Cloud Apps'
+        'Microsoft Defender for Cloud'
+        'Microsoft Defender XDR'
+    )
+    return $SelectedSolutionName -cin $displayTitleFolders
+}
+
+function Get-SolutionCatalogDisplayName {
+    param(
+        [Parameter(Mandatory = $true)][string]$SelectedSolutionName,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$DataFileName,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$CurrentCatalogName
+    )
+
+    # Only the approved folders replace the title this packager already used.
+    if ((Test-DisplayTitleExceptionFolder -SelectedSolutionName $SelectedSolutionName) -and -not [string]::IsNullOrWhiteSpace($DataFileName)) {
+        return $DataFileName
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($CurrentCatalogName)) {
+        return $CurrentCatalogName
+    }
+
+    return $SelectedSolutionName
+}
+
 function Assert-SolutionName {
     param(
         [Parameter(Mandatory = $true)][string]$SolutionName,
         [Parameter(Mandatory = $true)][string]$SelectedSolutionName
     )
 
-    if ([string]::IsNullOrWhiteSpace($SolutionName) -or
-        $SolutionName -in @('.', '..') -or
-        $SolutionName -match '[/\\:]' -or
-        -not [string]::Equals(
-            $SolutionName,
-            $SelectedSolutionName,
-            [System.StringComparison]::OrdinalIgnoreCase
-        )) {
-        throw "Solution Data Name must match the selected solution folder and must not be a path."
+    foreach ($name in @($SolutionName, $SelectedSolutionName)) {
+        if ([string]::IsNullOrWhiteSpace($name) -or $name -in @('.', '..') -or $name -match '[/\\:]') {
+            throw "Solution Data Name and selected solution folder must be nonempty names, not paths."
+        }
+    }
+
+    if ([string]::Equals($SolutionName, $SelectedSolutionName, [System.StringComparison]::OrdinalIgnoreCase)) {
+        return
+    }
+
+    if (-not (Test-DisplayTitleExceptionFolder -SelectedSolutionName $SelectedSolutionName)) {
+        throw "Solution Data Name must match the selected solution folder."
+    }
+    if ($SolutionName -cnotmatch '^[A-Za-z0-9][A-Za-z0-9 &()-]{0,99}\z') {
+        throw "Invalid solution display title."
     }
 }
 
@@ -779,9 +819,15 @@ function PrepareSolutionMetadata($solutionMetadataRawContent, $contentResourceDe
         $newMetadata.Properties | Add-Member -Name 'icon' -Type NoteProperty -Value $contentToImport.Logo;
     }
         
+    # Content Hub lists the solution by source.name. Only the approved folders use a different title.
+    $currentCatalogName = [string]$solutionName
+    if (Test-Path variable:catalogSolutionName) {
+        $currentCatalogName = [string]$catalogSolutionName
+    }
+    $sourceDisplayName = Get-SolutionCatalogDisplayName -SelectedSolutionName ([string]$solutionName) -DataFileName ([string]$contentToImport.Name) -CurrentCatalogName $currentCatalogName
     $source = [PSCustomObject]@{
         kind = "Solution";
-        name = "$solutionName";
+        name = $sourceDisplayName;
     };
     $authorDetails = [PSCustomObject]@{
         name = $Author[0];
@@ -2427,11 +2473,13 @@ function GetDataConnectorMetadata($file, $contentResourceDetails, $dataFileMetad
     }
 
     $isParserAvailable = $($contentToImport.Parsers -and ($contentToImport.Parsers.Count -gt 0))
-    $baseDescriptionText = "This Solution installs the data connector for $solutionName. You can get $solutionName $connectorDataType data in your Microsoft Sentinel workspace. Configure and enable this data connector in the Data Connector gallery after this Solution deploys."
+    # The install-wizard sentence uses the same display title already stored in the package.
+    $connectorDisplayName = Get-SolutionCatalogDisplayName -SelectedSolutionName ([string]$solutionName) -DataFileName ([string]$dataFileMetadata.Name) -CurrentCatalogName ([string]$solutionName)
+    $baseDescriptionText = "This Solution installs the data connector for $connectorDisplayName. You can get $connectorDisplayName $connectorDataType data in your Microsoft Sentinel workspace. Configure and enable this data connector in the Data Connector gallery after this Solution deploys."
     $customLogsText = "$baseDescriptionText This data connector creates custom log table(s) $(getAllDataTypeNames $connectorData.dataTypes) in your Microsoft Sentinel / Azure Log Analytics workspace."
     $syslogText = "$baseDescriptionText The logs will be received in the Syslog table in your Microsoft Sentinel / Azure Log Analytics workspace."
     $commonSecurityLogText = "$baseDescriptionText The logs will be received in the CommonSecurityLog table in your Microsoft Sentinel / Azure Log Analytics workspace."
-    $connectorDescriptionText = "This Solution installs the data connector for $solutionName. You can get $solutionName $connectorDataType data in your Microsoft Sentinel workspace. After installing the solution, configure and enable this data connector by following guidance in Manage solution view."
+    $connectorDescriptionText = "This Solution installs the data connector for $connectorDisplayName. You can get $connectorDisplayName $connectorDataType data in your Microsoft Sentinel workspace. After installing the solution, configure and enable this data connector by following guidance in Manage solution view."
     $parserText = "The Solution installs a parser that transforms the ingested data into Microsoft Sentinel normalized format. The normalized format enables better correlation of different types of data from different data sources to drive end-to-end outcomes seamlessly in security monitoring, hunting, incident investigation and response scenarios in Microsoft Sentinel."
 
     $baseDataConnectorStep = [PSCustomObject] @{

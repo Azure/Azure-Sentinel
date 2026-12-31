@@ -112,6 +112,7 @@ try {
             -SelectedSolutionName $pipelineSolutionName
         $basePath = Join-Path -Path $pipelineBasePath -ChildPath "Solutions/$pipelineSolutionName/"
         $solutionName = $pipelineSolutionName
+        $catalogSolutionName = $solutionName
         $baseMetadata = $pipelineDataFileRawContent
         $metadataCounter = 0
         $global:solutionId = $baseMetadata.publisherId + "." + $baseMetadata.offerId
@@ -126,7 +127,8 @@ try {
 
         $major = $contentToImport.version -split '\.' | Select-Object -First 1
         if ($major -ge 3) {
-            $global:baseMainTemplate.variables | Add-Member -NotePropertyName "_solutionName" -NotePropertyValue $solutionName
+            $templateSolutionName = Get-SolutionCatalogDisplayName -SelectedSolutionName $solutionName -DataFileName ([string]$contentToImport.Name) -CurrentCatalogName $catalogSolutionName
+            $global:baseMainTemplate.variables | Add-Member -NotePropertyName "_solutionName" -NotePropertyValue $templateSolutionName
             $global:baseMainTemplate.variables | Add-Member -NotePropertyName "_solutionVersion" -NotePropertyValue $contentToImport.version
         }
         
