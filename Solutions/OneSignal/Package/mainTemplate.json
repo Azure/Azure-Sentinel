@@ -1,0 +1,1376 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "author": "Ali Zemour - ali.zemour@gmail.com",
+    "comments": "Solution template for OneSignal"
+  },
+  "parameters": {
+    "location": {
+      "type": "string",
+      "minLength": 1,
+      "defaultValue": "[resourceGroup().location]",
+      "metadata": {
+        "description": "Not used, but needed to pass arm-ttk test `Location-Should-Not-Be-Hardcoded`.  We instead use the `workspace-location` which is derived from the LA workspace"
+      }
+    },
+    "workspace-location": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "[concat('Region to deploy solution resources -- separate from location selection',parameters('location'))]"
+      }
+    },
+    "workspace": {
+      "defaultValue": "",
+      "type": "string",
+      "metadata": {
+        "description": "Workspace name for Log Analytics where Microsoft Sentinel is setup"
+      }
+    },
+    "resourceGroupName": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().name]",
+      "metadata": {
+        "description": "resource group name where Microsoft Sentinel is setup"
+      }
+    },
+    "subscription": {
+      "type": "string",
+      "defaultValue": "[last(split(subscription().id, '/'))]",
+      "metadata": {
+        "description": "subscription id where Microsoft Sentinel is setup"
+      }
+    },
+    "DeployAnalyticsRule": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the Microsoft Sentinel analytic rules carried by this solution (ContentKind AnalyticsRule and its AnalyticsRuleTemplate registration face)."
+      }
+    },
+    "DeployDataConnector": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the data connectors carried by this solution, together with their metadata and catalog entries (ContentKind DataConnector, ResourceDataConnector and DataType)."
+      }
+    },
+    "DeployHuntingQuery": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the Microsoft Sentinel hunting queries carried by this solution."
+      }
+    },
+    "DeployParser": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the parsers and their registrations carried by this solution."
+      }
+    }
+  },
+  "variables": {
+    "email": "ali.zemour@gmail.com",
+    "_email": "[variables('email')]",
+    "_solutionName": "OneSignal",
+    "_solutionVersion": "3.2.2",
+    "solutionId": "alizemour.azure-sentinel-solution-onesignal",
+    "_solutionId": "[variables('solutionId')]",
+    "workspaceResourceId": "[resourceId('microsoft.OperationalInsights/Workspaces', parameters('workspace'))]",
+    "dataConnectorCCPVersion": "3.2.2",
+    "_dataConnectorContentIdConnectorDefinition1": "OneSignalCCF",
+    "dataConnectorTemplateNameConnectorDefinition1": "[concat(parameters('workspace'),'-dc-',uniquestring(variables('_dataConnectorContentIdConnectorDefinition1')))]",
+    "_dataConnectorContentIdConnections1": "OneSignalCCFConnections",
+    "dataConnectorTemplateNameConnections1": "[concat(parameters('workspace'),'-dc-',uniquestring(variables('_dataConnectorContentIdConnections1')))]",
+    "dataCollectionEndpointId1": "[concat('/subscriptions/',parameters('subscription'),'/resourceGroups/',parameters('resourceGroupName'),'/providers/Microsoft.Insights/dataCollectionEndpoints/',parameters('workspace'))]",
+    "blanks": "[replace('b', 'b', '')]",
+    "parserObject1": {
+      "_parserName1": "[concat(parameters('workspace'),'/','OneSignalAudit')]",
+      "_parserId1": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'OneSignalAudit')]",
+      "parserTemplateSpecName1": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-pr-',uniquestring('OneSignalAudit-Parser')))]",
+      "parserVersion1": "1.0.0",
+      "parserContentId1": "OneSignalAudit-Parser"
+    },
+    "analyticRuleObject1": {
+      "analyticRuleVersion1": "1.0.0",
+      "_analyticRulecontentId1": "9a73eb7a-6661-5a41-a071-e33369108453",
+      "analyticRuleId1": "[resourceId('Microsoft.SecurityInsights/AlertRuleTemplates', '9a73eb7a-6661-5a41-a071-e33369108453')]",
+      "analyticRuleTemplateSpecName1": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-ar-',uniquestring('9a73eb7a-6661-5a41-a071-e33369108453')))]",
+      "_analyticRulecontentProductId1": "[concat(take(variables('_solutionId'),50),'-','ar','-', uniqueString(concat(variables('_solutionId'),'-','AnalyticsRule','-','9a73eb7a-6661-5a41-a071-e33369108453','-', '1.0.0')))]"
+    },
+    "analyticRuleObject2": {
+      "analyticRuleVersion2": "1.0.0",
+      "_analyticRulecontentId2": "c14b0261-0f66-5e3f-b4f2-638c6f0479ed",
+      "analyticRuleId2": "[resourceId('Microsoft.SecurityInsights/AlertRuleTemplates', 'c14b0261-0f66-5e3f-b4f2-638c6f0479ed')]",
+      "analyticRuleTemplateSpecName2": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-ar-',uniquestring('c14b0261-0f66-5e3f-b4f2-638c6f0479ed')))]",
+      "_analyticRulecontentProductId2": "[concat(take(variables('_solutionId'),50),'-','ar','-', uniqueString(concat(variables('_solutionId'),'-','AnalyticsRule','-','c14b0261-0f66-5e3f-b4f2-638c6f0479ed','-', '1.0.0')))]"
+    },
+    "analyticRuleObject3": {
+      "analyticRuleVersion3": "1.0.0",
+      "_analyticRulecontentId3": "eacbddaa-2d4d-58c1-8ca3-b5e9a97317c5",
+      "analyticRuleId3": "[resourceId('Microsoft.SecurityInsights/AlertRuleTemplates', 'eacbddaa-2d4d-58c1-8ca3-b5e9a97317c5')]",
+      "analyticRuleTemplateSpecName3": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-ar-',uniquestring('eacbddaa-2d4d-58c1-8ca3-b5e9a97317c5')))]",
+      "_analyticRulecontentProductId3": "[concat(take(variables('_solutionId'),50),'-','ar','-', uniqueString(concat(variables('_solutionId'),'-','AnalyticsRule','-','eacbddaa-2d4d-58c1-8ca3-b5e9a97317c5','-', '1.0.0')))]"
+    },
+    "huntingQueryObject1": {
+      "huntingQueryVersion1": "1.0.0",
+      "_huntingQuerycontentId1": "22201330-0eb6-56aa-9f96-78dea935795d",
+      "huntingQueryTemplateSpecName1": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-hq-',uniquestring('22201330-0eb6-56aa-9f96-78dea935795d')))]"
+    },
+    "_solutioncontentProductId": "[concat(take(variables('_solutionId'),50),'-','sl','-', uniqueString(concat(variables('_solutionId'),'-','Solution','-',variables('_solutionId'),'-', variables('_solutionVersion'))))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('dataConnectorTemplateNameConnectorDefinition1'), variables('dataConnectorCCPVersion'))]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+        "displayName": "OneSignal (via Codeless Connector Framework)",
+        "contentKind": "DataConnector",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('dataConnectorCCPVersion')]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',variables('_dataConnectorContentIdConnectorDefinition1'))]",
+              "apiVersion": "2022-09-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectorDefinitions",
+              "location": "[parameters('workspace-location')]",
+              "kind": "Customizable",
+              "properties": {
+                "connectorUiConfig": {
+                  "id": "OneSignalCCF",
+                  "title": "OneSignal (via Codeless Connector Framework)",
+                  "publisher": "Community",
+                  "logo": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNTYgMjM2IiB3aWR0aD0iNzUiIGhlaWdodD0iNzUiPjxwYXRoIGZpbGw9IiNlNDRhNDkiIGQ9Ik0xMjguMzQ0IDBDNTcuNTggMCAwIDU3LjU4MSAwIDEyOC4zNDRjMCA0NS4wOTQgMjMuNTg4IDg0LjYzNyA1OC4yNzUgMTA3LjUzMWw2LjI0NC00LjE2MmMxLjM4Ny0uNjk0IDMuNDY5LTIuMDgyIDQuODU2LTIuNzc1YzIuMDgxLS42OTQgNC4xNjMtMi4wODIgNS41NS0yLjc3NWMyLjA4MS0uNjk0IDQuMTYzLTEuMzg4IDYuMjQ0LTIuNzc1YzEuMzg3LS42OTQgMy40NjktMS4zODggNC44NTYtMi4wODJjMi4wODEtLjY5MyA0Ljg1Ni0xLjM4NyA2LjkzOC0yLjA4MWMyLjA4LS42OTQgMy40NjgtLjY5NCA1LjU1LTEuMzg3YzIuMDgtLjY5NCAzLjQ2OC0uNjk0IDUuNTUtMS4zODhjMi4wOC0uNjk0IDQuMTYyLS42OTQgNi4yNDMtLjY5NHM0Ljg1Ny0uNjkzIDYuOTM4LS42OTNWMTM4Ljc1aC02LjkzOHYtMTMuODc1aDM0LjY4OHY5MS41NzVjMTkuNDI1IDIuNzc1IDM2Ljc2OSA5LjcxMyA1Mi43MjUgMTkuNDI1YzM1LjM4MS0yMi44OTQgNTguMjc1LTYyLjQzNyA1OC4yNzUtMTA3LjUzMUMyNTYuNjg4IDU3LjU4IDE5OS4xMDYgMCAxMjguMzQ0IDBNMTY2LjUgMTI4LjM0NGMwLTIwLjgxMy0xNy4zNDQtMzguMTU2LTM4LjE1Ni0zOC4xNTZjLTIwLjgxMyAwLTM4LjE1NiAxNy4zNDMtMzguMTU2IDM4LjE1NmMwIDE0LjU2OSA4LjMyNSAyNy43NSAyMC44MTIgMzMuOTk0djcuNjNjLTE1Ljk1Ni02LjkzNy0yNy43NS0yMi44OTMtMjcuNzUtNDEuNjI0YzAtMjQuOTc1IDIwLjExOS00NS4wOTQgNDUuMDk0LTQ1LjA5NHM0NS4wOTQgMjAuMTE5IDQ1LjA5NCA0NS4wOTRjMCAxNS45NTYtOC4zMjUgMjkuODMxLTIwLjgxMyAzOC4xNTZ2LTguMzI1YzguMzI1LTcuNjMxIDEzLjg3NS0xOC4wMzcgMTMuODc1LTI5LjgzMW0tMTMuODc1IDc1LjYxOXYtNy42MzJjMjguNDQ0LTkuNzEyIDQ4LjU2My0zNi43NjggNDguNTYzLTY4LjY4MWMwLTM5LjU0NC0zMi42MDctNzIuMTUtNzIuODQ0LTcyLjE1Yy00MC4yMzggMC03Mi44NDQgMzIuNjA2LTcyLjg0NCA3Mi44NDRjMCAzMy45OTQgMjMuNTg4IDYzLjEzMSA1NS41IDcwLjc2MnY2LjkzOGMtMzUuMzgxLTcuNjMxLTYyLjQzNy0zOS41NDQtNjIuNDM3LTc3LjdjMC00NC40IDM1LjM4LTc5Ljc4MSA3OS43OC03OS43ODFzNzkuNzgyIDM1LjM4IDc5Ljc4MiA3OS43OGMwIDM1LjM4Mi0yMy41ODcgNjUuOTA3LTU1LjUgNzUuNjIiLz48L3N2Zz4K",
+                  "descriptionMarkdown": "Collects the audit log of a OneSignal organization (messages, segments, members, keys and settings) from the OneSignal API into Microsoft Sentinel. No Azure Function and no agent are needed.",
+                  "graphQueries": [
+                    {
+                      "metricName": "Audit events",
+                      "legend": "OneSignal_Audit_CL",
+                      "baseQuery": "OneSignal_Audit_CL"
+                    }
+                  ],
+                  "dataTypes": [
+                    {
+                      "name": "OneSignal_Audit_CL",
+                      "lastDataReceivedQuery": "OneSignal_Audit_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+                    }
+                  ],
+                  "sampleQueries": [
+                    {
+                      "description": "Latest events: Audit events",
+                      "query": "OneSignal_Audit_CL\n| sort by TimeGenerated desc\n| take 100"
+                    }
+                  ],
+                  "connectivityCriteria": [
+                    {
+                      "type": "HasDataConnectors"
+                    }
+                  ],
+                  "availability": {
+                    "status": 1,
+                    "isPreview": true
+                  },
+                  "permissions": {
+                    "resourceProvider": [
+                      {
+                        "provider": "Microsoft.OperationalInsights/workspaces",
+                        "permissionsDisplayText": "Read and Write permissions are required.",
+                        "providerDisplayName": "Workspace",
+                        "scope": "Workspace",
+                        "requiredPermissions": {
+                          "write": true,
+                          "read": true,
+                          "delete": true
+                        }
+                      }
+                    ],
+                    "customs": [
+                      {
+                        "name": "OneSignal credentials",
+                        "description": "1. Use a OneSignal organization on the **Enterprise** plan with the audit logs.\n2. Open the organization page and copy the organization ID and an **organization API key**. The key of an application does not work.\n3. Enter both."
+                      }
+                    ]
+                  },
+                  "instructionSteps": [
+                    {
+                      "title": "Connect OneSignal",
+                      "description": "1. Use a OneSignal organization on the **Enterprise** plan with the audit logs.\n2. Open the organization page and copy the organization ID and an **organization API key**. The key of an application does not work.\n3. Enter both.",
+                      "instructions": [
+                        {
+                          "type": "Textbox",
+                          "parameters": {
+                            "label": "Organization ID",
+                            "placeholder": "Identifier of the organization",
+                            "type": "text",
+                            "name": "organizationId"
+                          }
+                        },
+                        {
+                          "type": "Textbox",
+                          "parameters": {
+                            "label": "Organization API key",
+                            "placeholder": "Organization API key",
+                            "type": "password",
+                            "name": "apiToken"
+                          }
+                        },
+                        {
+                          "type": "ConnectionToggleButton",
+                          "parameters": {
+                            "connectLabel": "Connect",
+                            "disconnectLabel": "Disconnect",
+                            "name": "toggle"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              },
+              "condition": "[parameters('DeployDataConnector')]"
+            },
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnectorDefinition1')))]",
+              "apiVersion": "2022-01-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "properties": {
+                "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectorDefinitions', variables('_dataConnectorContentIdConnectorDefinition1'))]",
+                "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+                "kind": "DataConnector",
+                "version": "[variables('dataConnectorCCPVersion')]",
+                "source": {
+                  "sourceId": "[variables('_solutionId')]",
+                  "name": "[variables('_solutionName')]",
+                  "kind": "Solution"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-cloud-saas-integrations/issues"
+                },
+                "dependencies": {
+                  "criteria": [
+                    {
+                      "version": "[variables('dataConnectorCCPVersion')]",
+                      "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+                      "kind": "ResourcesDataConnector"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "OneSignalDCR",
+              "apiVersion": "2022-06-01",
+              "type": "Microsoft.Insights/dataCollectionRules",
+              "location": "[parameters('workspace-location')]",
+              "kind": "[variables('blanks')]",
+              "properties": {
+                "dataCollectionEndpointId": "[variables('dataCollectionEndpointId1')]",
+                "streamDeclarations": {
+                  "Custom-OneSignal_Audit_CL": {
+                    "columns": [
+                      {
+                        "name": "id",
+                        "type": "string"
+                      },
+                      {
+                        "name": "organization_id",
+                        "type": "string"
+                      },
+                      {
+                        "name": "app_id",
+                        "type": "string"
+                      },
+                      {
+                        "name": "action",
+                        "type": "string"
+                      },
+                      {
+                        "name": "occurred_at",
+                        "type": "string"
+                      },
+                      {
+                        "name": "actor",
+                        "type": "dynamic"
+                      },
+                      {
+                        "name": "targets",
+                        "type": "dynamic"
+                      },
+                      {
+                        "name": "context",
+                        "type": "dynamic"
+                      },
+                      {
+                        "name": "metadata",
+                        "type": "dynamic"
+                      }
+                    ]
+                  }
+                },
+                "destinations": {
+                  "logAnalytics": [
+                    {
+                      "workspaceResourceId": "[variables('workspaceResourceId')]",
+                      "name": "clv2ws1"
+                    }
+                  ]
+                },
+                "dataFlows": [
+                  {
+                    "streams": [
+                      "Custom-OneSignal_Audit_CL"
+                    ],
+                    "destinations": [
+                      "clv2ws1"
+                    ],
+                    "transformKql": "source | project TimeGenerated = todatetime(['occurred_at']), EventId = ['id'], OrganizationId = ['organization_id'], AppId = ['app_id'], Action = ['action'], ActorId = tostring(['actor'].id), ActorName = tostring(['actor'].name), ActorEmail = tostring(['actor'].email), ActorType = tostring(['actor'].['type']), Targets = ['targets'], TargetName = tostring(targets[0].name), TargetType = tostring(targets[0].['type']), ClientIp = tostring(['context'].ip), UserAgent = tostring(['context'].user_agent), Country = tostring(['context'].country), EventMetadata = ['metadata']",
+                    "outputStream": "Custom-OneSignal_Audit_CL"
+                  }
+                ]
+              }
+            },
+            {
+              "name": "OneSignal_Audit_CL",
+              "apiVersion": "2022-10-01",
+              "type": "Microsoft.OperationalInsights/workspaces/tables",
+              "location": "[parameters('workspace-location')]",
+              "kind": null,
+              "properties": {
+                "schema": {
+                  "name": "OneSignal_Audit_CL",
+                  "description": "Audit events of OneSignal.",
+                  "columns": [
+                    {
+                      "name": "TimeGenerated",
+                      "type": "datetime",
+                      "description": "Time of the event (UTC)."
+                    },
+                    {
+                      "name": "EventId",
+                      "type": "string",
+                      "description": "Identifier of the event."
+                    },
+                    {
+                      "name": "OrganizationId",
+                      "type": "string",
+                      "description": "Identifier of the organization."
+                    },
+                    {
+                      "name": "AppId",
+                      "type": "string",
+                      "description": "Identifier of the application."
+                    },
+                    {
+                      "name": "Action",
+                      "type": "string",
+                      "description": "Action, such as notification.sent or member.invited."
+                    },
+                    {
+                      "name": "ActorId",
+                      "type": "string",
+                      "description": "Identifier of the actor."
+                    },
+                    {
+                      "name": "ActorName",
+                      "type": "string",
+                      "description": "Name of the actor."
+                    },
+                    {
+                      "name": "ActorEmail",
+                      "type": "string",
+                      "description": "Email address of the actor."
+                    },
+                    {
+                      "name": "ActorType",
+                      "type": "string",
+                      "description": "Type of actor."
+                    },
+                    {
+                      "name": "Targets",
+                      "type": "dynamic",
+                      "description": "Objects concerned."
+                    },
+                    {
+                      "name": "TargetName",
+                      "type": "string",
+                      "description": "Name of the first object."
+                    },
+                    {
+                      "name": "TargetType",
+                      "type": "string",
+                      "description": "Type of the first object."
+                    },
+                    {
+                      "name": "ClientIp",
+                      "type": "string",
+                      "description": "IP address of the actor."
+                    },
+                    {
+                      "name": "UserAgent",
+                      "type": "string",
+                      "description": "Browser or program of the actor."
+                    },
+                    {
+                      "name": "Country",
+                      "type": "string",
+                      "description": "Country of the actor."
+                    },
+                    {
+                      "name": "EventMetadata",
+                      "type": "dynamic",
+                      "description": "Other details."
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "contentProductId": "[concat(take(variables('_solutionId'), 50),'-','dc','-', uniqueString(concat(variables('_solutionId'),'-','DataConnector','-',variables('_dataConnectorContentIdConnectorDefinition1'),'-', variables('dataConnectorCCPVersion'))))]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "version": "[variables('dataConnectorCCPVersion')]"
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',variables('_dataConnectorContentIdConnectorDefinition1'))]",
+      "apiVersion": "2022-09-01-preview",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectorDefinitions",
+      "location": "[parameters('workspace-location')]",
+      "kind": "Customizable",
+      "properties": {
+        "connectorUiConfig": {
+          "id": "OneSignalCCF",
+          "title": "OneSignal (via Codeless Connector Framework)",
+          "publisher": "Community",
+          "logo": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNTYgMjM2IiB3aWR0aD0iNzUiIGhlaWdodD0iNzUiPjxwYXRoIGZpbGw9IiNlNDRhNDkiIGQ9Ik0xMjguMzQ0IDBDNTcuNTggMCAwIDU3LjU4MSAwIDEyOC4zNDRjMCA0NS4wOTQgMjMuNTg4IDg0LjYzNyA1OC4yNzUgMTA3LjUzMWw2LjI0NC00LjE2MmMxLjM4Ny0uNjk0IDMuNDY5LTIuMDgyIDQuODU2LTIuNzc1YzIuMDgxLS42OTQgNC4xNjMtMi4wODIgNS41NS0yLjc3NWMyLjA4MS0uNjk0IDQuMTYzLTEuMzg4IDYuMjQ0LTIuNzc1YzEuMzg3LS42OTQgMy40NjktMS4zODggNC44NTYtMi4wODJjMi4wODEtLjY5MyA0Ljg1Ni0xLjM4NyA2LjkzOC0yLjA4MWMyLjA4LS42OTQgMy40NjgtLjY5NCA1LjU1LTEuMzg3YzIuMDgtLjY5NCAzLjQ2OC0uNjk0IDUuNTUtMS4zODhjMi4wOC0uNjk0IDQuMTYyLS42OTQgNi4yNDMtLjY5NHM0Ljg1Ny0uNjkzIDYuOTM4LS42OTNWMTM4Ljc1aC02LjkzOHYtMTMuODc1aDM0LjY4OHY5MS41NzVjMTkuNDI1IDIuNzc1IDM2Ljc2OSA5LjcxMyA1Mi43MjUgMTkuNDI1YzM1LjM4MS0yMi44OTQgNTguMjc1LTYyLjQzNyA1OC4yNzUtMTA3LjUzMUMyNTYuNjg4IDU3LjU4IDE5OS4xMDYgMCAxMjguMzQ0IDBNMTY2LjUgMTI4LjM0NGMwLTIwLjgxMy0xNy4zNDQtMzguMTU2LTM4LjE1Ni0zOC4xNTZjLTIwLjgxMyAwLTM4LjE1NiAxNy4zNDMtMzguMTU2IDM4LjE1NmMwIDE0LjU2OSA4LjMyNSAyNy43NSAyMC44MTIgMzMuOTk0djcuNjNjLTE1Ljk1Ni02LjkzNy0yNy43NS0yMi44OTMtMjcuNzUtNDEuNjI0YzAtMjQuOTc1IDIwLjExOS00NS4wOTQgNDUuMDk0LTQ1LjA5NHM0NS4wOTQgMjAuMTE5IDQ1LjA5NCA0NS4wOTRjMCAxNS45NTYtOC4zMjUgMjkuODMxLTIwLjgxMyAzOC4xNTZ2LTguMzI1YzguMzI1LTcuNjMxIDEzLjg3NS0xOC4wMzcgMTMuODc1LTI5LjgzMW0tMTMuODc1IDc1LjYxOXYtNy42MzJjMjguNDQ0LTkuNzEyIDQ4LjU2My0zNi43NjggNDguNTYzLTY4LjY4MWMwLTM5LjU0NC0zMi42MDctNzIuMTUtNzIuODQ0LTcyLjE1Yy00MC4yMzggMC03Mi44NDQgMzIuNjA2LTcyLjg0NCA3Mi44NDRjMCAzMy45OTQgMjMuNTg4IDYzLjEzMSA1NS41IDcwLjc2MnY2LjkzOGMtMzUuMzgxLTcuNjMxLTYyLjQzNy0zOS41NDQtNjIuNDM3LTc3LjdjMC00NC40IDM1LjM4LTc5Ljc4MSA3OS43OC03OS43ODFzNzkuNzgyIDM1LjM4IDc5Ljc4MiA3OS43OGMwIDM1LjM4Mi0yMy41ODcgNjUuOTA3LTU1LjUgNzUuNjIiLz48L3N2Zz4K",
+          "descriptionMarkdown": "Collects the audit log of a OneSignal organization (messages, segments, members, keys and settings) from the OneSignal API into Microsoft Sentinel. No Azure Function and no agent are needed.",
+          "graphQueries": [
+            {
+              "metricName": "Audit events",
+              "legend": "OneSignal_Audit_CL",
+              "baseQuery": "OneSignal_Audit_CL"
+            }
+          ],
+          "dataTypes": [
+            {
+              "name": "OneSignal_Audit_CL",
+              "lastDataReceivedQuery": "OneSignal_Audit_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+            }
+          ],
+          "sampleQueries": [
+            {
+              "description": "Latest events: Audit events",
+              "query": "OneSignal_Audit_CL\n| sort by TimeGenerated desc\n| take 100"
+            }
+          ],
+          "connectivityCriteria": [
+            {
+              "type": "HasDataConnectors"
+            }
+          ],
+          "availability": {
+            "status": 1,
+            "isPreview": true
+          },
+          "permissions": {
+            "resourceProvider": [
+              {
+                "provider": "Microsoft.OperationalInsights/workspaces",
+                "permissionsDisplayText": "Read and Write permissions are required.",
+                "providerDisplayName": "Workspace",
+                "scope": "Workspace",
+                "requiredPermissions": {
+                  "write": true,
+                  "read": true,
+                  "delete": true
+                }
+              }
+            ],
+            "customs": [
+              {
+                "name": "OneSignal credentials",
+                "description": "1. Use a OneSignal organization on the **Enterprise** plan with the audit logs.\n2. Open the organization page and copy the organization ID and an **organization API key**. The key of an application does not work.\n3. Enter both."
+              }
+            ]
+          },
+          "instructionSteps": [
+            {
+              "title": "Connect OneSignal",
+              "description": "1. Use a OneSignal organization on the **Enterprise** plan with the audit logs.\n2. Open the organization page and copy the organization ID and an **organization API key**. The key of an application does not work.\n3. Enter both.",
+              "instructions": [
+                {
+                  "type": "Textbox",
+                  "parameters": {
+                    "label": "Organization ID",
+                    "placeholder": "Identifier of the organization",
+                    "type": "text",
+                    "name": "organizationId"
+                  }
+                },
+                {
+                  "type": "Textbox",
+                  "parameters": {
+                    "label": "Organization API key",
+                    "placeholder": "Organization API key",
+                    "type": "password",
+                    "name": "apiToken"
+                  }
+                },
+                {
+                  "type": "ConnectionToggleButton",
+                  "parameters": {
+                    "connectLabel": "Connect",
+                    "disconnectLabel": "Disconnect",
+                    "name": "toggle"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnectorDefinition1')))]",
+      "apiVersion": "2022-01-01-preview",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+      "properties": {
+        "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectorDefinitions', variables('_dataConnectorContentIdConnectorDefinition1'))]",
+        "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+        "kind": "DataConnector",
+        "version": "[variables('dataConnectorCCPVersion')]",
+        "source": {
+          "sourceId": "[variables('_solutionId')]",
+          "name": "[variables('_solutionName')]",
+          "kind": "Solution"
+        },
+        "author": {
+          "name": "Ali Zemour",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Ali Zemour",
+          "email": "ali.zemour@gmail.com",
+          "tier": "Community",
+          "link": "https://github.com/zmour/elastic-cloud-saas-integrations/issues"
+        },
+        "dependencies": {
+          "criteria": [
+            {
+              "version": "[variables('dataConnectorCCPVersion')]",
+              "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+              "kind": "ResourcesDataConnector"
+            }
+          ]
+        }
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('dataConnectorTemplateNameConnections1'), variables('dataConnectorCCPVersion'))]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+        "displayName": "OneSignal (via Codeless Connector Framework)",
+        "contentKind": "ResourcesDataConnector",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('dataConnectorCCPVersion')]",
+          "parameters": {
+            "guidValue": {
+              "defaultValue": "[[newGuid()]",
+              "type": "securestring"
+            },
+            "innerWorkspace": {
+              "defaultValue": "[parameters('workspace')]",
+              "type": "securestring"
+            },
+            "connectorDefinitionName": {
+              "defaultValue": "OneSignal (via Codeless Connector Framework)",
+              "type": "securestring",
+              "minLength": 1
+            },
+            "workspace": {
+              "defaultValue": "[parameters('workspace')]",
+              "type": "securestring"
+            },
+            "dcrConfig": {
+              "defaultValue": {
+                "dataCollectionEndpoint": "data collection Endpoint",
+                "dataCollectionRuleImmutableId": "data collection rule immutableId"
+              },
+              "type": "object"
+            },
+            "organizationId": {
+              "defaultValue": "organizationId",
+              "type": "securestring",
+              "minLength": 1
+            },
+            "apiToken": {
+              "defaultValue": "apiToken",
+              "type": "securestring",
+              "minLength": 1
+            }
+          },
+          "variables": {
+            "_dataConnectorContentIdConnections1": "[variables('_dataConnectorContentIdConnections1')]"
+          },
+          "resources": [
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnections1')))]",
+              "apiVersion": "2022-01-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "properties": {
+                "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectors', variables('_dataConnectorContentIdConnections1'))]",
+                "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+                "kind": "ResourcesDataConnector",
+                "version": "[variables('dataConnectorCCPVersion')]",
+                "source": {
+                  "sourceId": "[variables('_solutionId')]",
+                  "name": "[variables('_solutionName')]",
+                  "kind": "Solution"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-cloud-saas-integrations/issues"
+                }
+              }
+            },
+            {
+              "name": "[[concat(parameters('innerWorkspace'),'/Microsoft.SecurityInsights/', 'OneSignalAuditPoller', parameters('guidValue'))]",
+              "apiVersion": "2023-02-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectors",
+              "location": "[parameters('workspace-location')]",
+              "kind": "RestApiPoller",
+              "properties": {
+                "connectorDefinitionName": "OneSignalCCF",
+                "dataType": "OneSignal_Audit_CL",
+                "dcrConfig": {
+                  "dataCollectionEndpoint": "[[parameters('dcrConfig').dataCollectionEndpoint]",
+                  "dataCollectionRuleImmutableId": "[[parameters('dcrConfig').dataCollectionRuleImmutableId]",
+                  "streamName": "Custom-OneSignal_Audit_CL"
+                },
+                "auth": {
+                  "type": "APIKey",
+                  "ApiKey": "[[parameters('apiToken')]",
+                  "ApiKeyName": "Authorization",
+                  "ApiKeyIdentifier": "Key"
+                },
+                "request": {
+                  "apiEndpoint": "[[concat('https://api.onesignal.com', '/organizations/', parameters('organizationId'), '/audit_logs')]",
+                  "httpMethod": "GET",
+                  "queryWindowInMin": 5,
+                  "queryTimeFormat": "yyyy-MM-ddTHH:mm:ssZ",
+                  "startTimeAttributeName": "start_time",
+                  "endTimeAttributeName": "end_time",
+                  "rateLimitQps": 2,
+                  "retryCount": 3,
+                  "timeoutInSeconds": 60,
+                  "headers": {
+                    "Accept": "application/json"
+                  },
+                  "queryWindowDelayInMin": 5,
+                  "queryParameters": {
+                    "limit": "100"
+                  }
+                },
+                "response": {
+                  "eventsJsonPaths": [
+                    "$.audit_logs"
+                  ],
+                  "format": "json"
+                },
+                "isActive": true,
+                "paging": {
+                  "pagingType": "NextPageToken",
+                  "nextPageTokenJsonPath": "$.next_cursor",
+                  "nextPageParaName": "cursor",
+                  "hasNextFlagJsonPath": "$.has_more"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "contentProductId": "[concat(take(variables('_solutionId'), 50),'-','rdc','-', uniqueString(concat(variables('_solutionId'),'-','ResourcesDataConnector','-',variables('_dataConnectorContentIdConnections1'),'-', variables('dataConnectorCCPVersion'))))]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "version": "[variables('dataConnectorCCPVersion')]"
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('parserObject1').parserTemplateSpecName1]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "OneSignalAudit Data Parser with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('parserObject1').parserVersion1]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "name": "[variables('parserObject1')._parserName1]",
+              "apiVersion": "2025-07-01",
+              "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "eTag": "*",
+                "displayName": "Parser for OneSignalAudit",
+                "category": "Microsoft Sentinel Parser",
+                "functionAlias": "OneSignalAudit",
+                "query": "OneSignal_Audit_CL\n| extend ActorUsername = coalesce(ActorEmail, ActorName, ActorId), Operation = Action, SrcIpAddr = ClientIp, HttpUserAgent = UserAgent, Object = TargetName, ObjectType = TargetType\n| extend EventType = case(Operation has_any (\"delete\", \"remove\", \"revoke\", \"destroy\") or Operation contains \"delete\" or Operation contains \"remove\" or Operation contains \"revoke\" or Operation contains \"destroy\", \"Delete\", Operation contains \"create\" or Operation contains \"add\" or Operation contains \"invite\" or Operation contains \"grant\", \"Create\", Operation contains \"change\" or Operation contains \"update\" or Operation contains \"edit\" or Operation contains \"enable\" or Operation contains \"disable\", \"Set\", \"Other\")\n| extend EventVendor = \"OneSignal\", EventProduct = \"OneSignal\", EventSchema = \"AuditEvent\"\n",
+                "functionParameters": "",
+                "version": 2,
+                "tags": [
+                  {
+                    "name": "description",
+                    "value": ""
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('Parser-', last(split(variables('parserObject1')._parserId1,'/'))))]",
+              "dependsOn": [
+                "[variables('parserObject1')._parserId1]"
+              ],
+              "properties": {
+                "parentId": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'OneSignalAudit')]",
+                "contentId": "[variables('parserObject1').parserContentId1]",
+                "kind": "Parser",
+                "version": "[variables('parserObject1').parserVersion1]",
+                "source": {
+                  "name": "OneSignal",
+                  "kind": "Solution",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-cloud-saas-integrations/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('parserObject1').parserContentId1]",
+        "contentKind": "Parser",
+        "displayName": "Parser for OneSignalAudit",
+        "contentProductId": "[concat(take(variables('_solutionId'),50),'-','pr','-', uniqueString(concat(variables('_solutionId'),'-','Parser','-',variables('parserObject1').parserContentId1,'-', '1.0.0')))]",
+        "id": "[concat(take(variables('_solutionId'),50),'-','pr','-', uniqueString(concat(variables('_solutionId'),'-','Parser','-',variables('parserObject1').parserContentId1,'-', '1.0.0')))]",
+        "version": "[variables('parserObject1').parserVersion1]"
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+      "apiVersion": "2025-07-01",
+      "name": "[variables('parserObject1')._parserName1]",
+      "location": "[parameters('workspace-location')]",
+      "properties": {
+        "eTag": "*",
+        "displayName": "Parser for OneSignalAudit",
+        "category": "Microsoft Sentinel Parser",
+        "functionAlias": "OneSignalAudit",
+        "query": "OneSignal_Audit_CL\n| extend ActorUsername = coalesce(ActorEmail, ActorName, ActorId), Operation = Action, SrcIpAddr = ClientIp, HttpUserAgent = UserAgent, Object = TargetName, ObjectType = TargetType\n| extend EventType = case(Operation has_any (\"delete\", \"remove\", \"revoke\", \"destroy\") or Operation contains \"delete\" or Operation contains \"remove\" or Operation contains \"revoke\" or Operation contains \"destroy\", \"Delete\", Operation contains \"create\" or Operation contains \"add\" or Operation contains \"invite\" or Operation contains \"grant\", \"Create\", Operation contains \"change\" or Operation contains \"update\" or Operation contains \"edit\" or Operation contains \"enable\" or Operation contains \"disable\", \"Set\", \"Other\")\n| extend EventVendor = \"OneSignal\", EventProduct = \"OneSignal\", EventSchema = \"AuditEvent\"\n",
+        "functionParameters": "",
+        "version": 2,
+        "tags": [
+          {
+            "name": "description",
+            "value": ""
+          }
+        ]
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+      "apiVersion": "2022-01-01-preview",
+      "location": "[parameters('workspace-location')]",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('Parser-', last(split(variables('parserObject1')._parserId1,'/'))))]",
+      "dependsOn": [
+        "[variables('parserObject1')._parserId1]"
+      ],
+      "properties": {
+        "parentId": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'OneSignalAudit')]",
+        "contentId": "[variables('parserObject1').parserContentId1]",
+        "kind": "Parser",
+        "version": "[variables('parserObject1').parserVersion1]",
+        "source": {
+          "kind": "Solution",
+          "name": "OneSignal",
+          "sourceId": "[variables('_solutionId')]"
+        },
+        "author": {
+          "name": "Ali Zemour",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Ali Zemour",
+          "email": "ali.zemour@gmail.com",
+          "tier": "Community",
+          "link": "https://github.com/zmour/elastic-cloud-saas-integrations/issues"
+        }
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('analyticRuleObject1').analyticRuleTemplateSpecName1]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "OneSignalManyMessagesSent_AnalyticalRules Analytics Rule with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('analyticRuleObject1').analyticRuleVersion1]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+              "name": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+              "apiVersion": "2023-02-01-preview",
+              "kind": "Scheduled",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "description": "One account sent at least 20 messages from OneSignal in one hour. A stolen account can send phishing to every customer.",
+                "displayName": "OneSignal - Many messages sent",
+                "enabled": false,
+                "query": "OneSignalAudit\n| where Operation == \"notification.sent\"\n| summarize Events = count(), Operations = make_set(Operation, 20), Objects = make_set(Object, 50), StartTime = min(TimeGenerated), EndTime = max(TimeGenerated) by ActorUsername\n| where Events >= 20\n",
+                "queryFrequency": "PT1H",
+                "queryPeriod": "PT1H",
+                "severity": "Medium",
+                "suppressionDuration": "PT1H",
+                "suppressionEnabled": false,
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "status": "Available",
+                "requiredDataConnectors": [
+                  {
+                    "connectorId": "OneSignalCCF",
+                    "dataTypes": [
+                      "OneSignal_Audit_CL"
+                    ]
+                  }
+                ],
+                "tactics": [
+                  "Impact",
+                  "InitialAccess"
+                ],
+                "techniques": [
+                  "T1566"
+                ],
+                "entityMappings": [
+                  {
+                    "entityType": "Account",
+                    "fieldMappings": [
+                      {
+                        "columnName": "ActorUsername",
+                        "identifier": "Name"
+                      }
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('AnalyticsRule-', last(split(variables('analyticRuleObject1').analyticRuleId1,'/'))))]",
+              "properties": {
+                "description": "OneSignal Analytics Rule 1",
+                "parentId": "[variables('analyticRuleObject1').analyticRuleId1]",
+                "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+                "kind": "AnalyticsRule",
+                "version": "[variables('analyticRuleObject1').analyticRuleVersion1]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "OneSignal",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-cloud-saas-integrations/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+        "contentKind": "AnalyticsRule",
+        "displayName": "OneSignal - Many messages sent",
+        "contentProductId": "[variables('analyticRuleObject1')._analyticRulecontentProductId1]",
+        "id": "[variables('analyticRuleObject1')._analyticRulecontentProductId1]",
+        "version": "[variables('analyticRuleObject1').analyticRuleVersion1]"
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('analyticRuleObject2').analyticRuleTemplateSpecName2]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "OneSignalMemberInvited_AnalyticalRules Analytics Rule with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('analyticRuleObject2').analyticRuleVersion2]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+              "name": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+              "apiVersion": "2023-02-01-preview",
+              "kind": "Scheduled",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "description": "Somebody invited a member to the OneSignal organization. A member can send messages to every customer. Check that it was expected.",
+                "displayName": "OneSignal - Member invited",
+                "enabled": false,
+                "query": "OneSignalAudit\n| where Operation == \"member.invited\"\n| project TimeGenerated, ActorUsername, Operation, Object, SrcIpAddr = SrcIpAddr\n",
+                "queryFrequency": "PT1H",
+                "queryPeriod": "PT1H",
+                "severity": "Low",
+                "suppressionDuration": "PT1H",
+                "suppressionEnabled": false,
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "status": "Available",
+                "requiredDataConnectors": [
+                  {
+                    "connectorId": "OneSignalCCF",
+                    "dataTypes": [
+                      "OneSignal_Audit_CL"
+                    ]
+                  }
+                ],
+                "tactics": [
+                  "Persistence"
+                ],
+                "techniques": [
+                  "T1136"
+                ],
+                "entityMappings": [
+                  {
+                    "entityType": "Account",
+                    "fieldMappings": [
+                      {
+                        "columnName": "ActorUsername",
+                        "identifier": "Name"
+                      }
+                    ]
+                  },
+                  {
+                    "entityType": "IP",
+                    "fieldMappings": [
+                      {
+                        "columnName": "SrcIpAddr",
+                        "identifier": "Address"
+                      }
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('AnalyticsRule-', last(split(variables('analyticRuleObject2').analyticRuleId2,'/'))))]",
+              "properties": {
+                "description": "OneSignal Analytics Rule 2",
+                "parentId": "[variables('analyticRuleObject2').analyticRuleId2]",
+                "contentId": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+                "kind": "AnalyticsRule",
+                "version": "[variables('analyticRuleObject2').analyticRuleVersion2]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "OneSignal",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-cloud-saas-integrations/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+        "contentKind": "AnalyticsRule",
+        "displayName": "OneSignal - Member invited",
+        "contentProductId": "[variables('analyticRuleObject2')._analyticRulecontentProductId2]",
+        "id": "[variables('analyticRuleObject2')._analyticRulecontentProductId2]",
+        "version": "[variables('analyticRuleObject2').analyticRuleVersion2]"
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('analyticRuleObject3').analyticRuleTemplateSpecName3]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "OneSignalActivityFromANewAddress_AnalyticalRules Analytics Rule with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('analyticRuleObject3').analyticRuleVersion3]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+              "name": "[variables('analyticRuleObject3')._analyticRulecontentId3]",
+              "apiVersion": "2023-02-01-preview",
+              "kind": "Scheduled",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "description": "A person acted in OneSignal from an IP address that this person did not use in the last 14 days.",
+                "displayName": "OneSignal - Activity from a new address",
+                "enabled": false,
+                "query": "let lookback = 14d;\nlet known = OneSignalAudit\n| where TimeGenerated between (ago(lookback) .. ago(1h)) and isnotempty(SrcIpAddr)\n| distinct ActorUsername, SrcIpAddr;\nlet people = known | distinct ActorUsername;\nOneSignalAudit\n| where TimeGenerated > ago(1h) and isnotempty(SrcIpAddr) and ActorUsername in (people) and true\n| join kind=leftanti known on ActorUsername, SrcIpAddr\n| summarize Actions = count(), Operations = make_set(Operation, 20), StartTime = min(TimeGenerated) by ActorUsername, SrcIpAddr\n| project StartTime, ActorUsername, Actions, Operations, SrcIpAddr = SrcIpAddr\n",
+                "queryFrequency": "PT1H",
+                "queryPeriod": "P14D",
+                "severity": "Low",
+                "suppressionDuration": "PT1H",
+                "suppressionEnabled": false,
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "status": "Available",
+                "requiredDataConnectors": [
+                  {
+                    "connectorId": "OneSignalCCF",
+                    "dataTypes": [
+                      "OneSignal_Audit_CL"
+                    ]
+                  }
+                ],
+                "tactics": [
+                  "InitialAccess"
+                ],
+                "techniques": [
+                  "T1078"
+                ],
+                "entityMappings": [
+                  {
+                    "entityType": "Account",
+                    "fieldMappings": [
+                      {
+                        "columnName": "ActorUsername",
+                        "identifier": "Name"
+                      }
+                    ]
+                  },
+                  {
+                    "entityType": "IP",
+                    "fieldMappings": [
+                      {
+                        "columnName": "SrcIpAddr",
+                        "identifier": "Address"
+                      }
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('AnalyticsRule-', last(split(variables('analyticRuleObject3').analyticRuleId3,'/'))))]",
+              "properties": {
+                "description": "OneSignal Analytics Rule 3",
+                "parentId": "[variables('analyticRuleObject3').analyticRuleId3]",
+                "contentId": "[variables('analyticRuleObject3')._analyticRulecontentId3]",
+                "kind": "AnalyticsRule",
+                "version": "[variables('analyticRuleObject3').analyticRuleVersion3]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "OneSignal",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-cloud-saas-integrations/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('analyticRuleObject3')._analyticRulecontentId3]",
+        "contentKind": "AnalyticsRule",
+        "displayName": "OneSignal - Activity from a new address",
+        "contentProductId": "[variables('analyticRuleObject3')._analyticRulecontentProductId3]",
+        "id": "[variables('analyticRuleObject3')._analyticRulecontentProductId3]",
+        "version": "[variables('analyticRuleObject3').analyticRuleVersion3]"
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('huntingQueryObject1').huntingQueryTemplateSpecName1]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "OneSignalActivityByPerson_HuntingQueries Hunting Query with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('huntingQueryObject1').huntingQueryVersion1]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.OperationalInsights/savedSearches",
+              "apiVersion": "2025-07-01",
+              "name": "OneSignal_Hunting_Query_1",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "eTag": "*",
+                "displayName": "OneSignal - activity by person",
+                "category": "Hunting Queries",
+                "query": "OneSignalAudit\n| where true\n| summarize Events = count(), Operations = make_set(Operation, 50), Addresses = make_set(SrcIpAddr, 20), LastEvent = max(TimeGenerated) by ActorUsername\n",
+                "version": 2,
+                "tags": [
+                  {
+                    "name": "description",
+                    "value": "Counts the audit events of each person in OneSignal, with the operations and the addresses used."
+                  },
+                  {
+                    "name": "tactics",
+                    "value": "Persistence"
+                  },
+                  {
+                    "name": "techniques",
+                    "value": "T1098"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('HuntingQuery-', last(split(resourceId('Microsoft.OperationalInsights/savedSearches', variables('huntingQueryObject1')._huntingQuerycontentId1),'/'))))]",
+              "properties": {
+                "description": "OneSignal Hunting Query 1",
+                "parentId": "[resourceId('Microsoft.OperationalInsights/savedSearches', variables('huntingQueryObject1')._huntingQuerycontentId1)]",
+                "contentId": "[variables('huntingQueryObject1')._huntingQuerycontentId1]",
+                "kind": "HuntingQuery",
+                "version": "[variables('huntingQueryObject1').huntingQueryVersion1]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "OneSignal",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-cloud-saas-integrations/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('huntingQueryObject1')._huntingQuerycontentId1]",
+        "contentKind": "HuntingQuery",
+        "displayName": "OneSignal - activity by person",
+        "contentProductId": "[concat(take(variables('_solutionId'),50),'-','hq','-', uniqueString(concat(variables('_solutionId'),'-','HuntingQuery','-',variables('huntingQueryObject1')._huntingQuerycontentId1,'-', '1.0.0')))]",
+        "id": "[concat(take(variables('_solutionId'),50),'-','hq','-', uniqueString(concat(variables('_solutionId'),'-','HuntingQuery','-',variables('huntingQueryObject1')._huntingQuerycontentId1,'-', '1.0.0')))]",
+        "version": "1.0.0"
+      },
+      "condition": "[parameters('DeployHuntingQuery')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentPackages",
+      "apiVersion": "2023-04-01-preview",
+      "location": "[parameters('workspace-location')]",
+      "properties": {
+        "version": "3.2.2",
+        "kind": "Solution",
+        "contentSchemaVersion": "3.0.0",
+        "displayName": "OneSignal",
+        "publisherDisplayName": "Ali Zemour",
+        "descriptionHtml": "<p><strong>Note:</strong> Please refer to the following before installing the solution:</p>\n<p>• Review the solution <a href=\"https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/OneSignal/ReleaseNotes.md\">Release Notes</a></p>\n<p>• There may be <a href=\"https://aka.ms/sentinelsolutionsknownissues\">known issues</a> pertaining to this Solution, please refer to them before installing.</p>\n<p>The OneSignal solution for Microsoft Sentinel collects the audit log of a OneSignal organization (messages, segments, members, keys and settings) through the Codeless Connector Framework (CCF).</p>\n<p><strong>Data Connectors:</strong> 1, <strong>Parsers:</strong> 1, <strong>Analytic Rules:</strong> 3, <strong>Hunting Queries:</strong> 1</p>\n<p><a href=\"https://aka.ms/azuresentinel\">Learn more about Microsoft Sentinel</a> | <a href=\"https://aka.ms/azuresentinelsolutionsdoc\">Learn more about Solutions</a></p>\n",
+        "contentKind": "Solution",
+        "contentProductId": "[variables('_solutioncontentProductId')]",
+        "id": "[variables('_solutioncontentProductId')]",
+        "icon": "<img src=\"https://raw.githubusercontent.com/Azure/Azure-Sentinel/master/Logos/OneSignal.svg\" width=\"75px\" height=\"75px\">",
+        "contentId": "[variables('_solutionId')]",
+        "parentId": "[variables('_solutionId')]",
+        "source": {
+          "kind": "Solution",
+          "name": "OneSignal",
+          "sourceId": "[variables('_solutionId')]"
+        },
+        "author": {
+          "name": "Ali Zemour",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Ali Zemour",
+          "email": "ali.zemour@gmail.com",
+          "tier": "Community",
+          "link": "https://github.com/zmour/elastic-cloud-saas-integrations/issues"
+        },
+        "dependencies": {
+          "operator": "AND",
+          "criteria": [
+            {
+              "kind": "DataConnector",
+              "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+              "version": "[variables('dataConnectorCCPVersion')]"
+            },
+            {
+              "kind": "Parser",
+              "contentId": "[variables('parserObject1').parserContentId1]",
+              "version": "[variables('parserObject1').parserVersion1]"
+            },
+            {
+              "kind": "AnalyticsRule",
+              "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+              "version": "[variables('analyticRuleObject1').analyticRuleVersion1]"
+            },
+            {
+              "kind": "AnalyticsRule",
+              "contentId": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+              "version": "[variables('analyticRuleObject2').analyticRuleVersion2]"
+            },
+            {
+              "kind": "AnalyticsRule",
+              "contentId": "[variables('analyticRuleObject3')._analyticRulecontentId3]",
+              "version": "[variables('analyticRuleObject3').analyticRuleVersion3]"
+            },
+            {
+              "kind": "HuntingQuery",
+              "contentId": "[variables('huntingQueryObject1')._huntingQuerycontentId1]",
+              "version": "[variables('huntingQueryObject1').huntingQueryVersion1]"
+            }
+          ]
+        },
+        "firstPublishDate": "2026-12-30",
+        "providers": [
+          "Community"
+        ],
+        "categories": {
+          "domains": [
+            "Security - Others",
+            "Application"
+          ]
+        }
+      },
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('_solutionId'))]"
+    }
+  ],
+  "outputs": {}
+}
