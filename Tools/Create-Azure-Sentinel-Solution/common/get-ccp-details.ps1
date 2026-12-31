@@ -355,6 +355,15 @@ function Get-CCP-Dict($dataFileMetadata, $baseFolderPath, $solutionName, $DCFold
 
         # identify relation between DCR and table
         foreach ($ccpTable in $ccpDict) {
+                $perInstance = $false
+                if ($ccpTable.PollerKind -eq 'StorageAccountBlobContainer' -and $ccpTable.DCPollerFilePath) {
+                    $poller = Read-ContainedSolutionJson -filePath $ccpTable.DCPollerFilePath -solutionRoot $solutionRoot -solutionName $solutionName
+                    $perInstance = $poller -is [PSCustomObject] -and $poller.PSObject.Properties.Name -contains 'connectionDeployment'
+                    if ($perInstance) {
+                        $ccpTable.TableOutputStream = $poller.connectionDeployment.tableName
+                        $ccpTable | Add-Member -NotePropertyName PerInstanceTableFilePaths -NotePropertyValue @()
+                    }
+                }
             foreach ($inputFile in $(Get-ChildItem -LiteralPath $identifiedDCPath -Filter '*.json' -File -Recurse -ErrorAction Stop)) {
                 $currentFolderPath = $inputFile.DirectoryName -replace '\\', '/'
                 if ($currentFolderPath -ne $ccpTable.CCPBaseFolder -or
@@ -368,6 +377,10 @@ function Get-CCP-Dict($dataFileMetadata, $baseFolderPath, $solutionName, $DCFold
                     $fileContent = Read-ContainedSolutionJson -filePath $inputFile.FullName -solutionRoot $solutionRoot -solutionName $solutionName
                     if ($null -eq $fileContent) {
                         exit 1;
+                    }
+
+                    if ($perInstance -and $fileContent.type -contains 'Microsoft.OperationalInsights/workspaces/tables') {
+                        $ccpTable.PerInstanceTableFilePaths += $inputFile.FullName.Replace('\', '/')
                     }
 
                     try {
@@ -450,7 +463,8 @@ function GetCCPTableFilePaths($existingCCPDict, $baseFolderPath, $solutionName, 
                     foreach ($ccpRecord in $existingCCPDict) {
                         $currentFolderPath = $inputFile.DirectoryName -replace '\\', '/'
                         if ($currentFolderPath -eq $ccpRecord.CCPBaseFolder) {
-                            if ($ccpRecord.TableFilePath -ne '' -and $ccpRecord.TableFilePath -eq $currentTableFilePath) {
+                            if ($ccpRecord.TableFilePath -eq $currentTableFilePath -or
+                                $currentTableFilePath -in $ccpRecord.PerInstanceTableFilePaths) {
                                 $isTablePresent = $true;
                                 break;
                             }
