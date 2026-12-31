@@ -1,0 +1,25 @@
+id: 6429b858-6978-503c-83e1-9d4d3a004542
+name: 'Canva - designs open to anyone with the link'
+description: |
+  Lists the designs that became readable outside the team: public link, embed, website or link open to everybody.
+requiredDataConnectors:
+  - connectorId: CanvaCCF
+    dataTypes:
+      - Canva_Audit_CL
+tactics:
+  - Exfiltration
+relevantTechniques:
+  - T1567
+query: |
+  CanvaAuditEvent
+  | where Operation == "UPDATE_DESIGN_ACCESS_CONTROLS" and EventResult == "Success"
+  | mv-expand Change = Action.changes
+  | extend ChangeType = tostring(Change["type"])
+  | where ChangeType == "CREATE_DESIGN_ACCESS_TOKEN" or (ChangeType == "GRANT_DESIGN_LINK_ACCESS" and tobool(Change.owning_team_only) == false) or (ChangeType == "UPDATE_DESIGN_LINK_ACCESS" and tobool(Change.new_link_role.owning_team_only) == false)
+  | summarize Changes = count(), ChangeTypes = make_set(ChangeType), LastChange = max(TimeGenerated) by ActorUsername, ObjectId, Object
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: ActorUsername
+version: 1.0.0
