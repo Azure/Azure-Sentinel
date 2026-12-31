@@ -1,0 +1,34 @@
+id: 4696ffe2-03cb-57f7-b3fe-523f2b513c47
+name: 'Stripe - Burst of failed charges'
+description: |
+  At least 50 charges failed in one hour. This is typical of card testing, where stolen cards are tried on a payment page. Adjust the threshold to your volume.
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: StripeCCF
+    dataTypes:
+      - Stripe_Event_CL
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Impact
+relevantTechniques:
+  - T1657
+query: |
+  let threshold = 50;
+  StripeEvent
+  | where LiveMode and EventName == "charge.failed"
+  | summarize Failures = count(), Cards = dcount(CardFingerprint), CardCountries = make_set(CardCountry, 50), FailureCodes = make_set(FailureCode, 20), StartTime = min(TimeGenerated), EndTime = max(TimeGenerated) by AccountId
+  | where Failures >= threshold
+  | extend AppName = "Stripe"
+entityMappings:
+  - entityType: CloudApplication
+    fieldMappings:
+      - identifier: Name
+        columnName: AppName
+      - identifier: InstanceName
+        columnName: AccountId
+version: 1.0.0
+kind: Scheduled
