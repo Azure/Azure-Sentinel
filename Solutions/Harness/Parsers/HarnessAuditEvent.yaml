@@ -1,0 +1,17 @@
+id: 6f0e49c9-8adb-5a3a-b778-6bc6318e0eb7
+Function:
+  Title: Parser for HarnessAuditEvent
+  Version: '1.0.0'
+  LastUpdated: '2026-12-31'
+Category: Microsoft Sentinel Parser
+FunctionName: HarnessAuditEvent
+FunctionAlias: HarnessAuditEvent
+FunctionQuery: |
+    Harness_Audit_CL
+    | summarize arg_max(TimeGenerated, *) by AuditId, InsertId
+    | extend Operation = strcat(ResourceType, ".", ActionName), EventOriginalUid = coalesce(AuditId, InsertId), SrcIpAddr = ClientIp
+    | extend ActorUsername = coalesce(tostring(PrincipalLabels.username), PrincipalIdentifier), ActorUserType = PrincipalType
+    | extend Object = coalesce(ResourceName, ResourceIdentifier), ObjectType = ResourceType
+    | extend EventType = case(ActionName in ("CREATE", "INVITE", "ADD_MEMBERSHIP", "CREATE_TOKEN"), "Create", ActionName in ("DELETE", "REMOVE_MEMBERSHIP", "REVOKE_TOKEN", "DELETE_TOKEN"), "Delete", ActionName == "ENABLED", "Enable", ActionName == "DISABLED", "Disable", ActionName in ("UPDATE", "RESTORE", "MOVE"), "Set", "Other")
+    | extend EventResult = iff(ActionName == "UNSUCCESSFUL_LOGIN", "Failure", "Success")
+    | extend EventVendor = "Harness", EventProduct = "Harness", EventSchema = "AuditEvent", EventCount = 1
