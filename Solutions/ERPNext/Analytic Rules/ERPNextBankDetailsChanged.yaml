@@ -1,0 +1,32 @@
+id: e2c0cd5e-d499-52b9-94c4-1ae2c2cb6454
+name: 'ERPNext - Bank details changed'
+description: |
+  A bank account was changed. Changed bank details are a common step of payment fraud: confirm the change with the supplier or the employee by a known contact.
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: ERPNextCCF
+    dataTypes:
+      - ERPNext_Version_CL
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Impact
+relevantTechniques:
+  - T1565
+query: |
+  ERPNextAuditEvent
+  | where EventType == "Set"
+  | mv-expand Change = ChangedFields
+  | extend FieldName = tostring(Change[0])
+  | where ObjectType == "Bank Account" or FieldName in ("iban", "bank_account", "bank_account_no", "bank_ac_no", "default_bank_account")
+  | summarize Fields = make_set(FieldName, 20), TimeGenerated = max(TimeGenerated) by ActorUsername, ImpersonatedBy, ObjectType, Object
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: ActorUsername
+version: 1.0.0
+kind: Scheduled
