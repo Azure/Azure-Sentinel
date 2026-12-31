@@ -1,0 +1,89 @@
+id: b2ba3aea-1b6c-41a6-af76-ff2f20c36323
+name: GCP Compute Engine - firewall rule allows inbound access from the internet
+description: |
+  Identifies when a Google Cloud firewall rule is created or modified to accept inbound traffic from any address (0.0.0.0/0 or ::/0).
+  Opening a firewall rule to the whole internet can expose services such as SSH or RDP, and adversaries may add or loosen firewall rules to gain access or weaken defenses.
+  Review who made the change, which protocols and ports the rule allows, and whether the exposure was approved.
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: GCPComputeEngineLogsCCPDefinition
+    dataTypes:
+      - GCPComputeEngine
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - DefenseEvasion
+relevantTechniques:
+  - T1562.007
+query: |
+  GCPComputeEngine
+  | extend MethodName = tostring(ProtoPayload.methodName)
+  | where MethodName has_any ("compute.firewalls.insert", "compute.firewalls.patch", "compute.firewalls.update")
+  | extend SourceRanges = tostring(ProtoPayload.request.sourceRanges)
+  | where SourceRanges has_any ("0.0.0.0/0", "::/0")
+  | where isempty(tostring(ProtoPayload.request.denieds))
+  | extend
+      PrincipalEmail = tostring(ProtoPayload.authenticationInfo.principalEmail),
+      CallerIpAddress = tostring(ProtoPayload.requestMetadata.callerIp),
+      UserAgent = tostring(ProtoPayload.requestMetadata.callerSuppliedUserAgent),
+      ResourceName = tostring(ProtoPayload.resourceName),
+      ProjectId = tostring(GCPResource.labels.project_id),
+      AllowedRules = tostring(ProtoPayload.request.alloweds),
+      Direction = tostring(ProtoPayload.request.direction)
+  | extend FirewallRuleName = tostring(split(ResourceName, "/")[-1])
+  | extend
+      AccountName = tostring(split(PrincipalEmail, "@")[0]),
+      AccountUPNSuffix = tostring(split(PrincipalEmail, "@")[1])
+  | project TimeGenerated,
+            PrincipalEmail,
+            AccountName,
+            AccountUPNSuffix,
+            CallerIpAddress,
+            UserAgent,
+            ProjectId,
+            FirewallRuleName,
+            ResourceName,
+            MethodName,
+            AllowedRules,
+            SourceRanges,
+            Direction,
+            InsertId
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: PrincipalEmail
+      - identifier: Name
+        columnName: AccountName
+      - identifier: UPNSuffix
+        columnName: AccountUPNSuffix
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: CallerIpAddress
+  - entityType: CloudApplication
+    fieldMappings:
+      - identifier: Name
+        columnName: ProjectId
+      - identifier: InstanceName
+        columnName: FirewallRuleName
+customDetails:
+  FirewallRule: FirewallRuleName
+  ProjectId: ProjectId
+  SourceRanges: SourceRanges
+  AllowedRules: AllowedRules
+  Method: MethodName
+  UserAgent: UserAgent
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+alertDetailsOverride:
+  alertDisplayNameFormat: "Firewall rule {{FirewallRuleName}} opened to the internet by {{PrincipalEmail}}"
+  alertDescriptionFormat: |-
+    {{PrincipalEmail}} created or modified firewall rule {{FirewallRuleName}} in project {{ProjectId}} so that it accepts inbound traffic from any address.
+
+    Review the allowed protocols and ports in the alert details and confirm that the exposure was approved.
+version: 1.0.0
+kind: Scheduled
