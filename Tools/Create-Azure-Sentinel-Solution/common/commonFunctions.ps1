@@ -2473,11 +2473,13 @@ function GetDataConnectorMetadata($file, $contentResourceDetails, $dataFileMetad
     }
 
     $isParserAvailable = $($contentToImport.Parsers -and ($contentToImport.Parsers.Count -gt 0))
-    $baseDescriptionText = "This Solution installs the data connector for $solutionName. You can get $solutionName $connectorDataType data in your Microsoft Sentinel workspace. Configure and enable this data connector in the Data Connector gallery after this Solution deploys."
+    # The install-wizard sentence uses the same display title already stored in the package.
+    $connectorDisplayName = Get-SolutionCatalogDisplayName -SelectedSolutionName ([string]$solutionName) -DataFileName ([string]$dataFileMetadata.Name) -CurrentCatalogName ([string]$solutionName)
+    $baseDescriptionText = "This Solution installs the data connector for $connectorDisplayName. You can get $connectorDisplayName $connectorDataType data in your Microsoft Sentinel workspace. Configure and enable this data connector in the Data Connector gallery after this Solution deploys."
     $customLogsText = "$baseDescriptionText This data connector creates custom log table(s) $(getAllDataTypeNames $connectorData.dataTypes) in your Microsoft Sentinel / Azure Log Analytics workspace."
     $syslogText = "$baseDescriptionText The logs will be received in the Syslog table in your Microsoft Sentinel / Azure Log Analytics workspace."
     $commonSecurityLogText = "$baseDescriptionText The logs will be received in the CommonSecurityLog table in your Microsoft Sentinel / Azure Log Analytics workspace."
-    $connectorDescriptionText = "This Solution installs the data connector for $solutionName. You can get $solutionName $connectorDataType data in your Microsoft Sentinel workspace. After installing the solution, configure and enable this data connector by following guidance in Manage solution view."
+    $connectorDescriptionText = "This Solution installs the data connector for $connectorDisplayName. You can get $connectorDisplayName $connectorDataType data in your Microsoft Sentinel workspace. After installing the solution, configure and enable this data connector by following guidance in Manage solution view."
     $parserText = "The Solution installs a parser that transforms the ingested data into Microsoft Sentinel normalized format. The normalized format enables better correlation of different types of data from different data sources to drive end-to-end outcomes seamlessly in security monitoring, hunting, incident investigation and response scenarios in Microsoft Sentinel."
 
     $baseDataConnectorStep = [PSCustomObject] @{
