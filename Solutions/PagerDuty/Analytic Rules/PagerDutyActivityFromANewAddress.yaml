@@ -1,0 +1,40 @@
+id: b6c4eae0-daba-5b43-915d-76be7c14c60d
+name: 'PagerDuty - Activity from a new address'
+description: |
+  A person acted in PagerDuty from an IP address that this person did not use in the last 14 days.
+severity: Low
+status: Available
+requiredDataConnectors:
+  - connectorId: PagerDutyCCF
+    dataTypes:
+      - PagerDuty_Audit_CL
+queryFrequency: 1h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - InitialAccess
+relevantTechniques:
+  - T1078
+query: |
+  let lookback = 14d;
+  let known = PagerDutyAudit
+  | where TimeGenerated between (ago(lookback) .. ago(1h)) and isnotempty(SrcIpAddr)
+  | distinct ActorUsername, SrcIpAddr;
+  let people = known | distinct ActorUsername;
+  PagerDutyAudit
+  | where TimeGenerated > ago(1h) and isnotempty(SrcIpAddr) and ActorUsername in (people) and true
+  | join kind=leftanti known on ActorUsername, SrcIpAddr
+  | summarize Actions = count(), Operations = make_set(Operation, 20), StartTime = min(TimeGenerated) by ActorUsername, SrcIpAddr
+  | project StartTime, ActorUsername, Actions, Operations, SrcIpAddr = SrcIpAddr
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: ActorUsername
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: SrcIpAddr
+version: 1.0.0
+kind: Scheduled
