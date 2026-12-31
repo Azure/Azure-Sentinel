@@ -47,3 +47,13 @@ This custom data connector uses a Function App to pull MongoDB Atlas (MDBA) logs
 The Function App is configured to run every 5 minutes by default.
 
 After a successful run, you should see data populated in the MDBA custom table: MDBALogTable_CL.
+
+The timer uses Azure Functions' storage-backed singleton and the connector also
+holds a renewable lease per Atlas project in the checkpoint storage account.
+Connector instances for the same project must share `AZURE_MAIN_STORAGE` for
+this lease to coordinate them. Each cluster's timestamp is conditionally updated
+after its entire window has been uploaded; failed windows are retried.
+
+Delivery is at least once, not exactly once: a partial upload, a lost response,
+or a crash after upload but before checkpointing can cause records to be
+uploaded again. A separate storage account does not share the execution lock.
