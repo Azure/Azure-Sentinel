@@ -7,7 +7,8 @@
 #      using the pinned PR data context in CI or upstream/master locally.
 #   2. Reads each parser YAML from the local repo to extract schema, vendor, and product info.
 #   3. Retains matching legacy sample CSVs, using source-specific files for target collisions.
-#   4. For custom log tables: creates the table and a Data Collection Rule (DCR), then ingests data.
+#   4. For custom log tables: checks source-schema compatibility before reuse or ingestion,
+#      creates absent tables and a Data Collection Rule (DCR), then ingests data.
 #   5. For built-in tables: creates a DCR (handling GUID column mismatches) and ingests data.
 #
 # Usage: python ingestASimSampleData.py <pr_number>
@@ -34,6 +35,17 @@ is_union_parser = parser_file_utils.is_union_parser
 filter_query_time_parser_files = parser_file_utils.filter_query_time_parser_files
 resolve_sample_data_path = parser_file_utils.resolve_sample_data_path
 
+spec = importlib.util.spec_from_file_location(
+    'asim_fixture_preparation',
+    os.path.join(script_dir, 'ingestTimeParser', 'asim_fixture_preparation.py')
+)
+fixture_preparation = importlib.util.module_from_spec(spec)
+fixture_import_path = sys.path[:]
+try:
+    spec.loader.exec_module(fixture_preparation)
+finally:
+    sys.path[:] = fixture_import_path
+
 import requests
 import yaml
 import re
@@ -41,6 +53,7 @@ import subprocess
 import csv
 import json
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from azure.monitor.ingestion import LogsIngestionClient
 from azure.identity import DefaultAzureCredential
 from azure.core.exceptions import HttpResponseError
@@ -346,6 +359,104 @@ def create_table(schema,table):
      url=f"https://management.azure.com/subscriptions/{subscriptionId}/resourceGroups/{resourceGroupName}/providers/Microsoft.OperationalInsights/workspaces/{workspaceName}/tables/{table}?api-version=2022-10-01"
      return request_object , url , method
 
+def prepare_custom_table_data(sample_data_dir, repo_root, table, rows, datetime_keys):
+    table = validate_table_name(table)
+    schema_path = Path(sample_data_dir) / f"{table}_Schema.csv"
+    if schema_path.is_file():
+        schema = convert_schema_csv_to_json(schema_path)
+    else:
+        schema_path = (
+            Path(repo_root) / ".script" / "tests" / "KqlvalidationsTests"
+            / "CustomTables" / f"{table}.json"
+        )
+        if schema_path.is_file():
+            fixture_data = fixture_preparation.fixture_data
+            schema = fixture_data.load_table_schema_json(schema_path)
+            rows = fixture_data.canonicalize_row_column_names(schema, rows)
+            schema = fixture_data._adapt_schema_to_rows(schema, rows)
+            return schema, fixture_preparation.convert_rows_to_schema(rows, schema)
+        print(f"No declared schema for {table}; inferring schema from sample data")
+        schema = infer_schema_from_data(rows, datetime_keys)
+    return schema, convert_data_type(schema, rows)
+
+
+def validate_source_schema(table, expected_columns, actual_columns):
+    normalize_type = fixture_preparation.fixture_data._normalize_schema_type
+
+    def column_types(columns, label):
+        if not isinstance(columns, list) or not columns:
+            raise RuntimeError(f"Source schema preflight for {table}: {label} has no columns")
+        result = {}
+        for column in columns:
+            if (
+                not isinstance(column, dict)
+                or not isinstance(column.get("name"), str)
+                or not column["name"]
+                or not isinstance(column.get("type"), str)
+                or not column["type"].strip()
+                or column["name"] in result
+            ):
+                raise RuntimeError(
+                    f"Source schema preflight for {table}: invalid or duplicate {label} column"
+                )
+            result[column["name"]] = normalize_type(column["type"])
+        return result
+
+    expected = column_types(expected_columns, "fixture/source")
+    actual = column_types(actual_columns, "destination")
+    missing = []
+    incompatible = []
+    for name, column_type in expected.items():
+        if name not in actual:
+            missing.append(f"{name} ({column_type})")
+        elif actual[name] != column_type:
+            incompatible.append(
+                f"{name} (expected {column_type}, actual {actual[name]})"
+            )
+    problems = []
+    if missing:
+        problems.append("missing columns: " + ", ".join(missing))
+    if incompatible:
+        problems.append("incompatible columns: " + ", ".join(incompatible))
+    if problems:
+        raise RuntimeError(
+            f"Source schema preflight failed for {table}: "
+            + "; ".join(problems)
+            + ". Existing tables are not repaired automatically; use a separately "
+            "approved isolated workspace with the required source schema."
+        )
+
+
+def ensure_custom_table(schema, table):
+    request_body, url, method = create_table(json.dumps(schema), table)
+    response = hit_api(url, {}, "GET")
+    log_arm_response("Source schema preflight", table, response)
+    if response.status_code == 404:
+        response = hit_api(url, request_body, method)
+        log_arm_response("Table creation", table, response)
+        if response.status_code not in (200, 201, 202):
+            raise RuntimeError(
+                f"Table creation failed for {table} (HTTP {response.status_code})"
+            )
+        get_table_status(table)
+        response = hit_api(url, {}, "GET")
+    if response.status_code != 200:
+        raise RuntimeError(
+            f"Source schema preflight failed for {table} "
+            f"(HTTP {response.status_code}); no ingestion will be attempted"
+        )
+    properties = _response_payload(response).get("properties")
+    table_schema = properties.get("schema") if isinstance(properties, dict) else None
+    if not isinstance(table_schema, dict):
+        raise RuntimeError(f"Source schema preflight for {table}: invalid table schema")
+    columns = table_schema.get("columns", [])
+    standard_columns = table_schema.get("standardColumns", [])
+    if not isinstance(columns, list) or not isinstance(standard_columns, list):
+        raise RuntimeError(f"Source schema preflight for {table}: invalid table columns")
+    validate_source_schema(table, schema, columns + standard_columns)
+    print(f"Source schema preflight passed for {table}; destination columns are compatible")
+
+
 def get_table_status(table):
     table = validate_table_name(table)
     while True:
@@ -608,37 +719,10 @@ for file in parser_yaml_files:
     print(f"Log ingestion supported: {log_ingestion_supported}\n Table type: {table_type}")
     if log_ingestion_supported == True and table_type =="custom_log":
         flag=0 #flag value is used to check if DCR is created for the table or not
-        schema_file_name = f"{table_name}_Schema.csv"
-        schema_path = os.path.join(sample_data_dir, schema_file_name)
-        if os.path.exists(schema_path):
-            try:
-                with open(schema_path, 'rb') as f:
-                    with open('tempfile.csv', 'wb') as file:
-                        file.write(f.read())
-            except Exception as e:
-                print(f"::error::An error occurred while trying to read Schema file at {schema_path}: {e}")
-                continue
-            schema_result = convert_schema_csv_to_json('tempfile.csv')
-        else:
-            print(f"Schema CSV not found at {schema_path}, inferring schema from sample data")
-            schema_result = infer_schema_from_data(data_result, datetime_keys)
-        data_result = convert_data_type(schema_result, data_result)
-        # conversion of datatype is needed for boolean and string values because during testing it has been observed that 
-        # boolean values are consider as string and numerical value of type string are consider 
-        # as integer which leds to non ingestion of those value in sentinel    
-        # create table 
-        request_body, url_to_call , method_to_use = create_table(json.dumps(schema_result, indent=4),table_name)
-        response_body=hit_api(url_to_call,request_body,method_to_use)
-        log_arm_response("Table creation", table_name, response_body)
-        if response_body.status_code != 202 and response_body.status_code != 200:
-            print(
-                f"::error::Table creation failed for {table_name} "
-                f"(HTTP {response_body.status_code})",
-                flush=True,
-            )
-            sys.exit(1)
-        else:
-            get_table_status(table_name)
+        schema_result, data_result = prepare_custom_table_data(
+            sample_data_dir, repo_root, table_name, data_result, datetime_keys
+        )
+        ensure_custom_table(schema_result, table_name)
         dcr_created = False
         dcr_url = None
         try:
