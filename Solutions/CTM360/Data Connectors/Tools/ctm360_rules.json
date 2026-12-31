@@ -234,7 +234,7 @@
         "description": "#DONT_CORR#\nIdentifies high and critical severity vulnerabilities that HackerView DeepScan confirmed on your internet-facing assets.",
         "displayName": "HackerView - High or Critical DeepScan Finding",
         "enabled": true,
-        "query": "// a run sees rows that were stored after its window, and the next run sees them again: leave them to the next run\nlet Part = (Label:string, Value:string) { iff(isempty(Value), '', strcat(' | ', Label, ': ', Value)) };\nHackerViewDeepScan_CL\n| where ingestion_time() > ago(5m) and ingestion_time() <= now()\n| summarize arg_max(TimeGenerated, *) by IssueId\n| where Severity in~ ('high', 'critical')\n| where Status !~ 'inactive'\n| where replace_string(tolower(ProgressStatus), ' ', '_') !in ('fixed', 'false_positive', 'acceptable_risk', 'resolved', 'closed')\n| extend HostName = iff(isnotempty(Host), Host, extract(@'^([^:/\\[\\]]+)(:\\d+)?$', 1, AssetName))\n| extend HostName = iff(isnotempty(parse_ipv6(HostName)), '', HostName)\n// all custom details of an alert share 2 KB\n| extend CveList = strcat(strcat_array(array_slice(Cves, 0, 19), ', '), iff(array_length(Cves) > 20, strcat(' and ', array_length(Cves) - 20, ' more'), '')), AssetName = substring(AssetName, 0, 500)\n| extend Asset = coalesce(AssetName, Host, IpAddress), Exploited = coalesce(KnownExploited, false)\n| extend AlertTitle = strcat(coalesce(Title, 'Finding without a title'), iff(isempty(Asset), '', strcat(' on ', Asset)))\n| extend AlertTitle = iff(string_size(AlertTitle) > 230, strcat(substring(AlertTitle, 0, 75), '...'), AlertTitle)\n| extend AlertText = strcat('HackerView DeepScan confirmed: ', coalesce(Title, 'finding without a title'), iff(Exploited, ' | Known to be exploited: attackers already use this vulnerability', ''), Part('Asset', Asset), Part('IP address', IpAddress), Part('Port', tostring(Port)), Part('URL', Uri), Part('Severity set by CTM360', Severity), Part('CVE', CveList), Part('CVSS score', tostring(CvssScore)), Part('Details', substring(Description, 0, 600)), Part('Brand', Brand), Part('Evidence', ExternalLink))\n| extend NextStep = strcat(iff(Exploited, '1. Patch the asset now or take it off the internet, and check its logs for signs of an attack.', '1. Patch or correct the asset, and limit access to it until then.'), ' 2. Set the status with the playbook CTM360-UpdateHackerViewStatus or in HackerView.')\n| extend Rank = iff(Severity =~ 'critical', 0, 1)\n| order by Rank asc\n| project TimeGenerated, IssueId, Title, Severity, Status, ProgressStatus, AssetName, HostName, IpAddress, Port, Uri, CveList, CvssScore, KnownExploited, ExternalLink, Brand, AlertTitle, AlertText, NextStep\n",
+        "query": "// a run sees rows that were stored after its window, and the next run sees them again: leave them to the next run\nlet Part = (Label:string, Value:string) { iff(isempty(Value), '', strcat(' | ', Label, ': ', Value)) };\nHackerViewDeepScan_CL\n| where ingestion_time() > ago(5m) and ingestion_time() <= now()\n| summarize arg_max(TimeGenerated, *) by IssueId\n| where Severity in~ ('high', 'critical')\n| where Status !~ 'inactive'\n| where replace_string(tolower(ProgressStatus), ' ', '_') !in ('fixed', 'false_positive', 'acceptable_risk', 'resolved', 'closed')\n| extend HostName = iff(isnotempty(Host), Host, extract(@'^([^:/\\[\\]]+)(:\\d+)?$', 1, AssetName))\n// parse_ipv6 also reads IPv4 addresses: an address of either kind is only an IP entity\n| extend HostName = iff(isnotempty(parse_ipv6(HostName)), '', HostName)\n// all custom details of an alert share 2 KB\n| extend CveList = strcat(strcat_array(array_slice(Cves, 0, 19), ', '), iff(array_length(Cves) > 20, strcat(' and ', array_length(Cves) - 20, ' more'), '')), AssetName = substring(AssetName, 0, 500)\n| extend Asset = coalesce(AssetName, Host, IpAddress), Exploited = coalesce(KnownExploited, false)\n| extend AlertTitle = strcat(coalesce(Title, 'Finding without a title'), iff(isempty(Asset), '', strcat(' on ', Asset)))\n| extend AlertTitle = iff(string_size(AlertTitle) > 230, strcat(substring(AlertTitle, 0, 75), '...'), AlertTitle)\n| extend AlertText = strcat('HackerView DeepScan confirmed: ', coalesce(Title, 'finding without a title'), iff(Exploited, ' | Known to be exploited: attackers already use this vulnerability', ''), Part('Asset', Asset), Part('IP address', IpAddress), Part('Port', tostring(Port)), Part('URL', Uri), Part('Severity set by CTM360', Severity), Part('CVE', CveList), Part('CVSS score', tostring(CvssScore)), Part('Details', substring(Description, 0, 600)), Part('Brand', Brand), Part('Evidence', ExternalLink))\n| extend NextStep = strcat(iff(Exploited, '1. Patch the asset now or take it off the internet, and check its logs for signs of an attack.', '1. Patch or correct the asset, and limit access to it until then.'), ' 2. Set the status with the playbook CTM360-UpdateHackerViewStatus or in HackerView.')\n| extend Rank = iff(Severity =~ 'critical', 0, 1)\n| order by Rank asc\n| project TimeGenerated, IssueId, Title, Severity, Status, ProgressStatus, AssetName, HostName, IpAddress, Port, Uri, CveList, CvssScore, KnownExploited, ExternalLink, Brand, AlertTitle, AlertText, NextStep\n",
         "queryFrequency": "PT5M",
         "queryPeriod": "PT1H",
         "severity": "High",
@@ -502,7 +502,7 @@
         "description": "#DONT_CORR#\nIdentifies employee accounts that CyberBlindspot found in malware logs or breached credentials, one alert for each account.",
         "displayName": "CyberBlindSpot - Employee Credentials Stolen",
         "enabled": true,
-        "query": "// a run sees rows that were stored after its window, and the next run sees them again: leave them to the next run\nlet Part = (Label:string, Value:string) { iff(isempty(Value), '', strcat(' | ', Label, ': ', Value)) };\nunion\n    (CBS_MalwareLogs\n    | where ingestion_time() > ago(5m) and ingestion_time() <= now()\n    | where IncidentType startswith 'Employee Credentials'\n    | summarize arg_max(TimeGenerated, *) by Id\n    | project TimeGenerated, Id, Status, UserName = User, Source = 'Malware log', Stealer = replace_regex(MalwareFamily, @'[\\[\\]\"]', ''), ComputerName, Website, ExternalLink, Brand),\n    (CBS_BreachedCredentials\n    | where ingestion_time() > ago(5m) and ingestion_time() <= now()\n    | summarize arg_max(TimeGenerated, *) by Id\n    | project TimeGenerated, Id, Status, UserName = coalesce(Email, Username), Source = 'Breached credential', Stealer = '', ComputerName = '', Website = '', ExternalLink, Brand)\n| where Status !in~ ('resolved', 'closed')\n| extend Account = tolower(coalesce(UserName, Id))\n| summarize arg_max(TimeGenerated, UserName, ExternalLink, Brand), Findings = count(), Sources = make_set(Source), Stealers = make_set_if(Stealer, isnotempty(Stealer), 10), Computers = make_set_if(ComputerName, isnotempty(ComputerName) and ComputerName !~ 'Not Found', 20), Websites = make_set_if(Website, isnotempty(Website), 20) by Account\n| extend AccountName = iff(isempty(UserName), '', tostring(split(Account, '@')[0])), UPNSuffix = tostring(split(Account, '@')[1]), HostName = tostring(Computers[0])\n// all custom details of an alert share 2 KB\n| extend Account = substring(Account, 0, 300), SourceList = strcat_array(Sources, ', '), StealerList = substring(strcat_array(Stealers, ', '), 0, 200), ComputerList = substring(strcat_array(Computers, ', '), 0, 500), WebsiteList = substring(strcat_array(Websites, ', '), 0, 500)\n| extend AlertTitle = iff(isempty(UserName), strcat('finding ', Account), Account)\n| extend AlertTitle = iff(string_size(AlertTitle) > 230, strcat(substring(AlertTitle, 0, 75), '...'), AlertTitle)\n| extend AlertText = strcat('Stolen credentials of an employee account were found in: ', SourceList, Part('Account', AlertTitle), Part('Findings', tostring(Findings)), Part('Malware', StealerList), Part('Computer', ComputerList), Part('Website', WebsiteList), Part('Brand', Brand), ' | Severity is High because the password can give access to your systems', Part('Evidence', ExternalLink))\n| extend NextStep = strcat('1. Reset the password and end all sessions of the account. 2. Check its sign-ins since the leak.', iff(isempty(ComputerList), '', ' 3. Isolate the named computer and scan it for malware.'))\n| order by Findings desc\n",
+        "query": "// a run sees rows that were stored after its window, and the next run sees them again: leave them to the next run\nlet Part = (Label:string, Value:string) { iff(isempty(Value), '', strcat(' | ', Label, ': ', Value)) };\nunion\n    (CBS_MalwareLogs\n    | where ingestion_time() > ago(5m) and ingestion_time() <= now()\n    | where IncidentType startswith 'Employee Credentials'\n    | summarize arg_max(TimeGenerated, *) by Id\n    | project TimeGenerated, Id, Status, UserName = User, Source = 'Malware log', Stealer = replace_regex(MalwareFamily, @'[\\[\\]\"]', ''), ComputerName, Website, ExternalLink, Brand),\n    (CBS_BreachedCredentials\n    | where ingestion_time() > ago(5m) and ingestion_time() <= now()\n    | summarize arg_max(TimeGenerated, *) by Id\n    | project TimeGenerated, Id, Status, UserName = coalesce(Email, Username), Source = 'Breached credential', Stealer = '', ComputerName = '', Website = '', ExternalLink, Brand)\n| where Status !in~ ('resolved', 'closed')\n| extend Account = tolower(coalesce(UserName, Id))\n| summarize arg_max(TimeGenerated, UserName, ExternalLink, Brand), Findings = count(), Sources = make_set(Source), Stealers = make_set_if(Stealer, isnotempty(Stealer), 10), Computers = make_set_if(ComputerName, isnotempty(ComputerName) and ComputerName !~ 'Not Found', 20), Websites = make_set_if(Website, isnotempty(Website), 20) by Account\n| extend AccountName = iff(isempty(UserName), '', tostring(split(Account, '@')[0])), UPNSuffix = tostring(split(Account, '@')[1]), Computer = tostring(Computers[0])\n| extend HostName = iff(isnotempty(parse_ipv6(Computer)), '', tostring(split(Computer, '.')[0]))\n// all custom details of an alert share 2 KB\n| extend Account = substring(Account, 0, 300), SourceList = strcat_array(Sources, ', '), StealerList = substring(strcat_array(Stealers, ', '), 0, 200), ComputerList = substring(strcat_array(Computers, ', '), 0, 500), WebsiteList = substring(strcat_array(Websites, ', '), 0, 500)\n| extend AlertTitle = iff(isempty(UserName), strcat('finding ', Account), Account)\n| extend AlertTitle = iff(string_size(AlertTitle) > 230, strcat(substring(AlertTitle, 0, 75), '...'), AlertTitle)\n| extend AlertText = strcat('Stolen credentials of an employee account were found in: ', SourceList, Part('Account', AlertTitle), Part('Findings', tostring(Findings)), Part('Malware', StealerList), Part('Computer', ComputerList), Part('Website', WebsiteList), Part('Brand', Brand), ' | Severity is High because the password can give access to your systems', Part('Evidence', ExternalLink))\n| extend NextStep = strcat('1. Reset the password and end all sessions of the account. 2. Check its sign-ins since the leak.', iff(isempty(ComputerList), '', ' 3. Isolate the named computer and scan it for malware.'))\n| order by Findings desc\n",
         "queryFrequency": "PT5M",
         "queryPeriod": "PT1H",
         "severity": "High",
@@ -594,7 +594,7 @@
         "description": "#DONT_CORR#\nIdentifies payment cards that CyberBlindspot found in stolen data, one alert for each card. The title shows the masked card number, and the alert details have the full number.",
         "displayName": "CyberBlindSpot - Compromised Payment Card",
         "enabled": true,
-        "query": "// a run sees rows that were stored after its window, and the next run sees them again: leave them to the next run\nlet Part = (Label:string, Value:string) { iff(isempty(Value), '', strcat(' | ', Label, ': ', Value)) };\nCBS_CompromisedCards\n| where ingestion_time() > ago(5m) and ingestion_time() <= now()\n| summarize arg_max(TimeGenerated, *) by Id\n| where Status !in~ ('resolved', 'closed')\n| extend Severity = coalesce(Severity, 'Medium')\n| extend AlertSeverity = case(Severity in~ ('critical', 'high'), 'High', Severity =~ 'medium', 'Medium', Severity =~ 'low', 'Low', 'Informational')\n| extend Rank = case(Severity =~ 'critical', 0, Severity =~ 'high', 1, Severity =~ 'medium', 2, Severity =~ 'low', 3, 4)\n| extend AlertTitle = coalesce(MaskedCardNumber, strcat('finding ', Id))\n| extend AlertText = strcat('CyberBlindspot found a payment card in stolen data', Part('Card', MaskedCardNumber), Part('Brand', Brand), Part('Severity', Severity), Part('Status', Status), Part('Website', Website), Part('Evidence', ExternalLink))\n| extend NextStep = '1. Block the card and issue a new one. 2. Check its recent transactions for fraud. 3. Tell the card holder.'\n| order by Rank asc\n| project TimeGenerated, Id, CardNumber, Severity, AlertSeverity, Status, ExternalLink, Brand, AlertTitle, AlertText, NextStep\n",
+        "query": "// a run sees rows that were stored after its window, and the next run sees them again: leave them to the next run\nlet Part = (Label:string, Value:string) { iff(isempty(Value), '', strcat(' | ', Label, ': ', Value)) };\nCBS_CompromisedCards\n| where ingestion_time() > ago(5m) and ingestion_time() <= now()\n| summarize arg_max(TimeGenerated, *) by Id\n| where Status !in~ ('resolved', 'closed')\n| extend Severity = coalesce(Severity, 'Medium')\n| extend AlertSeverity = case(Severity in~ ('critical', 'high'), 'High', Severity =~ 'medium', 'Medium', Severity =~ 'low', 'Low', 'Informational')\n| extend Rank = case(Severity =~ 'critical', 0, Severity =~ 'high', 1, Severity =~ 'medium', 2, Severity =~ 'low', 3, 4)\n| extend WebsiteUrl = iff(Website matches regex @'(?i)^https?://', Website, '')\n| extend AlertTitle = coalesce(MaskedCardNumber, strcat('finding ', Id))\n| extend AlertText = strcat('CyberBlindspot found a payment card in stolen data', Part('Card', MaskedCardNumber), Part('Brand', Brand), Part('Severity', Severity), Part('Status', Status), Part('Website', Website), Part('Evidence', ExternalLink))\n| extend NextStep = '1. Block the card and issue a new one. 2. Check its recent transactions for fraud. 3. Tell the card holder.'\n| order by Rank asc\n| project TimeGenerated, Id, CardNumber, WebsiteUrl, Severity, AlertSeverity, Status, ExternalLink, Brand, AlertTitle, AlertText, NextStep\n",
         "queryFrequency": "PT5M",
         "queryPeriod": "PT1H",
         "severity": "Medium",
@@ -607,6 +607,17 @@
         ],
         "techniques": [
           "T1555"
+        ],
+        "entityMappings": [
+          {
+            "entityType": "URL",
+            "fieldMappings": [
+              {
+                "identifier": "Url",
+                "columnName": "WebsiteUrl"
+              }
+            ]
+          }
         ],
         "eventGroupingSettings": {
           "aggregationKind": "AlertPerResult"
@@ -785,6 +796,98 @@
           "createIncident": true
         },
         "alertRuleTemplateName": "057b692e-10b2-4472-b305-d867d46bb0d3",
+        "templateVersion": "1.0.0"
+      }
+    },
+    {
+      "condition": "[equals(parameters('cyberBlindspot'), 'Yes')]",
+      "type": "Microsoft.SecurityInsights/alertRules",
+      "apiVersion": "2023-02-01-preview",
+      "name": "3d8e5b14-92c7-4f6a-8b1d-7e0c5a9f2463",
+      "scope": "[resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace'))]",
+      "kind": "Scheduled",
+      "properties": {
+        "description": "#DONT_CORR#\nIdentifies CyberBlindspot incidents whose status changes to Member Feedback, for example when CTM360 opens a closed incident again. CTM360 cannot continue without your answer. Later changes do not alert again while the incident waits, unless nothing changed for 14 days. Needs the connector of solution 3.2.2 or later, not the old Azure Functions connector. Incidents that already wait when they are published are reported by the rule CyberBlindSpot - Phishing, Brand Abuse or Data Leak.",
+        "displayName": "CyberBlindSpot - Incident Waiting for Your Answer",
+        "enabled": true,
+        "query": "let Part = (Label:string, Value:string) { iff(isempty(Value), '', strcat(' | ', Label, ': ', Value)) };\nCBSLog\n// a run sees rows that were stored after its window, and the next run sees them again: leave them to the next run\n| where ingestion_time() <= now()\n| extend Stored = ingestion_time(), IsUpdate = coalesce(column_ifexists('IsUpdate', bool(null)), false), IsWaiting = Status =~ 'member feedback'\n| summarize arg_max(Stored, *), LastOther = maxif(Stored, not(IsWaiting)), EarlierWaiting = maxif(Stored, IsWaiting and Stored <= ago(1h)), FirstStored = min(Stored), NewRows = countif(not(IsUpdate)), Changes = countif(IsUpdate and IsWaiting and Stored > ago(1h)) by IncidentId\n| where IsWaiting and Changes > 0\n| where isnull(EarlierWaiting) or EarlierWaiting < LastOther\n// without an earlier status, the rule for new incidents already reported it, unless the incident is older than the connection\n| where isnotnull(LastOther) or (NewRows == 0 and coalesce(EventTime, datetime(2000-01-01)) <= FirstStored - 1d)\n// all custom details of an alert share 2 KB\n| extend SubjectUrl = iff(Subject matches regex @'(?i)^https?://', Subject, ''), SubjectDomain = iff(Subject matches regex @'^([\\p{L}\\p{N}_-]+\\.)+\\p{L}[\\p{L}\\p{N}-]+$', Subject, ''), Subject = substring(Subject, 0, 500)\n| extend AlertSeverity = case(Severity in~ ('critical', 'high'), 'High', Severity =~ 'medium', 'Medium', Severity =~ 'low', 'Low', 'Informational')\n| extend AlertTitle = strcat(coalesce(IncidentType, 'Incident'), iff(isempty(Subject), '', strcat(' - ', Subject)), iff(isempty(Brand), '', strcat(' - ', Brand)))\n| extend AlertTitle = iff(string_size(AlertTitle) > 230, strcat(substring(AlertTitle, 0, 75), '...'), AlertTitle)\n| extend AlertText = strcat('CTM360 waits for your answer to this CyberBlindspot incident: ', coalesce(IncidentType, 'type not given'), Part('CTM360 ID', IncidentId), Part('Subject', Subject), Part('Brand', Brand), Part('Severity set by CTM360', Severity), Part('Course of action', COA), Part('Remarks', substring(Remarks, 0, 600)), Part('Evidence', ExternalLink))\n| extend NextStep = strcat('1. Open the incident in CyberBlindspot and read what CTM360 asks. 2. ', iff(COA =~ 'takedown', 'Request the takedown (playbook CTM360-RequestTakedown) or close the incident (CTM360-CloseCyberBlindspotIncident).', 'When done, close the incident (playbook CTM360-CloseCyberBlindspotIncident).'))\n| order by case(Severity =~ 'critical', 0, AlertSeverity == 'High', 1, AlertSeverity == 'Medium', 2, AlertSeverity == 'Low', 3, 4) asc\n| project TimeGenerated, IncidentId, Subject, SubjectUrl, SubjectDomain, Severity, AlertSeverity, IncidentType, Status, COA, ExternalLink, Brand, Remarks, AlertTitle, AlertText, NextStep\n",
+        "queryFrequency": "PT1H",
+        "queryPeriod": "P14D",
+        "severity": "Medium",
+        "suppressionDuration": "PT1H",
+        "suppressionEnabled": false,
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "tactics": [
+          "Reconnaissance",
+          "Discovery",
+          "ResourceDevelopment",
+          "InitialAccess"
+        ],
+        "techniques": [
+          "T1592",
+          "T1598",
+          "T1566"
+        ],
+        "entityMappings": [
+          {
+            "entityType": "URL",
+            "fieldMappings": [
+              {
+                "identifier": "Url",
+                "columnName": "SubjectUrl"
+              }
+            ]
+          },
+          {
+            "entityType": "DNS",
+            "fieldMappings": [
+              {
+                "identifier": "DomainName",
+                "columnName": "SubjectDomain"
+              }
+            ]
+          }
+        ],
+        "eventGroupingSettings": {
+          "aggregationKind": "AlertPerResult"
+        },
+        "customDetails": {
+          "CTM360IncidentId": "IncidentId",
+          "Subject": "Subject",
+          "IncidentType": "IncidentType",
+          "Brand": "Brand",
+          "Status": "Status",
+          "CourseOfAction": "COA"
+        },
+        "alertDetailsOverride": {
+          "alertDisplayNameFormat": "Waiting for you: {{AlertTitle}}",
+          "alertDescriptionFormat": "{{AlertText}}",
+          "alertSeverityColumnName": "AlertSeverity",
+          "alertDynamicProperties": [
+            {
+              "alertProperty": "AlertLink",
+              "value": "ExternalLink"
+            },
+            {
+              "alertProperty": "RemediationSteps",
+              "value": "NextStep"
+            }
+          ]
+        },
+        "incidentConfiguration": {
+          "createIncident": true,
+          "groupingConfiguration": {
+            "enabled": true,
+            "reopenClosedIncident": false,
+            "lookbackDuration": "P1D",
+            "matchingMethod": "Selected",
+            "groupByCustomDetails": [
+              "CTM360IncidentId"
+            ]
+          }
+        },
+        "alertRuleTemplateName": "3d8e5b14-92c7-4f6a-8b1d-7e0c5a9f2463",
         "templateVersion": "1.0.0"
       }
     }

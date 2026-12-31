@@ -21,7 +21,7 @@ Sends a comment of a Microsoft Sentinel incident to the CyberBlindspot incidents
 ## Before you start
 
 1. Get a CTM360 API key that may change data.
-2. Turn on the analytic rules **CyberBlindSpot - Phishing, Brand Abuse or Data Leak**, **HackerView - Security Issue on an Internet-Facing Asset** or **HackerView - High or Critical DeepScan Finding** of CTM360 solution 3.2.2 or later. If you created a rule from an earlier version, update it: the playbook reads the CTM360 ID from the custom details of the alert.
+2. Turn on the analytic rules **CyberBlindSpot - Phishing, Brand Abuse or Data Leak**, **CyberBlindSpot - Incident Waiting for Your Answer**, **HackerView - Security Issue on an Internet-Facing Asset** or **HackerView - High or Critical DeepScan Finding** of CTM360 solution 3.2.2 or later. If you created a rule from an earlier version, update it: the playbook reads the CTM360 ID from the custom details of the alert.
 
 ## Deploy
 

@@ -28,7 +28,7 @@ This solution brings the findings of the CTM360 platforms into Microsoft Sentine
 |---|---|---|
 | Data connectors | 3 | Read 12 CTM360 feeds with the Codeless Connector Framework. You host nothing |
 | Parsers | 9 | Give one view of the data of this version and of earlier versions, and one list of all findings |
-| Analytic rules | 9 | Raise alerts and incidents, each with the next step |
+| Analytic rules | 10 | Raise alerts and incidents, each with the next step |
 | Workbook | 1 | Shows what needs your attention today, and all feeds by brand |
 | Hunting queries | 3 | Match CTM360 findings with your own logs |
 | Playbooks | 5 | Send a comment, close an incident, request a takedown, update an issue, or show the CTM360 status, from Microsoft Sentinel |
@@ -180,6 +180,7 @@ The solution installs rule *templates*. A template does not run. Add all rules a
 | Rule | Raises an alert when | Severity | Runs every |
 |---|---|---|---|
 | CyberBlindSpot - Phishing, Brand Abuse or Data Leak | CyberBlindspot publishes an incident | As in CyberBlindspot | 5 minutes |
+| CyberBlindSpot - Incident Waiting for Your Answer | The status of an earlier incident changes to *Member Feedback*, for example when CTM360 opens a closed incident again | As in CyberBlindspot | 1 hour |
 | HackerView - Security Issue on an Internet-Facing Asset | HackerView LightScan reports an issue | As in HackerView | 5 minutes |
 | HackerView - High or Critical DeepScan Finding | DeepScan confirms a high or critical vulnerability | High | 5 minutes |
 | CyberBlindSpot - Domain Imitating Your Brand | A domain or subdomain that imitates your brand is found | As in CyberBlindspot | 5 minutes |
@@ -193,7 +194,7 @@ The solution installs rule *templates*. A template does not run. Add all rules a
 - Alerts for the same finding within a day join the same Microsoft Sentinel incident. *Employee Credentials Stolen* groups by account, *DMARC* by domain. *Leaked Account Signed In* groups by account and *Connector Fails to Collect* by connector, both for 7 days.
 - ***Phishing, Brand Abuse or Data Leak*** covers all types of the incidents feed: phishing, fake apps, fake ads, brand impersonation, job scams, data leaks and more. The title of each alert names the type, for example *CyberBlindspot: Suspicious Mobile App - ...*. The other CyberBlindspot feeds have their own rules. Social media fraud, gambling sites and money mules have no rule: use the workbook.
 - Each alert says what to do next, and links to the finding in CTM360. Only DMARC and connector alerts have no link.
-- Findings that are already closed, resolved, fixed or inactive raise no alert. A later change of a finding raises no second alert.
+- Findings that are already closed, resolved, fixed or inactive raise no alert. A later change of a finding raises no second alert, except when a CyberBlindspot incident starts to wait for your answer.
 - To receive fewer alerts from *Phishing, Brand Abuse or Data Leak* or *Security Issue on an Internet-Facing Asset*, change the first line of the rule query, for example to `let MinimumSeverity = 'Medium';`. The workbook still shows all findings.
 - Microsoft Sentinel creates at most 150 alerts for each run of a rule. The rules put the highest severity first. After a very large scan, see the rest in the workbook.
 
@@ -201,6 +202,7 @@ The solution installs rule *templates*. A template does not run. Add all rules a
 
 | Alert | First step |
 |---|---|
+| Waiting for you | Read what CTM360 asks, then answer with the [playbooks](#playbooks) or in CyberBlindspot |
 | Phishing or imitated domain | Block the URL or domain on your mail and web gateways, then ask CTM360 for a takedown |
 | Stolen employee credentials, leaked account signed in | Reset the password, end the sessions of the account, and scan the infected computer |
 | Compromised payment card | Block the card and check its recent transactions |
@@ -209,6 +211,13 @@ The solution installs rule *templates*. A template does not run. Add all rules a
 | Connector fails to collect | Open the connector page and check the API key |
 
 A CyberBlindspot incident with the status **Member Feedback** waits for your answer. When there are any, the **Today** tab of the workbook lists them in the table **Waiting for you**. Incidents from before you connected are not there until you load them, see [Load older findings](#load-older-findings-optional). Answer with the [playbooks](#playbooks) or in CyberBlindspot.
+
+**The Microsoft Sentinel incident does not follow the status in CTM360.** The incident and its alert keep the status from the time of the alert.
+
+- Most CyberBlindspot incidents wait for your answer from the start. *Phishing, Brand Abuse or Data Leak* reports them when they are published.
+- When an earlier incident changes to *Member Feedback*, *Incident Waiting for Your Answer* raises an alert in a second Microsoft Sentinel incident with the same CTM360 ID, up to about 90 minutes after the change. If a waiting incident changes after 14 days without a change, it alerts again.
+- Other status changes, for example to *Closed*, raise no alert. After about 20 minutes they are in the workbook and in the logs.
+- To see the current status of one incident, run the playbook *Enrich incident*. It does not run by itself when a status changes.
 
 ## Step 4: open the workbook
 
@@ -242,7 +251,7 @@ union withsource=TableName isfuzzy=true
 | order by TableName asc
 ```
 
-The **Feed health** tab of the workbook lists all 12 feeds, also those that never sent data, with the time of the last data and what to do.
+The **Data age** tab of the workbook lists all 12 feeds, also those that never sent data, with the time of the last data and what to do. It does not show if a connector fails: for that, use the rule *CTM360 - Connector Fails to Collect*.
 
 ## Upgrade to 3.2.2
 
@@ -268,7 +277,7 @@ The **Feed health** tab of the workbook lists all 12 feeds, also those that neve
 - **Entities:** a CyberBlindspot subject is a URL entity only if it starts with `http://` or `https://`, and a DNS entity if it is a domain name. Other subjects have neither. The HackerView host entity now comes from the host of the finding, not from the asset name, and IP addresses have no host entity. Check automation that reads these entities.
 - **Late data:** rules now also find records that arrive late.
 - **Parsers:** the update replaces the CTM360 parsers. If you changed one, save your copy first.
-- **New content:** playbooks, a workbook, hunting queries and seven rules.
+- **New content:** playbooks, a workbook, hunting queries and eight rules.
 - **Leaked data:** cards and passwords are stored as CTM360 sends them, in the new columns `CardNumber`, `Cvv` and `Password`. `MaskedPassword` and `CompromiseDetails` also stay as CTM360 sends them.
 - **Existing tables and data stay.** Your saved queries continue to run, with two differences. **Status changes add rows** to `CBSLog_AzureV2_CL` and `HackerViewLog_AzureV2_CL`: if your own queries or rules count rows or raise alerts, see **Status changes** in [Good to know](#good-to-know). And Azure Monitor cuts a field at 64 KB. When `CompromiseDetails` of a record is close to that limit, it keeps the first 10 infections, without session cookies, and `clientAtCount` replaces the list `clientAt`.
 
@@ -308,8 +317,8 @@ Do not run both: you would receive every finding twice. The parsers read old and
 | Playbook | Incidents of the rule |
 |---|---|
 | Enrich incident | All rules in the table of step 3 that report a finding |
-| Send comment | CyberBlindSpot - Phishing, Brand Abuse or Data Leak, HackerView - Security Issue on an Internet-Facing Asset, HackerView - High or Critical DeepScan Finding |
-| Close incident, Request takedown | CyberBlindSpot - Phishing, Brand Abuse or Data Leak |
+| Send comment | CyberBlindSpot - Phishing, Brand Abuse or Data Leak, CyberBlindSpot - Incident Waiting for Your Answer, HackerView - Security Issue on an Internet-Facing Asset, HackerView - High or Critical DeepScan Finding |
+| Close incident, Request takedown | CyberBlindSpot - Phishing, Brand Abuse or Data Leak, CyberBlindSpot - Incident Waiting for Your Answer |
 | Update HackerView status | HackerView - Security Issue on an Internet-Facing Asset, HackerView - High or Critical DeepScan Finding |
 
 On an incident of another rule, the playbook says why it sends nothing. **CyberBlindSpot - Domain Imitating Your Brand** reports detections that have no CyberBlindspot incident yet: open the link in the alert and continue there.
@@ -318,7 +327,7 @@ On an incident of another rule, the playbook says why it sends nothing. **CyberB
 
 ## Workbook and hunting queries
 
-**Workbook.** Open it as in [step 4](#step-4-open-the-workbook). Start with the **Today** tab: what is urgent, what waits for your answer, what is new or closed, and if a feed has a problem. The other tabs are attack surface, credentials, brand, DMARC and feed health. **Show** is set to *Open*: choose *All* to add the findings closed in the time range. Open findings of the last year always show, whatever the time range, as long as your tables keep them: see **Retention** in [Good to know](#good-to-know). Leaked data, imitated domains, social media fraud, gambling sites and DeepScan findings show on **Today** for 30 days, because CTM360 does not send their later changes. Money mule accounts are many, so they are only on the **Brand** tab. The workbook shows names of leaked accounts, so check who can open it.
+**Workbook.** Open it as in [step 4](#step-4-open-the-workbook). Start with the **Today** tab: what is urgent, what waits for your answer, what is new or closed, and if a feed sent no data lately. The other tabs are attack surface, credentials, brand, DMARC and data age. **Show** is set to *Open*: choose *All* to add the findings closed in the time range. Open findings of the last year always show, whatever the time range, as long as your tables keep them: see **Retention** in [Good to know](#good-to-know). Leaked data, imitated domains, social media fraud, gambling sites and DeepScan findings show on **Today** for 30 days, because CTM360 does not send their later changes. Money mule accounts are many, so they are only on the **Brand** tab. The workbook shows names of leaked accounts, so check who can open it.
 
 **Hunting queries.** Open **Threat management** > **Hunting** > **Queries** and search for `CTM360`. Choose a time range that goes back to the time of the finding, for example 30 days: the queries see only the findings inside that range.
 

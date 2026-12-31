@@ -11,7 +11,7 @@ Run the playbook by hand, not from an automation rule with the trigger **When in
 ## Before you start
 
 1. Get a CTM360 CyberBlindspot API key.
-2. Turn on the analytic rule **CyberBlindSpot - Phishing, Brand Abuse or Data Leak** of CTM360 solution 3.2.2 or later. If you created the rule from an earlier version, update it: the playbook reads the CTM360 ID from the custom details of the alert.
+2. Turn on the analytic rules **CyberBlindSpot - Phishing, Brand Abuse or Data Leak** and **CyberBlindSpot - Incident Waiting for Your Answer** of CTM360 solution 3.2.2 or later. If you created a rule from an earlier version, update it: the playbook reads the CTM360 ID from the custom details of the alert.
 
 ## Deploy
 
