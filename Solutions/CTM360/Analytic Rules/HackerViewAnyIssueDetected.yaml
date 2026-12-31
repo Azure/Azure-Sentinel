@@ -31,7 +31,9 @@ query: |
   | where (NewRows > 0 and EarlierLate == 0) or (NewUpdates > 0 and EarlierRows == 0 and EventTime > ago(1d))
   | where Status !~ 'inactive'
   | where replace_string(tolower(ProgressStatus), ' ', '_') !in ('fixed', 'false_positive', 'acceptable_risk', 'resolved', 'closed')
-  | extend HostName = iff(AssetType =~ 'ip' or isnotempty(parse_ipv6(Host)), '', Host)
+  | extend HostName = extract(@'^([^:/\[\]]+)(:\d+)?$', 1, Host)
+  // parse_ipv6 also reads IPv4 addresses: an address of either kind is only an IP entity
+  | extend HostName = iff(AssetType =~ 'ip' or isnotempty(parse_ipv6(HostName)), '', HostName)
   | extend AlertSeverity = case(Severity in~ ('critical', 'high'), 'High', Severity =~ 'medium', 'Medium', Severity =~ 'low', 'Low', 'Informational')
   | extend Rank = case(Severity =~ 'critical', 0, Severity =~ 'high', 1, Severity =~ 'medium', 2, Severity =~ 'low', 3, 4)
   | where Rank <= case(MinimumSeverity =~ 'critical', 0, MinimumSeverity =~ 'high', 1, MinimumSeverity =~ 'medium', 2, MinimumSeverity =~ 'low', 3, 4)
