@@ -1,0 +1,1568 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "author": "Ali Zemour - ali.zemour@gmail.com",
+    "comments": "Solution template for Harness"
+  },
+  "parameters": {
+    "location": {
+      "type": "string",
+      "minLength": 1,
+      "defaultValue": "[resourceGroup().location]",
+      "metadata": {
+        "description": "Not used, but needed to pass arm-ttk test `Location-Should-Not-Be-Hardcoded`.  We instead use the `workspace-location` which is derived from the LA workspace"
+      }
+    },
+    "workspace-location": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "[concat('Region to deploy solution resources -- separate from location selection',parameters('location'))]"
+      }
+    },
+    "workspace": {
+      "defaultValue": "",
+      "type": "string",
+      "metadata": {
+        "description": "Workspace name for Log Analytics where Microsoft Sentinel is setup"
+      }
+    },
+    "resourceGroupName": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().name]",
+      "metadata": {
+        "description": "resource group name where Microsoft Sentinel is setup"
+      }
+    },
+    "subscription": {
+      "type": "string",
+      "defaultValue": "[last(split(subscription().id, '/'))]",
+      "metadata": {
+        "description": "subscription id where Microsoft Sentinel is setup"
+      }
+    },
+    "DeployAnalyticsRule": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the Microsoft Sentinel analytic rules carried by this solution (ContentKind AnalyticsRule and its AnalyticsRuleTemplate registration face)."
+      }
+    },
+    "DeployDataConnector": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the data connectors carried by this solution, together with their metadata and catalog entries (ContentKind DataConnector, ResourceDataConnector and DataType)."
+      }
+    },
+    "DeployHuntingQuery": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the Microsoft Sentinel hunting queries carried by this solution."
+      }
+    },
+    "DeployParser": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the parsers and their registrations carried by this solution."
+      }
+    }
+  },
+  "variables": {
+    "email": "ali.zemour@gmail.com",
+    "_email": "[variables('email')]",
+    "_solutionName": "Harness",
+    "_solutionVersion": "3.2.2",
+    "solutionId": "alizemour.azure-sentinel-solution-harness",
+    "_solutionId": "[variables('solutionId')]",
+    "workspaceResourceId": "[resourceId('microsoft.OperationalInsights/Workspaces', parameters('workspace'))]",
+    "dataConnectorCCPVersion": "3.2.2",
+    "_dataConnectorContentIdConnectorDefinition1": "HarnessCCF",
+    "dataConnectorTemplateNameConnectorDefinition1": "[concat(parameters('workspace'),'-dc-',uniquestring(variables('_dataConnectorContentIdConnectorDefinition1')))]",
+    "_dataConnectorContentIdConnections1": "HarnessCCFConnections",
+    "dataConnectorTemplateNameConnections1": "[concat(parameters('workspace'),'-dc-',uniquestring(variables('_dataConnectorContentIdConnections1')))]",
+    "dataCollectionEndpointId1": "[concat('/subscriptions/',parameters('subscription'),'/resourceGroups/',parameters('resourceGroupName'),'/providers/Microsoft.Insights/dataCollectionEndpoints/',parameters('workspace'))]",
+    "blanks": "[replace('b', 'b', '')]",
+    "parserObject1": {
+      "_parserName1": "[concat(parameters('workspace'),'/','HarnessAuditEvent')]",
+      "_parserId1": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'HarnessAuditEvent')]",
+      "parserTemplateSpecName1": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-pr-',uniquestring('HarnessAuditEvent-Parser')))]",
+      "parserVersion1": "1.0.0",
+      "parserContentId1": "HarnessAuditEvent-Parser"
+    },
+    "analyticRuleObject1": {
+      "analyticRuleVersion1": "1.0.0",
+      "_analyticRulecontentId1": "1fe77c0c-90ac-5b64-b2e4-f7cebaf91e43",
+      "analyticRuleId1": "[resourceId('Microsoft.SecurityInsights/AlertRuleTemplates', '1fe77c0c-90ac-5b64-b2e4-f7cebaf91e43')]",
+      "analyticRuleTemplateSpecName1": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-ar-',uniquestring('1fe77c0c-90ac-5b64-b2e4-f7cebaf91e43')))]",
+      "_analyticRulecontentProductId1": "[concat(take(variables('_solutionId'),50),'-','ar','-', uniqueString(concat(variables('_solutionId'),'-','AnalyticsRule','-','1fe77c0c-90ac-5b64-b2e4-f7cebaf91e43','-', '1.0.0')))]"
+    },
+    "analyticRuleObject2": {
+      "analyticRuleVersion2": "1.0.0",
+      "_analyticRulecontentId2": "f62c1967-0e31-5a6b-ab3d-f5aa9c5a21b2",
+      "analyticRuleId2": "[resourceId('Microsoft.SecurityInsights/AlertRuleTemplates', 'f62c1967-0e31-5a6b-ab3d-f5aa9c5a21b2')]",
+      "analyticRuleTemplateSpecName2": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-ar-',uniquestring('f62c1967-0e31-5a6b-ab3d-f5aa9c5a21b2')))]",
+      "_analyticRulecontentProductId2": "[concat(take(variables('_solutionId'),50),'-','ar','-', uniqueString(concat(variables('_solutionId'),'-','AnalyticsRule','-','f62c1967-0e31-5a6b-ab3d-f5aa9c5a21b2','-', '1.0.0')))]"
+    },
+    "analyticRuleObject3": {
+      "analyticRuleVersion3": "1.0.0",
+      "_analyticRulecontentId3": "b0b9f744-9754-5636-954b-861c89b80ea1",
+      "analyticRuleId3": "[resourceId('Microsoft.SecurityInsights/AlertRuleTemplates', 'b0b9f744-9754-5636-954b-861c89b80ea1')]",
+      "analyticRuleTemplateSpecName3": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-ar-',uniquestring('b0b9f744-9754-5636-954b-861c89b80ea1')))]",
+      "_analyticRulecontentProductId3": "[concat(take(variables('_solutionId'),50),'-','ar','-', uniqueString(concat(variables('_solutionId'),'-','AnalyticsRule','-','b0b9f744-9754-5636-954b-861c89b80ea1','-', '1.0.0')))]"
+    },
+    "analyticRuleObject4": {
+      "analyticRuleVersion4": "1.0.0",
+      "_analyticRulecontentId4": "34d1e8e9-f925-5c11-b7a4-3c35147d0608",
+      "analyticRuleId4": "[resourceId('Microsoft.SecurityInsights/AlertRuleTemplates', '34d1e8e9-f925-5c11-b7a4-3c35147d0608')]",
+      "analyticRuleTemplateSpecName4": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-ar-',uniquestring('34d1e8e9-f925-5c11-b7a4-3c35147d0608')))]",
+      "_analyticRulecontentProductId4": "[concat(take(variables('_solutionId'),50),'-','ar','-', uniqueString(concat(variables('_solutionId'),'-','AnalyticsRule','-','34d1e8e9-f925-5c11-b7a4-3c35147d0608','-', '1.0.0')))]"
+    },
+    "huntingQueryObject1": {
+      "huntingQueryVersion1": "1.0.0",
+      "_huntingQuerycontentId1": "e72ab48d-7b74-5922-9a78-facfdc6e0b5a",
+      "huntingQueryTemplateSpecName1": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-hq-',uniquestring('e72ab48d-7b74-5922-9a78-facfdc6e0b5a')))]"
+    },
+    "_solutioncontentProductId": "[concat(take(variables('_solutionId'),50),'-','sl','-', uniqueString(concat(variables('_solutionId'),'-','Solution','-',variables('_solutionId'),'-', variables('_solutionVersion'))))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('dataConnectorTemplateNameConnectorDefinition1'), variables('dataConnectorCCPVersion'))]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+        "displayName": "Harness (via Codeless Connector Framework)",
+        "contentKind": "DataConnector",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('dataConnectorCCPVersion')]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',variables('_dataConnectorContentIdConnectorDefinition1'))]",
+              "apiVersion": "2022-09-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectorDefinitions",
+              "location": "[parameters('workspace-location')]",
+              "kind": "Customizable",
+              "properties": {
+                "connectorUiConfig": {
+                  "id": "HarnessCCF",
+                  "title": "Harness (via Codeless Connector Framework)",
+                  "publisher": "Community",
+                  "logo": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2MCA2MCIgd2lkdGg9Ijc1IiBoZWlnaHQ9Ijc1Ij48cGF0aCBmaWxsPSIjMDBBREU0IiBkPSJNNTUuNDg0MiAxOS42NDMzTDQwLjM3MDcgNC41MDg3OUMzOC41ODA5IDIuODE2NDkgMzYuNDQ4OSAxLjUyNzg1IDM0LjExODggMC43Mjk4MTJDMjguOTU1MiAtMC45ODk1OTkgMjMuODE2NCAwLjM1MjUyMiAxOS42NTQ2IDQuNTA4NzlMNC41MDQwMiAxOS42NDMzQzIuODEyIDIxLjQzMzQgMS41MjM1NiAyMy41NjU3IDAuNzI1NjUyIDI1Ljg5NjNDLTAuOTk5NjU5IDMxLjA2MDcgMC4zNDIyNSAzNi4yMDA0IDQuNTA0MDIgNDAuMzU2N0wxOS42MzYxIDU1LjQ5MTJDMjEuNDIzIDU3LjE4NDEgMjMuNTUzMSA1OC40NzI5IDI1Ljg4MTggNTkuMjcwMkMyNy4yOTI1IDU5Ljc0NzEgMjguNzcwOSA1OS45OTM2IDMwLjI2IDYwQzMzLjg5IDYwIDM3LjM2NTMgNTguNDY2MSA0MC4zNDYgNTUuNDkxMkw1NS40NzE4IDQwLjM1NjdDNTcuMTY2MSAzOC41NjcxIDU4LjQ1NjYgMzYuNDM0OCA1OS4yNTY0IDM0LjEwMzdDNjAuOTc1NSAyOC45MzkzIDU5LjYzMzYgMjMuODA1OCA1NS40NzE4IDE5LjY0MzNINTUuNDg0MlpNMzEuMTU2NyA4LjkwMDFDMzIuMjk5OCA5LjI2NjY1IDMzLjM1MzIgOS44NjkzMSAzNC4yNDg2IDEwLjY2OUwzOC43MTk2IDE1LjE0NjlMMzAuMDAwMyAyMy44NjE0TDIxLjI4MSAxNS4xNDA3TDI1Ljc3NjcgMTAuNjM4MUMyNi45ODI1IDkuNDM4MTggMjguNjgzMSA4LjE2NDA5IDMxLjE2OSA4Ljg5MzkxTDMxLjE1NjcgOC45MDAxWk04LjkwNjk2IDI4LjgyNzlDOS4yNzQ2MSAyNy42ODM4IDkuODc5MzcgMjYuNjMgMTAuNjgxOCAyNS43MzU1TDE1LjE1MjcgMjEuMjYzOEwyMy44NzIgMjkuOTg0NUwxNS4xNDY1IDM4LjcwNTNMMTAuNjUwOCAzNC4yMDI2QzkuNDQ0OTcgMzMuMDAyOCA4LjE3NzI2IDMxLjMwMTkgOC45MDA3OCAyOC44MTU2TDguOTA2OTYgMjguODI3OVpNMjguODMxNSA1MS4wODEzQzI3LjY4NyA1MC43MTggMjYuNjMyOSA1MC4xMTUgMjUuNzM5NiA0OS4zMTI0TDIxLjI4MSA0NC44OTAyTDMwLjAwMDMgMzYuMTYzM0wzOC43MTk2IDQ0Ljg4NEwzNC4yMjM5IDQ5LjM4NjZDMzMuMDE4IDUwLjU4NjUgMzEuMzIzNiA1MS44NjA2IDI4LjgzMTUgNTEuMTMwOFY1MS4wODEzWk01MS4wOTM2IDMxLjE5NjhDNTAuNzI2MSAzMi4zMzk2IDUwLjEyMzcgMzMuMzkzIDQ5LjMyNSAzNC4yODkyTDQ0Ljg1NCAzOC43MDUzTDM2LjEzNDcgMjkuOTg0NUw0NC44NTQgMjEuMjYzOEw0OS4zNDk3IDI1Ljc2MDJDNTAuNTU1NiAyNi45NjAxIDUxLjgyMzMgMjguNjYwOSA1MS4wOTk4IDMxLjE0NzMiLz48L3N2Zz4K",
+                  "descriptionMarkdown": "Collects the audit trail (sign-ins, secrets, connectors, roles, tokens, pipelines and settings) from the Harness API into Microsoft Sentinel. No Azure Function and no agent are needed.",
+                  "graphQueries": [
+                    {
+                      "metricName": "Audit trail",
+                      "legend": "Harness_Audit_CL",
+                      "baseQuery": "Harness_Audit_CL"
+                    }
+                  ],
+                  "dataTypes": [
+                    {
+                      "name": "Harness_Audit_CL",
+                      "lastDataReceivedQuery": "Harness_Audit_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+                    }
+                  ],
+                  "sampleQueries": [
+                    {
+                      "description": "Latest events: Audit trail",
+                      "query": "Harness_Audit_CL\n| sort by TimeGenerated desc\n| take 100"
+                    }
+                  ],
+                  "connectivityCriteria": [
+                    {
+                      "type": "HasDataConnectors"
+                    }
+                  ],
+                  "availability": {
+                    "status": 1,
+                    "isPreview": true
+                  },
+                  "permissions": {
+                    "resourceProvider": [
+                      {
+                        "provider": "Microsoft.OperationalInsights/workspaces",
+                        "permissionsDisplayText": "Read and Write permissions are required.",
+                        "providerDisplayName": "Workspace",
+                        "scope": "Workspace",
+                        "requiredPermissions": {
+                          "write": true,
+                          "read": true,
+                          "delete": true
+                        }
+                      }
+                    ],
+                    "customs": [
+                      {
+                        "name": "Harness credentials",
+                        "description": "1. In Harness, create a service account whose role can view the audit trail, then an API key and a token for it.\n2. Copy the account identifier from **Account Settings > Overview**.\n3. Enter the address of your Harness cluster, the account identifier and the token."
+                      }
+                    ]
+                  },
+                  "instructionSteps": [
+                    {
+                      "title": "Connect Harness",
+                      "description": "1. In Harness, create a service account whose role can view the audit trail, then an API key and a token for it.\n2. Copy the account identifier from **Account Settings > Overview**.\n3. Enter the address of your Harness cluster, the account identifier and the token.",
+                      "instructions": [
+                        {
+                          "type": "Textbox",
+                          "parameters": {
+                            "label": "Harness URL",
+                            "placeholder": "https://app.harness.io",
+                            "type": "text",
+                            "name": "apiUrl"
+                          }
+                        },
+                        {
+                          "type": "Textbox",
+                          "parameters": {
+                            "label": "Account identifier",
+                            "placeholder": "account identifier",
+                            "type": "text",
+                            "name": "accountId"
+                          }
+                        },
+                        {
+                          "type": "Textbox",
+                          "parameters": {
+                            "label": "API token",
+                            "placeholder": "pat... or sat...",
+                            "type": "password",
+                            "name": "apiToken"
+                          }
+                        },
+                        {
+                          "type": "ConnectionToggleButton",
+                          "parameters": {
+                            "connectLabel": "Connect",
+                            "disconnectLabel": "Disconnect",
+                            "name": "toggle"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              },
+              "condition": "[parameters('DeployDataConnector')]"
+            },
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnectorDefinition1')))]",
+              "apiVersion": "2022-01-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "properties": {
+                "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectorDefinitions', variables('_dataConnectorContentIdConnectorDefinition1'))]",
+                "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+                "kind": "DataConnector",
+                "version": "[variables('dataConnectorCCPVersion')]",
+                "source": {
+                  "sourceId": "[variables('_solutionId')]",
+                  "name": "[variables('_solutionName')]",
+                  "kind": "Solution"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-devsecops-integrations/issues"
+                },
+                "dependencies": {
+                  "criteria": [
+                    {
+                      "version": "[variables('dataConnectorCCPVersion')]",
+                      "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+                      "kind": "ResourcesDataConnector"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "HarnessDCR",
+              "apiVersion": "2022-06-01",
+              "type": "Microsoft.Insights/dataCollectionRules",
+              "location": "[parameters('workspace-location')]",
+              "kind": "[variables('blanks')]",
+              "properties": {
+                "dataCollectionEndpointId": "[variables('dataCollectionEndpointId1')]",
+                "streamDeclarations": {
+                  "Custom-Harness_Audit_CL": {
+                    "columns": [
+                      {
+                        "name": "auditId",
+                        "type": "string"
+                      },
+                      {
+                        "name": "insertId",
+                        "type": "string"
+                      },
+                      {
+                        "name": "timestamp",
+                        "type": "long"
+                      },
+                      {
+                        "name": "module",
+                        "type": "string"
+                      },
+                      {
+                        "name": "action",
+                        "type": "string"
+                      },
+                      {
+                        "name": "resource",
+                        "type": "dynamic"
+                      },
+                      {
+                        "name": "resourceScope",
+                        "type": "dynamic"
+                      },
+                      {
+                        "name": "authenticationInfo",
+                        "type": "dynamic"
+                      },
+                      {
+                        "name": "impersonatingAuthenticationInfo",
+                        "type": "dynamic"
+                      },
+                      {
+                        "name": "requestMetadata",
+                        "type": "dynamic"
+                      },
+                      {
+                        "name": "httpRequestInfo",
+                        "type": "dynamic"
+                      },
+                      {
+                        "name": "environment",
+                        "type": "dynamic"
+                      },
+                      {
+                        "name": "auditEventData",
+                        "type": "dynamic"
+                      }
+                    ]
+                  }
+                },
+                "destinations": {
+                  "logAnalytics": [
+                    {
+                      "workspaceResourceId": "[variables('workspaceResourceId')]",
+                      "name": "clv2ws1"
+                    }
+                  ]
+                },
+                "dataFlows": [
+                  {
+                    "streams": [
+                      "Custom-Harness_Audit_CL"
+                    ],
+                    "destinations": [
+                      "clv2ws1"
+                    ],
+                    "transformKql": "source | project TimeGenerated = datetime(1970-01-01) + ['timestamp'] * 1ms, AuditId = ['auditId'], InsertId = ['insertId'], Module = ['module'], ActionName = ['action'], ResourceType = tostring(['resource'].['type']), ResourceIdentifier = tostring(['resource'].identifier), ResourceName = tostring(['resource'].labels.resourceName), AccountIdentifier = tostring(resourceScope.accountIdentifier), OrgIdentifier = tostring(resourceScope.orgIdentifier), ProjectIdentifier = tostring(resourceScope.projectIdentifier), PrincipalType = tostring(authenticationInfo.principal.['type']), PrincipalIdentifier = tostring(authenticationInfo.principal.identifier), PrincipalLabels = todynamic(authenticationInfo.labels), ImpersonatedBy = ['impersonatingAuthenticationInfo'], ClientIp = tostring(requestMetadata.clientIP), RequestMethod = tostring(httpRequestInfo.requestMethod), Environment = ['environment'], AuditEventData = ['auditEventData']",
+                    "outputStream": "Custom-Harness_Audit_CL"
+                  }
+                ]
+              }
+            },
+            {
+              "name": "Harness_Audit_CL",
+              "apiVersion": "2022-10-01",
+              "type": "Microsoft.OperationalInsights/workspaces/tables",
+              "location": "[parameters('workspace-location')]",
+              "kind": null,
+              "properties": {
+                "schema": {
+                  "name": "Harness_Audit_CL",
+                  "description": "Audit trail of a Harness account, one row per event.",
+                  "columns": [
+                    {
+                      "name": "TimeGenerated",
+                      "type": "datetime",
+                      "description": "Time of the event (UTC)."
+                    },
+                    {
+                      "name": "AuditId",
+                      "type": "string",
+                      "description": "Identifier of the audit event."
+                    },
+                    {
+                      "name": "InsertId",
+                      "type": "string",
+                      "description": "Identifier given when the event was sent, used to find duplicates."
+                    },
+                    {
+                      "name": "Module",
+                      "type": "string",
+                      "description": "Harness module, such as CORE, CD or CI."
+                    },
+                    {
+                      "name": "ActionName",
+                      "type": "string",
+                      "description": "Action, such as CREATE, DELETE or UNSUCCESSFUL_LOGIN."
+                    },
+                    {
+                      "name": "ResourceType",
+                      "type": "string",
+                      "description": "Type of resource, such as SECRET, CONNECTOR or PIPELINE."
+                    },
+                    {
+                      "name": "ResourceIdentifier",
+                      "type": "string",
+                      "description": "Identifier of the resource."
+                    },
+                    {
+                      "name": "ResourceName",
+                      "type": "string",
+                      "description": "Name of the resource."
+                    },
+                    {
+                      "name": "AccountIdentifier",
+                      "type": "string",
+                      "description": "Identifier of the Harness account."
+                    },
+                    {
+                      "name": "OrgIdentifier",
+                      "type": "string",
+                      "description": "Identifier of the Harness organization."
+                    },
+                    {
+                      "name": "ProjectIdentifier",
+                      "type": "string",
+                      "description": "Identifier of the Harness project."
+                    },
+                    {
+                      "name": "PrincipalType",
+                      "type": "string",
+                      "description": "Type of actor: USER, SYSTEM, API_KEY or SERVICE_ACCOUNT."
+                    },
+                    {
+                      "name": "PrincipalIdentifier",
+                      "type": "string",
+                      "description": "Identifier of the actor."
+                    },
+                    {
+                      "name": "PrincipalLabels",
+                      "type": "dynamic",
+                      "description": "Labels of the actor, such as the user name."
+                    },
+                    {
+                      "name": "ImpersonatedBy",
+                      "type": "dynamic",
+                      "description": "Person who acts in the name of the actor, if any."
+                    },
+                    {
+                      "name": "ClientIp",
+                      "type": "string",
+                      "description": "IP address of the client."
+                    },
+                    {
+                      "name": "RequestMethod",
+                      "type": "string",
+                      "description": "HTTP method of the request."
+                    },
+                    {
+                      "name": "Environment",
+                      "type": "dynamic",
+                      "description": "Harness environment of the resource."
+                    },
+                    {
+                      "name": "AuditEventData",
+                      "type": "dynamic",
+                      "description": "Details of the event, which depend on the resource."
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "contentProductId": "[concat(take(variables('_solutionId'), 50),'-','dc','-', uniqueString(concat(variables('_solutionId'),'-','DataConnector','-',variables('_dataConnectorContentIdConnectorDefinition1'),'-', variables('dataConnectorCCPVersion'))))]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "version": "[variables('dataConnectorCCPVersion')]"
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',variables('_dataConnectorContentIdConnectorDefinition1'))]",
+      "apiVersion": "2022-09-01-preview",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectorDefinitions",
+      "location": "[parameters('workspace-location')]",
+      "kind": "Customizable",
+      "properties": {
+        "connectorUiConfig": {
+          "id": "HarnessCCF",
+          "title": "Harness (via Codeless Connector Framework)",
+          "publisher": "Community",
+          "logo": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2MCA2MCIgd2lkdGg9Ijc1IiBoZWlnaHQ9Ijc1Ij48cGF0aCBmaWxsPSIjMDBBREU0IiBkPSJNNTUuNDg0MiAxOS42NDMzTDQwLjM3MDcgNC41MDg3OUMzOC41ODA5IDIuODE2NDkgMzYuNDQ4OSAxLjUyNzg1IDM0LjExODggMC43Mjk4MTJDMjguOTU1MiAtMC45ODk1OTkgMjMuODE2NCAwLjM1MjUyMiAxOS42NTQ2IDQuNTA4NzlMNC41MDQwMiAxOS42NDMzQzIuODEyIDIxLjQzMzQgMS41MjM1NiAyMy41NjU3IDAuNzI1NjUyIDI1Ljg5NjNDLTAuOTk5NjU5IDMxLjA2MDcgMC4zNDIyNSAzNi4yMDA0IDQuNTA0MDIgNDAuMzU2N0wxOS42MzYxIDU1LjQ5MTJDMjEuNDIzIDU3LjE4NDEgMjMuNTUzMSA1OC40NzI5IDI1Ljg4MTggNTkuMjcwMkMyNy4yOTI1IDU5Ljc0NzEgMjguNzcwOSA1OS45OTM2IDMwLjI2IDYwQzMzLjg5IDYwIDM3LjM2NTMgNTguNDY2MSA0MC4zNDYgNTUuNDkxMkw1NS40NzE4IDQwLjM1NjdDNTcuMTY2MSAzOC41NjcxIDU4LjQ1NjYgMzYuNDM0OCA1OS4yNTY0IDM0LjEwMzdDNjAuOTc1NSAyOC45MzkzIDU5LjYzMzYgMjMuODA1OCA1NS40NzE4IDE5LjY0MzNINTUuNDg0MlpNMzEuMTU2NyA4LjkwMDFDMzIuMjk5OCA5LjI2NjY1IDMzLjM1MzIgOS44NjkzMSAzNC4yNDg2IDEwLjY2OUwzOC43MTk2IDE1LjE0NjlMMzAuMDAwMyAyMy44NjE0TDIxLjI4MSAxNS4xNDA3TDI1Ljc3NjcgMTAuNjM4MUMyNi45ODI1IDkuNDM4MTggMjguNjgzMSA4LjE2NDA5IDMxLjE2OSA4Ljg5MzkxTDMxLjE1NjcgOC45MDAxWk04LjkwNjk2IDI4LjgyNzlDOS4yNzQ2MSAyNy42ODM4IDkuODc5MzcgMjYuNjMgMTAuNjgxOCAyNS43MzU1TDE1LjE1MjcgMjEuMjYzOEwyMy44NzIgMjkuOTg0NUwxNS4xNDY1IDM4LjcwNTNMMTAuNjUwOCAzNC4yMDI2QzkuNDQ0OTcgMzMuMDAyOCA4LjE3NzI2IDMxLjMwMTkgOC45MDA3OCAyOC44MTU2TDguOTA2OTYgMjguODI3OVpNMjguODMxNSA1MS4wODEzQzI3LjY4NyA1MC43MTggMjYuNjMyOSA1MC4xMTUgMjUuNzM5NiA0OS4zMTI0TDIxLjI4MSA0NC44OTAyTDMwLjAwMDMgMzYuMTYzM0wzOC43MTk2IDQ0Ljg4NEwzNC4yMjM5IDQ5LjM4NjZDMzMuMDE4IDUwLjU4NjUgMzEuMzIzNiA1MS44NjA2IDI4LjgzMTUgNTEuMTMwOFY1MS4wODEzWk01MS4wOTM2IDMxLjE5NjhDNTAuNzI2MSAzMi4zMzk2IDUwLjEyMzcgMzMuMzkzIDQ5LjMyNSAzNC4yODkyTDQ0Ljg1NCAzOC43MDUzTDM2LjEzNDcgMjkuOTg0NUw0NC44NTQgMjEuMjYzOEw0OS4zNDk3IDI1Ljc2MDJDNTAuNTU1NiAyNi45NjAxIDUxLjgyMzMgMjguNjYwOSA1MS4wOTk4IDMxLjE0NzMiLz48L3N2Zz4K",
+          "descriptionMarkdown": "Collects the audit trail (sign-ins, secrets, connectors, roles, tokens, pipelines and settings) from the Harness API into Microsoft Sentinel. No Azure Function and no agent are needed.",
+          "graphQueries": [
+            {
+              "metricName": "Audit trail",
+              "legend": "Harness_Audit_CL",
+              "baseQuery": "Harness_Audit_CL"
+            }
+          ],
+          "dataTypes": [
+            {
+              "name": "Harness_Audit_CL",
+              "lastDataReceivedQuery": "Harness_Audit_CL\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+            }
+          ],
+          "sampleQueries": [
+            {
+              "description": "Latest events: Audit trail",
+              "query": "Harness_Audit_CL\n| sort by TimeGenerated desc\n| take 100"
+            }
+          ],
+          "connectivityCriteria": [
+            {
+              "type": "HasDataConnectors"
+            }
+          ],
+          "availability": {
+            "status": 1,
+            "isPreview": true
+          },
+          "permissions": {
+            "resourceProvider": [
+              {
+                "provider": "Microsoft.OperationalInsights/workspaces",
+                "permissionsDisplayText": "Read and Write permissions are required.",
+                "providerDisplayName": "Workspace",
+                "scope": "Workspace",
+                "requiredPermissions": {
+                  "write": true,
+                  "read": true,
+                  "delete": true
+                }
+              }
+            ],
+            "customs": [
+              {
+                "name": "Harness credentials",
+                "description": "1. In Harness, create a service account whose role can view the audit trail, then an API key and a token for it.\n2. Copy the account identifier from **Account Settings > Overview**.\n3. Enter the address of your Harness cluster, the account identifier and the token."
+              }
+            ]
+          },
+          "instructionSteps": [
+            {
+              "title": "Connect Harness",
+              "description": "1. In Harness, create a service account whose role can view the audit trail, then an API key and a token for it.\n2. Copy the account identifier from **Account Settings > Overview**.\n3. Enter the address of your Harness cluster, the account identifier and the token.",
+              "instructions": [
+                {
+                  "type": "Textbox",
+                  "parameters": {
+                    "label": "Harness URL",
+                    "placeholder": "https://app.harness.io",
+                    "type": "text",
+                    "name": "apiUrl"
+                  }
+                },
+                {
+                  "type": "Textbox",
+                  "parameters": {
+                    "label": "Account identifier",
+                    "placeholder": "account identifier",
+                    "type": "text",
+                    "name": "accountId"
+                  }
+                },
+                {
+                  "type": "Textbox",
+                  "parameters": {
+                    "label": "API token",
+                    "placeholder": "pat... or sat...",
+                    "type": "password",
+                    "name": "apiToken"
+                  }
+                },
+                {
+                  "type": "ConnectionToggleButton",
+                  "parameters": {
+                    "connectLabel": "Connect",
+                    "disconnectLabel": "Disconnect",
+                    "name": "toggle"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnectorDefinition1')))]",
+      "apiVersion": "2022-01-01-preview",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+      "properties": {
+        "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectorDefinitions', variables('_dataConnectorContentIdConnectorDefinition1'))]",
+        "contentId": "[variables('_dataConnectorContentIdConnectorDefinition1')]",
+        "kind": "DataConnector",
+        "version": "[variables('dataConnectorCCPVersion')]",
+        "source": {
+          "sourceId": "[variables('_solutionId')]",
+          "name": "[variables('_solutionName')]",
+          "kind": "Solution"
+        },
+        "author": {
+          "name": "Ali Zemour",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Ali Zemour",
+          "email": "ali.zemour@gmail.com",
+          "tier": "Community",
+          "link": "https://github.com/zmour/elastic-devsecops-integrations/issues"
+        },
+        "dependencies": {
+          "criteria": [
+            {
+              "version": "[variables('dataConnectorCCPVersion')]",
+              "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+              "kind": "ResourcesDataConnector"
+            }
+          ]
+        }
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('dataConnectorTemplateNameConnections1'), variables('dataConnectorCCPVersion'))]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+        "displayName": "Harness (via Codeless Connector Framework)",
+        "contentKind": "ResourcesDataConnector",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('dataConnectorCCPVersion')]",
+          "parameters": {
+            "guidValue": {
+              "defaultValue": "[[newGuid()]",
+              "type": "securestring"
+            },
+            "innerWorkspace": {
+              "defaultValue": "[parameters('workspace')]",
+              "type": "securestring"
+            },
+            "connectorDefinitionName": {
+              "defaultValue": "Harness (via Codeless Connector Framework)",
+              "type": "securestring",
+              "minLength": 1
+            },
+            "workspace": {
+              "defaultValue": "[parameters('workspace')]",
+              "type": "securestring"
+            },
+            "dcrConfig": {
+              "defaultValue": {
+                "dataCollectionEndpoint": "data collection Endpoint",
+                "dataCollectionRuleImmutableId": "data collection rule immutableId"
+              },
+              "type": "object"
+            },
+            "apiUrl": {
+              "defaultValue": "apiUrl",
+              "type": "securestring",
+              "minLength": 1
+            },
+            "accountId": {
+              "defaultValue": "accountId",
+              "type": "securestring",
+              "minLength": 1
+            },
+            "apiToken": {
+              "defaultValue": "apiToken",
+              "type": "securestring",
+              "minLength": 1
+            }
+          },
+          "variables": {
+            "_dataConnectorContentIdConnections1": "[variables('_dataConnectorContentIdConnections1')]"
+          },
+          "resources": [
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', variables('_dataConnectorContentIdConnections1')))]",
+              "apiVersion": "2022-01-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "properties": {
+                "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectors', variables('_dataConnectorContentIdConnections1'))]",
+                "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+                "kind": "ResourcesDataConnector",
+                "version": "[variables('dataConnectorCCPVersion')]",
+                "source": {
+                  "sourceId": "[variables('_solutionId')]",
+                  "name": "[variables('_solutionName')]",
+                  "kind": "Solution"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-devsecops-integrations/issues"
+                }
+              }
+            },
+            {
+              "name": "[[concat(parameters('innerWorkspace'),'/Microsoft.SecurityInsights/', 'HarnessAuditPoller', parameters('guidValue'))]",
+              "apiVersion": "2023-02-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectors",
+              "location": "[parameters('workspace-location')]",
+              "kind": "RestApiPoller",
+              "properties": {
+                "connectorDefinitionName": "HarnessCCF",
+                "dataType": "Harness_Audit_CL",
+                "dcrConfig": {
+                  "dataCollectionEndpoint": "[[parameters('dcrConfig').dataCollectionEndpoint]",
+                  "dataCollectionRuleImmutableId": "[[parameters('dcrConfig').dataCollectionRuleImmutableId]",
+                  "streamName": "Custom-Harness_Audit_CL"
+                },
+                "auth": {
+                  "type": "APIKey",
+                  "ApiKey": "[[parameters('apiToken')]",
+                  "ApiKeyName": "x-api-key"
+                },
+                "request": {
+                  "apiEndpoint": "[[concat(parameters('apiUrl'), '/audit/api/audits/list?accountIdentifier=', parameters('accountId'))]",
+                  "httpMethod": "POST",
+                  "queryWindowInMin": 5,
+                  "queryTimeFormat": "UnixTimestampInMills",
+                  "rateLimitQps": 2,
+                  "retryCount": 3,
+                  "timeoutInSeconds": 60,
+                  "headers": {
+                    "Accept": "application/json",
+                    "Content-Type": "application/json"
+                  },
+                  "queryWindowDelayInMin": 10,
+                  "isPostPayloadJson": true,
+                  "queryParametersTemplate": "{\"filterType\": \"Audit\", \"startTime\": {_QueryWindowStartTime}, \"endTime\": {_QueryWindowEndTime}}"
+                },
+                "response": {
+                  "eventsJsonPaths": [
+                    "$.data.content"
+                  ],
+                  "format": "json"
+                },
+                "isActive": true,
+                "paging": {
+                  "pagingType": "CountBasedPaging",
+                  "pageNumberParaName": "pageIndex",
+                  "pageSize": 100,
+                  "pageSizeParameterName": "pageSize",
+                  "zeroBasedIndexing": true,
+                  "pageNumberJsonPath": "$.data.pageIndex",
+                  "pageCountJsonPath": "$.data.totalPages",
+                  "pagingInfoPlacement": "QueryString"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "contentProductId": "[concat(take(variables('_solutionId'), 50),'-','rdc','-', uniqueString(concat(variables('_solutionId'),'-','ResourcesDataConnector','-',variables('_dataConnectorContentIdConnections1'),'-', variables('dataConnectorCCPVersion'))))]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "version": "[variables('dataConnectorCCPVersion')]"
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('parserObject1').parserTemplateSpecName1]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "HarnessAuditEvent Data Parser with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('parserObject1').parserVersion1]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "name": "[variables('parserObject1')._parserName1]",
+              "apiVersion": "2025-07-01",
+              "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "eTag": "*",
+                "displayName": "Parser for HarnessAuditEvent",
+                "category": "Microsoft Sentinel Parser",
+                "functionAlias": "HarnessAuditEvent",
+                "query": "Harness_Audit_CL\n| summarize arg_max(TimeGenerated, *) by AuditId, InsertId\n| extend Operation = strcat(ResourceType, \".\", ActionName), EventOriginalUid = coalesce(AuditId, InsertId), SrcIpAddr = ClientIp\n| extend ActorUsername = coalesce(tostring(PrincipalLabels.username), PrincipalIdentifier), ActorUserType = PrincipalType\n| extend Object = coalesce(ResourceName, ResourceIdentifier), ObjectType = ResourceType\n| extend EventType = case(ActionName in (\"CREATE\", \"INVITE\", \"ADD_MEMBERSHIP\", \"CREATE_TOKEN\"), \"Create\", ActionName in (\"DELETE\", \"REMOVE_MEMBERSHIP\", \"REVOKE_TOKEN\", \"DELETE_TOKEN\"), \"Delete\", ActionName == \"ENABLED\", \"Enable\", ActionName == \"DISABLED\", \"Disable\", ActionName in (\"UPDATE\", \"RESTORE\", \"MOVE\"), \"Set\", \"Other\")\n| extend EventResult = iff(ActionName == \"UNSUCCESSFUL_LOGIN\", \"Failure\", \"Success\")\n| extend EventVendor = \"Harness\", EventProduct = \"Harness\", EventSchema = \"AuditEvent\", EventCount = 1\n",
+                "functionParameters": "",
+                "version": 2,
+                "tags": [
+                  {
+                    "name": "description",
+                    "value": ""
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('Parser-', last(split(variables('parserObject1')._parserId1,'/'))))]",
+              "dependsOn": [
+                "[variables('parserObject1')._parserId1]"
+              ],
+              "properties": {
+                "parentId": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'HarnessAuditEvent')]",
+                "contentId": "[variables('parserObject1').parserContentId1]",
+                "kind": "Parser",
+                "version": "[variables('parserObject1').parserVersion1]",
+                "source": {
+                  "name": "Harness",
+                  "kind": "Solution",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-devsecops-integrations/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('parserObject1').parserContentId1]",
+        "contentKind": "Parser",
+        "displayName": "Parser for HarnessAuditEvent",
+        "contentProductId": "[concat(take(variables('_solutionId'),50),'-','pr','-', uniqueString(concat(variables('_solutionId'),'-','Parser','-',variables('parserObject1').parserContentId1,'-', '1.0.0')))]",
+        "id": "[concat(take(variables('_solutionId'),50),'-','pr','-', uniqueString(concat(variables('_solutionId'),'-','Parser','-',variables('parserObject1').parserContentId1,'-', '1.0.0')))]",
+        "version": "[variables('parserObject1').parserVersion1]"
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+      "apiVersion": "2025-07-01",
+      "name": "[variables('parserObject1')._parserName1]",
+      "location": "[parameters('workspace-location')]",
+      "properties": {
+        "eTag": "*",
+        "displayName": "Parser for HarnessAuditEvent",
+        "category": "Microsoft Sentinel Parser",
+        "functionAlias": "HarnessAuditEvent",
+        "query": "Harness_Audit_CL\n| summarize arg_max(TimeGenerated, *) by AuditId, InsertId\n| extend Operation = strcat(ResourceType, \".\", ActionName), EventOriginalUid = coalesce(AuditId, InsertId), SrcIpAddr = ClientIp\n| extend ActorUsername = coalesce(tostring(PrincipalLabels.username), PrincipalIdentifier), ActorUserType = PrincipalType\n| extend Object = coalesce(ResourceName, ResourceIdentifier), ObjectType = ResourceType\n| extend EventType = case(ActionName in (\"CREATE\", \"INVITE\", \"ADD_MEMBERSHIP\", \"CREATE_TOKEN\"), \"Create\", ActionName in (\"DELETE\", \"REMOVE_MEMBERSHIP\", \"REVOKE_TOKEN\", \"DELETE_TOKEN\"), \"Delete\", ActionName == \"ENABLED\", \"Enable\", ActionName == \"DISABLED\", \"Disable\", ActionName in (\"UPDATE\", \"RESTORE\", \"MOVE\"), \"Set\", \"Other\")\n| extend EventResult = iff(ActionName == \"UNSUCCESSFUL_LOGIN\", \"Failure\", \"Success\")\n| extend EventVendor = \"Harness\", EventProduct = \"Harness\", EventSchema = \"AuditEvent\", EventCount = 1\n",
+        "functionParameters": "",
+        "version": 2,
+        "tags": [
+          {
+            "name": "description",
+            "value": ""
+          }
+        ]
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+      "apiVersion": "2022-01-01-preview",
+      "location": "[parameters('workspace-location')]",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('Parser-', last(split(variables('parserObject1')._parserId1,'/'))))]",
+      "dependsOn": [
+        "[variables('parserObject1')._parserId1]"
+      ],
+      "properties": {
+        "parentId": "[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', parameters('workspace'), 'HarnessAuditEvent')]",
+        "contentId": "[variables('parserObject1').parserContentId1]",
+        "kind": "Parser",
+        "version": "[variables('parserObject1').parserVersion1]",
+        "source": {
+          "kind": "Solution",
+          "name": "Harness",
+          "sourceId": "[variables('_solutionId')]"
+        },
+        "author": {
+          "name": "Ali Zemour",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Ali Zemour",
+          "email": "ali.zemour@gmail.com",
+          "tier": "Community",
+          "link": "https://github.com/zmour/elastic-devsecops-integrations/issues"
+        }
+      },
+      "condition": "[parameters('DeployParser')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('analyticRuleObject1').analyticRuleTemplateSpecName1]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "HarnessApiKeyOrTokenCreated_AnalyticalRules Analytics Rule with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('analyticRuleObject1').analyticRuleVersion1]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+              "name": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+              "apiVersion": "2023-02-01-preview",
+              "kind": "Scheduled",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "description": "An API key or a token was created. It gives lasting access to pipelines and secrets. Check that the change was requested.",
+                "displayName": "Harness - API key or token created",
+                "enabled": false,
+                "query": "HarnessAuditEvent\n| where ObjectType in (\"API_KEY\", \"TOKEN\", \"DELEGATE_TOKEN\") and ActionName in (\"CREATE\", \"CREATE_TOKEN\")\n| project TimeGenerated, ActorUsername, ActorUserType, Operation, Object, OrgIdentifier, ProjectIdentifier, SrcIpAddr = ClientIp\n",
+                "queryFrequency": "PT1H",
+                "queryPeriod": "PT1H",
+                "severity": "Medium",
+                "suppressionDuration": "PT1H",
+                "suppressionEnabled": false,
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "status": "Available",
+                "requiredDataConnectors": [
+                  {
+                    "dataTypes": [
+                      "Harness_Audit_CL"
+                    ],
+                    "connectorId": "HarnessCCF"
+                  }
+                ],
+                "tactics": [
+                  "Persistence",
+                  "CredentialAccess"
+                ],
+                "techniques": [
+                  "T1098",
+                  "T1528"
+                ],
+                "entityMappings": [
+                  {
+                    "fieldMappings": [
+                      {
+                        "identifier": "Name",
+                        "columnName": "ActorUsername"
+                      }
+                    ],
+                    "entityType": "Account"
+                  },
+                  {
+                    "fieldMappings": [
+                      {
+                        "identifier": "Address",
+                        "columnName": "SrcIpAddr"
+                      }
+                    ],
+                    "entityType": "IP"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('AnalyticsRule-', last(split(variables('analyticRuleObject1').analyticRuleId1,'/'))))]",
+              "properties": {
+                "description": "Harness Analytics Rule 1",
+                "parentId": "[variables('analyticRuleObject1').analyticRuleId1]",
+                "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+                "kind": "AnalyticsRule",
+                "version": "[variables('analyticRuleObject1').analyticRuleVersion1]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "Harness",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-devsecops-integrations/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+        "contentKind": "AnalyticsRule",
+        "displayName": "Harness - API key or token created",
+        "contentProductId": "[variables('analyticRuleObject1')._analyticRulecontentProductId1]",
+        "id": "[variables('analyticRuleObject1')._analyticRulecontentProductId1]",
+        "version": "[variables('analyticRuleObject1').analyticRuleVersion1]"
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('analyticRuleObject2').analyticRuleTemplateSpecName2]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "HarnessGovernancePolicyOrFreezeBypassed_AnalyticalRules Analytics Rule with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('analyticRuleObject2').analyticRuleVersion2]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+              "name": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+              "apiVersion": "2023-02-01-preview",
+              "kind": "Scheduled",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "description": "A governance policy or a deployment freeze was bypassed or turned off. A change can then reach production without its controls.",
+                "displayName": "Harness - Governance policy or freeze bypassed",
+                "enabled": false,
+                "query": "HarnessAuditEvent\n| where ActionName in (\"BYPASS\", \"FREEZE_BYPASS\") or (ObjectType in (\"GOVERNANCE_POLICY\", \"GOVERNANCE_POLICY_SET\", \"DEPLOYMENT_FREEZE\") and ActionName in (\"DELETE\", \"DISABLED\"))\n| project TimeGenerated, ActorUsername, ActorUserType, Operation, Object, OrgIdentifier, ProjectIdentifier, SrcIpAddr = ClientIp\n",
+                "queryFrequency": "PT1H",
+                "queryPeriod": "PT1H",
+                "severity": "High",
+                "suppressionDuration": "PT1H",
+                "suppressionEnabled": false,
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "status": "Available",
+                "requiredDataConnectors": [
+                  {
+                    "dataTypes": [
+                      "Harness_Audit_CL"
+                    ],
+                    "connectorId": "HarnessCCF"
+                  }
+                ],
+                "tactics": [
+                  "DefenseEvasion"
+                ],
+                "techniques": [
+                  "T1562"
+                ],
+                "entityMappings": [
+                  {
+                    "fieldMappings": [
+                      {
+                        "identifier": "Name",
+                        "columnName": "ActorUsername"
+                      }
+                    ],
+                    "entityType": "Account"
+                  },
+                  {
+                    "fieldMappings": [
+                      {
+                        "identifier": "Address",
+                        "columnName": "SrcIpAddr"
+                      }
+                    ],
+                    "entityType": "IP"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('AnalyticsRule-', last(split(variables('analyticRuleObject2').analyticRuleId2,'/'))))]",
+              "properties": {
+                "description": "Harness Analytics Rule 2",
+                "parentId": "[variables('analyticRuleObject2').analyticRuleId2]",
+                "contentId": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+                "kind": "AnalyticsRule",
+                "version": "[variables('analyticRuleObject2').analyticRuleVersion2]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "Harness",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-devsecops-integrations/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+        "contentKind": "AnalyticsRule",
+        "displayName": "Harness - Governance policy or freeze bypassed",
+        "contentProductId": "[variables('analyticRuleObject2')._analyticRulecontentProductId2]",
+        "id": "[variables('analyticRuleObject2')._analyticRulecontentProductId2]",
+        "version": "[variables('analyticRuleObject2').analyticRuleVersion2]"
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('analyticRuleObject3').analyticRuleTemplateSpecName3]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "HarnessAuditStreamingDestinationChanged_AnalyticalRules Analytics Rule with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('analyticRuleObject3').analyticRuleVersion3]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+              "name": "[variables('analyticRuleObject3')._analyticRulecontentId3]",
+              "apiVersion": "2023-02-01-preview",
+              "kind": "Scheduled",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "description": "A destination of the audit events was changed or deleted. This can hide the next actions from the other security tools.",
+                "displayName": "Harness - Audit streaming destination changed",
+                "enabled": false,
+                "query": "HarnessAuditEvent\n| where ObjectType == \"STREAMING_DESTINATION\" and ActionName in (\"UPDATE\", \"DELETE\", \"DISABLED\")\n| project TimeGenerated, ActorUsername, ActorUserType, Operation, Object, SrcIpAddr = ClientIp\n",
+                "queryFrequency": "PT1H",
+                "queryPeriod": "PT1H",
+                "severity": "High",
+                "suppressionDuration": "PT1H",
+                "suppressionEnabled": false,
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "status": "Available",
+                "requiredDataConnectors": [
+                  {
+                    "dataTypes": [
+                      "Harness_Audit_CL"
+                    ],
+                    "connectorId": "HarnessCCF"
+                  }
+                ],
+                "tactics": [
+                  "DefenseEvasion"
+                ],
+                "techniques": [
+                  "T1562"
+                ],
+                "entityMappings": [
+                  {
+                    "fieldMappings": [
+                      {
+                        "identifier": "Name",
+                        "columnName": "ActorUsername"
+                      }
+                    ],
+                    "entityType": "Account"
+                  },
+                  {
+                    "fieldMappings": [
+                      {
+                        "identifier": "Address",
+                        "columnName": "SrcIpAddr"
+                      }
+                    ],
+                    "entityType": "IP"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('AnalyticsRule-', last(split(variables('analyticRuleObject3').analyticRuleId3,'/'))))]",
+              "properties": {
+                "description": "Harness Analytics Rule 3",
+                "parentId": "[variables('analyticRuleObject3').analyticRuleId3]",
+                "contentId": "[variables('analyticRuleObject3')._analyticRulecontentId3]",
+                "kind": "AnalyticsRule",
+                "version": "[variables('analyticRuleObject3').analyticRuleVersion3]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "Harness",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-devsecops-integrations/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('analyticRuleObject3')._analyticRulecontentId3]",
+        "contentKind": "AnalyticsRule",
+        "displayName": "Harness - Audit streaming destination changed",
+        "contentProductId": "[variables('analyticRuleObject3')._analyticRulecontentProductId3]",
+        "id": "[variables('analyticRuleObject3')._analyticRulecontentProductId3]",
+        "version": "[variables('analyticRuleObject3').analyticRuleVersion3]"
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('analyticRuleObject4').analyticRuleTemplateSpecName4]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "HarnessManyFailedSignInsFromOneIpAddress_AnalyticalRules Analytics Rule with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('analyticRuleObject4').analyticRuleVersion4]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+              "name": "[variables('analyticRuleObject4')._analyticRulecontentId4]",
+              "apiVersion": "2023-02-01-preview",
+              "kind": "Scheduled",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "description": "At least 10 sign-ins failed from the same address in one hour. This is typical of password guessing.",
+                "displayName": "Harness - Many failed sign-ins from one IP address",
+                "enabled": false,
+                "query": "HarnessAuditEvent\n| where ActionName == \"UNSUCCESSFUL_LOGIN\" and isnotempty(SrcIpAddr)\n| summarize Failures = count(), Users = make_set(ActorUsername, 50), ActorUsername = take_any(ActorUsername), StartTime = min(TimeGenerated), EndTime = max(TimeGenerated) by SrcIpAddr\n| where Failures >= 10\n",
+                "queryFrequency": "PT1H",
+                "queryPeriod": "PT1H",
+                "severity": "Medium",
+                "suppressionDuration": "PT1H",
+                "suppressionEnabled": false,
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "status": "Available",
+                "requiredDataConnectors": [
+                  {
+                    "dataTypes": [
+                      "Harness_Audit_CL"
+                    ],
+                    "connectorId": "HarnessCCF"
+                  }
+                ],
+                "tactics": [
+                  "CredentialAccess"
+                ],
+                "techniques": [
+                  "T1110"
+                ],
+                "entityMappings": [
+                  {
+                    "fieldMappings": [
+                      {
+                        "identifier": "Name",
+                        "columnName": "ActorUsername"
+                      }
+                    ],
+                    "entityType": "Account"
+                  },
+                  {
+                    "fieldMappings": [
+                      {
+                        "identifier": "Address",
+                        "columnName": "SrcIpAddr"
+                      }
+                    ],
+                    "entityType": "IP"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('AnalyticsRule-', last(split(variables('analyticRuleObject4').analyticRuleId4,'/'))))]",
+              "properties": {
+                "description": "Harness Analytics Rule 4",
+                "parentId": "[variables('analyticRuleObject4').analyticRuleId4]",
+                "contentId": "[variables('analyticRuleObject4')._analyticRulecontentId4]",
+                "kind": "AnalyticsRule",
+                "version": "[variables('analyticRuleObject4').analyticRuleVersion4]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "Harness",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-devsecops-integrations/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('analyticRuleObject4')._analyticRulecontentId4]",
+        "contentKind": "AnalyticsRule",
+        "displayName": "Harness - Many failed sign-ins from one IP address",
+        "contentProductId": "[variables('analyticRuleObject4')._analyticRulecontentProductId4]",
+        "id": "[variables('analyticRuleObject4')._analyticRulecontentProductId4]",
+        "version": "[variables('analyticRuleObject4').analyticRuleVersion4]"
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('huntingQueryObject1').huntingQueryTemplateSpecName1]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "HarnessChangesToSecretsAndConnectors_HuntingQueries Hunting Query with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('huntingQueryObject1').huntingQueryVersion1]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.OperationalInsights/savedSearches",
+              "apiVersion": "2025-07-01",
+              "name": "Harness_Hunting_Query_1",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "eTag": "*",
+                "displayName": "Harness - changes to secrets and connectors",
+                "category": "Hunting Queries",
+                "query": "HarnessAuditEvent\n| where ObjectType in (\"SECRET\", \"CONNECTOR\", \"CERTIFICATE\") and EventType in (\"Create\", \"Set\", \"Delete\")\n| summarize Changes = count(), Objects = make_set(Object, 50), Addresses = make_set(SrcIpAddr, 20), LastSeen = max(TimeGenerated) by ActorUsername, ActorUserType, ObjectType\n",
+                "version": 2,
+                "tags": [
+                  {
+                    "name": "description",
+                    "value": "Lists who changed secrets and connectors, from which addresses. They hold the credentials used to deploy."
+                  },
+                  {
+                    "name": "tactics",
+                    "value": "CredentialAccess"
+                  },
+                  {
+                    "name": "techniques",
+                    "value": "T1552"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('HuntingQuery-', last(split(resourceId('Microsoft.OperationalInsights/savedSearches', variables('huntingQueryObject1')._huntingQuerycontentId1),'/'))))]",
+              "properties": {
+                "description": "Harness Hunting Query 1",
+                "parentId": "[resourceId('Microsoft.OperationalInsights/savedSearches', variables('huntingQueryObject1')._huntingQuerycontentId1)]",
+                "contentId": "[variables('huntingQueryObject1')._huntingQuerycontentId1]",
+                "kind": "HuntingQuery",
+                "version": "[variables('huntingQueryObject1').huntingQueryVersion1]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "Harness",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "Ali Zemour",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "Ali Zemour",
+                  "email": "ali.zemour@gmail.com",
+                  "tier": "Community",
+                  "link": "https://github.com/zmour/elastic-devsecops-integrations/issues"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('huntingQueryObject1')._huntingQuerycontentId1]",
+        "contentKind": "HuntingQuery",
+        "displayName": "Harness - changes to secrets and connectors",
+        "contentProductId": "[concat(take(variables('_solutionId'),50),'-','hq','-', uniqueString(concat(variables('_solutionId'),'-','HuntingQuery','-',variables('huntingQueryObject1')._huntingQuerycontentId1,'-', '1.0.0')))]",
+        "id": "[concat(take(variables('_solutionId'),50),'-','hq','-', uniqueString(concat(variables('_solutionId'),'-','HuntingQuery','-',variables('huntingQueryObject1')._huntingQuerycontentId1,'-', '1.0.0')))]",
+        "version": "1.0.0"
+      },
+      "condition": "[parameters('DeployHuntingQuery')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentPackages",
+      "apiVersion": "2023-04-01-preview",
+      "location": "[parameters('workspace-location')]",
+      "properties": {
+        "version": "3.2.2",
+        "kind": "Solution",
+        "contentSchemaVersion": "3.0.0",
+        "displayName": "Harness",
+        "publisherDisplayName": "Ali Zemour",
+        "descriptionHtml": "<p><strong>Note:</strong> Please refer to the following before installing the solution:</p>\n<p>• Review the solution <a href=\"https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/Harness/ReleaseNotes.md\">Release Notes</a></p>\n<p>• There may be <a href=\"https://aka.ms/sentinelsolutionsknownissues\">known issues</a> pertaining to this Solution, please refer to them before installing.</p>\n<p>The Harness solution for Microsoft Sentinel collects the audit trail (sign-ins, secrets, connectors, roles, tokens, pipelines and settings) through the Codeless Connector Framework (CCF).</p>\n<p><strong>Data Connectors:</strong> 1, <strong>Parsers:</strong> 1, <strong>Analytic Rules:</strong> 4, <strong>Hunting Queries:</strong> 1</p>\n<p><a href=\"https://aka.ms/azuresentinel\">Learn more about Microsoft Sentinel</a> | <a href=\"https://aka.ms/azuresentinelsolutionsdoc\">Learn more about Solutions</a></p>\n",
+        "contentKind": "Solution",
+        "contentProductId": "[variables('_solutioncontentProductId')]",
+        "id": "[variables('_solutioncontentProductId')]",
+        "icon": "<img src=\"https://raw.githubusercontent.com/Azure/Azure-Sentinel/master/Logos/Harness.svg\" width=\"75px\" height=\"75px\">",
+        "contentId": "[variables('_solutionId')]",
+        "parentId": "[variables('_solutionId')]",
+        "source": {
+          "kind": "Solution",
+          "name": "Harness",
+          "sourceId": "[variables('_solutionId')]"
+        },
+        "author": {
+          "name": "Ali Zemour",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "Ali Zemour",
+          "email": "ali.zemour@gmail.com",
+          "tier": "Community",
+          "link": "https://github.com/zmour/elastic-devsecops-integrations/issues"
+        },
+        "dependencies": {
+          "operator": "AND",
+          "criteria": [
+            {
+              "kind": "DataConnector",
+              "contentId": "[variables('_dataConnectorContentIdConnections1')]",
+              "version": "[variables('dataConnectorCCPVersion')]"
+            },
+            {
+              "kind": "Parser",
+              "contentId": "[variables('parserObject1').parserContentId1]",
+              "version": "[variables('parserObject1').parserVersion1]"
+            },
+            {
+              "kind": "AnalyticsRule",
+              "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+              "version": "[variables('analyticRuleObject1').analyticRuleVersion1]"
+            },
+            {
+              "kind": "AnalyticsRule",
+              "contentId": "[variables('analyticRuleObject2')._analyticRulecontentId2]",
+              "version": "[variables('analyticRuleObject2').analyticRuleVersion2]"
+            },
+            {
+              "kind": "AnalyticsRule",
+              "contentId": "[variables('analyticRuleObject3')._analyticRulecontentId3]",
+              "version": "[variables('analyticRuleObject3').analyticRuleVersion3]"
+            },
+            {
+              "kind": "AnalyticsRule",
+              "contentId": "[variables('analyticRuleObject4')._analyticRulecontentId4]",
+              "version": "[variables('analyticRuleObject4').analyticRuleVersion4]"
+            },
+            {
+              "kind": "HuntingQuery",
+              "contentId": "[variables('huntingQueryObject1')._huntingQuerycontentId1]",
+              "version": "[variables('huntingQueryObject1').huntingQueryVersion1]"
+            }
+          ]
+        },
+        "firstPublishDate": "2026-12-31",
+        "providers": [
+          "Community"
+        ],
+        "categories": {
+          "domains": [
+            "DevOps",
+            "Application",
+            "Security - Others"
+          ]
+        }
+      },
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('_solutionId'))]"
+    }
+  ],
+  "outputs": {}
+}
