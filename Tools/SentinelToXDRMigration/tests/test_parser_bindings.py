@@ -118,9 +118,13 @@ class ParserBindingTests(unittest.TestCase):
         output = self.solution / "XDR Detections"
         output.mkdir()
         paths = []
-        expected = []
+        expected_install = []
+        expected_registrations = []
         template = {
-            "parameters": {},
+            "parameters": {
+                "workspace": {"type": "string"},
+                "workspace-location": {"type": "string"},
+            },
             "variables": {"solutionId": "testpublisher.test-sentinel", "_solutionVersion": "3.1.0"},
             "resources": [{
                 "type": "Microsoft.OperationalInsights/workspaces/providers/contentPackages",
@@ -174,7 +178,13 @@ class ParserBindingTests(unittest.TestCase):
             properties["queryCondition"]["queryText"] = fixture["query"].replace(
                 fixture["parser"], f"__xdr_inline_{fixture['parser']}"
             )
-            expected.append(properties)
+            expected_registrations.append(properties)
+            install_properties = copy.deepcopy(properties)
+            install_properties["id"] = (
+                f"[if(empty(parameters('workspaceId')), '{packaged_id}', "
+                f"concat('{packaged_id}', '_', parameters('workspaceId')))]"
+            )
+            expected_install.append(install_properties)
         native = list(self.parsers.glob("*.yaml")) + paths
         before = {path: path.read_bytes() for path in native}
         content = {
@@ -203,8 +213,8 @@ $registrations = @($template.resources | Where-Object {{ $_.properties.contentKi
         )
         self.assertEqual(0, result.returncode, result.stderr + result.stdout)
         actual = json.loads(result.stdout)
-        self.assertEqual(expected, actual["install"])
-        self.assertEqual(expected, actual["registrations"])
+        self.assertEqual(expected_install, actual["install"])
+        self.assertEqual(expected_registrations, actual["registrations"])
         self.assertEqual(before, {path: path.read_bytes() for path in native})
 
 
