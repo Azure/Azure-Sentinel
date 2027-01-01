@@ -1,5 +1,5 @@
 schemaVersion: 1.0.0
-version: 3.2.3
+version: 3.2.5
 kind: CustomDetection
 resourceType: Microsoft.Security/detectionRules
 apiVersion: 2026-06-01-preview
@@ -18,6 +18,7 @@ contentProvenance:
   - workload: sentinel
     dataTypes:
     - AzureNetworkAnalytics_CL
+    - ThreatIntelIndicators
   requiredDataConnectors:
   - connectorId: ThreatIntelligence
     dataTypes:
@@ -34,14 +35,14 @@ contentProvenance:
     kind: AnalyticsRule
     id: 929160b7-4449-4307-a3f9-bb742d1b8f01
     path: Analytic Rules/IPEntity_AzureNetworkAnalytics.yaml
-    version: 1.4.8
-    querySha256: 106eb76a8071ebde45e8dea30dffe6b8222de8537824b7daa37fbb3e1440c2e9
+    version: 1.4.10
+    querySha256: 13cb86be9291098559c04958859e9b41085b5d5ae8a960d2a8a0cabb51e67c94
     schedule:
       queryFrequency: 1h
       queryPeriod: 14d
   conversion:
     tool: sentinel-to-xdr-migration
-    version: 0.1.0
+    version: 1.1.0
     status: converted
     reviewRequired: false
     reviewReasons: []
@@ -53,13 +54,9 @@ contentProvenance:
     - 'Best-effort entity mapping requires review: source Host.FullName column `Computer` is provisionally represented by
       hosts.nameColumn `HostName`; confirm that this column is the intended host identifier. The original value is also retained
       in customDetails when the query output binding is available; this assumption does not prove entity parity'
-    - URL.Url column `Url` is not produced by the query
     - Host.FullName value is retained as customDetails.HostFullName from query column `Computer`, but its target output binding
       requires runtime-schema verification; custom details do not restore entity identity or correlation
     - Supplemental customDetails.HostFullName column `Computer` requires runtime output-schema binding verification
-    - URL.Url value is retained as customDetails.URLUrl from query column `Url`, but its target output binding requires runtime-schema
-      verification; custom details do not restore entity identity or correlation
-    - Supplemental customDetails.URLUrl column `Url` requires runtime output-schema binding verification
     - Custom-detail values must remain within the documented combined 4 KB per-alert limit; runtime values are unverified
       and the service drops all custom details if exceeded
     informational: []
@@ -69,8 +66,15 @@ contentProvenance:
     originalTechniques:
     - T1071
     reviewScope:
-      sourceDocumentSha256: 27c6e5d0d0cb1a4baca138e0e43ce610dff8eef7d307d410ba4ecb9675a74ba2
-      targetQuerySha256: 0b73f1d6399e2a7c1d55bf75313b694b079debd97146892379deca991e58d8d9
+      sourceDocumentSha256: 5eb213b7807be68c0b207aa0b4d09284865e63c4d05cb4737d22c8aace32b2a9
+      targetQuerySha256: d95d679e063f3b97b4f2270a132092f9dce9831b783c1dc9656c060ed18b7481
+    reviewDecisions:
+    - reason: 'Best-effort entity mapping requires review: source Host.FullName column `Computer` is provisionally represented
+        by hosts.nameColumn `HostName`; confirm that this column is the intended host identifier. The original value is also
+        retained in customDetails when the query output binding is available; this assumption does not prove entity parity'
+      decision: accepted
+      sourceDocumentSha256: 5eb213b7807be68c0b207aa0b4d09284865e63c4d05cb4737d22c8aace32b2a9
+      targetQuerySha256: d95d679e063f3b97b4f2270a132092f9dce9831b783c1dc9656c060ed18b7481
     supplementalEntityDetails:
     - entityType: Host
       entityIndex: 1
@@ -79,13 +83,10 @@ contentProvenance:
       column: Computer
       status: runtime-binding-pending
       customDetailKey: HostFullName
-    - entityType: URL
-      entityIndex: 3
-      identifier: Url
-      sourceColumn: Url
-      column: Url
-      status: runtime-binding-pending
-      customDetailKey: URLUrl
+    acceptedReviewReasons:
+    - 'Best-effort entity mapping requires review: source Host.FullName column `Computer` is provisionally represented by
+      hosts.nameColumn `HostName`; confirm that this column is the intended host identifier. The original value is also retained
+      in customDetails when the query output binding is available; this assumption does not prove entity parity'
 properties:
   id: xdr-929160b7-4449-4307-a3f9-bb742d1b8f01
   displayName: TI Map IP entity to AzureNetworkAnalytics_CL (NSG Flow Logs)
@@ -97,13 +98,14 @@ properties:
       // Fetch threat intelligence indicators related to IP addresses
       let IP_Indicators = ThreatIntelIndicators
       //extract key part of kv pair
-           | extend IndicatorType = replace(@"\[|\]|\""", "", tostring(split(ObservableKey, ":", 0)))
+           | extend IndicatorType = replace_regex(tostring(split(ObservableKey, ":", 0)), @"\[|\]|\""", "")
            | where IndicatorType in ("ipv4-addr", "ipv6-addr", "network-traffic")
            | extend NetworkSourceIP = toupper(ObservableValue)
            | extend TrafficLightProtocolLevel = tostring(parse_json(AdditionalFields).TLPLevel)
         | where TimeGenerated >= ago(ioc_lookBack)
         | extend TI_ipEntity = iff(isnotempty(NetworkSourceIP), NetworkSourceIP, NetworkSourceIP)
         | extend TI_ipEntity = iff(isempty(TI_ipEntity) and isnotempty(NetworkSourceIP), NetworkSourceIP, TI_ipEntity)
+        | extend Url = iff(ObservableKey == "url:value", ObservableValue, "")
         //| extend TI_ipEntity = iff(isempty(TI_ipEntity) and isnotempty(EmailSourceIpAddress), EmailSourceIpAddress, TI_ipEntity)
         | where ipv4_is_private(TI_ipEntity) == false and  TI_ipEntity !startswith "fe80" and TI_ipEntity !startswith "::" and TI_ipEntity !startswith "127."
         | summarize LatestIndicatorTime = arg_max(TimeGenerated, *) by Id, ObservableValue
@@ -130,7 +132,7 @@ properties:
         | extend Description = tostring(parse_json(Data).description)
         | extend ActivityGroupNames = extract(@"ActivityGroup:(\S+)", 1, tostring(parse_json(Data).labels))
         | project AzureNetworkAnalytics_CL_TimeGenerated, Description, ActivityGroupNames, Id, ValidUntil, Confidence,
-          TI_ipEntity, Computer, FlowDirection_s, FlowStatus_s, FlowType_s, SrcPublicIPs_s, DestPublicIPs_s, PublicIPs_s, L7Protocol_s, DestPort_d, NetworkSourceIP, Type
+          TI_ipEntity, Computer, FlowDirection_s, FlowStatus_s, FlowType_s, SrcPublicIPs_s, DestPublicIPs_s, PublicIPs_s, L7Protocol_s, DestPort_d, NetworkSourceIP, Type, Url
         // Extract hostname and DNS domain from the Computer field
         | extend HostName = tostring(split(Computer, '.', 0)[0]), DnsDomain = tostring(strcat_array(array_slice(split(Computer, '.'), 1, -1), '.'))
         // Rename the timestamp field
@@ -150,10 +152,12 @@ properties:
         ips:
         - id: ip1
           addressColumn: TI_ipEntity
+        urls:
+        - id: url1
+          addressColumn: Url
       tactics:
       - tactic: CommandAndControl
         techniques:
         - technique: T1071
       customDetails:
         HostFullName: Computer
-        URLUrl: Url
