@@ -17,12 +17,14 @@ tags:
 query: |
   let lookback = 14d;
   let invitethreshold = 5d;
+  let upnPattern = @"(?i)UPN\:\s(.+?)\,\sEmail";
   // Collect external user invitations
   let ExtUserInvites = AuditLogs
   | where TimeGenerated > ago(lookback)
   | where Category =~ "UserManagement"
   | where OperationName =~ "Invite external user"
-  | extend TargetUPN = tostring(TargetResources[0].["userPrincipalName"])
+  | where Result =~ "success"
+  | extend TargetUPN = tolower(tostring(TargetResources[0].["userPrincipalName"]))
   | extend InviteInitiator = tostring(InitiatedBy.["user"].["userPrincipalName"]) , IPAddress = tostring(InitiatedBy.["user"].["ipAddress"])
   | where isnotempty(InviteInitiator)
   | extend InviteTime = TimeGenerated;
@@ -34,13 +36,17 @@ query: |
   | where Result =~ "success"
   | extend InviteInitiator = tostring(InitiatedBy.["user"].["userPrincipalName"])
   | extend Target = tostring(TargetResources[0].["userPrincipalName"])
-  | extend TargetUPN = tostring(extract(@"UPN\:\s(.+)\,\sEmail",1,Target))
-  | where isnotempty(Target);
+  // The "UPN: ..., Email: ..." text can be in displayName or in userPrincipalName. Without it, userPrincipalName is the UPN.
+  | extend TargetUPN = tolower(coalesce(extract(upnPattern,1,tostring(TargetResources[0].["displayName"])), extract(upnPattern,1,Target), Target))
+  | where isnotempty(TargetUPN)
+  | summarize RedeemTime = max(TimeGenerated) by TargetUPN;
   // Find invites who have not been redeemed since long time.
   ExtUserInvites
-  | join kind=leftanti ( ExtUserRedeem ) on TargetUPN
-  | where InviteTime > ago(invitethreshold)
-  | project TimeGenerated
+  | join kind=leftouter ( ExtUserRedeem ) on TargetUPN
+  // A guest can be invited again after a redeem
+  | where isnull(RedeemTime) or RedeemTime < InviteTime
+  | where InviteTime < ago(invitethreshold)
+  | project TimeGenerated, InviteInitiator, IPAddress, TargetUPN
 entityMappings:
   - entityType: Account
     fieldMappings:
@@ -50,4 +56,4 @@ entityMappings:
     fieldMappings:
       - identifier: Address
         columnName: IPAddress
-version: 1.0.0 
+version: 1.0.1
