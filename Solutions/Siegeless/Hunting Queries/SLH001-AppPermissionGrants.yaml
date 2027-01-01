@@ -1,0 +1,39 @@
+id: c98c5ec4-347a-432f-9972-c34888ec3490
+name: Siegeless - Application permissions granted in the last 30 days
+description: |
+  Lists every application permission (app role) granted to an app in the last 30 days, grouped by app and API, with
+  who granted it. Permissions that let an app read or change mail, files, the directory or roles are flagged as high
+  risk. An app that holds such a permission works without any user signed in, so a grant that nobody can explain is
+  a common way for an attacker to keep access after a password reset.
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - AuditLogs
+tactics:
+  - Persistence
+  - PrivilegeEscalation
+relevantTechniques:
+  - T1098.003
+query: |
+  let HighRiskList = dynamic(["Mail.ReadWrite", "Mail.Read", "Mail.Send", "MailboxSettings.ReadWrite", "Files.ReadWrite.All", "Files.Read.All", "Sites.ReadWrite.All", "Sites.FullControl.All", "Directory.ReadWrite.All", "RoleManagement.ReadWrite.Directory", "Application.ReadWrite.All", "AppRoleAssignment.ReadWrite.All", "User.ReadWrite.All", "full_access_as_app"]);
+  AuditLogs
+  | where TimeGenerated > ago(30d)
+  | where OperationName == "Add app role assignment to service principal"
+  | where Result =~ "success"
+  | extend Resource = tostring(TargetResources[0].displayName)
+  | mv-apply Prop = TargetResources[0].modifiedProperties on (
+      summarize Props = make_bag(bag_pack(tostring(Prop.displayName), trim(@'"', tostring(Prop.newValue))))
+    )
+  | extend Permission = tostring(Props["AppRole.Value"]), ClientApp = tostring(Props["ServicePrincipal.DisplayName"]), ClientAppId = tostring(Props["ServicePrincipal.AppId"])
+  | where isnotempty(Permission)
+  | extend Actor = coalesce(tostring(InitiatedBy.user.userPrincipalName), tostring(InitiatedBy.app.displayName))
+  | summarize FirstGranted = min(TimeGenerated), LastGranted = max(TimeGenerated), Permissions = make_set(Permission, 50), GrantedBy = make_set(Actor, 10) by ClientApp, ClientAppId, Resource
+  | extend HighRiskPermissions = set_intersect(Permissions, HighRiskList)
+  | extend HighRisk = array_length(HighRiskPermissions) > 0
+  | sort by HighRisk desc, LastGranted desc
+entityMappings:
+  - entityType: CloudApplication
+    fieldMappings:
+      - identifier: Name
+        columnName: ClientApp
+version: 1.0.0

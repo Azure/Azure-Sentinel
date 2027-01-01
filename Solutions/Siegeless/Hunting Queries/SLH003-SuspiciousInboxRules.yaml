@@ -1,0 +1,48 @@
+id: d187005e-1ba7-4063-8b7b-7109f838865e
+name: Siegeless - Inbox rules that forward, delete or hide mail
+description: |
+  Lists inbox rules created or changed in the last 30 days that forward or redirect mail, delete it, move it to a
+  folder people rarely open (RSS feeds, Archive, Conversation History, Deleted Items, Junk), mark it as read, or watch
+  for words such as invoice, payment or password. After taking over a mailbox, attackers add such rules to read or
+  hide replies during invoice fraud. Covers rules made with New-InboxRule and Set-InboxRule (Outlook on the web and
+  PowerShell).
+requiredDataConnectors:
+  - connectorId: Office365
+    dataTypes:
+      - OfficeActivity (Exchange)
+tactics:
+  - Collection
+  - DefenseEvasion
+relevantTechniques:
+  - T1114.003
+  - T1564.008
+query: |
+  let WatchWords = dynamic(["invoice", "payment", "password", "wire", "bank", "transfer", "hacked", "phish", "urgent", "remittance"]);
+  let HidingFolders = dynamic(["RSS", "Archive", "Conversation History", "Deleted Items", "Junk"]);
+  OfficeActivity
+  | where TimeGenerated > ago(30d)
+  | where OfficeWorkload =~ "Exchange"
+  | where Operation in~ ("New-InboxRule", "Set-InboxRule")
+  | mv-apply Param = todynamic(Parameters) on (
+      summarize Rule = make_bag(bag_pack(tostring(Param.Name), tostring(Param.Value)))
+    )
+  | extend RuleName = tostring(Rule.Name), MoveToFolder = tostring(Rule.MoveToFolder),
+           ForwardTo = trim(" ", strcat_delim(" ", tostring(Rule.ForwardTo), tostring(Rule.ForwardAsAttachmentTo), tostring(Rule.RedirectTo))),
+           Words = trim(" ", strcat_delim(" ", tostring(Rule.SubjectContainsWords), tostring(Rule.SubjectOrBodyContainsWords), tostring(Rule.BodyContainsWords)))
+  | extend Forwards = isnotempty(ForwardTo),
+           DeletesMail = tostring(Rule.DeleteMessage) =~ "True" or tostring(Rule.SoftDeleteMessage) =~ "True",
+           HidesMail = MoveToFolder has_any (HidingFolders) or tostring(Rule.MarkAsRead) =~ "True",
+           WatchesWords = Words has_any (WatchWords)
+  | where Forwards or DeletesMail or HidesMail or WatchesWords
+  | project TimeGenerated, UserId, ClientIP, Operation, RuleName, Forwards, ForwardTo, DeletesMail, HidesMail, MoveToFolder, WatchesWords, Words, ResultStatus
+  | sort by TimeGenerated desc
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: UserId
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: ClientIP
+version: 1.0.0

@@ -1,0 +1,52 @@
+id: 648710bc-4a67-47ee-b9f5-ab43642e38db
+name: Siegeless - Risky sign-in followed by a new MFA method
+description: |
+  A user signed in with medium or high sign-in risk and, within six hours, a new authentication method was
+  registered for the same account. After a phishing or token-theft sign-in, attackers register their own
+  authenticator to keep access. Confirm the new method with the user before trusting it.
+severity: High
+status: Available
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - SigninLogs
+      - AuditLogs
+queryFrequency: 1h
+queryPeriod: 1d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Persistence
+  - CredentialAccess
+relevantTechniques:
+  - T1098.005
+  - T1556.006
+query: |
+  let window = 6h;
+  let Risky = SigninLogs
+      | where TimeGenerated > ago(1d)
+      | where ResultType == "0"
+      | where RiskLevelDuringSignIn in ("medium", "high")
+      | project RiskyTime = TimeGenerated, UserPrincipalName = tolower(UserPrincipalName), IPAddress, RiskLevel = RiskLevelDuringSignIn, Country = tostring(LocationDetails.countryOrRegion);
+  let Registrations = AuditLogs
+      | where TimeGenerated > ago(1h)
+      | where OperationName in ("User registered security info", "User registered all required security info", "Admin registered security info")
+      | where Result =~ "success"
+      | extend UserPrincipalName = tolower(tostring(TargetResources[0].userPrincipalName))
+      | project RegisteredTime = TimeGenerated, UserPrincipalName, OperationName, ResultDescription;
+  Risky
+  | join kind=inner Registrations on UserPrincipalName
+  | where RegisteredTime between (RiskyTime .. (RiskyTime + window))
+  | summarize RiskyTime = min(RiskyTime), RegisteredTime = min(RegisteredTime), IPAddresses = make_set(IPAddress, 5), Countries = make_set(Country, 5), RiskLevels = make_set(RiskLevel, 2), Details = make_set(ResultDescription, 5) by UserPrincipalName
+  | extend IPAddress = tostring(IPAddresses[0])
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: UserPrincipalName
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPAddress
+version: 1.0.0
+kind: Scheduled

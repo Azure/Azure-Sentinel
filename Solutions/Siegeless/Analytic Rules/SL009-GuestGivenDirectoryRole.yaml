@@ -1,0 +1,50 @@
+id: 0f4ac746-bd97-4812-9fd9-be6614f4a140
+name: Siegeless - Guest account given a directory role
+description: |
+  A guest (B2B) account was added to a Microsoft Entra directory role. Guests are managed by another
+  organisation, which controls their password and MFA, so a role on a guest hands part of the tenant to someone
+  outside it. Check the business reason and prefer a member account.
+severity: High
+status: Available
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - AuditLogs
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - PrivilegeEscalation
+  - Persistence
+relevantTechniques:
+  - T1098.003
+  - T1078.004
+query: |
+  AuditLogs
+  | where TimeGenerated > ago(1h)
+  | where OperationName in ("Add member to role", "Add eligible member to role")
+  | where Result =~ "success"
+  | mv-expand Target = TargetResources
+  | extend TargetUpn = tostring(Target.userPrincipalName)
+  | where TargetUpn has "#EXT#"
+  | mv-expand Prop = Target.modifiedProperties
+  | where tostring(Prop.displayName) == "Role.DisplayName"
+  | extend RoleName = trim(@'"', tostring(Prop.newValue))
+  | extend AccountUpn = tostring(InitiatedBy.user.userPrincipalName), ActorApp = tostring(InitiatedBy.app.displayName), IPAddress = tostring(InitiatedBy.user.ipAddress)
+  | project TimeGenerated, OperationName, RoleName, TargetUpn, AccountUpn, ActorApp, IPAddress, CorrelationId
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: TargetUpn
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountUpn
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPAddress
+version: 1.0.0
+kind: Scheduled

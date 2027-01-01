@@ -1,0 +1,633 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "title": "Siegeless - Isolate a device",
+    "description": "Run from a Microsoft Sentinel incident: asks Microsoft Defender for Endpoint to isolate the incident's devices from the network, then comments on the incident with what it did for each device. It never isolates a device on its protected list, a server unless servers are allowed, a device whose name matches no device or several, or more devices in one run than its limit.",
+    "prerequisites": "Microsoft Sentinel and Microsoft Defender for Endpoint. After deployment, the playbook's managed identity needs Defender for Endpoint application permissions and a Sentinel role (see postDeployment).",
+    "postDeployment": [
+      "Run Grant-SiegelessPlaybookPermissions.ps1 as a Global Administrator or Privileged Role Administrator to give the playbook's managed identity the Microsoft Defender for Endpoint (WindowsDefenderATP) application permissions Machine.Read.All and Machine.Isolate, and the Microsoft Sentinel Responder role on the workspace's resource group.",
+      "List the devices that must never be isolated in the ProtectedDevices parameter (device names or Defender for Endpoint device IDs), for example domain controllers and jump boxes.",
+      "Anything that is not Windows 10, Windows 11 or macOS counts as a server (Windows Server, Linux, or an unknown platform) and is isolated only when AllowServers is true."
+    ],
+    "lastUpdateTime": "2026-12-31T00:00:00.000Z",
+    "entities": [
+      "Host"
+    ],
+    "tags": [
+      "Remediation",
+      "Endpoint"
+    ],
+    "support": {
+      "tier": "Partner"
+    },
+    "author": {
+      "name": "Byte Logic Group"
+    },
+    "releaseNotes": [
+      {
+        "version": "1.0.0",
+        "title": "Siegeless - Isolate a device",
+        "notes": [
+          "Initial version"
+        ]
+      }
+    ],
+    "comments": "Run from a Microsoft Sentinel incident: asks Microsoft Defender for Endpoint to isolate the incident's devices from the network, then comments on the incident with what it did for each device. It never isolates a device on its protected list, a server unless servers are allowed, a device whose name matches no device or several, or more devices in one run than its limit."
+  },
+  "parameters": {
+    "PlaybookName": {
+      "defaultValue": "Siegeless-IsolateDevice",
+      "type": "string"
+    },
+    "ProtectedDevices": {
+      "defaultValue": "",
+      "type": "string",
+      "metadata": {
+        "description": "Device names or Microsoft Defender for Endpoint device IDs, separated by commas, that the playbook never isolates (domain controllers, jump boxes, other critical devices)."
+      }
+    },
+    "AllowServers": {
+      "defaultValue": false,
+      "type": "bool",
+      "metadata": {
+        "description": "Isolate servers too. Anything that is not Windows 10, Windows 11 or macOS counts as a server."
+      }
+    },
+    "MaxDevices": {
+      "defaultValue": 5,
+      "type": "int",
+      "minValue": 1,
+      "maxValue": 25,
+      "metadata": {
+        "description": "The most devices one run isolates."
+      }
+    },
+    "IsolationType": {
+      "defaultValue": "Full",
+      "type": "string",
+      "allowedValues": [
+        "Full",
+        "Selective"
+      ],
+      "metadata": {
+        "description": "Full, or Selective (Outlook, Teams and Skype for Business keep working)."
+      }
+    }
+  },
+  "variables": {
+    "SentinelConnectionName": "[concat('MicrosoftSentinel-', parameters('PlaybookName'))]",
+    "DefenderAudience": "https://api.securitycenter.microsoft.com",
+    "DefenderApi": "https://api.security.microsoft.com"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Web/connections",
+      "apiVersion": "2016-06-01",
+      "name": "[variables('SentinelConnectionName')]",
+      "location": "[resourceGroup().location]",
+      "kind": "V1",
+      "properties": {
+        "displayName": "[variables('SentinelConnectionName')]",
+        "customParameterValues": {},
+        "parameterValueType": "Alternative",
+        "api": {
+          "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/azuresentinel')]"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Logic/workflows",
+      "apiVersion": "2019-05-01",
+      "name": "[parameters('PlaybookName')]",
+      "location": "[resourceGroup().location]",
+      "identity": {
+        "type": "SystemAssigned"
+      },
+      "tags": {
+        "hidden-SentinelTemplateName": "Siegeless-IsolateDevice",
+        "hidden-SentinelTemplateVersion": "1.0"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/connections', variables('SentinelConnectionName'))]"
+      ],
+      "properties": {
+        "state": "Enabled",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "ProtectedDevices": {
+              "defaultValue": "",
+              "type": "String"
+            },
+            "AllowServers": {
+              "defaultValue": false,
+              "type": "Bool"
+            },
+            "MaxDevices": {
+              "defaultValue": 5,
+              "type": "Int"
+            },
+            "IsolationType": {
+              "defaultValue": "Full",
+              "type": "String"
+            },
+            "DefenderAudience": {
+              "defaultValue": "https://api.securitycenter.microsoft.com",
+              "type": "String"
+            },
+            "DefenderApi": {
+              "defaultValue": "https://api.security.microsoft.com",
+              "type": "String"
+            }
+          },
+          "triggers": {
+            "Microsoft_Sentinel_incident": {
+              "type": "ApiConnectionWebhook",
+              "inputs": {
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                  }
+                },
+                "body": {
+                  "callback_url": "@{listCallbackUrl()}"
+                },
+                "path": "/incident-creation"
+              }
+            }
+          },
+          "actions": {
+            "Initialize_Results": {
+              "runAfter": {},
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "Results",
+                    "type": "array",
+                    "value": []
+                  }
+                ]
+              }
+            },
+            "Initialize_ToIsolate": {
+              "runAfter": {
+                "Initialize_Results": [
+                  "Succeeded"
+                ]
+              },
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "ToIsolate",
+                    "type": "array",
+                    "value": []
+                  }
+                ]
+              }
+            },
+            "Initialize_ToIsolateIds": {
+              "runAfter": {
+                "Initialize_ToIsolate": [
+                  "Succeeded"
+                ]
+              },
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "ToIsolateIds",
+                    "type": "array",
+                    "value": []
+                  }
+                ]
+              }
+            },
+            "Initialize_Lookups": {
+              "runAfter": {
+                "Initialize_ToIsolateIds": [
+                  "Succeeded"
+                ]
+              },
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "Lookups",
+                    "type": "array",
+                    "value": []
+                  }
+                ]
+              }
+            },
+            "Initialize_Protected": {
+              "runAfter": {
+                "Initialize_Lookups": [
+                  "Succeeded"
+                ]
+              },
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "Protected",
+                    "type": "array",
+                    "value": "@split(toLower(replace(parameters('ProtectedDevices'), ' ', '')), ',')"
+                  }
+                ]
+              }
+            },
+            "Entities_-_Get_Hosts": {
+              "type": "ApiConnection",
+              "inputs": {
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                  }
+                },
+                "method": "post",
+                "body": "@triggerBody()?['object']?['properties']?['relatedEntities']",
+                "path": "/entities/host"
+              },
+              "runAfter": {
+                "Initialize_Protected": [
+                  "Succeeded"
+                ]
+              }
+            },
+            "Lookup_machines": {
+              "runAfter": {
+                "Entities_-_Get_Hosts": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Foreach",
+              "foreach": "@coalesce(body('Entities_-_Get_Hosts')?['Hosts'], json('[]'))",
+              "runtimeConfiguration": {
+                "concurrency": {
+                  "repetitions": 1
+                }
+              },
+              "actions": {
+                "Compose_host_name": {
+                  "type": "Compose",
+                  "inputs": "@toLower(trim(if(empty(items('Lookup_machines')?['DnsDomain']), coalesce(items('Lookup_machines')?['HostName'], ''), concat(coalesce(items('Lookup_machines')?['HostName'], ''), '.', items('Lookup_machines')?['DnsDomain']))))"
+                },
+                "Compose_device_id": {
+                  "runAfter": {
+                    "Compose_host_name": [
+                      "Succeeded"
+                    ]
+                  },
+                  "type": "Compose",
+                  "inputs": "@coalesce(items('Lookup_machines')?['MdatpDeviceId'], items('Lookup_machines')?['additionalData']?['MdatpDeviceId'], '')"
+                },
+                "If_identifiable": {
+                  "runAfter": {
+                    "Compose_device_id": [
+                      "Succeeded"
+                    ]
+                  },
+                  "type": "If",
+                  "expression": {
+                    "or": [
+                      {
+                        "equals": [
+                          "@empty(outputs('Compose_host_name'))",
+                          false
+                        ]
+                      },
+                      {
+                        "equals": [
+                          "@empty(outputs('Compose_device_id'))",
+                          false
+                        ]
+                      }
+                    ]
+                  },
+                  "actions": {
+                    "Get_machine": {
+                      "type": "Http",
+                      "inputs": {
+                        "method": "GET",
+                        "uri": "@{concat(parameters('DefenderApi'), '/api/machines')}",
+                        "queries": {
+                          "$filter": "@{if(empty(outputs('Compose_device_id')), concat('computerDnsName eq ''', replace(outputs('Compose_host_name'), '''', ''''''), ''''), concat('id eq ''', replace(outputs('Compose_device_id'), '''', ''''''), ''''))}"
+                        },
+                        "authentication": {
+                          "type": "ManagedServiceIdentity",
+                          "audience": "@parameters('DefenderAudience')"
+                        }
+                      }
+                    },
+                    "Record_lookup": {
+                      "runAfter": {
+                        "Get_machine": [
+                          "Succeeded",
+                          "Failed",
+                          "TimedOut"
+                        ]
+                      },
+                      "type": "AppendToArrayVariable",
+                      "inputs": {
+                        "name": "Lookups",
+                        "value": {
+                          "name": "@{if(empty(outputs('Compose_host_name')), outputs('Compose_device_id'), outputs('Compose_host_name'))}",
+                          "status": "@outputs('Get_machine')?['statusCode']",
+                          "machines": "@coalesce(body('Get_machine')?['value'], json('[]'))"
+                        }
+                      }
+                    }
+                  },
+                  "else": {
+                    "actions": {
+                      "Record_unnamed_host": {
+                        "type": "AppendToArrayVariable",
+                        "inputs": {
+                          "name": "Lookups",
+                          "value": {
+                            "name": "",
+                            "status": 0,
+                            "machines": []
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "Input_lookups": {
+              "runAfter": {
+                "Lookup_machines": [
+                  "Succeeded",
+                  "Failed"
+                ]
+              },
+              "type": "Compose",
+              "inputs": "@variables('Lookups')"
+            },
+            "Decide": {
+              "runAfter": {
+                "Input_lookups": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Scope",
+              "actions": {
+                "For_each_lookup": {
+                  "type": "Foreach",
+                  "foreach": "@outputs('Input_lookups')",
+                  "runtimeConfiguration": {
+                    "concurrency": {
+                      "repetitions": 1
+                    }
+                  },
+                  "actions": {
+                    "Compose_name": {
+                      "type": "Compose",
+                      "inputs": "@coalesce(items('For_each_lookup')?['name'], '')"
+                    },
+                    "Compose_matches": {
+                      "runAfter": {
+                        "Compose_name": [
+                          "Succeeded"
+                        ]
+                      },
+                      "type": "Compose",
+                      "inputs": "@coalesce(items('For_each_lookup')?['machines'], json('[]'))"
+                    },
+                    "Compose_machine": {
+                      "runAfter": {
+                        "Compose_matches": [
+                          "Succeeded"
+                        ]
+                      },
+                      "type": "Compose",
+                      "inputs": "@first(union(outputs('Compose_matches'), json('[{}]')))"
+                    },
+                    "Compose_machine_name": {
+                      "runAfter": {
+                        "Compose_machine": [
+                          "Succeeded"
+                        ]
+                      },
+                      "type": "Compose",
+                      "inputs": "@toLower(coalesce(outputs('Compose_machine')?['computerDnsName'], outputs('Compose_name')))"
+                    },
+                    "Compose_reason": {
+                      "runAfter": {
+                        "Compose_machine_name": [
+                          "Succeeded"
+                        ]
+                      },
+                      "type": "Compose",
+                      "inputs": "@if(empty(outputs('Compose_name')), 'unnamed', if(not(equals(items('For_each_lookup')?['status'], 200)), 'lookup-failed', if(equals(length(outputs('Compose_matches')), 0), 'no-match', if(greater(length(outputs('Compose_matches')), 1), 'several', if(or(contains(variables('Protected'), outputs('Compose_machine_name')), contains(variables('Protected'), first(split(outputs('Compose_machine_name'), '.'))), contains(variables('Protected'), toLower(coalesce(outputs('Compose_machine')?['id'], '')))), 'protected', if(and(not(or(startsWith(toLower(coalesce(outputs('Compose_machine')?['osPlatform'], '')), 'windows10'), startsWith(toLower(coalesce(outputs('Compose_machine')?['osPlatform'], '')), 'windows11'), equals(toLower(coalesce(outputs('Compose_machine')?['osPlatform'], '')), 'macos'))), not(parameters('AllowServers'))), 'server', if(contains(variables('ToIsolateIds'), coalesce(outputs('Compose_machine')?['id'], '')), 'listed', if(greaterOrEquals(length(variables('ToIsolateIds')), parameters('MaxDevices')), 'limit', ''))))))))"
+                    },
+                    "If_isolate": {
+                      "runAfter": {
+                        "Compose_reason": [
+                          "Succeeded"
+                        ]
+                      },
+                      "type": "If",
+                      "expression": {
+                        "and": [
+                          {
+                            "equals": [
+                              "@outputs('Compose_reason')",
+                              ""
+                            ]
+                          }
+                        ]
+                      },
+                      "actions": {
+                        "Append_to_isolate": {
+                          "type": "AppendToArrayVariable",
+                          "inputs": {
+                            "name": "ToIsolate",
+                            "value": {
+                              "id": "@{outputs('Compose_machine')?['id']}",
+                              "name": "@{outputs('Compose_machine_name')}"
+                            }
+                          }
+                        },
+                        "Append_to_isolate_ids": {
+                          "runAfter": {
+                            "Append_to_isolate": [
+                              "Succeeded"
+                            ]
+                          },
+                          "type": "AppendToArrayVariable",
+                          "inputs": {
+                            "name": "ToIsolateIds",
+                            "value": "@outputs('Compose_machine')?['id']"
+                          }
+                        }
+                      },
+                      "else": {
+                        "actions": {
+                          "Record_skipped": {
+                            "type": "AppendToArrayVariable",
+                            "inputs": {
+                              "name": "Results",
+                              "value": "@if(equals(outputs('Compose_reason'), 'unnamed'), '(a host without a name or device ID): not isolated', if(equals(outputs('Compose_reason'), 'lookup-failed'), concat(outputs('Compose_name'), ': not isolated (the device lookup failed with status ', string(items('For_each_lookup')?['status']), ')'), if(equals(outputs('Compose_reason'), 'no-match'), concat(outputs('Compose_name'), ': not isolated (no device in Defender for Endpoint has this name)'), if(equals(outputs('Compose_reason'), 'several'), concat(outputs('Compose_name'), ': not isolated (', string(length(outputs('Compose_matches'))), ' devices have this name)'), if(equals(outputs('Compose_reason'), 'protected'), concat(outputs('Compose_machine_name'), ': not isolated (on the protected list)'), if(equals(outputs('Compose_reason'), 'server'), concat(outputs('Compose_machine_name'), ': not isolated (a server, and AllowServers is off)'), if(equals(outputs('Compose_reason'), 'listed'), concat(outputs('Compose_machine_name'), ': listed earlier in this incident'), concat(outputs('Compose_machine_name'), ': not isolated (the limit of ', string(parameters('MaxDevices')), ' devices in one run is reached)'))))))))"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "Record_stopped": {
+              "runAfter": {
+                "Decide": [
+                  "Failed",
+                  "Skipped",
+                  "TimedOut"
+                ]
+              },
+              "type": "AppendToArrayVariable",
+              "inputs": {
+                "name": "Results",
+                "value": "Nothing was isolated: the playbook stopped before it decided; see the run history."
+              }
+            },
+            "Isolate": {
+              "runAfter": {
+                "Decide": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Foreach",
+              "foreach": "@variables('ToIsolate')",
+              "runtimeConfiguration": {
+                "concurrency": {
+                  "repetitions": 1
+                }
+              },
+              "actions": {
+                "Isolate_device": {
+                  "type": "Http",
+                  "inputs": {
+                    "method": "POST",
+                    "uri": "@{concat(parameters('DefenderApi'), '/api/machines/', encodeUriComponent(items('Isolate')?['id']), '/isolate')}",
+                    "headers": {
+                      "Content-Type": "application/json"
+                    },
+                    "body": {
+                      "Comment": "@{concat('Isolated by Siegeless from Microsoft Sentinel incident ', string(triggerBody()?['object']?['properties']?['incidentNumber']))}",
+                      "IsolationType": "@parameters('IsolationType')"
+                    },
+                    "authentication": {
+                      "type": "ManagedServiceIdentity",
+                      "audience": "@parameters('DefenderAudience')"
+                    }
+                  }
+                },
+                "Record_isolated": {
+                  "runAfter": {
+                    "Isolate_device": [
+                      "Succeeded"
+                    ]
+                  },
+                  "type": "AppendToArrayVariable",
+                  "inputs": {
+                    "name": "Results",
+                    "value": "@concat(items('Isolate')?['name'], ': isolation requested (', parameters('IsolationType'), '). To undo, release the device from isolation in Microsoft Defender.')"
+                  }
+                },
+                "Record_refused": {
+                  "runAfter": {
+                    "Isolate_device": [
+                      "Failed",
+                      "Skipped",
+                      "TimedOut"
+                    ]
+                  },
+                  "type": "AppendToArrayVariable",
+                  "inputs": {
+                    "name": "Results",
+                    "value": "@concat(items('Isolate')?['name'], ': not isolated; Defender for Endpoint answered ', string(outputs('Isolate_device')?['statusCode']), ' ', coalesce(body('Isolate_device')?['error']?['message'], ''))"
+                  }
+                }
+              }
+            },
+            "Add_comment_to_incident": {
+              "runAfter": {
+                "Isolate": [
+                  "Succeeded",
+                  "Failed",
+                  "Skipped",
+                  "TimedOut"
+                ],
+                "Record_stopped": [
+                  "Succeeded",
+                  "Skipped"
+                ]
+              },
+              "type": "ApiConnection",
+              "inputs": {
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                  }
+                },
+                "method": "post",
+                "body": {
+                  "incidentArmId": "@triggerBody()?['object']?['id']",
+                  "message": "<p><b>Siegeless - Isolate a device</b></p><p>@{if(empty(variables('Results')), 'No host entities in this incident.', join(variables('Results'), '<br>'))}</p>"
+                },
+                "path": "/Incidents/Comment"
+              }
+            }
+          },
+          "outputs": {}
+        },
+        "parameters": {
+          "$connections": {
+            "value": {
+              "azuresentinel": {
+                "connectionId": "[resourceId('Microsoft.Web/connections', variables('SentinelConnectionName'))]",
+                "connectionName": "[variables('SentinelConnectionName')]",
+                "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/azuresentinel')]",
+                "connectionProperties": {
+                  "authentication": {
+                    "type": "ManagedServiceIdentity"
+                  }
+                }
+              }
+            }
+          },
+          "ProtectedDevices": {
+            "value": "[parameters('ProtectedDevices')]"
+          },
+          "AllowServers": {
+            "value": "[parameters('AllowServers')]"
+          },
+          "MaxDevices": {
+            "value": "[parameters('MaxDevices')]"
+          },
+          "IsolationType": {
+            "value": "[parameters('IsolationType')]"
+          },
+          "DefenderAudience": {
+            "value": "[variables('DefenderAudience')]"
+          },
+          "DefenderApi": {
+            "value": "[variables('DefenderApi')]"
+          }
+        }
+      }
+    }
+  ]
+}

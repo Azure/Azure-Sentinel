@@ -1,0 +1,40 @@
+id: f5e66994-5659-4abc-a379-914c0ea1f947
+name: Siegeless - Service principal signed in from an address not seen in 14 days
+description: |
+  Service principals usually sign in from a small, steady set of addresses: the servers or cloud services that run
+  them. This query lists successful service principal sign-ins of the last day from an address the same service
+  principal did not use in the 14 days before. A stolen app secret or certificate used from an attacker's machine
+  shows up here. New service principals have no history, so every address they use is listed.
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - AADServicePrincipalSignInLogs
+tactics:
+  - InitialAccess
+  - Persistence
+relevantTechniques:
+  - T1078.004
+query: |
+  let recent = 1d;
+  let lookback = 14d;
+  let Known = AADServicePrincipalSignInLogs
+      | where TimeGenerated between (ago(lookback + recent) .. ago(recent))
+      | where ResultType == "0"
+      | distinct ServicePrincipalId, IPAddress;
+  AADServicePrincipalSignInLogs
+  | where TimeGenerated > ago(recent)
+  | where ResultType == "0"
+  | where isnotempty(IPAddress)
+  | join kind=leftanti Known on ServicePrincipalId, IPAddress
+  | summarize FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), SignIns = count(), Resources = make_set(ResourceDisplayName, 10) by ServicePrincipalName, ServicePrincipalId, AppId, IPAddress
+  | sort by FirstSeen desc
+entityMappings:
+  - entityType: CloudApplication
+    fieldMappings:
+      - identifier: Name
+        columnName: ServicePrincipalName
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPAddress
+version: 1.0.0

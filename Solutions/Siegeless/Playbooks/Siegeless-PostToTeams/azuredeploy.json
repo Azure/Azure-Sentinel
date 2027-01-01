@@ -1,0 +1,273 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "title": "Siegeless - Post to Teams",
+    "description": "Run from a Microsoft Sentinel incident: posts a summary of the incident (number, title, severity, status, owner, tactics, the number of alerts and entities, and a link to the incident) to one Microsoft Teams channel, then comments on the incident. Text from the incident is escaped, and no entity names are posted.",
+    "prerequisites": "Microsoft Sentinel, and a Microsoft Teams team and channel for the security team. The account that authorizes the Teams connection must be a member of the team.",
+    "postDeployment": [
+      "Authorize the Teams connection: in the Azure portal, open the API connection named teams-<PlaybookName>, choose Edit API connection, then Authorize, and sign in with an account that is a member of the team. The Flow bot posts the message.",
+      "Run Grant-SiegelessPlaybookPermissions.ps1 as a Global Administrator or Privileged Role Administrator to give the playbook's managed identity the Microsoft Sentinel Responder role on the workspace's resource group, so that it can comment on the incident. It needs no Microsoft Graph permission.",
+      "TeamsGroupId is the ID of the team and TeamsChannelId the ID of the channel; Get link to channel in Teams shows both."
+    ],
+    "lastUpdateTime": "2026-12-31T00:00:00.000Z",
+    "tags": [
+      "Notification",
+      "Collaboration"
+    ],
+    "support": {
+      "tier": "Partner"
+    },
+    "author": {
+      "name": "Byte Logic Group"
+    },
+    "releaseNotes": [
+      {
+        "version": "1.0.0",
+        "title": "Siegeless - Post to Teams",
+        "notes": [
+          "Initial version"
+        ]
+      }
+    ],
+    "comments": "Run from a Microsoft Sentinel incident: posts a summary of the incident (number, title, severity, status, owner, tactics, the number of alerts and entities, and a link to the incident) to one Microsoft Teams channel, then comments on the incident. Text from the incident is escaped, and no entity names are posted."
+  },
+  "parameters": {
+    "PlaybookName": {
+      "defaultValue": "Siegeless-PostToTeams",
+      "type": "string"
+    },
+    "TeamsGroupId": {
+      "type": "string",
+      "metadata": {
+        "description": "The ID of the Microsoft Teams team (its Microsoft 365 group ID)."
+      }
+    },
+    "TeamsChannelId": {
+      "type": "string",
+      "metadata": {
+        "description": "The ID of the channel in that team, for example 19:...@thread.tacv2."
+      }
+    }
+  },
+  "variables": {
+    "SentinelConnectionName": "[concat('MicrosoftSentinel-', parameters('PlaybookName'))]",
+    "TeamsConnectionName": "[concat('teams-', parameters('PlaybookName'))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Web/connections",
+      "apiVersion": "2016-06-01",
+      "name": "[variables('SentinelConnectionName')]",
+      "location": "[resourceGroup().location]",
+      "kind": "V1",
+      "properties": {
+        "displayName": "[variables('SentinelConnectionName')]",
+        "customParameterValues": {},
+        "parameterValueType": "Alternative",
+        "api": {
+          "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/azuresentinel')]"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Web/connections",
+      "apiVersion": "2016-06-01",
+      "name": "[variables('TeamsConnectionName')]",
+      "location": "[resourceGroup().location]",
+      "kind": "V1",
+      "properties": {
+        "displayName": "[variables('TeamsConnectionName')]",
+        "customParameterValues": {},
+        "api": {
+          "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/teams')]"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Logic/workflows",
+      "apiVersion": "2019-05-01",
+      "name": "[parameters('PlaybookName')]",
+      "location": "[resourceGroup().location]",
+      "identity": {
+        "type": "SystemAssigned"
+      },
+      "tags": {
+        "hidden-SentinelTemplateName": "Siegeless-PostToTeams",
+        "hidden-SentinelTemplateVersion": "1.0"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/connections', variables('SentinelConnectionName'))]",
+        "[resourceId('Microsoft.Web/connections', variables('TeamsConnectionName'))]"
+      ],
+      "properties": {
+        "state": "Enabled",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "TeamsGroupId": {
+              "defaultValue": "",
+              "type": "String"
+            },
+            "TeamsChannelId": {
+              "defaultValue": "",
+              "type": "String"
+            }
+          },
+          "triggers": {
+            "Microsoft_Sentinel_incident": {
+              "type": "ApiConnectionWebhook",
+              "inputs": {
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                  }
+                },
+                "body": {
+                  "callback_url": "@{listCallbackUrl()}"
+                },
+                "path": "/incident-creation"
+              }
+            }
+          },
+          "actions": {
+            "Input_incident": {
+              "runAfter": {},
+              "type": "Compose",
+              "inputs": "@triggerBody()?['object']"
+            },
+            "Compose_fields": {
+              "runAfter": {
+                "Input_incident": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Compose",
+              "inputs": {
+                "number": "@replace(replace(replace(replace(string(coalesce(outputs('Input_incident')?['properties']?['incidentNumber'], '')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '\"', '&quot;')",
+                "title": "@replace(replace(replace(replace(string(coalesce(outputs('Input_incident')?['properties']?['title'], '')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '\"', '&quot;')",
+                "severity": "@replace(replace(replace(replace(string(coalesce(outputs('Input_incident')?['properties']?['severity'], '')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '\"', '&quot;')",
+                "status": "@replace(replace(replace(replace(string(coalesce(outputs('Input_incident')?['properties']?['status'], '')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '\"', '&quot;')",
+                "owner": "@replace(replace(replace(replace(string(coalesce(outputs('Input_incident')?['properties']?['owner']?['assignedTo'], '')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '\"', '&quot;')",
+                "created": "@replace(replace(replace(replace(string(coalesce(outputs('Input_incident')?['properties']?['createdTimeUtc'], '')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '\"', '&quot;')",
+                "alerts": "@replace(replace(replace(replace(string(coalesce(outputs('Input_incident')?['properties']?['additionalData']?['alertsCount'], '')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '\"', '&quot;')",
+                "entities": "@replace(replace(replace(replace(string(coalesce(length(coalesce(outputs('Input_incident')?['properties']?['relatedEntities'], json('[]'))), '')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '\"', '&quot;')",
+                "tactics": "@replace(replace(replace(replace(string(coalesce(join(coalesce(outputs('Input_incident')?['properties']?['additionalData']?['tactics'], json('[]')), ', '), '')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '\"', '&quot;')",
+                "link": "@replace(replace(replace(replace(string(coalesce(outputs('Input_incident')?['properties']?['incidentUrl'], '')), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '\"', '&quot;')"
+              }
+            },
+            "Compose_message": {
+              "runAfter": {
+                "Compose_fields": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Compose",
+              "inputs": "<p><b>Microsoft Sentinel incident @{outputs('Compose_fields')?['number']}: @{outputs('Compose_fields')?['title']}</b></p><p>Severity: @{outputs('Compose_fields')?['severity']}<br>Status: @{outputs('Compose_fields')?['status']}<br>Owner: @{if(empty(outputs('Compose_fields')?['owner']), 'Unassigned', outputs('Compose_fields')?['owner'])}<br>Created (UTC): @{outputs('Compose_fields')?['created']}<br>Alerts: @{outputs('Compose_fields')?['alerts']}<br>Entities: @{outputs('Compose_fields')?['entities']}<br>Tactics: @{if(empty(outputs('Compose_fields')?['tactics']), 'None recorded', outputs('Compose_fields')?['tactics'])}</p><p><a href=\"@{outputs('Compose_fields')?['link']}\">Open the incident in Microsoft Sentinel</a></p><p>Posted by the Siegeless playbook Post to Teams.</p>"
+            },
+            "Post_message_to_channel": {
+              "runAfter": {
+                "Compose_message": [
+                  "Succeeded"
+                ]
+              },
+              "type": "ApiConnection",
+              "inputs": {
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['teams']['connectionId']"
+                  }
+                },
+                "method": "post",
+                "body": {
+                  "recipient": {
+                    "groupId": "@parameters('TeamsGroupId')",
+                    "channelId": "@parameters('TeamsChannelId')"
+                  },
+                  "messageBody": "@outputs('Compose_message')"
+                },
+                "path": "/beta/teams/conversation/message/poster/Flow bot/location/@{encodeURIComponent('Channel')}"
+              }
+            },
+            "Comment_posted": {
+              "runAfter": {
+                "Post_message_to_channel": [
+                  "Succeeded"
+                ]
+              },
+              "type": "ApiConnection",
+              "inputs": {
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                  }
+                },
+                "method": "post",
+                "path": "/Incidents/Comment",
+                "body": {
+                  "incidentArmId": "@triggerBody()?['object']?['id']",
+                  "message": "<p><b>Siegeless - Post to Teams</b></p><p>Posted a summary of this incident to the Teams channel.</p>"
+                }
+              }
+            },
+            "Comment_not_posted": {
+              "runAfter": {
+                "Post_message_to_channel": [
+                  "Failed",
+                  "TimedOut"
+                ]
+              },
+              "type": "ApiConnection",
+              "inputs": {
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                  }
+                },
+                "method": "post",
+                "path": "/Incidents/Comment",
+                "body": {
+                  "incidentArmId": "@triggerBody()?['object']?['id']",
+                  "message": "<p><b>Siegeless - Post to Teams</b></p><p>Nothing was posted: the Teams connection refused the message. Authorize the Teams connection, and check TeamsGroupId and TeamsChannelId.</p>"
+                }
+              }
+            }
+          },
+          "outputs": {}
+        },
+        "parameters": {
+          "$connections": {
+            "value": {
+              "azuresentinel": {
+                "connectionId": "[resourceId('Microsoft.Web/connections', variables('SentinelConnectionName'))]",
+                "connectionName": "[variables('SentinelConnectionName')]",
+                "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/azuresentinel')]",
+                "connectionProperties": {
+                  "authentication": {
+                    "type": "ManagedServiceIdentity"
+                  }
+                }
+              },
+              "teams": {
+                "connectionId": "[resourceId('Microsoft.Web/connections', variables('TeamsConnectionName'))]",
+                "connectionName": "[variables('TeamsConnectionName')]",
+                "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/teams')]"
+              }
+            }
+          },
+          "TeamsGroupId": {
+            "value": "[parameters('TeamsGroupId')]"
+          },
+          "TeamsChannelId": {
+            "value": "[parameters('TeamsChannelId')]"
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,45 @@
+id: c0ac62b0-cddd-4fdb-b9d3-22dcb62b4659
+name: Siegeless - Repeated sudo refusals on a Linux server
+description: |
+  Sudo refused the same user three or more times within an hour on one Linux server, because the user is not in
+  the sudoers file or entered wrong passwords. Attackers on a foothold try sudo to become root. Needs the authpriv
+  or auth facility in the Syslog collection rule.
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: Syslog
+    dataTypes:
+      - Syslog
+  - connectorId: SyslogAma
+    dataTypes:
+      - Syslog
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - PrivilegeEscalation
+relevantTechniques:
+  - T1548.003
+query: |
+  let threshold = 3;
+  Syslog
+  | where TimeGenerated > ago(1h)
+  | where Facility in ("authpriv", "auth")
+  | where ProcessName == "sudo" or SyslogMessage startswith "sudo:"
+  | where SyslogMessage has "NOT in sudoers" or SyslogMessage has "incorrect password attempt" or SyslogMessage has "authentication failure"
+  | extend User = coalesce(extract(@"^\s*(?:sudo:\s*)?(\S+)\s*:", 1, SyslogMessage), extract(@"ruser=(\S*)", 1, SyslogMessage))
+  | summarize StartTime = min(TimeGenerated), EndTime = max(TimeGenerated), Refusals = count(), Samples = make_set(SyslogMessage, 5) by Computer, User
+  | where Refusals >= threshold
+  | extend HostName = Computer, AccountName = User
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: HostName
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountName
+version: 1.0.0
+kind: Scheduled

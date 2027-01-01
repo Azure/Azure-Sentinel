@@ -1,0 +1,42 @@
+id: 9d8d5b83-5622-4878-892d-f1471288be86
+name: Siegeless - Mass download from SharePoint or OneDrive
+description: |
+  One account downloaded an unusually large number of distinct files from SharePoint or OneDrive within an hour.
+  Data theft after an account takeover often looks like this. The threshold is 100 distinct files per hour;
+  raise it for accounts that sync libraries in bulk.
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: Office365
+    dataTypes:
+      - OfficeActivity
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Exfiltration
+  - Collection
+relevantTechniques:
+  - T1530
+  - T1567
+query: |
+  let threshold = 100;
+  OfficeActivity
+  | where TimeGenerated > ago(1h)
+  | where OfficeWorkload in ("SharePoint", "OneDrive")
+  | where Operation in ("FileDownloaded", "FileSyncDownloadedFull")
+  | summarize Files = dcount(OfficeObjectId), Downloads = count(), Sites = make_set(Site_Url, 10), StartTime = min(TimeGenerated), EndTime = max(TimeGenerated) by UserId, ClientIP
+  | where Files >= threshold
+  | extend IPAddress = ClientIP
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: UserId
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPAddress
+version: 1.0.0
+kind: Scheduled

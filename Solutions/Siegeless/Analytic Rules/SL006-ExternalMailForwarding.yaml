@@ -1,0 +1,54 @@
+id: 7f385b20-e007-4bc5-85ca-b797ae93c5ed
+name: Siegeless - Mailbox rule or setting forwards mail outside the organisation
+description: |
+  An inbox rule or mailbox setting now forwards or redirects mail to an address in another domain. Business email
+  compromise usually starts this way: the attacker quietly receives copies of invoices and replies. Check the rule
+  with the mailbox owner and remove it if they did not create it.
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: Office365
+    dataTypes:
+      - OfficeActivity
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Collection
+  - Exfiltration
+relevantTechniques:
+  - T1114.003
+  - T1020
+query: |
+  OfficeActivity
+  | where TimeGenerated > ago(1h)
+  | where OfficeWorkload == "Exchange"
+  | where Operation in~ ("New-InboxRule", "Set-InboxRule", "Set-Mailbox")
+  | where ResultStatus !~ "Failed"
+  | extend P = parse_json(Parameters)
+  | mv-expand P
+  | extend Setting = tostring(P.Name), Destination = tostring(P.Value)
+  | where Setting in~ ("ForwardTo", "RedirectTo", "ForwardAsAttachmentTo", "ForwardingSmtpAddress")
+  | where isnotempty(Destination)
+  | mv-expand Recipient = split(Destination, ";")
+  | extend Recipient = tolower(trim(@"\s+", replace_regex(tostring(Recipient), @"(?i)^smtp:", "")))
+  | extend RecipientDomain = tostring(split(Recipient, "@")[1]), UserDomain = tolower(tostring(split(UserId, "@")[1]))
+  | where isnotempty(RecipientDomain) and RecipientDomain != UserDomain
+  | extend IPAddress = tostring(split(ClientIP, ":")[0])
+  | summarize StartTime = min(TimeGenerated), Operations = make_set(Operation, 5), Settings = make_set(Setting, 5) by UserId, Recipient, RecipientDomain, IPAddress
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: UserId
+  - entityType: MailMessage
+    fieldMappings:
+      - identifier: Recipient
+        columnName: Recipient
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPAddress
+version: 1.0.0
+kind: Scheduled

@@ -1,0 +1,51 @@
+id: c80b7471-c2ef-44e3-9545-a9786684c867
+name: Siegeless - Privileged directory role assigned outside Privileged Identity Management
+description: |
+  A highly privileged Microsoft Entra role was assigned directly instead of through Privileged Identity
+  Management. A standing assignment made outside the usual approval flow is how attackers turn one compromised
+  administrator into lasting control of the tenant. Confirm the assignment with the person who made it.
+severity: High
+status: Available
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - AuditLogs
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - PrivilegeEscalation
+  - Persistence
+relevantTechniques:
+  - T1098.003
+query: |
+  let PrivilegedRoles = dynamic(["Global Administrator", "Privileged Role Administrator", "Privileged Authentication Administrator", "Security Administrator", "Exchange Administrator", "SharePoint Administrator", "User Administrator", "Application Administrator", "Cloud Application Administrator", "Hybrid Identity Administrator", "Conditional Access Administrator", "Authentication Administrator", "Intune Administrator", "Billing Administrator", "Partner Tier2 Support"]);
+  AuditLogs
+  | where TimeGenerated > ago(1h)
+  | where OperationName == "Add member to role"
+  | where Result =~ "success"
+  | extend ActorApp = tostring(InitiatedBy.app.displayName), AccountUpn = tostring(InitiatedBy.user.userPrincipalName), IPAddress = tostring(InitiatedBy.user.ipAddress)
+  | where ActorApp != "MS-PIM"
+  | mv-expand Target = TargetResources
+  | extend TargetUpn = tostring(Target.userPrincipalName), TargetName = tostring(Target.displayName), TargetType = tostring(Target.type)
+  | mv-expand Prop = Target.modifiedProperties
+  | where tostring(Prop.displayName) == "Role.DisplayName"
+  | extend RoleName = trim(@'"', tostring(Prop.newValue))
+  | where RoleName in~ (PrivilegedRoles)
+  | project TimeGenerated, RoleName, TargetUpn, TargetName, TargetType, AccountUpn, ActorApp, IPAddress, CorrelationId
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: TargetUpn
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountUpn
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPAddress
+version: 1.0.0
+kind: Scheduled
