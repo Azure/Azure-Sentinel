@@ -1,0 +1,891 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "author": "ORCAPOT - support@orcapot.com",
+    "comments": "Solution template for ORCAPOT"
+  },
+  "parameters": {
+    "location": {
+      "type": "string",
+      "minLength": 1,
+      "defaultValue": "[resourceGroup().location]",
+      "metadata": {
+        "description": "Not used, but needed to pass arm-ttk test `Location-Should-Not-Be-Hardcoded`.  We instead use the `workspace-location` which is derived from the LA workspace"
+      }
+    },
+    "workspace-location": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "[concat('Region to deploy solution resources -- separate from location selection',parameters('location'))]"
+      }
+    },
+    "workspace": {
+      "defaultValue": "",
+      "type": "string",
+      "metadata": {
+        "description": "Workspace name for Log Analytics where Microsoft Sentinel is setup"
+      }
+    },
+    "DeployAnalyticsRule": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the Microsoft Sentinel analytic rules carried by this solution (ContentKind AnalyticsRule and its AnalyticsRuleTemplate registration face)."
+      }
+    },
+    "DeployPlaybook": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the playbooks carried by this solution and the automation assets they depend on (PlaybookTemplate, AzureFunction, LogicAppsCustomConnector). These are never shipped independently of the playbook they serve."
+      }
+    },
+    "DeployDataConnector": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Deploy the data connectors carried by this solution, together with their metadata and catalog entries (ContentKind DataConnector, ResourceDataConnector and DataType)."
+      }
+    }
+  },
+  "variables": {
+    "email": "support@orcapot.com",
+    "_email": "[variables('email')]",
+    "_solutionName": "ORCAPOT",
+    "_solutionVersion": "3.2.2",
+    "solutionId": "orcapot.orcapot-sentinel-solution",
+    "_solutionId": "[variables('solutionId')]",
+    "uiConfigId1": "ORCAPOTThreatIntelTAXII",
+    "_uiConfigId1": "[variables('uiConfigId1')]",
+    "dataConnectorContentId1": "ORCAPOTThreatIntelTAXII",
+    "_dataConnectorContentId1": "[variables('dataConnectorContentId1')]",
+    "dataConnectorId1": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectors', variables('_dataConnectorContentId1'))]",
+    "_dataConnectorId1": "[variables('dataConnectorId1')]",
+    "dataConnectorTemplateSpecName1": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-dc-',uniquestring(variables('_dataConnectorContentId1'))))]",
+    "dataConnectorVersion1": "1.0.0",
+    "_dataConnectorcontentProductId1": "[concat(take(variables('_solutionId'),50),'-','dc','-', uniqueString(concat(variables('_solutionId'),'-','DataConnector','-',variables('_dataConnectorContentId1'),'-', variables('dataConnectorVersion1'))))]",
+    "analyticRuleObject1": {
+      "analyticRuleVersion1": "1.0.0",
+      "_analyticRulecontentId1": "8f2b6d41-0c7e-4a1f-9b3c-0a1e5c7d2f90",
+      "analyticRuleId1": "[resourceId('Microsoft.SecurityInsights/AlertRuleTemplates', '8f2b6d41-0c7e-4a1f-9b3c-0a1e5c7d2f90')]",
+      "analyticRuleTemplateSpecName1": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-ar-',uniquestring('8f2b6d41-0c7e-4a1f-9b3c-0a1e5c7d2f90')))]",
+      "_analyticRulecontentProductId1": "[concat(take(variables('_solutionId'),50),'-','ar','-', uniqueString(concat(variables('_solutionId'),'-','AnalyticsRule','-','8f2b6d41-0c7e-4a1f-9b3c-0a1e5c7d2f90','-', '1.0.0')))]"
+    },
+    "ORCAPOT-Enrich-IP": "ORCAPOT-Enrich-IP",
+    "_ORCAPOT-Enrich-IP": "[variables('ORCAPOT-Enrich-IP')]",
+    "playbookVersion1": "1.0",
+    "playbookContentId1": "ORCAPOT-Enrich-IP",
+    "_playbookContentId1": "[variables('playbookContentId1')]",
+    "playbookId1": "[resourceId('Microsoft.Logic/workflows', variables('playbookContentId1'))]",
+    "playbookTemplateSpecName1": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat(parameters('workspace'),'-pl-',uniquestring(variables('_playbookContentId1'))))]",
+    "workspaceResourceId": "[resourceId('microsoft.OperationalInsights/Workspaces', parameters('workspace'))]",
+    "_playbookcontentProductId1": "[concat(take(variables('_solutionId'),50),'-','pl','-', uniqueString(concat(variables('_solutionId'),'-','Playbook','-',variables('_playbookContentId1'),'-', variables('playbookVersion1'))))]",
+    "blanks": "[replace('b', 'b', '')]",
+    "_solutioncontentProductId": "[concat(take(variables('_solutionId'),50),'-','sl','-', uniqueString(concat(variables('_solutionId'),'-','Solution','-',variables('_solutionId'),'-', variables('_solutionVersion'))))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('dataConnectorTemplateSpecName1')]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "ORCAPOT data connector with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('dataConnectorVersion1')]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',variables('_dataConnectorContentId1'))]",
+              "apiVersion": "2021-03-01-preview",
+              "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectors",
+              "location": "[parameters('workspace-location')]",
+              "kind": "GenericUI",
+              "properties": {
+                "connectorUiConfig": {
+                  "id": "[variables('_uiConfigId1')]",
+                  "title": "ORCAPOT Threat Intelligence (TAXII)",
+                  "publisher": "ORCAPOT",
+                  "descriptionMarkdown": "[ORCAPOT](https://orcapot.com) runs deception traps that catch automated AI agents, scanners and attackers. This connector ingests the resulting STIX 2.1 indicators into Microsoft Sentinel through the built-in **Threat Intelligence - TAXII** connector, populating the **ThreatIntelligenceIndicator** table. There is no custom ingestion code — ORCAPOT exposes a standards-compliant TAXII 2.1 server and Sentinel polls it directly. The firm is derived from your API token; there is no tenant id in any URL.",
+                  "graphQueries": [
+                    {
+                      "metricName": "Total ORCAPOT indicators received",
+                      "legend": "ORCAPOT threat intelligence",
+                      "baseQuery": "ThreatIntelligenceIndicator\n| where SourceSystem == 'ORCAPOT Threat Intel (TAXII)'"
+                    }
+                  ],
+                  "sampleQueries": [
+                    {
+                      "description": "Most recent ORCAPOT indicators",
+                      "query": "ThreatIntelligenceIndicator\n| where SourceSystem == 'ORCAPOT Threat Intel (TAXII)'\n| sort by TimeGenerated desc"
+                    },
+                    {
+                      "description": "ORCAPOT indicators by confidence",
+                      "query": "ThreatIntelligenceIndicator\n| where SourceSystem == 'ORCAPOT Threat Intel (TAXII)'\n| summarize count() by ConfidenceScore\n| sort by ConfidenceScore desc"
+                    }
+                  ],
+                  "dataTypes": [
+                    {
+                      "name": "ThreatIntelligenceIndicator",
+                      "lastDataReceivedQuery": "ThreatIntelligenceIndicator\n| where SourceSystem == 'ORCAPOT Threat Intel (TAXII)'\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+                    }
+                  ],
+                  "connectivityCriterias": [
+                    {
+                      "type": "IsConnectedQuery",
+                      "value": [
+                        "ThreatIntelligenceIndicator\n| where SourceSystem == 'ORCAPOT Threat Intel (TAXII)'\n| summarize LastLogReceived = max(TimeGenerated)\n| project IsConnected = LastLogReceived > ago(14d)"
+                      ]
+                    }
+                  ],
+                  "availability": {
+                    "status": 1,
+                    "isPreview": false
+                  },
+                  "permissions": {
+                    "resourceProvider": [
+                      {
+                        "provider": "Microsoft.OperationalInsights/workspaces",
+                        "permissionsDisplayText": "read and write permissions are required.",
+                        "providerDisplayName": "Workspace",
+                        "scope": "Workspace",
+                        "requiredPermissions": {
+                          "write": true,
+                          "read": true,
+                          "delete": true
+                        }
+                      }
+                    ],
+                    "customs": [
+                      {
+                        "name": "ORCAPOT API token",
+                        "description": "An ORCAPOT API token (UUID) is required. Issue one from your ORCAPOT panel; it scopes the feed to your organisation."
+                      }
+                    ]
+                  },
+                  "instructionSteps": [
+                    {
+                      "description": "Microsoft Sentinel ingests ORCAPOT indicators through its built-in **Threat Intelligence - TAXII** connector. Open **Threat intelligence** (or **Data connectors** > **Threat Intelligence - TAXII**), choose **Add**, and enter the values below. The API token is sent as the Basic-auth password with an empty username.",
+                      "instructions": [
+                        {
+                          "type": "CopyableLabel",
+                          "parameters": {
+                            "label": "API root URL",
+                            "value": "https://orcapot.com/taxii2/api/"
+                          }
+                        },
+                        {
+                          "type": "CopyableLabel",
+                          "parameters": {
+                            "label": "Collection ID (all / clone / embedded / marketplace, or a UUID)",
+                            "value": "all"
+                          }
+                        },
+                        {
+                          "type": "CopyableLabel",
+                          "parameters": {
+                            "label": "Username (leave empty)",
+                            "value": ""
+                          }
+                        }
+                      ],
+                      "title": "Connect ORCAPOT to Microsoft Sentinel using the TAXII connector"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2023-04-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', last(split(variables('_dataConnectorId1'),'/'))))]",
+              "properties": {
+                "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectors', variables('_dataConnectorContentId1'))]",
+                "contentId": "[variables('_dataConnectorContentId1')]",
+                "kind": "DataConnector",
+                "version": "[variables('dataConnectorVersion1')]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "ORCAPOT",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "ORCAPOT",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "ORCAPOT",
+                  "email": "support@orcapot.com",
+                  "tier": "Partner",
+                  "link": "https://orcapot.com"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('_dataConnectorContentId1')]",
+        "contentKind": "DataConnector",
+        "displayName": "ORCAPOT Threat Intelligence (TAXII)",
+        "contentProductId": "[variables('_dataConnectorcontentProductId1')]",
+        "id": "[variables('_dataConnectorcontentProductId1')]",
+        "version": "[variables('dataConnectorVersion1')]"
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('DataConnector-', last(split(variables('_dataConnectorId1'),'/'))))]",
+      "dependsOn": [
+        "[variables('_dataConnectorId1')]"
+      ],
+      "location": "[parameters('workspace-location')]",
+      "properties": {
+        "parentId": "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/dataConnectors', variables('_dataConnectorContentId1'))]",
+        "contentId": "[variables('_dataConnectorContentId1')]",
+        "kind": "DataConnector",
+        "version": "[variables('dataConnectorVersion1')]",
+        "source": {
+          "kind": "Solution",
+          "name": "ORCAPOT",
+          "sourceId": "[variables('_solutionId')]"
+        },
+        "author": {
+          "name": "ORCAPOT",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "ORCAPOT",
+          "email": "support@orcapot.com",
+          "tier": "Partner",
+          "link": "https://orcapot.com"
+        }
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',variables('_dataConnectorContentId1'))]",
+      "apiVersion": "2021-03-01-preview",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/dataConnectors",
+      "location": "[parameters('workspace-location')]",
+      "kind": "GenericUI",
+      "properties": {
+        "connectorUiConfig": {
+          "title": "ORCAPOT Threat Intelligence (TAXII)",
+          "publisher": "ORCAPOT",
+          "descriptionMarkdown": "[ORCAPOT](https://orcapot.com) runs deception traps that catch automated AI agents, scanners and attackers. This connector ingests the resulting STIX 2.1 indicators into Microsoft Sentinel through the built-in **Threat Intelligence - TAXII** connector, populating the **ThreatIntelligenceIndicator** table. There is no custom ingestion code — ORCAPOT exposes a standards-compliant TAXII 2.1 server and Sentinel polls it directly. The firm is derived from your API token; there is no tenant id in any URL.",
+          "graphQueries": [
+            {
+              "metricName": "Total ORCAPOT indicators received",
+              "legend": "ORCAPOT threat intelligence",
+              "baseQuery": "ThreatIntelligenceIndicator\n| where SourceSystem == 'ORCAPOT Threat Intel (TAXII)'"
+            }
+          ],
+          "dataTypes": [
+            {
+              "name": "ThreatIntelligenceIndicator",
+              "lastDataReceivedQuery": "ThreatIntelligenceIndicator\n| where SourceSystem == 'ORCAPOT Threat Intel (TAXII)'\n| summarize Time = max(TimeGenerated)\n| where isnotempty(Time)"
+            }
+          ],
+          "connectivityCriterias": [
+            {
+              "type": "IsConnectedQuery",
+              "value": [
+                "ThreatIntelligenceIndicator\n| where SourceSystem == 'ORCAPOT Threat Intel (TAXII)'\n| summarize LastLogReceived = max(TimeGenerated)\n| project IsConnected = LastLogReceived > ago(14d)"
+              ]
+            }
+          ],
+          "sampleQueries": [
+            {
+              "description": "Most recent ORCAPOT indicators",
+              "query": "ThreatIntelligenceIndicator\n| where SourceSystem == 'ORCAPOT Threat Intel (TAXII)'\n| sort by TimeGenerated desc"
+            },
+            {
+              "description": "ORCAPOT indicators by confidence",
+              "query": "ThreatIntelligenceIndicator\n| where SourceSystem == 'ORCAPOT Threat Intel (TAXII)'\n| summarize count() by ConfidenceScore\n| sort by ConfidenceScore desc"
+            }
+          ],
+          "availability": {
+            "status": 1,
+            "isPreview": false
+          },
+          "permissions": {
+            "resourceProvider": [
+              {
+                "provider": "Microsoft.OperationalInsights/workspaces",
+                "permissionsDisplayText": "read and write permissions are required.",
+                "providerDisplayName": "Workspace",
+                "scope": "Workspace",
+                "requiredPermissions": {
+                  "write": true,
+                  "read": true,
+                  "delete": true
+                }
+              }
+            ],
+            "customs": [
+              {
+                "name": "ORCAPOT API token",
+                "description": "An ORCAPOT API token (UUID) is required. Issue one from your ORCAPOT panel; it scopes the feed to your organisation."
+              }
+            ]
+          },
+          "instructionSteps": [
+            {
+              "description": "Microsoft Sentinel ingests ORCAPOT indicators through its built-in **Threat Intelligence - TAXII** connector. Open **Threat intelligence** (or **Data connectors** > **Threat Intelligence - TAXII**), choose **Add**, and enter the values below. The API token is sent as the Basic-auth password with an empty username.",
+              "instructions": [
+                {
+                  "type": "CopyableLabel",
+                  "parameters": {
+                    "label": "API root URL",
+                    "value": "https://orcapot.com/taxii2/api/"
+                  }
+                },
+                {
+                  "type": "CopyableLabel",
+                  "parameters": {
+                    "label": "Collection ID (all / clone / embedded / marketplace, or a UUID)",
+                    "value": "all"
+                  }
+                },
+                {
+                  "type": "CopyableLabel",
+                  "parameters": {
+                    "label": "Username (leave empty)",
+                    "value": ""
+                  }
+                }
+              ],
+              "title": "Connect ORCAPOT to Microsoft Sentinel using the TAXII connector"
+            }
+          ],
+          "id": "[variables('_uiConfigId1')]"
+        }
+      },
+      "condition": "[parameters('DeployDataConnector')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('analyticRuleObject1').analyticRuleTemplateSpecName1]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "ORCAPOT-AIbot-match_AnalyticalRules Analytics Rule with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('analyticRuleObject1').analyticRuleVersion1]",
+          "parameters": {},
+          "variables": {},
+          "resources": [
+            {
+              "type": "Microsoft.SecurityInsights/AlertRuleTemplates",
+              "name": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+              "apiVersion": "2023-02-01-preview",
+              "kind": "Scheduled",
+              "location": "[parameters('workspace-location')]",
+              "properties": {
+                "description": "Flags network traffic whose source IP matches a Threat Intelligence indicator\ningested from ORCAPOT (via the TAXII data connector). ORCAPOT indicators are\nIPs its deception traps caught behaving as automated AI agents, scanners or\nattackers, so a match means an IP known-bad in the traps is now reaching your\nenvironment.",
+                "displayName": "ORCAPOT - network traffic to an AI-bot / trap indicator",
+                "enabled": false,
+                "query": "let dt_lookBack = 1h;\nlet ioc_lookBack = 14d;\nlet OrcapotIndicators = ThreatIntelligenceIndicator\n  | where TimeGenerated >= ago(ioc_lookBack)\n  | summarize LatestIndicatorTime = arg_max(TimeGenerated, *) by IndicatorId\n  | where Active == true and ExpirationDateTime > now()\n  | where isnotempty(NetworkSourceIP) or isnotempty(NetworkIP)\n  | extend TI_ip = tostring(coalesce(NetworkSourceIP, NetworkIP));\nOrcapotIndicators\n| join kind=innerunique (\n    CommonSecurityLog\n    | where TimeGenerated >= ago(dt_lookBack)\n    | where isnotempty(SourceIP)\n    | project CommonTime = TimeGenerated, SourceIP, DestinationIP, DeviceVendor, DeviceProduct, Activity\n  ) on $left.TI_ip == $right.SourceIP\n| extend\n    IndicatorDescription = Description,\n    TimeGenerated = CommonTime\n| project TimeGenerated, TI_ip, SourceIP, DestinationIP, DeviceVendor, DeviceProduct, Activity, ConfidenceScore, IndicatorDescription, Url, SourceSystem\n| extend IPCustomEntity = SourceIP\n",
+                "queryFrequency": "PT1H",
+                "queryPeriod": "P14D",
+                "severity": "Medium",
+                "suppressionDuration": "PT1H",
+                "suppressionEnabled": false,
+                "triggerOperator": "GreaterThan",
+                "triggerThreshold": 0,
+                "status": "Available",
+                "requiredDataConnectors": [
+                  {
+                    "dataTypes": [
+                      "ThreatIntelligenceIndicator"
+                    ],
+                    "connectorId": "ThreatIntelligenceTaxii"
+                  },
+                  {
+                    "dataTypes": [
+                      "CommonSecurityLog"
+                    ],
+                    "connectorId": "SecurityEvents"
+                  }
+                ],
+                "tactics": [
+                  "CommandAndControl",
+                  "Reconnaissance"
+                ],
+                "techniques": [
+                  "T1071",
+                  "T1595"
+                ],
+                "entityMappings": [
+                  {
+                    "fieldMappings": [
+                      {
+                        "columnName": "IPCustomEntity",
+                        "identifier": "Address"
+                      }
+                    ],
+                    "entityType": "IP"
+                  },
+                  {
+                    "fieldMappings": [
+                      {
+                        "columnName": "DestinationIP",
+                        "identifier": "Address"
+                      }
+                    ],
+                    "entityType": "IP"
+                  }
+                ],
+                "incidentConfiguration": {
+                  "createIncident": true,
+                  "groupingConfiguration": {
+                    "reopenClosedIncident": false,
+                    "matchingMethod": "Selected",
+                    "lookbackDuration": "5h",
+                    "enabled": true,
+                    "groupByEntities": [
+                      "IP"
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('AnalyticsRule-', last(split(variables('analyticRuleObject1').analyticRuleId1,'/'))))]",
+              "properties": {
+                "description": "ORCAPOT Analytics Rule 1",
+                "parentId": "[variables('analyticRuleObject1').analyticRuleId1]",
+                "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+                "kind": "AnalyticsRule",
+                "version": "[variables('analyticRuleObject1').analyticRuleVersion1]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "ORCAPOT",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "ORCAPOT",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "ORCAPOT",
+                  "email": "support@orcapot.com",
+                  "tier": "Partner",
+                  "link": "https://orcapot.com"
+                }
+              }
+            }
+          ]
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+        "contentKind": "AnalyticsRule",
+        "displayName": "ORCAPOT - network traffic to an AI-bot / trap indicator",
+        "contentProductId": "[variables('analyticRuleObject1')._analyticRulecontentProductId1]",
+        "id": "[variables('analyticRuleObject1')._analyticRulecontentProductId1]",
+        "version": "[variables('analyticRuleObject1').analyticRuleVersion1]"
+      },
+      "condition": "[parameters('DeployAnalyticsRule')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentTemplates",
+      "apiVersion": "2023-04-01-preview",
+      "name": "[variables('playbookTemplateSpecName1')]",
+      "location": "[parameters('workspace-location')]",
+      "dependsOn": [
+        "[extensionResourceId(resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace')), 'Microsoft.SecurityInsights/contentPackages', variables('_solutionId'))]"
+      ],
+      "properties": {
+        "description": "ORCAPOT-Enrich-IP Playbook with template version 3.2.2",
+        "mainTemplate": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "[variables('playbookVersion1')]",
+          "parameters": {
+            "PlaybookName": {
+              "type": "string",
+              "defaultValue": "ORCAPOT-Enrich-IP",
+              "metadata": {
+                "description": "Name of the Logic App (playbook)."
+              }
+            },
+            "OrcapotBaseUrl": {
+              "type": "string",
+              "defaultValue": "https://orcapot.com",
+              "metadata": {
+                "description": "ORCAPOT base URL."
+              }
+            },
+            "ApiToken": {
+              "type": "securestring",
+              "defaultValue": "",
+              "metadata": {
+                "description": "Optional ORCAPOT API token (UUID). Leave empty to use the public enrichment endpoint."
+              }
+            }
+          },
+          "variables": {
+            "AzureSentinelConnectionName": "[[concat('azuresentinel-', parameters('PlaybookName'))]",
+            "connection-1": "[[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', variables('workspace-location-inline'), '/managedApis/azuresentinel')]",
+            "_connection-1": "[[variables('connection-1')]",
+            "workspace-location-inline": "[concat('[resourceGroup().locatio', 'n]')]",
+            "workspace-name": "[parameters('workspace')]",
+            "workspaceResourceId": "[[resourceId('microsoft.OperationalInsights/Workspaces', variables('workspace-name'))]"
+          },
+          "resources": [
+            {
+              "type": "Microsoft.Web/connections",
+              "apiVersion": "2016-06-01",
+              "name": "[[variables('AzureSentinelConnectionName')]",
+              "location": "[[variables('workspace-location-inline')]",
+              "kind": "V1",
+              "properties": {
+                "displayName": "[[variables('AzureSentinelConnectionName')]",
+                "parameterValueType": "Alternative",
+                "api": {
+                  "id": "[[variables('_connection-1')]"
+                }
+              }
+            },
+            {
+              "type": "Microsoft.Logic/workflows",
+              "apiVersion": "2019-05-01",
+              "name": "[[parameters('PlaybookName')]",
+              "location": "[[variables('workspace-location-inline')]",
+              "identity": {
+                "type": "SystemAssigned"
+              },
+              "dependsOn": [
+                "[[resourceId('Microsoft.Web/connections', variables('AzureSentinelConnectionName'))]"
+              ],
+              "properties": {
+                "state": "Enabled",
+                "definition": {
+                  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+                  "contentVersion": "1.0.0.0",
+                  "parameters": {
+                    "$connections": {
+                      "type": "Object"
+                    },
+                    "OrcapotBaseUrl": {
+                      "type": "String",
+                      "defaultValue": "[[parameters('OrcapotBaseUrl')]"
+                    },
+                    "ApiToken": {
+                      "type": "SecureString",
+                      "defaultValue": "[[parameters('ApiToken')]"
+                    }
+                  },
+                  "triggers": {
+                    "Microsoft_Sentinel_entity": {
+                      "type": "ApiConnectionWebhook",
+                      "inputs": {
+                        "body": {
+                          "callback_url": "@{listCallbackUrl()}"
+                        },
+                        "host": {
+                          "connection": {
+                            "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                          }
+                        },
+                        "path": "/entity/@{encodeURIComponent('IP')}"
+                      }
+                    }
+                  },
+                  "actions": {
+                    "Initialize_IP": {
+                      "type": "InitializeVariable",
+                      "inputs": {
+                        "variables": [
+                          {
+                            "name": "IPAddress",
+                            "type": "string",
+                            "value": "@{triggerBody()?['Entity']?['properties']?['Address']}"
+                          }
+                        ]
+                      }
+                    },
+                    "Enrich_IP_via_ORCAPOT": {
+                      "type": "Http",
+                      "runAfter": {
+                        "Initialize_IP": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": {
+                        "method": "GET",
+                        "uri": "@{parameters('OrcapotBaseUrl')}@{if(empty(parameters('ApiToken')), '/api/v1/public/ip/', '/api/v1/ip/')}@{variables('IPAddress')}",
+                        "headers": {
+                          "Accept": "application/json",
+                          "X-API-Token": "@parameters('ApiToken')"
+                        }
+                      }
+                    },
+                    "Parse_enrichment": {
+                      "type": "ParseJson",
+                      "runAfter": {
+                        "Enrich_IP_via_ORCAPOT": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": {
+                        "content": "@body('Enrich_IP_via_ORCAPOT')",
+                        "schema": {
+                          "type": "object",
+                          "properties": {
+                            "ip": {
+                              "type": "string"
+                            },
+                            "in_aibot_feed": {
+                              "type": "boolean"
+                            },
+                            "ai_bot": {
+                              "type": "boolean"
+                            },
+                            "classification": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "tor": {
+                              "type": "boolean"
+                            },
+                            "vpn": {
+                              "type": "boolean"
+                            },
+                            "proxy": {
+                              "type": "boolean"
+                            },
+                            "datacenter": {
+                              "type": "boolean"
+                            },
+                            "asn": {
+                              "type": "integer"
+                            },
+                            "as_org": {
+                              "type": "string"
+                            },
+                            "country": {
+                              "type": "string"
+                            },
+                            "verdict": {
+                              "type": "string"
+                            },
+                            "score": {
+                              "type": "integer"
+                            },
+                            "hit_your_pots": {
+                              "type": "boolean"
+                            },
+                            "pot_hits": {
+                              "type": "integer"
+                            },
+                            "techniques": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "Map_severity": {
+                      "type": "Compose",
+                      "runAfter": {
+                        "Parse_enrichment": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": "@if(equals(body('Parse_enrichment')?['verdict'], 'malicious'), 'High', if(equals(body('Parse_enrichment')?['verdict'], 'suspicious'), 'Medium', if(equals(body('Parse_enrichment')?['verdict'], 'clean'), 'Informational', 'None')))"
+                    },
+                    "Add_comment_to_incident": {
+                      "type": "ApiConnection",
+                      "runAfter": {
+                        "Map_severity": [
+                          "Succeeded"
+                        ]
+                      },
+                      "inputs": {
+                        "host": {
+                          "connection": {
+                            "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                          }
+                        },
+                        "method": "put",
+                        "path": "/Incidents/Comment",
+                        "body": {
+                          "incidentArmId": "@triggerBody()?['IncidentArmID']",
+                          "message": "<h3>ORCAPOT enrichment for @{variables('IPAddress')}</h3><ul><li><b>Verdict:</b> @{body('Parse_enrichment')?['verdict']} (suggested severity @{outputs('Map_severity')})</li><li><b>Score:</b> @{body('Parse_enrichment')?['score']}/10</li><li><b>AI bot:</b> @{body('Parse_enrichment')?['ai_bot']} &nbsp; <b>In AI-bot feed:</b> @{body('Parse_enrichment')?['in_aibot_feed']}</li><li><b>Classification:</b> @{join(body('Parse_enrichment')?['classification'], ', ')}</li><li><b>ASN:</b> @{body('Parse_enrichment')?['asn']} (@{body('Parse_enrichment')?['as_org']}) &nbsp; <b>Country:</b> @{body('Parse_enrichment')?['country']}</li><li><b>Hit your traps:</b> @{body('Parse_enrichment')?['hit_your_pots']} &nbsp; <b>Requests:</b> @{body('Parse_enrichment')?['pot_hits']}</li><li><b>ATT&CK techniques:</b> @{join(coalesce(body('Parse_enrichment')?['techniques'], json('[]')), ', ')}</li></ul><p><i>Source: ORCAPOT deception traps</i></p>"
+                        }
+                      }
+                    }
+                  }
+                },
+                "parameters": {
+                  "$connections": {
+                    "value": {
+                      "azuresentinel": {
+                        "connectionId": "[[resourceId('Microsoft.Web/connections', variables('AzureSentinelConnectionName'))]",
+                        "connectionName": "[[variables('AzureSentinelConnectionName')]",
+                        "id": "[[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', variables('workspace-location-inline'), '/managedApis/azuresentinel')]",
+                        "connectionProperties": {
+                          "authentication": {
+                            "type": "ManagedServiceIdentity"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "tags": {
+                "hidden-SentinelWorkspaceId": "[[variables('workspaceResourceId')]"
+              }
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces/providers/metadata",
+              "apiVersion": "2022-01-01-preview",
+              "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/',concat('Playbook-', last(split(variables('playbookId1'),'/'))))]",
+              "properties": {
+                "parentId": "[variables('playbookId1')]",
+                "contentId": "[variables('_playbookContentId1')]",
+                "kind": "Playbook",
+                "version": "[variables('playbookVersion1')]",
+                "source": {
+                  "kind": "Solution",
+                  "name": "ORCAPOT",
+                  "sourceId": "[variables('_solutionId')]"
+                },
+                "author": {
+                  "name": "ORCAPOT",
+                  "email": "[variables('_email')]"
+                },
+                "support": {
+                  "name": "ORCAPOT",
+                  "email": "support@orcapot.com",
+                  "tier": "Partner",
+                  "link": "https://orcapot.com"
+                }
+              }
+            }
+          ],
+          "metadata": {
+            "title": "ORCAPOT - Enrich IP",
+            "description": "Enriches an IP entity with ORCAPOT trap intelligence (AI-bot / Tor / VPN / datacenter, ASN, country, verdict, score, and per-tenant trap context with a token) and posts the result as an incident comment.",
+            "prerequisites": "An ORCAPOT API token is optional: without it the playbook uses the public enrichment endpoint; with it, it uses the per-tenant endpoint.",
+            "postDeployment": "Grant the playbook's managed identity the Microsoft Sentinel Responder role, then attach it to an automation rule or run it on-demand from an IP entity.",
+            "lastUpdateTime": "2027-01-01T23:36:27.485Z",
+            "releaseNotes": {
+              "version": "1.0",
+              "title": "[variables('blanks')]",
+              "notes": [
+                "Initial version"
+              ]
+            }
+          }
+        },
+        "packageKind": "Solution",
+        "packageVersion": "[variables('_solutionVersion')]",
+        "packageName": "[variables('_solutionName')]",
+        "packageId": "[variables('_solutionId')]",
+        "contentSchemaVersion": "3.0.0",
+        "contentId": "[variables('_playbookContentId1')]",
+        "contentKind": "Playbook",
+        "displayName": "ORCAPOT-Enrich-IP",
+        "contentProductId": "[variables('_playbookcontentProductId1')]",
+        "id": "[variables('_playbookcontentProductId1')]",
+        "version": "[variables('playbookVersion1')]"
+      },
+      "condition": "[parameters('DeployPlaybook')]"
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/contentPackages",
+      "apiVersion": "2023-04-01-preview",
+      "location": "[parameters('workspace-location')]",
+      "properties": {
+        "version": "3.2.2",
+        "kind": "Solution",
+        "contentSchemaVersion": "3.0.0",
+        "displayName": "ORCAPOT",
+        "publisherDisplayName": "ORCAPOT",
+        "descriptionHtml": "<p><strong>Note:</strong> Please refer to the following before installing the solution:</p>\n<p>• Review the solution <a href=\"https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/ORCAPOT/ReleaseNotes.md\">Release Notes</a></p>\n<p>• There may be <a href=\"https://aka.ms/sentinelsolutionsknownissues\">known issues</a> pertaining to this Solution, please refer to them before installing.</p>\n<p>The <strong>ORCAPOT</strong> solution brings deception-trap threat intelligence into Microsoft Sentinel. ORCAPOT runs traps that catch automated AI agents, scanners and attackers; this solution ingests the resulting STIX 2.1 indicators through Sentinel's built-in <strong>Threat Intelligence - TAXII</strong> connector, raises an incident when a network source IP matches an ingested indicator, and enriches IP entities on demand (verdict, score, AI-bot / Tor / VPN / datacenter, ASN, country, and per-tenant trap context). No custom ingestion code runs.</p>\n<p><strong>Data connector:</strong> the native Threat Intelligence - TAXII connector, pointed at the live ORCAPOT TAXII 2.1 server.</p>\n<p><strong>Analytics rule:</strong> scheduled match of CommonSecurityLog source IPs against ingested ORCAPOT indicators.</p>\n<p><strong>Playbook:</strong> ORCAPOT-Enrich-IP enriches an IP entity and comments on the incident. The enrichment endpoint is pending deployment on the ORCAPOT side; the connector and analytics rule work standalone today.</p>\n<p><strong>Data Connectors:</strong> 1, <strong>Analytic Rules:</strong> 1, <strong>Playbooks:</strong> 1</p>\n<p><a href=\"https://aka.ms/azuresentinel\">Learn more about Microsoft Sentinel</a> | <a href=\"https://aka.ms/azuresentinelsolutionsdoc\">Learn more about Solutions</a></p>\n",
+        "contentKind": "Solution",
+        "contentProductId": "[variables('_solutioncontentProductId')]",
+        "id": "[variables('_solutioncontentProductId')]",
+        "icon": "<img src=\"https://raw.githubusercontent.com/Azure/Azure-Sentinel/master/Logos/orcapot.svg\" width=\"75px\" height=\"75px\">",
+        "contentId": "[variables('_solutionId')]",
+        "parentId": "[variables('_solutionId')]",
+        "source": {
+          "kind": "Solution",
+          "name": "ORCAPOT",
+          "sourceId": "[variables('_solutionId')]"
+        },
+        "author": {
+          "name": "ORCAPOT",
+          "email": "[variables('_email')]"
+        },
+        "support": {
+          "name": "ORCAPOT",
+          "email": "support@orcapot.com",
+          "tier": "Partner",
+          "link": "https://orcapot.com"
+        },
+        "dependencies": {
+          "operator": "AND",
+          "criteria": [
+            {
+              "kind": "DataConnector",
+              "contentId": "[variables('_dataConnectorContentId1')]",
+              "version": "[variables('dataConnectorVersion1')]"
+            },
+            {
+              "kind": "AnalyticsRule",
+              "contentId": "[variables('analyticRuleObject1')._analyticRulecontentId1]",
+              "version": "[variables('analyticRuleObject1').analyticRuleVersion1]"
+            },
+            {
+              "kind": "Playbook",
+              "contentId": "[variables('_ORCAPOT-Enrich-IP')]",
+              "version": "[variables('playbookVersion1')]"
+            }
+          ]
+        },
+        "firstPublishDate": "2027-01-01",
+        "providers": [
+          "ORCAPOT"
+        ],
+        "categories": {
+          "domains": [
+            "Security - Threat Intelligence"
+          ]
+        }
+      },
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/', variables('_solutionId'))]"
+    }
+  ],
+  "outputs": {}
+}
