@@ -1,0 +1,52 @@
+id: 6155d910-f20c-4615-98c2-87653a69c451
+kind: Scheduled
+name: SAP BTP - Direct user creation (provisioning bypass)
+description: |
+  Identifies user creation associated with a user actor that may fall outside the expected provisioning process.
+  Review the actor and target user against your provisioning policy to rule out unauthorized account creation.
+severity: Low
+status: Available
+requiredDataConnectors:
+  - connectorId: SAPBTPAuditEvents
+    dataTypes:
+      - SAPBTPAuditLog_CL
+queryFrequency: 15m
+queryPeriod: 15m
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Persistence
+relevantTechniques:
+  - T1136.003
+query: |
+  SAPBTPAuditLog_CL
+  | where Message.object has "scim user" or Message.object.type == "users"
+  | where UserName startswith "user/"
+  | extend ObjectId = parse_json(tostring(Message.object.id))
+  | where ObjectId.crudType == "CREATE"
+  | mv-apply Attribute = Message.attributes on (
+      summarize NamedTargetUser = take_anyif(tostring(Attribute.["new"]), tostring(Attribute.name) == "userName" and isnotempty(tostring(Attribute.["new"])))
+  )
+  | extend TargetUser = coalesce(NamedTargetUser, tostring(parse_json(tostring(Message.attributes[0].new)).userName)), Actor = substring(UserName, 5)
+  | project TimeGenerated, UpdatedOn, Actor, TargetUser, Tenant, SubaccountName, SpaceId, CloudApp = "SAP BTP"
+  | extend ActorAccount = replace_regex(Actor, @"^[^/@]+/([^/@]+@[^/@]+)$", @"\1")
+  | extend AccountName = tostring(split(ActorAccount, "@")[0]), UPNSuffix = tostring(split(ActorAccount, "@")[1])
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountName
+      - identifier: UPNSuffix
+        columnName: UPNSuffix
+  - entityType: CloudApplication
+    fieldMappings:
+      - identifier: Name
+        columnName: CloudApp
+customDetails:
+  Actor: Actor
+  TargetUser: TargetUser
+  Tenant: Tenant
+  SubaccountName: SubaccountName
+version: 1.0.2

@@ -1,0 +1,94 @@
+id: 0a43b2b2-f266-4d8d-960e-5d95e69d087f
+kind: Scheduled
+name: SAP BTP - Destination or token-service URL changed
+description: |
+  Identifies changes to SAP BTP destination or token-service URLs that could redirect connections or credential exchange.
+  Review accompanying authentication and credential property changes and correlate the actor with other security alerts, such as a compromised account.
+  A change alone does not establish that it was unauthorized or that data was exfiltrated.
+severity: Low
+status: Available
+requiredDataConnectors:
+  - connectorId: SAPBTPAuditEvents
+    dataTypes:
+      - SAPBTPAuditLog_CL
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Exfiltration
+relevantTechniques:
+  - T1567
+query: |
+  SAPBTPAuditLog_CL
+  | where Message.object contains "UPDATE from com.sap.cloud.cf.destinations" and Message.status == "END"
+  | mv-apply Attribute = Message.attributes on (
+      summarize
+          DestinationName = take_anyif(tostring(Attribute.name), isnotempty(tostring(Attribute.["old"])) and isnotempty(tostring(Attribute.["new"]))),
+          OldDestinationJson = take_anyif(tostring(Attribute.["old"]), isnotempty(tostring(Attribute.["old"])) and isnotempty(tostring(Attribute.["new"]))),
+          NewDestinationJson = take_anyif(tostring(Attribute.["new"]), isnotempty(tostring(Attribute.["old"])) and isnotempty(tostring(Attribute.["new"]))),
+          ChangedPropertyKeys = take_anyif(tostring(Attribute.["new"]), tostring(Attribute.name) == "changedConfigurationPropertyKeys")
+  )
+  | mv-apply PropertyKey = split(ChangedPropertyKeys, ",") on (
+      extend PropertyName = trim(@"\s+", tostring(PropertyKey))
+      | extend NormalizedPropertyName = replace_regex(tolower(PropertyName), @"^url\.(headers|queries)\.", "")
+      | summarize TokenServiceURLChangeCount = countif(PropertyName =~ "tokenServiceURL"),
+          SecurityPropertyKeys = make_set_if(PropertyName, NormalizedPropertyName in (
+          "tokenserviceurl", "tokenserviceurltype", "clientid", "clientsecret", "clientkey",
+          "tokenserviceuser", "tokenservicepassword", "user", "password",
+          "apikey", "api-key", "api_key", "x-api-key", "x-apikey", "x-applicationkey", "applicationkey", "irpa-api-key"
+      ))
+  )
+  | extend OldDestination = parse_json(OldDestinationJson), NewDestination = parse_json(NewDestinationJson)
+  | extend
+      SecurityPropertyKeys = strcat_array(SecurityPropertyKeys, ", "),
+      OldURL = tostring(OldDestination.URL),
+      NewURL = tostring(NewDestination.URL),
+      OldAuthentication = tostring(OldDestination.Authentication),
+      NewAuthentication = tostring(NewDestination.Authentication),
+      OldProxyType = tostring(OldDestination.ProxyType),
+      NewProxyType = tostring(NewDestination.ProxyType),
+      URLChanged = tostring(OldDestination.URL) != tostring(NewDestination.URL),
+      TokenServiceURLChanged = TokenServiceURLChangeCount > 0,
+      AuthenticationChanged = tostring(OldDestination.Authentication) != tostring(NewDestination.Authentication),
+      ProxyTypeChanged = tostring(OldDestination.ProxyType) != tostring(NewDestination.ProxyType),
+      ProxyProtocolChanged = tostring(OldDestination.ProxyProtocol) != tostring(NewDestination.ProxyProtocol)
+  | where URLChanged or TokenServiceURLChanged
+  | project TimeGenerated, UpdatedOn, UserName, DestinationName, ChangedPropertyKeys, SecurityPropertyKeys, OldURL, NewURL, OldAuthentication, NewAuthentication, OldProxyType, NewProxyType, URLChanged, TokenServiceURLChanged, AuthenticationChanged, ProxyTypeChanged, ProxyProtocolChanged, Tenant, SubaccountName, CloudApp = "SAP BTP"
+  | extend AccountName = tostring(split(UserName, "@")[0]), UPNSuffix = tostring(split(UserName, "@")[1])
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountName
+      - identifier: UPNSuffix
+        columnName: UPNSuffix
+  - entityType: CloudApplication
+    fieldMappings:
+      - identifier: Name
+        columnName: CloudApp
+customDetails:
+  DestinationName: DestinationName
+  ChangedPropertyKeys: ChangedPropertyKeys
+  SecurityPropertyKeys: SecurityPropertyKeys
+  OldURL: OldURL
+  NewURL: NewURL
+  OldAuthentication: OldAuthentication
+  NewAuthentication: NewAuthentication
+  OldProxyType: OldProxyType
+  NewProxyType: NewProxyType
+  URLChanged: URLChanged
+  TokenServiceURLChanged: TokenServiceURLChanged
+  AuthenticationChanged: AuthenticationChanged
+  ProxyTypeChanged: ProxyTypeChanged
+  ProxyProtocolChanged: ProxyProtocolChanged
+  Tenant: Tenant
+  SubaccountName: SubaccountName
+alertDetailsOverride:
+  alertDisplayNameFormat: 'SAP BTP destination {{DestinationName}} or token-service URL changed'
+  alertDescriptionFormat: |
+    Destination or token-service URL changed by {{UserName}}. Changed properties: {{ChangedPropertyKeys}}.
+    Review the old and new settings and correlate the actor with other security alerts. This alert does not confirm unauthorized activity or data exfiltration.
+version: 1.0.4

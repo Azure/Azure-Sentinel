@@ -1,0 +1,54 @@
+id: dad2b53e-e7e3-4aa0-b665-64699a9169e8
+kind: Scheduled
+name: SAP BTP - Direct role collection assignment (provisioning bypass)
+description: |
+  Identifies role collection assignments associated with a user actor that may fall outside the expected provisioning process.
+  Review the actor, target user, and role collection against your provisioning policy to rule out unauthorized assignments.
+severity: Low
+status: Available
+requiredDataConnectors:
+  - connectorId: SAPBTPAuditEvents
+    dataTypes:
+      - SAPBTPAuditLog_CL
+queryFrequency: 15m
+queryPeriod: 15m
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Persistence
+  - PrivilegeEscalation
+relevantTechniques:
+  - T1098.003
+query: |
+  SAPBTPAuditLog_CL
+  | where Message.object has "xs_rolecollection2user"
+  | where UserName startswith "user/"
+  | extend ObjectId = parse_json(tostring(Message.object.id))
+  | where ObjectId.crudType == "CREATE"
+  | extend
+      RoleCollection = tostring(ObjectId.rolecollection_name),
+      TargetUserId = tostring(ObjectId.user_id),
+      Actor = substring(UserName, 5)
+  | project TimeGenerated, UpdatedOn, Actor, TargetUserId, RoleCollection, Tenant, SubaccountName, SpaceId, CloudApp = "SAP BTP"
+  | extend ActorAccount = replace_regex(Actor, @"^[^/@]+/([^/@]+@[^/@]+)$", @"\1")
+  | extend AccountName = tostring(split(ActorAccount, "@")[0]), UPNSuffix = tostring(split(ActorAccount, "@")[1])
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountName
+      - identifier: UPNSuffix
+        columnName: UPNSuffix
+  - entityType: CloudApplication
+    fieldMappings:
+      - identifier: Name
+        columnName: CloudApp
+customDetails:
+  Actor: Actor
+  TargetUserId: TargetUserId
+  RoleCollection: RoleCollection
+  Tenant: Tenant
+  SubaccountName: SubaccountName
+version: 1.0.4

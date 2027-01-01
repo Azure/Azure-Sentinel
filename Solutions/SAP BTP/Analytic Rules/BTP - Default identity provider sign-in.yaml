@@ -1,0 +1,73 @@
+id: 062a44bc-eefd-4493-acf5-284de7210f0c
+kind: Scheduled
+name: SAP BTP - Default identity provider sign-in (corporate IdP bypass)
+description: |
+  Identifies successful authentications correlated with nearby tokens issued for the same user and tenant using the default identity provider.
+  Where a corporate identity provider is expected, review the activity against your identity policy and authorized emergency access.
+  The correlation alone does not establish that the authentication bypassed the corporate identity provider.
+severity: Low
+status: InPreview
+requiredDataConnectors:
+  - connectorId: SAPBTPAuditEvents
+    dataTypes:
+      - SAPBTPAuditLog_CL
+queryFrequency: 1h
+queryPeriod: 2h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - InitialAccess
+relevantTechniques:
+  - T1078.004
+query: |
+  let AuthenticationEvents = SAPBTPAuditLog_CL
+  | where TimeGenerated > ago(2h) and Category == "audit.security-events"
+  | where Message has "UserAuthenticationSuccess"
+  | extend EventMessage = tostring(parse_json(tostring(Message.data)).message)
+  | extend Actor = extract(@"UserAuthenticationSuccess \('([^']+)'\)", 1, EventMessage),
+      UserId = extract(@"principal=([a-fA-F0-9-]+)", 1, EventMessage),
+      EventId = coalesce(MessageUuid, tostring(Message.uuid))
+  | where isnotempty(Actor) and isnotempty(UserId) and isnotempty(Tenant) and isnotempty(EventId)
+  | project TimeGenerated, UpdatedOn, EventId, Actor, UserId, Tenant, SubaccountName, SpaceId;
+  let DefaultProviderTokens = SAPBTPAuditLog_CL
+  | where TimeGenerated > ago(2h) and Category == "audit.security-events"
+  | where Message has "TokenIssuedEvent"
+  | extend EventMessage = tostring(parse_json(tostring(Message.data)).message)
+  | extend IdentityProvider = extract(@'"origin"\s*:\s*"([^"]+)"', 1, EventMessage),
+      UserId = extract(@'"user_id"\s*:\s*"([^"]+)"', 1, EventMessage),
+      TokenGrantType = extract(@'"grant_type"\s*:\s*"([^"]+)"', 1, EventMessage),
+      TokenClientId = extract(@'"client_id"\s*:\s*"([^"]+)"', 1, EventMessage)
+  | where IdentityProvider == "sap.default" and isnotempty(UserId) and isnotempty(Tenant)
+  | project Tenant, UserId, TokenTime = UpdatedOn, TokenIngestionTime = TimeGenerated, IdentityProvider, TokenGrantType, TokenClientId;
+  AuthenticationEvents
+  | join kind=inner DefaultProviderTokens on Tenant, UserId
+  | where abs(datetime_diff("second", UpdatedOn, TokenTime)) <= 300
+  | where TimeGenerated > ago(1h) or TokenIngestionTime > ago(1h)
+  | extend TimeDifference = abs(datetime_diff("second", UpdatedOn, TokenTime))
+  | summarize arg_min(TimeDifference, *) by EventId
+  | extend ActorAccount = replace_regex(Actor, @"^[^/@]+/([^/@]+@[^/@]+)$", @"\1")
+  | extend AccountName = tostring(split(ActorAccount, "@")[0]), UPNSuffix = tostring(split(ActorAccount, "@")[1])
+  | project TimeGenerated, UpdatedOn, Actor, UserId, IdentityProvider, TokenTime, TokenGrantType, TokenClientId, Tenant, SubaccountName, SpaceId, AccountName, UPNSuffix, CloudApp = "SAP BTP"
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountName
+      - identifier: UPNSuffix
+        columnName: UPNSuffix
+  - entityType: CloudApplication
+    fieldMappings:
+      - identifier: Name
+        columnName: CloudApp
+customDetails:
+  Actor: Actor
+  UserId: UserId
+  IdentityProvider: IdentityProvider
+  TokenTime: TokenTime
+  TokenGrantType: TokenGrantType
+  TokenClientId: TokenClientId
+  Tenant: Tenant
+  SubaccountName: SubaccountName
+version: 1.0.0
