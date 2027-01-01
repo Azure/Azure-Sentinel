@@ -1,0 +1,49 @@
+id: b9c65b46-bab6-44da-aca6-f5f043976db2
+name: Siegeless - Brute force against a server from an internet address
+description: |
+  A public address failed to sign in to a server twenty or more times within an hour over remote desktop or the
+  network. Servers reachable from the internet, including Azure Arc servers in other clouds or on premises, are
+  scanned constantly; a burst like this often comes before a successful break-in. Block the address and close
+  the port to the internet.
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: SecurityEvents
+    dataTypes:
+      - SecurityEvent
+  - connectorId: WindowsSecurityEvents
+    dataTypes:
+      - SecurityEvent
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - CredentialAccess
+  - InitialAccess
+relevantTechniques:
+  - T1110.001
+  - T1133
+query: |
+  let threshold = 20;
+  SecurityEvent
+  | where TimeGenerated > ago(1h)
+  | where EventID == 4625
+  | where LogonType in (3, 10)
+  | extend IPAddress = trim_start(@"::ffff:", IpAddress)
+  | where IPAddress matches regex @"^\d{1,3}(\.\d{1,3}){3}$"
+  | where not(ipv4_is_private(IPAddress)) and not(ipv4_is_in_range(IPAddress, "127.0.0.0/8")) and not(ipv4_is_in_range(IPAddress, "169.254.0.0/16"))
+  | summarize StartTime = min(TimeGenerated), EndTime = max(TimeGenerated), Failures = count(), Accounts = make_set(TargetUserName, 20) by IPAddress, Computer
+  | where Failures >= threshold
+  | extend HostName = Computer
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPAddress
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: HostName
+version: 1.0.0
+kind: Scheduled

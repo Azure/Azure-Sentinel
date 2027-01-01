@@ -1,0 +1,46 @@
+id: ab6d5a80-34be-476f-a674-696c8a499a24
+name: Siegeless - Many RC4 service tickets requested by one account (Kerberoasting)
+description: |
+  One account requested Kerberos service tickets with the weak RC4 encryption for five or more different service
+  accounts within an hour. Kerberoasting cracks those tickets offline to recover the service accounts' passwords.
+  Needs "Audit Kerberos Service Ticket Operations" on domain controllers.
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: SecurityEvents
+    dataTypes:
+      - SecurityEvent
+  - connectorId: WindowsSecurityEvents
+    dataTypes:
+      - SecurityEvent
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - CredentialAccess
+relevantTechniques:
+  - T1558.003
+query: |
+  let threshold = 5;
+  SecurityEvent
+  | where TimeGenerated > ago(1h)
+  | where EventID == 4769
+  | extend EncryptionType = extract(@"TicketEncryptionType"">([^<]+)<", 1, EventData), Result = extract(@"Status"">([^<]+)<", 1, EventData)
+  | where EncryptionType =~ "0x17" and (isempty(Result) or Result =~ "0x0")
+  | where not(ServiceName endswith "$") and ServiceName !~ "krbtgt"
+  | extend Requester = tostring(split(TargetUserName, "@")[0]), IPAddress = trim_start(@"::ffff:", IpAddress)
+  | summarize StartTime = min(TimeGenerated), EndTime = max(TimeGenerated), Services = dcount(ServiceName), ServiceNames = make_set(ServiceName, 20), IPAddresses = make_set(IPAddress, 5) by Requester, TargetDomainName
+  | where Services >= threshold
+  | extend AccountName = Requester, IPAddress = tostring(IPAddresses[0])
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountName
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPAddress
+version: 1.0.0
+kind: Scheduled

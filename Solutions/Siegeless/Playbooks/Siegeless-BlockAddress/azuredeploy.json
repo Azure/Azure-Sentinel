@@ -1,0 +1,989 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "title": "Siegeless - Block an address",
+    "description": "Run from a Microsoft Sentinel incident: adds the incident's public IPv4 addresses to a Microsoft Entra Conditional Access named location that you use to block sign-ins, then comments on the incident with what it did. It never adds a private, reserved or other special-purpose address, an address inside a trusted named location or a range you protect, or more addresses than you allow in one run, and it keeps every range already in the location.",
+    "prerequisites": "Microsoft Sentinel, and Microsoft Entra ID P1 or P2 for Conditional Access. An IP named location that is not marked as trusted, used by a Conditional Access policy that blocks access from it; its ID goes in the NamedLocationId parameter.",
+    "postDeployment": [
+      "Run Grant-SiegelessPlaybookPermissions.ps1 as a Global Administrator or Privileged Role Administrator to give the playbook's managed identity the Microsoft Graph application permissions Policy.Read.All and Policy.ReadWrite.ConditionalAccess, and the Microsoft Sentinel Responder role on the workspace's resource group.",
+      "List your own public ranges (offices, VPN and proxy egress) in the ProtectedRanges parameter, or mark them as a trusted named location: the playbook never adds an address inside them.",
+      "Make sure a Conditional Access policy blocks access from the named location. An address in the location blocks nothing until a policy uses the location."
+    ],
+    "lastUpdateTime": "2026-12-31T00:00:00.000Z",
+    "entities": [
+      "Ip"
+    ],
+    "tags": [
+      "Remediation",
+      "Identity"
+    ],
+    "support": {
+      "tier": "Partner"
+    },
+    "author": {
+      "name": "Byte Logic Group"
+    },
+    "releaseNotes": [
+      {
+        "version": "1.0.0",
+        "title": "Siegeless - Block an address",
+        "notes": [
+          "Initial version"
+        ]
+      }
+    ],
+    "comments": "Run from a Microsoft Sentinel incident: adds the incident's public IPv4 addresses to a Microsoft Entra Conditional Access named location that you use to block sign-ins, then comments on the incident with what it did. It never adds a private, reserved or other special-purpose address, an address inside a trusted named location or a range you protect, or more addresses than you allow in one run, and it keeps every range already in the location."
+  },
+  "parameters": {
+    "PlaybookName": {
+      "defaultValue": "Siegeless-BlockAddress",
+      "type": "string"
+    },
+    "NamedLocationId": {
+      "type": "string",
+      "metadata": {
+        "description": "The ID of the IP named location in Microsoft Entra Conditional Access that the playbook adds addresses to. It must not be marked as trusted. Use it in a Conditional Access policy that blocks access from it."
+      }
+    },
+    "ProtectedRanges": {
+      "defaultValue": "",
+      "type": "string",
+      "metadata": {
+        "description": "IPv4 addresses or ranges in CIDR notation, separated by commas, that the playbook never adds, such as your offices and VPN egress. Ranges in named locations marked as trusted are protected as well."
+      }
+    },
+    "MaxNewAddresses": {
+      "defaultValue": 25,
+      "type": "int",
+      "minValue": 1,
+      "maxValue": 100,
+      "metadata": {
+        "description": "The most new addresses one run adds to the named location."
+      }
+    }
+  },
+  "variables": {
+    "SentinelConnectionName": "[concat('MicrosoftSentinel-', parameters('PlaybookName'))]",
+    "GraphAudience": "https://graph.microsoft.com"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Web/connections",
+      "apiVersion": "2016-06-01",
+      "name": "[variables('SentinelConnectionName')]",
+      "location": "[resourceGroup().location]",
+      "kind": "V1",
+      "properties": {
+        "displayName": "[variables('SentinelConnectionName')]",
+        "customParameterValues": {},
+        "parameterValueType": "Alternative",
+        "api": {
+          "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/azuresentinel')]"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Logic/workflows",
+      "apiVersion": "2019-05-01",
+      "name": "[parameters('PlaybookName')]",
+      "location": "[resourceGroup().location]",
+      "identity": {
+        "type": "SystemAssigned"
+      },
+      "tags": {
+        "hidden-SentinelTemplateName": "Siegeless-BlockAddress",
+        "hidden-SentinelTemplateVersion": "1.0"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/connections', variables('SentinelConnectionName'))]"
+      ],
+      "properties": {
+        "state": "Enabled",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "NamedLocationId": {
+              "defaultValue": "",
+              "type": "String"
+            },
+            "ProtectedRanges": {
+              "defaultValue": "",
+              "type": "String"
+            },
+            "MaxNewAddresses": {
+              "defaultValue": 25,
+              "type": "Int"
+            },
+            "GraphAudience": {
+              "defaultValue": "https://graph.microsoft.com",
+              "type": "String"
+            }
+          },
+          "triggers": {
+            "Microsoft_Sentinel_incident": {
+              "type": "ApiConnectionWebhook",
+              "inputs": {
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                  }
+                },
+                "body": {
+                  "callback_url": "@{listCallbackUrl()}"
+                },
+                "path": "/incident-creation"
+              },
+              "runtimeConfiguration": {
+                "concurrency": {
+                  "runs": 1
+                }
+              }
+            }
+          },
+          "actions": {
+            "Initialize_Results": {
+              "runAfter": {},
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "Results",
+                    "type": "array",
+                    "value": []
+                  }
+                ]
+              }
+            },
+            "Initialize_NewRanges": {
+              "runAfter": {
+                "Initialize_Results": [
+                  "Succeeded"
+                ]
+              },
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "NewRanges",
+                    "type": "array",
+                    "value": []
+                  }
+                ]
+              }
+            },
+            "Initialize_PatchRanges": {
+              "runAfter": {
+                "Initialize_NewRanges": [
+                  "Succeeded"
+                ]
+              },
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "PatchRanges",
+                    "type": "array",
+                    "value": []
+                  }
+                ]
+              }
+            },
+            "Initialize_Decision": {
+              "runAfter": {
+                "Initialize_PatchRanges": [
+                  "Succeeded"
+                ]
+              },
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "Decision",
+                    "type": "string",
+                    "value": ""
+                  }
+                ]
+              }
+            },
+            "Initialize_ReservedRanges": {
+              "runAfter": {
+                "Initialize_Decision": [
+                  "Succeeded"
+                ]
+              },
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "ReservedRanges",
+                    "type": "array",
+                    "value": [
+                      "0.0.0.0/8",
+                      "10.0.0.0/8",
+                      "100.64.0.0/10",
+                      "127.0.0.0/8",
+                      "169.254.0.0/16",
+                      "172.16.0.0/12",
+                      "192.0.0.0/24",
+                      "192.0.2.0/24",
+                      "192.88.99.0/24",
+                      "192.168.0.0/16",
+                      "198.18.0.0/15",
+                      "198.51.100.0/24",
+                      "203.0.113.0/24",
+                      "224.0.0.0/4",
+                      "240.0.0.0/4"
+                    ]
+                  }
+                ]
+              }
+            },
+            "Initialize_ProtectedRanges": {
+              "runAfter": {
+                "Initialize_ReservedRanges": [
+                  "Succeeded"
+                ]
+              },
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "ProtectedRanges",
+                    "type": "array",
+                    "value": "@union(variables('ReservedRanges'), split(parameters('ProtectedRanges'), ','))"
+                  }
+                ]
+              }
+            },
+            "Initialize_PowersOfTwo": {
+              "runAfter": {
+                "Initialize_ProtectedRanges": [
+                  "Succeeded"
+                ]
+              },
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "PowersOfTwo",
+                    "type": "array",
+                    "value": [
+                      1,
+                      2,
+                      4,
+                      8,
+                      16,
+                      32,
+                      64,
+                      128,
+                      256,
+                      512,
+                      1024,
+                      2048,
+                      4096,
+                      8192,
+                      16384,
+                      32768,
+                      65536,
+                      131072,
+                      262144,
+                      524288,
+                      1048576,
+                      2097152,
+                      4194304,
+                      8388608,
+                      16777216,
+                      33554432,
+                      67108864,
+                      134217728,
+                      268435456,
+                      536870912,
+                      1073741824,
+                      2147483648,
+                      4294967296
+                    ]
+                  }
+                ]
+              }
+            },
+            "Entities_-_Get_IPs": {
+              "runAfter": {
+                "Initialize_PowersOfTwo": [
+                  "Succeeded"
+                ]
+              },
+              "type": "ApiConnection",
+              "inputs": {
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                  }
+                },
+                "method": "post",
+                "body": "@triggerBody()?['object']?['properties']?['relatedEntities']",
+                "path": "/entities/ip"
+              }
+            },
+            "Get_target_location": {
+              "runAfter": {
+                "Entities_-_Get_IPs": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Http",
+              "inputs": {
+                "method": "GET",
+                "uri": "@{concat('https://graph.microsoft.com/v1.0/identity/conditionalAccess/namedLocations/', encodeUriComponent(parameters('NamedLocationId')))}",
+                "authentication": {
+                  "type": "ManagedServiceIdentity",
+                  "audience": "@parameters('GraphAudience')"
+                }
+              }
+            },
+            "Get_named_locations": {
+              "runAfter": {
+                "Get_target_location": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Http",
+              "inputs": {
+                "method": "GET",
+                "uri": "https://graph.microsoft.com/v1.0/identity/conditionalAccess/namedLocations?$top=200",
+                "authentication": {
+                  "type": "ManagedServiceIdentity",
+                  "audience": "@parameters('GraphAudience')"
+                }
+              }
+            },
+            "Input_addresses": {
+              "runAfter": {
+                "Get_named_locations": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Compose",
+              "inputs": "@coalesce(body('Entities_-_Get_IPs')?['IPs'], json('[]'))"
+            },
+            "Input_target_location": {
+              "runAfter": {
+                "Input_addresses": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Compose",
+              "inputs": "@body('Get_target_location')"
+            },
+            "Input_named_locations": {
+              "runAfter": {
+                "Input_target_location": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Compose",
+              "inputs": "@body('Get_named_locations')"
+            },
+            "Decide": {
+              "runAfter": {
+                "Input_named_locations": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Scope",
+              "actions": {
+                "Check_named_locations": {
+                  "type": "If",
+                  "expression": {
+                    "and": [
+                      {
+                        "equals": [
+                          "@outputs('Input_target_location')?['@odata.type']",
+                          "#microsoft.graph.ipNamedLocation"
+                        ]
+                      },
+                      {
+                        "equals": [
+                          "@outputs('Input_target_location')?['isTrusted']",
+                          false
+                        ]
+                      },
+                      {
+                        "equals": [
+                          "@empty(outputs('Input_named_locations')?['@odata.nextLink'])",
+                          true
+                        ]
+                      }
+                    ]
+                  },
+                  "actions": {
+                    "Filter_trusted_IP_locations": {
+                      "type": "Query",
+                      "inputs": {
+                        "from": "@coalesce(outputs('Input_named_locations')?['value'], json('[]'))",
+                        "where": "@and(equals(item()?['@odata.type'], '#microsoft.graph.ipNamedLocation'), equals(item()?['isTrusted'], true))"
+                      }
+                    },
+                    "For_each_trusted_location": {
+                      "runAfter": {
+                        "Filter_trusted_IP_locations": [
+                          "Succeeded"
+                        ]
+                      },
+                      "type": "Foreach",
+                      "foreach": "@body('Filter_trusted_IP_locations')",
+                      "runtimeConfiguration": {
+                        "concurrency": {
+                          "repetitions": 1
+                        }
+                      },
+                      "actions": {
+                        "For_each_trusted_range": {
+                          "type": "Foreach",
+                          "foreach": "@coalesce(items('For_each_trusted_location')?['ipRanges'], json('[]'))",
+                          "runtimeConfiguration": {
+                            "concurrency": {
+                              "repetitions": 1
+                            }
+                          },
+                          "actions": {
+                            "Append_trusted_range": {
+                              "type": "AppendToArrayVariable",
+                              "inputs": {
+                                "name": "ProtectedRanges",
+                                "value": "@coalesce(items('For_each_trusted_range')?['cidrAddress'], '')"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "Filter_IPv4_protected": {
+                      "runAfter": {
+                        "For_each_trusted_location": [
+                          "Succeeded"
+                        ]
+                      },
+                      "type": "Query",
+                      "inputs": {
+                        "from": "@variables('ProtectedRanges')",
+                        "where": "@and(not(empty(trim(string(item())))), not(contains(string(item()), ':')))"
+                      }
+                    },
+                    "Select_protected_CIDRs": {
+                      "runAfter": {
+                        "Filter_IPv4_protected": [
+                          "Succeeded"
+                        ]
+                      },
+                      "type": "Select",
+                      "inputs": {
+                        "from": "@body('Filter_IPv4_protected')",
+                        "select": "@if(contains(trim(string(item())), '/'), trim(string(item())), concat(trim(string(item())), '/32'))"
+                      }
+                    },
+                    "Select_protected_keys": {
+                      "runAfter": {
+                        "Select_protected_CIDRs": [
+                          "Succeeded"
+                        ]
+                      },
+                      "type": "Select",
+                      "inputs": {
+                        "from": "@body('Select_protected_CIDRs')",
+                        "select": {
+                          "cidr": "@item()",
+                          "block": "@variables('PowersOfTwo')[sub(32, int(split(item(), '/')[1]))]",
+                          "key": "@div(add(add(add(mul(int(split(split(item(), '/')[0], '.')[0]), 16777216), mul(int(split(split(item(), '/')[0], '.')[1]), 65536)), mul(int(split(split(item(), '/')[0], '.')[2]), 256)), int(split(split(item(), '/')[0], '.')[3])), variables('PowersOfTwo')[sub(32, int(split(item(), '/')[1]))])"
+                        }
+                      }
+                    },
+                    "Filter_existing_IPv4": {
+                      "runAfter": {
+                        "Select_protected_keys": [
+                          "Succeeded"
+                        ]
+                      },
+                      "type": "Query",
+                      "inputs": {
+                        "from": "@coalesce(outputs('Input_target_location')?['ipRanges'], json('[]'))",
+                        "where": "@and(equals(item()?['@odata.type'], '#microsoft.graph.iPv4CidrRange'), contains(string(item()?['cidrAddress']), '/'))"
+                      }
+                    },
+                    "Select_existing_keys": {
+                      "runAfter": {
+                        "Filter_existing_IPv4": [
+                          "Succeeded"
+                        ]
+                      },
+                      "type": "Select",
+                      "inputs": {
+                        "from": "@body('Filter_existing_IPv4')",
+                        "select": {
+                          "cidr": "@item()?['cidrAddress']",
+                          "block": "@variables('PowersOfTwo')[sub(32, int(split(item()?['cidrAddress'], '/')[1]))]",
+                          "key": "@div(add(add(add(mul(int(split(split(item()?['cidrAddress'], '/')[0], '.')[0]), 16777216), mul(int(split(split(item()?['cidrAddress'], '/')[0], '.')[1]), 65536)), mul(int(split(split(item()?['cidrAddress'], '/')[0], '.')[2]), 256)), int(split(split(item()?['cidrAddress'], '/')[0], '.')[3])), variables('PowersOfTwo')[sub(32, int(split(item()?['cidrAddress'], '/')[1]))])"
+                        }
+                      }
+                    },
+                    "For_each_address": {
+                      "runAfter": {
+                        "Select_existing_keys": [
+                          "Succeeded"
+                        ]
+                      },
+                      "type": "Foreach",
+                      "foreach": "@outputs('Input_addresses')",
+                      "runtimeConfiguration": {
+                        "concurrency": {
+                          "repetitions": 1
+                        }
+                      },
+                      "actions": {
+                        "Compose_address": {
+                          "type": "Compose",
+                          "inputs": "@trim(string(coalesce(items('For_each_address')?['Address'], '')))"
+                        },
+                        "Compose_parts": {
+                          "runAfter": {
+                            "Compose_address": [
+                              "Succeeded"
+                            ]
+                          },
+                          "type": "Compose",
+                          "inputs": "@split(concat(outputs('Compose_address'), '.x.x.x'), '.')"
+                        },
+                        "Compose_octets": {
+                          "runAfter": {
+                            "Compose_parts": [
+                              "Succeeded"
+                            ]
+                          },
+                          "type": "Compose",
+                          "inputs": "@createArray(int(if(isInt(outputs('Compose_parts')[0]), outputs('Compose_parts')[0], '-1')), int(if(isInt(outputs('Compose_parts')[1]), outputs('Compose_parts')[1], '-1')), int(if(isInt(outputs('Compose_parts')[2]), outputs('Compose_parts')[2], '-1')), int(if(isInt(outputs('Compose_parts')[3]), outputs('Compose_parts')[3], '-1')))"
+                        },
+                        "Compose_is_IPv4": {
+                          "runAfter": {
+                            "Compose_octets": [
+                              "Succeeded"
+                            ]
+                          },
+                          "type": "Compose",
+                          "inputs": "@and(equals(length(split(outputs('Compose_address'), '.')), 4), greaterOrEquals(min(outputs('Compose_octets')), 0), lessOrEquals(max(outputs('Compose_octets')), 255))"
+                        },
+                        "Compose_normalized": {
+                          "runAfter": {
+                            "Compose_is_IPv4": [
+                              "Succeeded"
+                            ]
+                          },
+                          "type": "Compose",
+                          "inputs": "@concat(string(outputs('Compose_octets')[0]), '.', string(outputs('Compose_octets')[1]), '.', string(outputs('Compose_octets')[2]), '.', string(outputs('Compose_octets')[3]))"
+                        },
+                        "Compose_address_int": {
+                          "runAfter": {
+                            "Compose_normalized": [
+                              "Succeeded"
+                            ]
+                          },
+                          "type": "Compose",
+                          "inputs": "@add(add(add(mul(outputs('Compose_octets')[0], 16777216), mul(outputs('Compose_octets')[1], 65536)), mul(outputs('Compose_octets')[2], 256)), outputs('Compose_octets')[3])"
+                        },
+                        "If_IPv4": {
+                          "runAfter": {
+                            "Compose_address_int": [
+                              "Succeeded"
+                            ]
+                          },
+                          "type": "If",
+                          "expression": {
+                            "and": [
+                              {
+                                "equals": [
+                                  "@outputs('Compose_is_IPv4')",
+                                  true
+                                ]
+                              }
+                            ]
+                          },
+                          "actions": {
+                            "Filter_protected_match": {
+                              "type": "Query",
+                              "inputs": {
+                                "from": "@body('Select_protected_keys')",
+                                "where": "@equals(div(outputs('Compose_address_int'), item()?['block']), item()?['key'])"
+                              }
+                            },
+                            "Filter_existing_match": {
+                              "runAfter": {
+                                "Filter_protected_match": [
+                                  "Succeeded"
+                                ]
+                              },
+                              "type": "Query",
+                              "inputs": {
+                                "from": "@body('Select_existing_keys')",
+                                "where": "@equals(div(outputs('Compose_address_int'), item()?['block']), item()?['key'])"
+                              }
+                            },
+                            "If_protected": {
+                              "runAfter": {
+                                "Filter_existing_match": [
+                                  "Succeeded"
+                                ]
+                              },
+                              "type": "If",
+                              "expression": {
+                                "and": [
+                                  {
+                                    "greater": [
+                                      "@length(body('Filter_protected_match'))",
+                                      0
+                                    ]
+                                  }
+                                ]
+                              },
+                              "actions": {
+                                "Record_protected": {
+                                  "type": "AppendToArrayVariable",
+                                  "inputs": {
+                                    "name": "Results",
+                                    "value": "@concat(outputs('Compose_normalized'), ': not blocked (inside a reserved, private, trusted or protected range)')"
+                                  }
+                                }
+                              },
+                              "else": {
+                                "actions": {
+                                  "If_already_blocked": {
+                                    "type": "If",
+                                    "expression": {
+                                      "or": [
+                                        {
+                                          "greater": [
+                                            "@length(body('Filter_existing_match'))",
+                                            0
+                                          ]
+                                        },
+                                        {
+                                          "contains": [
+                                            "@variables('NewRanges')",
+                                            "@concat(outputs('Compose_normalized'), '/32')"
+                                          ]
+                                        }
+                                      ]
+                                    },
+                                    "actions": {
+                                      "Record_already_blocked": {
+                                        "type": "AppendToArrayVariable",
+                                        "inputs": {
+                                          "name": "Results",
+                                          "value": "@concat(outputs('Compose_normalized'), ': already in the named location, or listed earlier in this incident')"
+                                        }
+                                      }
+                                    },
+                                    "else": {
+                                      "actions": {
+                                        "If_room": {
+                                          "type": "If",
+                                          "expression": {
+                                            "and": [
+                                              {
+                                                "less": [
+                                                  "@length(variables('NewRanges'))",
+                                                  "@min(parameters('MaxNewAddresses'), sub(2000, length(coalesce(outputs('Input_target_location')?['ipRanges'], json('[]')))))"
+                                                ]
+                                              }
+                                            ]
+                                          },
+                                          "actions": {
+                                            "Append_new_range": {
+                                              "type": "AppendToArrayVariable",
+                                              "inputs": {
+                                                "name": "NewRanges",
+                                                "value": "@concat(outputs('Compose_normalized'), '/32')"
+                                              }
+                                            },
+                                            "Record_added": {
+                                              "runAfter": {
+                                                "Append_new_range": [
+                                                  "Succeeded"
+                                                ]
+                                              },
+                                              "type": "AppendToArrayVariable",
+                                              "inputs": {
+                                                "name": "Results",
+                                                "value": "@concat(outputs('Compose_normalized'), ': added to the named location')"
+                                              }
+                                            }
+                                          },
+                                          "else": {
+                                            "actions": {
+                                              "Record_no_room": {
+                                                "type": "AppendToArrayVariable",
+                                                "inputs": {
+                                                  "name": "Results",
+                                                  "value": "@concat(outputs('Compose_normalized'), ': not blocked (the limit of ', string(parameters('MaxNewAddresses')), ' new addresses in one run, or of 2000 ranges in a named location, is reached)')"
+                                                }
+                                              }
+                                            }
+                                          }
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "else": {
+                            "actions": {
+                              "Record_not_IPv4": {
+                                "type": "AppendToArrayVariable",
+                                "inputs": {
+                                  "name": "Results",
+                                  "value": "@concat(if(empty(outputs('Compose_address')), '(an empty address)', outputs('Compose_address')), ': not blocked (not an IPv4 address)')"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "If_any_new": {
+                      "runAfter": {
+                        "For_each_address": [
+                          "Succeeded"
+                        ]
+                      },
+                      "type": "If",
+                      "expression": {
+                        "and": [
+                          {
+                            "greater": [
+                              "@length(variables('NewRanges'))",
+                              0
+                            ]
+                          }
+                        ]
+                      },
+                      "actions": {
+                        "Select_new_range_objects": {
+                          "type": "Select",
+                          "inputs": {
+                            "from": "@variables('NewRanges')",
+                            "select": {
+                              "@@odata.type": "#microsoft.graph.iPv4CidrRange",
+                              "cidrAddress": "@item()"
+                            }
+                          }
+                        },
+                        "Set_patch_ranges": {
+                          "runAfter": {
+                            "Select_new_range_objects": [
+                              "Succeeded"
+                            ]
+                          },
+                          "type": "SetVariable",
+                          "inputs": {
+                            "name": "PatchRanges",
+                            "value": "@union(coalesce(outputs('Input_target_location')?['ipRanges'], json('[]')), body('Select_new_range_objects'))"
+                          }
+                        },
+                        "Set_decision_update": {
+                          "runAfter": {
+                            "Set_patch_ranges": [
+                              "Succeeded"
+                            ]
+                          },
+                          "type": "SetVariable",
+                          "inputs": {
+                            "name": "Decision",
+                            "value": "update"
+                          }
+                        }
+                      },
+                      "else": {
+                        "actions": {
+                          "Set_decision_nothing_to_add": {
+                            "type": "SetVariable",
+                            "inputs": {
+                              "name": "Decision",
+                              "value": "nothing-to-add"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "else": {
+                    "actions": {
+                      "Set_decision_refused_location": {
+                        "type": "SetVariable",
+                        "inputs": {
+                          "name": "Decision",
+                          "value": "refused-location"
+                        }
+                      },
+                      "Record_refused_location": {
+                        "runAfter": {
+                          "Set_decision_refused_location": [
+                            "Succeeded"
+                          ]
+                        },
+                        "type": "AppendToArrayVariable",
+                        "inputs": {
+                          "name": "Results",
+                          "value": "Nothing was changed: NamedLocationId must name an IP named location that is not marked as trusted, and all named locations of the tenant must be readable in one page."
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "Record_stopped": {
+              "runAfter": {
+                "Decide": [
+                  "Failed",
+                  "Skipped",
+                  "TimedOut"
+                ]
+              },
+              "type": "AppendToArrayVariable",
+              "inputs": {
+                "name": "Results",
+                "value": "Nothing was changed: the playbook stopped before it decided. See the run history; check NamedLocationId, ProtectedRanges and the permissions of the managed identity."
+              }
+            },
+            "If_update": {
+              "runAfter": {
+                "Decide": [
+                  "Succeeded"
+                ]
+              },
+              "type": "If",
+              "expression": {
+                "and": [
+                  {
+                    "equals": [
+                      "@variables('Decision')",
+                      "update"
+                    ]
+                  }
+                ]
+              },
+              "actions": {
+                "Update_named_location": {
+                  "type": "Http",
+                  "inputs": {
+                    "method": "PATCH",
+                    "uri": "@{concat('https://graph.microsoft.com/v1.0/identity/conditionalAccess/namedLocations/', encodeUriComponent(parameters('NamedLocationId')))}",
+                    "headers": {
+                      "Content-Type": "application/json"
+                    },
+                    "body": {
+                      "@@odata.type": "#microsoft.graph.ipNamedLocation",
+                      "ipRanges": "@variables('PatchRanges')"
+                    },
+                    "authentication": {
+                      "type": "ManagedServiceIdentity",
+                      "audience": "@parameters('GraphAudience')"
+                    }
+                  }
+                },
+                "Record_updated": {
+                  "runAfter": {
+                    "Update_named_location": [
+                      "Succeeded"
+                    ]
+                  },
+                  "type": "AppendToArrayVariable",
+                  "inputs": {
+                    "name": "Results",
+                    "value": "@concat('The named location now holds ', string(length(variables('PatchRanges'))), ' ranges. To undo, remove the added addresses from the named location in the Microsoft Entra admin center.')"
+                  }
+                },
+                "Record_update_failed": {
+                  "runAfter": {
+                    "Update_named_location": [
+                      "Failed",
+                      "Skipped",
+                      "TimedOut"
+                    ]
+                  },
+                  "type": "AppendToArrayVariable",
+                  "inputs": {
+                    "name": "Results",
+                    "value": "Nothing was changed: Microsoft Graph refused the update. See the run history; the managed identity may lack Policy.Read.All and Policy.ReadWrite.ConditionalAccess."
+                  }
+                }
+              }
+            },
+            "Add_comment_to_incident": {
+              "runAfter": {
+                "If_update": [
+                  "Succeeded",
+                  "Failed",
+                  "Skipped",
+                  "TimedOut"
+                ],
+                "Record_stopped": [
+                  "Succeeded",
+                  "Skipped"
+                ]
+              },
+              "type": "ApiConnection",
+              "inputs": {
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                  }
+                },
+                "method": "post",
+                "path": "/Incidents/Comment",
+                "body": {
+                  "incidentArmId": "@triggerBody()?['object']?['id']",
+                  "message": "<p><b>Siegeless - Block an address</b></p><p>@{if(empty(variables('Results')), 'No IP address entities in this incident.', join(variables('Results'), '<br>'))}</p>"
+                }
+              }
+            }
+          },
+          "outputs": {}
+        },
+        "parameters": {
+          "$connections": {
+            "value": {
+              "azuresentinel": {
+                "connectionId": "[resourceId('Microsoft.Web/connections', variables('SentinelConnectionName'))]",
+                "connectionName": "[variables('SentinelConnectionName')]",
+                "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/azuresentinel')]",
+                "connectionProperties": {
+                  "authentication": {
+                    "type": "ManagedServiceIdentity"
+                  }
+                }
+              }
+            }
+          },
+          "NamedLocationId": {
+            "value": "[parameters('NamedLocationId')]"
+          },
+          "ProtectedRanges": {
+            "value": "[parameters('ProtectedRanges')]"
+          },
+          "MaxNewAddresses": {
+            "value": "[parameters('MaxNewAddresses')]"
+          },
+          "GraphAudience": {
+            "value": "[variables('GraphAudience')]"
+          }
+        }
+      }
+    }
+  ]
+}

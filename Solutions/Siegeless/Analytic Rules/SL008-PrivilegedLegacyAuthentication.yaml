@@ -1,0 +1,53 @@
+id: 76ba93a5-e62b-4900-a70c-e9831e75bdf7
+name: Siegeless - Privileged account signed in with a legacy protocol
+description: |
+  An account that holds an administrator role signed in successfully over a legacy protocol (IMAP, POP, SMTP,
+  ActiveSync, Exchange Web Services or another client without modern authentication). Legacy protocols cannot do
+  MFA, so password spray and stolen passwords work against them. Privileged accounts come from the IdentityInfo
+  table (UEBA) and from the SiegelessPrivilegedAccounts watchlist.
+severity: High
+status: Available
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - SigninLogs
+queryFrequency: 1h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - InitialAccess
+  - DefenseEvasion
+  - CredentialAccess
+relevantTechniques:
+  - T1078.004
+  - T1110.003
+query: |
+  let Legacy = dynamic(["Exchange ActiveSync", "IMAP4", "POP3", "SMTP", "Authenticated SMTP", "Exchange Web Services", "Other clients", "AutoDiscover", "MAPI Over HTTP", "Outlook Anywhere (RPC over HTTP)", "Offline Address Book", "Exchange Online PowerShell", "Universal Outlook", "Reporting Web Services"]);
+  let FromIdentityInfo = IdentityInfo
+      | where TimeGenerated > ago(14d)
+      | summarize arg_max(TimeGenerated, AssignedRoles) by AccountUPN
+      | where array_length(AssignedRoles) > 0
+      | project UPN = tolower(AccountUPN);
+  let FromWatchlist = _GetWatchlist("SiegelessPrivilegedAccounts")
+      | project UPN = tolower(tostring(column_ifexists("UserPrincipalName", "")));
+  let Privileged = union FromIdentityInfo, FromWatchlist | where isnotempty(UPN) | distinct UPN;
+  SigninLogs
+  | where TimeGenerated > ago(1h)
+  | where ResultType == "0"
+  | where ClientAppUsed in (Legacy)
+  | extend UPN = tolower(UserPrincipalName)
+  | join kind=inner Privileged on UPN
+  | summarize StartTime = min(TimeGenerated), SignIns = count(), Protocols = make_set(ClientAppUsed, 5), Apps = make_set(AppDisplayName, 5), IPAddresses = make_set(IPAddress, 5) by UserPrincipalName
+  | extend IPAddress = tostring(IPAddresses[0])
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: UserPrincipalName
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPAddress
+version: 1.0.0
+kind: Scheduled

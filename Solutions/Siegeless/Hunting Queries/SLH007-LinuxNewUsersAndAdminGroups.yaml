@@ -1,0 +1,43 @@
+id: 2ae6dc68-505f-4493-af1a-bb9bdec1fde4
+name: Siegeless - New Linux users and users added to sudo or wheel
+description: |
+  Lists Linux accounts created in the last 30 days (useradd, adduser) and accounts added to the sudo, wheel, admin or
+  root groups (usermod, gpasswd), from Syslog. A new account with sudo rights is a common way to keep access to a
+  Linux server after a break-in. Needs the auth and authpriv facilities in the Syslog data collection rule.
+requiredDataConnectors:
+  - connectorId: Syslog
+    dataTypes:
+      - Syslog
+  - connectorId: SyslogAma
+    dataTypes:
+      - Syslog
+tactics:
+  - Persistence
+  - PrivilegeEscalation
+relevantTechniques:
+  - T1136.001
+  - T1098
+query: |
+  let AdminGroups = dynamic(["sudo", "wheel", "admin", "root"]);
+  Syslog
+  | where TimeGenerated > ago(30d)
+  | where ProcessName in~ ("useradd", "adduser", "usermod", "gpasswd")
+  | extend NewUser = extract(@"new user: name=([^,\s]+)", 1, SyslogMessage),
+           AddedUser = coalesce(extract(@"add '([^']+)' to (?:shadow )?group", 1, SyslogMessage), extract(@"user (\S+) added by \S+ to group", 1, SyslogMessage)),
+           Group = coalesce(extract(@"to (?:shadow )?group '([^']+)'", 1, SyslogMessage), extract(@"to group (\S+)", 1, SyslogMessage))
+  | extend AdminGroup = Group in~ (AdminGroups)
+  | where isnotempty(NewUser) or (isnotempty(AddedUser) and AdminGroup)
+  | extend Account = coalesce(NewUser, AddedUser), Change = iff(isnotempty(NewUser), "New user", strcat("Added to ", Group))
+  | project TimeGenerated, Computer, HostIP, ProcessName, Account, Change, SyslogMessage
+  | extend HostName = tostring(split(Computer, ".")[0])
+  | sort by TimeGenerated desc
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: HostName
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: Account
+version: 1.0.0

@@ -1,0 +1,36 @@
+id: 4b89ed58-6449-4d42-8bb5-4610c2a6b8a0
+name: Siegeless - Guests and external users signing in to admin tools
+description: |
+  Lists guests and users from other tenants who signed in successfully to the Azure portal, Azure PowerShell, the
+  Azure CLI, Microsoft Graph PowerShell, Azure AD PowerShell or Graph Explorer in the last 14 days. A guest with a
+  role or with access to these tools can map and change the tenant; partners and contractors often keep such access
+  long after their work ends.
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - SigninLogs
+tactics:
+  - InitialAccess
+relevantTechniques:
+  - T1078.004
+  - T1199
+query: |
+  let AdminTools = dynamic(["c44b4083-3bb0-49c1-b47d-974e53cbdf3c", "1950a258-227b-4e31-a9cf-717495945fc2", "04b07795-8ddb-461a-bbee-02f9e1bf7b46", "14d82eec-204b-4c2f-b7e8-296a70dab67e", "1b730954-1685-4b74-9bfd-dac224a7b894", "de8bc8b5-d9f9-48b1-a8ad-b748da725064"]);
+  SigninLogs
+  | where TimeGenerated > ago(14d)
+  | where ResultType == "0"
+  | where AppId in (AdminTools)
+  | where UserType =~ "Guest" or (isnotempty(HomeTenantId) and isnotempty(ResourceTenantId) and HomeTenantId != ResourceTenantId)
+  | summarize FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), SignIns = count(), Tools = make_set(AppDisplayName, 10), IPAddresses = make_set(IPAddress, 10) by UserPrincipalName, UserType, HomeTenantId
+  | extend IPAddress = tostring(IPAddresses[0])
+  | sort by LastSeen desc
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: UserPrincipalName
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPAddress
+version: 1.0.0

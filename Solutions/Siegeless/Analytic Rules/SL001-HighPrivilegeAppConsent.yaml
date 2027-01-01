@@ -1,0 +1,52 @@
+id: d4b32ee8-c616-4eac-a8a5-f6ec9e2de395
+name: Siegeless - Consent granted to an app with high-privilege permissions
+description: |
+  A user or administrator consented to an application that requests permissions able to read or change mail,
+  files, sites, the directory or role assignments. Illicit consent grants are a common way to keep access to a
+  Microsoft 365 tenant after a phished sign-in. Review the application, who consented, and the granted scopes.
+severity: High
+status: Available
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - AuditLogs
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Persistence
+  - CredentialAccess
+relevantTechniques:
+  - T1528
+  - T1098
+query: |
+  let HighRiskScopes = dynamic(["Mail.ReadWrite", "Mail.Read", "Mail.Send", "MailboxSettings.ReadWrite", "Files.ReadWrite.All", "Files.Read.All", "Sites.ReadWrite.All", "Sites.FullControl.All", "Directory.ReadWrite.All", "RoleManagement.ReadWrite.Directory", "Application.ReadWrite.All", "AppRoleAssignment.ReadWrite.All", "User.ReadWrite.All", "full_access_as_app", "EWS.AccessAsUser.All"]);
+  AuditLogs
+  | where TimeGenerated > ago(1h)
+  | where OperationName == "Consent to application"
+  | where Result =~ "success"
+  | mv-expand Target = TargetResources
+  | extend AppName = tostring(Target.displayName), AppObjectId = tostring(Target.id)
+  | mv-expand Prop = Target.modifiedProperties
+  | where tostring(Prop.displayName) == "ConsentAction.Permissions"
+  | extend Permissions = tostring(Prop.newValue)
+  | where Permissions has_any (HighRiskScopes)
+  | extend AccountUpn = tostring(InitiatedBy.user.userPrincipalName), IPAddress = tostring(InitiatedBy.user.ipAddress)
+  | extend AdminConsent = Permissions has "AllPrincipals"
+  | summarize StartTime = min(TimeGenerated), EndTime = max(TimeGenerated), Permissions = make_set(Permissions, 5) by AppName, AppObjectId, AccountUpn, IPAddress, AdminConsent
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountUpn
+  - entityType: CloudApplication
+    fieldMappings:
+      - identifier: Name
+        columnName: AppName
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPAddress
+version: 1.0.0
+kind: Scheduled

@@ -1,0 +1,47 @@
+id: 79d4f2bc-2034-4f8c-a3aa-926e5d305a88
+name: Siegeless - Directory replication requested by an account that is not a domain controller (DCSync)
+description: |
+  A user account used the directory replication rights that let domain controllers copy password hashes. Outside
+  domain controllers and the directory synchronisation account, this is the DCSync technique: the caller can read
+  every password hash in the domain, krbtgt included. Needs "Audit Directory Service Access" on domain
+  controllers and Windows Security events collected into the workspace.
+severity: High
+status: Available
+requiredDataConnectors:
+  - connectorId: SecurityEvents
+    dataTypes:
+      - SecurityEvent
+  - connectorId: WindowsSecurityEvents
+    dataTypes:
+      - SecurityEvent
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - CredentialAccess
+relevantTechniques:
+  - T1003.006
+query: |
+  let ReplicationRights = dynamic(["1131f6aa-9c07-11d1-f79f-00c04fc2dcd2", "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2", "89e95b76-444d-4c62-991a-0facbeda640c"]);
+  SecurityEvent
+  | where TimeGenerated > ago(1h)
+  | where EventID == 4662
+  | where Properties has_any (ReplicationRights)
+  | where not(SubjectUserName endswith "$")
+  | where not(SubjectUserName startswith "MSOL_" or SubjectUserName startswith "Sync_" or SubjectUserName startswith "AAD_")
+  | summarize StartTime = min(TimeGenerated), EndTime = max(TimeGenerated), Requests = count(), DomainControllers = make_set(Computer, 10) by SubjectUserName, SubjectDomainName
+  | extend AccountName = SubjectUserName, AccountDomain = SubjectDomainName, HostName = tostring(DomainControllers[0])
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountName
+      - identifier: NTDomain
+        columnName: AccountDomain
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: HostName
+version: 1.0.0
+kind: Scheduled

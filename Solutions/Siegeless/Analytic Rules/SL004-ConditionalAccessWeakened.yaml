@@ -1,0 +1,51 @@
+id: b197a713-fb0c-4855-ac7c-689b99d7eba6
+name: Siegeless - Conditional Access policy deleted, disabled or set to report-only
+description: |
+  An enforced Conditional Access policy was deleted, turned off or moved to report-only. Attackers weaken these
+  policies to sign in without MFA or from devices the tenant would otherwise block. Check the change against your
+  change records and restore the policy if it was not planned.
+severity: High
+status: Available
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - AuditLogs
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - DefenseEvasion
+relevantTechniques:
+  - T1562
+  - T1556
+query: |
+  let Changes = AuditLogs
+      | where TimeGenerated > ago(1h)
+      | where OperationName in ("Delete conditional access policy", "Update conditional access policy")
+      | where Result =~ "success"
+      | extend AccountUpn = tostring(InitiatedBy.user.userPrincipalName), IPAddress = tostring(InitiatedBy.user.ipAddress), ActorApp = tostring(InitiatedBy.app.displayName)
+      | extend Target = TargetResources[0]
+      | extend PolicyName = tostring(Target.displayName), PolicyId = tostring(Target.id), Props = Target.modifiedProperties;
+  let Deleted = Changes
+      | where OperationName == "Delete conditional access policy"
+      | extend OldState = "", NewState = "deleted";
+  let Weakened = Changes
+      | where OperationName == "Update conditional access policy"
+      | mv-expand Prop = Props
+      | where tostring(Prop.displayName) == "ConditionalAccessPolicy"
+      | extend OldState = tostring(parse_json(tostring(Prop.oldValue)).state), NewState = tostring(parse_json(tostring(Prop.newValue)).state)
+      | where (NewState == "disabled" and OldState != "disabled") or (NewState == "enabledForReportingButNotEnforced" and OldState == "enabled");
+  union Deleted, Weakened
+  | project TimeGenerated, OperationName, PolicyName, PolicyId, OldState, NewState, AccountUpn, ActorApp, IPAddress, CorrelationId
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: AccountUpn
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPAddress
+version: 1.0.0
+kind: Scheduled

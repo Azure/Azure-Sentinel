@@ -1,0 +1,41 @@
+id: 9399eb08-c6e1-420e-a05b-a91baed90956
+name: Siegeless - Kerberos service tickets issued with RC4, by account
+description: |
+  Lists, by requesting account, the Kerberos service tickets that domain controllers issued with RC4 encryption in
+  the last 7 days, and for which services. RC4 tickets can be cracked offline to recover a service account's password
+  (Kerberoasting). The Siegeless analytic rule alerts on bursts; this query finds slower, quieter requests and the
+  service accounts that still allow RC4. Needs Windows Security event 4769 from domain controllers.
+requiredDataConnectors:
+  - connectorId: SecurityEvents
+    dataTypes:
+      - SecurityEvent
+  - connectorId: WindowsSecurityEvents
+    dataTypes:
+      - SecurityEvent
+tactics:
+  - CredentialAccess
+relevantTechniques:
+  - T1558.003
+query: |
+  SecurityEvent
+  | where TimeGenerated > ago(7d)
+  | where EventID == 4769
+  | extend EncryptionType = extract(@"TicketEncryptionType"">([^<]+)<", 1, EventData), Status = extract(@"Status"">([^<]+)<", 1, EventData)
+  | where EncryptionType =~ "0x17" and (isempty(Status) or Status =~ "0x0")
+  | where not(ServiceName endswith "$") and ServiceName !~ "krbtgt"
+  | extend Requester = tostring(split(TargetUserName, "@")[0]), IPAddress = trim_start(@"::ffff:", IpAddress)
+  | summarize FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), Tickets = count(), Services = dcount(ServiceName), ServiceNames = make_set(ServiceName, 20), IPAddresses = make_set(IPAddress, 10) by Requester, TargetDomainName
+  | extend AccountName = Requester, IPAddress = tostring(IPAddresses[0])
+  | sort by Services desc, Tickets desc
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountName
+      - identifier: NTDomain
+        columnName: TargetDomainName
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPAddress
+version: 1.0.0

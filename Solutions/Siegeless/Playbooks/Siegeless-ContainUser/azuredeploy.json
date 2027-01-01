@@ -1,0 +1,640 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "title": "Siegeless - Contain a user",
+    "description": "Run from a Microsoft Sentinel incident: revokes the sign-in sessions of the incident's accounts and blocks their sign-in through Microsoft Graph, then comments on the incident with what it did. It never acts on an account listed as an emergency account, or on the last enabled Global Administrator.",
+    "prerequisites": "Microsoft Sentinel. After deployment, the playbook's managed identity needs Microsoft Graph application permissions and a Sentinel role (see postDeployment).",
+    "postDeployment": [
+      "Run Grant-SiegelessPlaybookPermissions.ps1 as a Global Administrator or Privileged Role Administrator to give the playbook's managed identity the Microsoft Graph application permissions User.Read.All, User.RevokeSessions.All, User.EnableDisableAccount.All and RoleManagement.Read.Directory, and the Microsoft Sentinel Responder role on the workspace's resource group.",
+      "To contain accounts that hold administrator roles, Microsoft Graph also requires the managed identity to hold the Privileged Authentication Administrator role; assign it only if you want the playbook to act on administrators.",
+      "List your emergency (break-glass) accounts in the EmergencyAccounts parameter."
+    ],
+    "lastUpdateTime": "2026-12-31T00:00:00.000Z",
+    "entities": [
+      "Account"
+    ],
+    "tags": [
+      "Remediation",
+      "Identity"
+    ],
+    "support": {
+      "tier": "Partner"
+    },
+    "author": {
+      "name": "Byte Logic Group"
+    },
+    "releaseNotes": [
+      {
+        "version": "1.0.0",
+        "title": "Siegeless - Contain a user",
+        "notes": [
+          "Initial version"
+        ]
+      }
+    ],
+    "comments": "Run from a Microsoft Sentinel incident: revokes the sign-in sessions of the incident's accounts and blocks their sign-in through Microsoft Graph, then comments on the incident with what it did. It never acts on an account listed as an emergency account, or on the last enabled Global Administrator."
+  },
+  "parameters": {
+    "PlaybookName": {
+      "defaultValue": "Siegeless-ContainUser",
+      "type": "string"
+    },
+    "EmergencyAccounts": {
+      "defaultValue": "",
+      "type": "string",
+      "metadata": {
+        "description": "User principal names of your emergency (break-glass) accounts, separated by commas. The playbook never contains these accounts."
+      }
+    }
+  },
+  "variables": {
+    "SentinelConnectionName": "[concat('MicrosoftSentinel-', parameters('PlaybookName'))]",
+    "GraphAudience": "https://graph.microsoft.com"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Web/connections",
+      "apiVersion": "2016-06-01",
+      "name": "[variables('SentinelConnectionName')]",
+      "location": "[resourceGroup().location]",
+      "kind": "V1",
+      "properties": {
+        "displayName": "[variables('SentinelConnectionName')]",
+        "customParameterValues": {},
+        "parameterValueType": "Alternative",
+        "api": {
+          "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/azuresentinel')]"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Logic/workflows",
+      "apiVersion": "2019-05-01",
+      "name": "[parameters('PlaybookName')]",
+      "location": "[resourceGroup().location]",
+      "identity": {
+        "type": "SystemAssigned"
+      },
+      "tags": {
+        "hidden-SentinelTemplateName": "Siegeless-ContainUser",
+        "hidden-SentinelTemplateVersion": "1.0"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/connections', variables('SentinelConnectionName'))]"
+      ],
+      "properties": {
+        "state": "Enabled",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "EmergencyAccounts": {
+              "defaultValue": "",
+              "type": "String"
+            },
+            "GraphAudience": {
+              "defaultValue": "https://graph.microsoft.com",
+              "type": "String"
+            }
+          },
+          "triggers": {
+            "Microsoft_Sentinel_incident": {
+              "type": "ApiConnectionWebhook",
+              "inputs": {
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                  }
+                },
+                "body": {
+                  "callback_url": "@{listCallbackUrl()}"
+                },
+                "path": "/incident-creation"
+              }
+            }
+          },
+          "actions": {
+            "Initialize_Results": {
+              "runAfter": {},
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "Results",
+                    "type": "array",
+                    "value": []
+                  }
+                ]
+              }
+            },
+            "Initialize_ToContain": {
+              "runAfter": {
+                "Initialize_Results": [
+                  "Succeeded"
+                ]
+              },
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "ToContain",
+                    "type": "array",
+                    "value": []
+                  }
+                ]
+              }
+            },
+            "Initialize_EnabledAdmins": {
+              "runAfter": {
+                "Initialize_ToContain": [
+                  "Succeeded"
+                ]
+              },
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "EnabledAdmins",
+                    "type": "array",
+                    "value": []
+                  }
+                ]
+              }
+            },
+            "Initialize_Emergency": {
+              "runAfter": {
+                "Initialize_EnabledAdmins": [
+                  "Succeeded"
+                ]
+              },
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "Emergency",
+                    "type": "array",
+                    "value": "@split(toLower(replace(parameters('EmergencyAccounts'), ' ', '')), ',')"
+                  }
+                ]
+              }
+            },
+            "Entities_-_Get_Accounts": {
+              "type": "ApiConnection",
+              "inputs": {
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                  }
+                },
+                "method": "post",
+                "body": "@triggerBody()?['object']?['properties']?['relatedEntities']",
+                "path": "/entities/account"
+              },
+              "runAfter": {
+                "Initialize_Emergency": [
+                  "Succeeded"
+                ]
+              }
+            },
+            "Get_Global_Administrators": {
+              "runAfter": {
+                "Entities_-_Get_Accounts": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Http",
+              "inputs": {
+                "method": "GET",
+                "uri": "https://graph.microsoft.com/v1.0/directoryRoles(roleTemplateId='62e90394-69f5-4237-9190-012177145e10')/members?$select=id,userPrincipalName,accountEnabled",
+                "authentication": {
+                  "type": "ManagedServiceIdentity",
+                  "audience": "@parameters('GraphAudience')"
+                }
+              }
+            },
+            "Input_accounts": {
+              "runAfter": {
+                "Get_Global_Administrators": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Compose",
+              "inputs": "@coalesce(body('Entities_-_Get_Accounts')?['Accounts'], json('[]'))"
+            },
+            "Input_global_admins": {
+              "runAfter": {
+                "Input_accounts": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Compose",
+              "inputs": "@coalesce(body('Get_Global_Administrators'), json('{}'))"
+            },
+            "Decide": {
+              "runAfter": {
+                "Input_global_admins": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Scope",
+              "actions": {
+                "Check_admin_list": {
+                  "type": "If",
+                  "expression": {
+                    "and": [
+                      {
+                        "greater": [
+                          "@length(coalesce(outputs('Input_global_admins')?['value'], json('[]')))",
+                          0
+                        ]
+                      },
+                      {
+                        "equals": [
+                          "@empty(outputs('Input_global_admins')?['@odata.nextLink'])",
+                          true
+                        ]
+                      }
+                    ]
+                  },
+                  "actions": {
+                    "Filter_enabled_admins": {
+                      "type": "Query",
+                      "inputs": {
+                        "from": "@outputs('Input_global_admins')?['value']",
+                        "where": "@and(equals(item()?['accountEnabled'], true), not(empty(item()?['userPrincipalName'])))"
+                      }
+                    },
+                    "Select_enabled_admin_names": {
+                      "runAfter": {
+                        "Filter_enabled_admins": [
+                          "Succeeded"
+                        ]
+                      },
+                      "type": "Select",
+                      "inputs": {
+                        "from": "@body('Filter_enabled_admins')",
+                        "select": "@toLower(item()?['userPrincipalName'])"
+                      }
+                    },
+                    "Set_enabled_admins": {
+                      "runAfter": {
+                        "Select_enabled_admin_names": [
+                          "Succeeded"
+                        ]
+                      },
+                      "type": "SetVariable",
+                      "inputs": {
+                        "name": "EnabledAdmins",
+                        "value": "@body('Select_enabled_admin_names')"
+                      }
+                    },
+                    "For_each_account": {
+                      "runAfter": {
+                        "Set_enabled_admins": [
+                          "Succeeded"
+                        ]
+                      },
+                      "type": "Foreach",
+                      "foreach": "@outputs('Input_accounts')",
+                      "runtimeConfiguration": {
+                        "concurrency": {
+                          "repetitions": 1
+                        }
+                      },
+                      "actions": {
+                        "Compose_UPN": {
+                          "type": "Compose",
+                          "inputs": "@toLower(trim(if(or(empty(items('For_each_account')?['Name']), empty(items('For_each_account')?['UPNSuffix'])), coalesce(items('For_each_account')?['Name'], ''), concat(items('For_each_account')?['Name'], '@', items('For_each_account')?['UPNSuffix']))))"
+                        },
+                        "If_no_upn": {
+                          "runAfter": {
+                            "Compose_UPN": [
+                              "Succeeded"
+                            ]
+                          },
+                          "type": "If",
+                          "expression": {
+                            "or": [
+                              {
+                                "equals": [
+                                  "@empty(outputs('Compose_UPN'))",
+                                  true
+                                ]
+                              },
+                              {
+                                "equals": [
+                                  "@contains(outputs('Compose_UPN'), '@')",
+                                  false
+                                ]
+                              },
+                              {
+                                "equals": [
+                                  "@startsWith(outputs('Compose_UPN'), '@')",
+                                  true
+                                ]
+                              },
+                              {
+                                "equals": [
+                                  "@endsWith(outputs('Compose_UPN'), '@')",
+                                  true
+                                ]
+                              }
+                            ]
+                          },
+                          "actions": {
+                            "Record_no_upn": {
+                              "type": "AppendToArrayVariable",
+                              "inputs": {
+                                "name": "Results",
+                                "value": "@concat(if(empty(outputs('Compose_UPN')), '(an account without a name)', outputs('Compose_UPN')), ': not contained (no user principal name)')"
+                              }
+                            }
+                          },
+                          "else": {
+                            "actions": {
+                              "If_emergency": {
+                                "type": "If",
+                                "expression": {
+                                  "and": [
+                                    {
+                                      "contains": [
+                                        "@variables('Emergency')",
+                                        "@outputs('Compose_UPN')"
+                                      ]
+                                    }
+                                  ]
+                                },
+                                "actions": {
+                                  "Record_emergency": {
+                                    "type": "AppendToArrayVariable",
+                                    "inputs": {
+                                      "name": "Results",
+                                      "value": "@concat(outputs('Compose_UPN'), ': not contained (an emergency account)')"
+                                    }
+                                  }
+                                },
+                                "else": {
+                                  "actions": {
+                                    "If_listed": {
+                                      "type": "If",
+                                      "expression": {
+                                        "and": [
+                                          {
+                                            "contains": [
+                                              "@variables('ToContain')",
+                                              "@outputs('Compose_UPN')"
+                                            ]
+                                          }
+                                        ]
+                                      },
+                                      "actions": {
+                                        "Record_listed": {
+                                          "type": "AppendToArrayVariable",
+                                          "inputs": {
+                                            "name": "Results",
+                                            "value": "@concat(outputs('Compose_UPN'), ': listed earlier in this incident')"
+                                          }
+                                        }
+                                      },
+                                      "else": {
+                                        "actions": {
+                                          "If_last_admin": {
+                                            "type": "If",
+                                            "expression": {
+                                              "and": [
+                                                {
+                                                  "contains": [
+                                                    "@variables('EnabledAdmins')",
+                                                    "@outputs('Compose_UPN')"
+                                                  ]
+                                                },
+                                                {
+                                                  "less": [
+                                                    "@length(variables('EnabledAdmins'))",
+                                                    2
+                                                  ]
+                                                }
+                                              ]
+                                            },
+                                            "actions": {
+                                              "Record_last_admin": {
+                                                "type": "AppendToArrayVariable",
+                                                "inputs": {
+                                                  "name": "Results",
+                                                  "value": "@concat(outputs('Compose_UPN'), ': not contained (the last enabled Global Administrator)')"
+                                                }
+                                              }
+                                            },
+                                            "else": {
+                                              "actions": {
+                                                "Append_to_contain": {
+                                                  "type": "AppendToArrayVariable",
+                                                  "inputs": {
+                                                    "name": "ToContain",
+                                                    "value": "@outputs('Compose_UPN')"
+                                                  }
+                                                },
+                                                "Filter_remaining_admins": {
+                                                  "runAfter": {
+                                                    "Append_to_contain": [
+                                                      "Succeeded"
+                                                    ]
+                                                  },
+                                                  "type": "Query",
+                                                  "inputs": {
+                                                    "from": "@variables('EnabledAdmins')",
+                                                    "where": "@not(equals(item(), outputs('Compose_UPN')))"
+                                                  }
+                                                },
+                                                "Set_remaining_admins": {
+                                                  "runAfter": {
+                                                    "Filter_remaining_admins": [
+                                                      "Succeeded"
+                                                    ]
+                                                  },
+                                                  "type": "SetVariable",
+                                                  "inputs": {
+                                                    "name": "EnabledAdmins",
+                                                    "value": "@body('Filter_remaining_admins')"
+                                                  }
+                                                }
+                                              }
+                                            }
+                                          }
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "else": {
+                    "actions": {
+                      "Record_refused": {
+                        "type": "AppendToArrayVariable",
+                        "inputs": {
+                          "name": "Results",
+                          "value": "Nothing was changed: the list of Global Administrators was empty or did not fit in one page, so the last enabled Global Administrator could not be protected."
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "Record_stopped": {
+              "runAfter": {
+                "Decide": [
+                  "Failed",
+                  "Skipped",
+                  "TimedOut"
+                ]
+              },
+              "type": "AppendToArrayVariable",
+              "inputs": {
+                "name": "Results",
+                "value": "Nothing was changed: the playbook stopped before it decided; see the run history."
+              }
+            },
+            "Contain": {
+              "runAfter": {
+                "Decide": [
+                  "Succeeded"
+                ]
+              },
+              "type": "Foreach",
+              "foreach": "@variables('ToContain')",
+              "runtimeConfiguration": {
+                "concurrency": {
+                  "repetitions": 1
+                }
+              },
+              "actions": {
+                "Revoke_sessions": {
+                  "type": "Http",
+                  "inputs": {
+                    "method": "POST",
+                    "uri": "@{concat('https://graph.microsoft.com/v1.0/users/', encodeUriComponent(items('Contain')), '/revokeSignInSessions')}",
+                    "authentication": {
+                      "type": "ManagedServiceIdentity",
+                      "audience": "@parameters('GraphAudience')"
+                    }
+                  }
+                },
+                "Block_sign_in": {
+                  "runAfter": {
+                    "Revoke_sessions": [
+                      "Succeeded"
+                    ]
+                  },
+                  "type": "Http",
+                  "inputs": {
+                    "method": "PATCH",
+                    "uri": "@{concat('https://graph.microsoft.com/v1.0/users/', encodeUriComponent(items('Contain')))}",
+                    "headers": {
+                      "Content-Type": "application/json"
+                    },
+                    "body": {
+                      "accountEnabled": false
+                    },
+                    "authentication": {
+                      "type": "ManagedServiceIdentity",
+                      "audience": "@parameters('GraphAudience')"
+                    }
+                  }
+                },
+                "Record_contained": {
+                  "runAfter": {
+                    "Block_sign_in": [
+                      "Succeeded"
+                    ]
+                  },
+                  "type": "AppendToArrayVariable",
+                  "inputs": {
+                    "name": "Results",
+                    "value": "@concat(items('Contain'), ': sessions revoked and sign-in blocked. To undo, enable sign-in for the account again.')"
+                  }
+                },
+                "Record_failed": {
+                  "runAfter": {
+                    "Block_sign_in": [
+                      "Failed",
+                      "Skipped",
+                      "TimedOut"
+                    ]
+                  },
+                  "type": "AppendToArrayVariable",
+                  "inputs": {
+                    "name": "Results",
+                    "value": "@concat(items('Contain'), ': not contained; see the playbook run history (the managed identity may lack the Microsoft Graph permissions)')"
+                  }
+                }
+              }
+            },
+            "Add_comment_to_incident": {
+              "runAfter": {
+                "Contain": [
+                  "Succeeded",
+                  "Failed",
+                  "Skipped",
+                  "TimedOut"
+                ],
+                "Record_stopped": [
+                  "Succeeded",
+                  "Skipped"
+                ]
+              },
+              "type": "ApiConnection",
+              "inputs": {
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                  }
+                },
+                "method": "post",
+                "body": {
+                  "incidentArmId": "@triggerBody()?['object']?['id']",
+                  "message": "<p><b>Siegeless - Contain a user</b></p><p>@{if(empty(variables('Results')), 'No account entities in this incident.', join(variables('Results'), '<br>'))}</p>"
+                },
+                "path": "/Incidents/Comment"
+              }
+            }
+          },
+          "outputs": {}
+        },
+        "parameters": {
+          "$connections": {
+            "value": {
+              "azuresentinel": {
+                "connectionId": "[resourceId('Microsoft.Web/connections', variables('SentinelConnectionName'))]",
+                "connectionName": "[variables('SentinelConnectionName')]",
+                "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/azuresentinel')]",
+                "connectionProperties": {
+                  "authentication": {
+                    "type": "ManagedServiceIdentity"
+                  }
+                }
+              }
+            }
+          },
+          "EmergencyAccounts": {
+            "value": "[parameters('EmergencyAccounts')]"
+          },
+          "GraphAudience": {
+            "value": "[variables('GraphAudience')]"
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,224 @@
+{
+  "version": "Notebook/1.0",
+  "items": [
+    {
+      "type": 1,
+      "name": "text - 0",
+      "content": {
+        "json": "## Siegeless: identity attack paths\nAlerts and incidents from the Siegeless analytic rules, and the sign-in and directory signals attackers use to reach your administrator accounts. Pick a time range; every panel follows it. Run the Siegeless hunting queries from **Hunting** to dig further."
+      }
+    },
+    {
+      "type": 9,
+      "name": "parameters",
+      "content": {
+        "version": "KqlParameterItem/1.0",
+        "crossComponentResources": [],
+        "parameters": [
+          {
+            "id": "1f179744-2589-4617-ae4a-e08340fd238c",
+            "version": "KqlParameterItem/1.0",
+            "name": "TimeRange",
+            "label": "Time range",
+            "type": 4,
+            "isRequired": true,
+            "value": {
+              "durationMs": 604800000
+            },
+            "typeSettings": {
+              "selectableValues": [
+                {
+                  "durationMs": 86400000
+                },
+                {
+                  "durationMs": 604800000
+                },
+                {
+                  "durationMs": 1209600000
+                },
+                {
+                  "durationMs": 2592000000
+                },
+                {
+                  "durationMs": 7776000000
+                }
+              ],
+              "allowCustom": true
+            }
+          }
+        ],
+        "style": "pills",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces"
+      }
+    },
+    {
+      "type": 3,
+      "name": "query - 1",
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "SecurityAlert\n| where TimeGenerated {TimeRange}\n| where AlertName startswith \"Siegeless - \"\n| summarize arg_max(TimeGenerated, AlertSeverity) by SystemAlertId\n| summarize Alerts = count() by AlertSeverity\n| extend SeverityOrder = case(AlertSeverity == \"High\", 1, AlertSeverity == \"Medium\", 2, AlertSeverity == \"Low\", 3, 4)\n| sort by SeverityOrder asc\n| project AlertSeverity, Alerts",
+        "size": 3,
+        "title": "Siegeless alerts by severity",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "tiles",
+        "tileSettings": {
+          "titleContent": {
+            "columnMatch": "AlertSeverity",
+            "formatter": 1
+          },
+          "leftContent": {
+            "columnMatch": "Alerts",
+            "formatter": 12,
+            "formatOptions": {
+              "palette": "auto"
+            }
+          },
+          "showBorder": false
+        }
+      }
+    },
+    {
+      "type": 3,
+      "name": "query - 2",
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "SecurityAlert\n| where TimeGenerated {TimeRange}\n| where AlertName startswith \"Siegeless - \"\n| summarize arg_max(TimeGenerated, AlertName) by SystemAlertId\n| make-series Alerts = count() default = 0 on TimeGenerated from {TimeRange:start} to {TimeRange:end} step 1d by AlertName",
+        "size": 0,
+        "title": "Siegeless alerts per day, by rule",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "timechart"
+      }
+    },
+    {
+      "type": 3,
+      "name": "query - 3",
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "SecurityIncident\n| where TimeGenerated {TimeRange}\n| summarize arg_max(TimeGenerated, *) by IncidentNumber\n| where Title startswith \"Siegeless - \" and Status != \"Closed\"\n| project IncidentNumber, Title, Severity, Status, Owner = tostring(Owner.assignedTo), CreatedTime, IncidentUrl\n| sort by CreatedTime desc",
+        "size": 0,
+        "title": "Open Siegeless incidents",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "table",
+        "gridSettings": {
+          "filter": true,
+          "formatters": [
+            {
+              "columnMatch": "IncidentUrl",
+              "formatter": 7,
+              "formatOptions": {
+                "linkTarget": "Url",
+                "linkLabel": "Open incident"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": 1,
+      "name": "text - 4",
+      "content": {
+        "json": "### Cloud identity"
+      }
+    },
+    {
+      "type": 3,
+      "name": "query - 5",
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "let FromIdentityInfo = IdentityInfo\n    | where TimeGenerated > ago(14d)\n    | summarize arg_max(TimeGenerated, AssignedRoles) by AccountUPN\n    | where array_length(AssignedRoles) > 0\n    | project UPN = tolower(AccountUPN);\nlet FromWatchlist = _GetWatchlist(\"SiegelessPrivilegedAccounts\")\n    | project UPN = tolower(tostring(column_ifexists(\"UserPrincipalName\", \"\")));\nlet Privileged = union FromIdentityInfo, FromWatchlist | where isnotempty(UPN) | distinct UPN;\nSigninLogs\n| where TimeGenerated {TimeRange}\n| where ResultType == \"0\"\n| where AuthenticationRequirement =~ \"singleFactorAuthentication\"\n| extend UPN = tolower(UserPrincipalName)\n| join kind=inner Privileged on UPN\n| summarize SignIns = count(), LastSeen = max(TimeGenerated), Apps = make_set(AppDisplayName, 5), ClientApps = make_set(ClientAppUsed, 5) by UserPrincipalName\n| sort by SignIns desc",
+        "size": 0,
+        "title": "Administrators signing in with a password only",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "table",
+        "gridSettings": {
+          "filter": true
+        }
+      }
+    },
+    {
+      "type": 3,
+      "name": "query - 6",
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "SigninLogs\n| where TimeGenerated {TimeRange}\n| where ResultType in (\"50126\", \"50053\")\n| summarize Failures = count(), Accounts = dcount(UserPrincipalName) by IPAddress\n| top 10 by Accounts",
+        "size": 0,
+        "title": "Addresses with the most failed sign-ins (password spray and guessing)",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "barchart"
+      }
+    },
+    {
+      "type": 3,
+      "name": "query - 7",
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "SigninLogs\n| where TimeGenerated {TimeRange}\n| where ResultType == \"0\"\n| where ClientAppUsed in (\"Exchange ActiveSync\", \"IMAP4\", \"POP3\", \"SMTP\", \"Authenticated SMTP\", \"Exchange Web Services\", \"Other clients\", \"AutoDiscover\", \"MAPI Over HTTP\", \"Outlook Anywhere (RPC over HTTP)\", \"Offline Address Book\", \"Exchange Online PowerShell\", \"Universal Outlook\", \"Reporting Web Services\")\n| summarize SignIns = count(), Accounts = dcount(UserPrincipalName), LastSeen = max(TimeGenerated) by ClientAppUsed\n| sort by SignIns desc",
+        "size": 0,
+        "title": "Successful sign-ins over legacy protocols",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "table",
+        "gridSettings": {
+          "filter": true
+        }
+      }
+    },
+    {
+      "type": 1,
+      "name": "text - 8",
+      "content": {
+        "json": "### On-premises Active Directory and servers"
+      }
+    },
+    {
+      "type": 3,
+      "name": "query - 9",
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "SecurityEvent\n| where TimeGenerated {TimeRange}\n| where EventID in (4728, 4732, 4756)\n| where TargetUserName in~ (\"Domain Admins\", \"Enterprise Admins\", \"Schema Admins\", \"Administrators\", \"Account Operators\", \"Backup Operators\", \"Server Operators\", \"Print Operators\", \"DnsAdmins\", \"Group Policy Creator Owners\", \"Enterprise Key Admins\", \"Key Admins\")\n| extend Member = iff(isnotempty(MemberName) and MemberName != \"-\", MemberName, MemberSid)\n| project TimeGenerated, Computer, Group = TargetUserName, GroupDomain = TargetDomainName, Member, ChangedBy = SubjectUserName\n| sort by TimeGenerated desc",
+        "size": 0,
+        "title": "Changes to privileged Active Directory groups",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "table",
+        "gridSettings": {
+          "filter": true
+        }
+      }
+    },
+    {
+      "type": 3,
+      "name": "query - 10",
+      "content": {
+        "version": "KqlItem/1.0",
+        "query": "SecurityEvent\n| where TimeGenerated {TimeRange}\n| where EventID == 4769\n| extend EncryptionType = extract(@\"TicketEncryptionType\"\">([^<]+)<\", 1, EventData), Status = extract(@\"Status\"\">([^<]+)<\", 1, EventData)\n| where EncryptionType =~ \"0x17\" and (isempty(Status) or Status =~ \"0x0\")\n| where not(ServiceName endswith \"$\") and ServiceName !~ \"krbtgt\"\n| summarize Tickets = count(), Services = dcount(ServiceName), ServiceNames = make_set(ServiceName, 10) by Requester = tostring(split(TargetUserName, \"@\")[0])\n| sort by Services desc",
+        "size": 0,
+        "title": "Kerberos service tickets issued with RC4, by account",
+        "timeContextFromParameter": "TimeRange",
+        "queryType": 0,
+        "resourceType": "microsoft.operationalinsights/workspaces",
+        "visualization": "table",
+        "gridSettings": {
+          "filter": true
+        }
+      }
+    }
+  ],
+  "fallbackResourceIds": [],
+  "fromTemplateId": "sentinel-siegeless-identity-attack-paths",
+  "$schema": "https://github.com/Microsoft/Application-Insights-Workbooks/blob/master/schema/workbook.json"
+}

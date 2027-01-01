@@ -1,0 +1,44 @@
+id: 150e6617-4c18-4855-87a4-0ae7c318becc
+name: Siegeless - Privileged accounts signing in with a password only
+description: |
+  Lists accounts that hold an administrator role and signed in successfully with single-factor authentication in the
+  last 14 days, with the apps, client types and addresses involved. Each row is a gap in Conditional Access: a stolen
+  password alone was enough for that sign-in. Privileged accounts come from the IdentityInfo table (UEBA) and from the
+  SiegelessPrivilegedAccounts watchlist.
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - SigninLogs
+tactics:
+  - InitialAccess
+  - DefenseEvasion
+relevantTechniques:
+  - T1078.004
+query: |
+  let FromIdentityInfo = IdentityInfo
+      | where TimeGenerated > ago(14d)
+      | summarize arg_max(TimeGenerated, AssignedRoles) by AccountUPN
+      | where array_length(AssignedRoles) > 0
+      | project UPN = tolower(AccountUPN);
+  let FromWatchlist = _GetWatchlist("SiegelessPrivilegedAccounts")
+      | project UPN = tolower(tostring(column_ifexists("UserPrincipalName", "")));
+  let Privileged = union FromIdentityInfo, FromWatchlist | where isnotempty(UPN) | distinct UPN;
+  SigninLogs
+  | where TimeGenerated > ago(14d)
+  | where ResultType == "0"
+  | where AuthenticationRequirement =~ "singleFactorAuthentication"
+  | extend UPN = tolower(UserPrincipalName)
+  | join kind=inner Privileged on UPN
+  | summarize FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), SignIns = count(), Apps = make_set(AppDisplayName, 10), ClientApps = make_set(ClientAppUsed, 10), IPAddresses = make_set(IPAddress, 10) by UserPrincipalName
+  | extend IPAddress = tostring(IPAddresses[0])
+  | sort by SignIns desc
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: UserPrincipalName
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPAddress
+version: 1.0.0

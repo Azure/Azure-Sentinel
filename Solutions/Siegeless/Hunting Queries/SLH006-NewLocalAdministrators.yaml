@@ -1,0 +1,40 @@
+id: 17f54d33-16b5-43d3-b490-6bf4f56aa267
+name: Siegeless - Accounts added to a local Administrators group
+description: |
+  Lists members added to a computer's built-in Administrators group in the last 30 days, with who added them. An
+  attacker who reaches a server often adds an account of their own as a local administrator to come back later. On
+  domain controllers the built-in Administrators group is the domain's, so those rows matter even more. Needs Windows
+  Security event 4732 from the servers.
+requiredDataConnectors:
+  - connectorId: SecurityEvents
+    dataTypes:
+      - SecurityEvent
+  - connectorId: WindowsSecurityEvents
+    dataTypes:
+      - SecurityEvent
+tactics:
+  - Persistence
+  - PrivilegeEscalation
+relevantTechniques:
+  - T1098
+query: |
+  SecurityEvent
+  | where TimeGenerated > ago(30d)
+  | where EventID == 4732
+  | where TargetUserName =~ "Administrators" and TargetDomainName =~ "Builtin"
+  | extend Member = iff(isnotempty(MemberName) and MemberName != "-", MemberName, MemberSid)
+  | project TimeGenerated, Computer, Member, MemberSid, AddedBy = SubjectUserName, AddedByDomain = SubjectDomainName
+  | extend HostName = tostring(split(Computer, ".")[0]), AccountName = AddedBy, AccountDomain = AddedByDomain
+  | sort by TimeGenerated desc
+entityMappings:
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: HostName
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountName
+      - identifier: NTDomain
+        columnName: AccountDomain
+version: 1.0.0

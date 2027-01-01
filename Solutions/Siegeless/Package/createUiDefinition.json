@@ -1,0 +1,587 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/0.1.2-preview/CreateUIDefinition.MultiVm.json#",
+  "handler": "Microsoft.Azure.CreateUIDef",
+  "version": "0.1.2-preview",
+  "parameters": {
+    "config": {
+      "isWizard": false,
+      "basics": {
+        "description": "<img src=\"https://raw.githubusercontent.com/Azure/Azure-Sentinel/master/Logos/Siegeless.svg\" width=\"75px\" height=\"75px\">\n\n**Note:** Please refer to the following before installing the solution: \n\n• Review the solution [Release Notes](https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/Siegeless/ReleaseNotes.md)\n\n • There may be [known issues](https://aka.ms/sentinelsolutionsknownissues) pertaining to this Solution, please refer to them before installing.\n\nSiegeless for Microsoft Sentinel detects attacks on administrator accounts and helps you investigate and contain them. It reads the sign-in, audit and activity logs you collect with Microsoft Entra ID and Microsoft 365, and the Security events and Syslog you collect with the Azure Monitor Agent on Windows and Linux servers, including domain controllers for Active Directory. It installs 15 analytic rules, 8 hunting queries, 1 workbook, 1 watchlist of privileged accounts and 4 playbooks that a person runs from an incident; every analytic rule and hunting query is tested against synthetic events before release. It works with the Siegeless app (https://siegeless.com), which maps the attack paths to your administrator accounts and responds from the browser.\n\n**Underlying Microsoft Technologies used:**\n\nThis solution takes a dependency on the following technologies, and some of these dependencies either may be in [Preview](https://azure.microsoft.com/support/legal/preview-supplemental-terms/) state or might result in additional ingestion or operational costs:\n\na. Data connector for Microsoft Entra ID (sign-in and audit logs)\n\nb. Data connector for Microsoft 365 (activity logs)\n\nc. Security events and Syslog collected with the Azure Monitor Agent on Windows and Linux servers\n\nd. User and Entity Behavior Analytics (IdentityInfo table)\n\ne. Playbooks that run on Azure Logic Apps and connect to Microsoft Graph, to Microsoft Defender for Endpoint and to Microsoft Teams\n\n**Workbooks:** 1, **Analytic Rules:** 15, **Hunting Queries:** 8, **Watchlists:** 1, **Playbooks:** 4\n\n[Learn more about Microsoft Sentinel](https://aka.ms/azuresentinel) | [Learn more about Solutions](https://aka.ms/azuresentinelsolutionsdoc)",
+        "subscription": {
+          "resourceProviders": [
+            "Microsoft.OperationsManagement/solutions",
+            "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+            "Microsoft.Insights/workbooks",
+            "Microsoft.Logic/workflows"
+          ]
+        },
+        "location": {
+          "metadata": {
+            "hidden": "Hiding location, we get it from the log analytics workspace"
+          },
+          "visible": false
+        },
+        "resourceGroup": {
+          "allowExisting": true
+        }
+      }
+    },
+    "basics": [
+      {
+        "name": "getLAWorkspace",
+        "type": "Microsoft.Solutions.ArmApiControl",
+        "toolTip": "This filters by workspaces that exist in the Resource Group selected",
+        "condition": "[greater(length(resourceGroup().name),0)]",
+        "request": {
+          "method": "GET",
+          "path": "[concat(subscription().id,'/providers/Microsoft.OperationalInsights/workspaces?api-version=2020-08-01')]"
+        }
+      },
+      {
+        "name": "workspace",
+        "type": "Microsoft.Common.DropDown",
+        "label": "Workspace",
+        "placeholder": "Select a workspace",
+        "toolTip": "This dropdown will list only workspace that exists in the Resource Group selected",
+        "constraints": {
+          "allowedValues": "[map(filter(basics('getLAWorkspace').value, (filter) => contains(toLower(filter.id), toLower(resourceGroup().name))), (item) => parse(concat('{\"label\":\"', item.name, '\",\"value\":\"', item.name, '\"}')))]",
+          "required": true
+        },
+        "visible": true
+      }
+    ],
+    "steps": [
+      {
+        "name": "contentSelection",
+        "label": "Content selection",
+        "elements": [
+          {
+            "name": "DeployAnalyticsRule",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "DeployAnalyticsRule",
+            "defaultValue": true,
+            "toolTip": "Deploy the Microsoft Sentinel analytic rules carried by this solution (ContentKind AnalyticsRule and its AnalyticsRuleTemplate registration face)."
+          },
+          {
+            "name": "DeployPlaybook",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "DeployPlaybook",
+            "defaultValue": true,
+            "toolTip": "Deploy the playbooks carried by this solution and the automation assets they depend on (PlaybookTemplate, AzureFunction, LogicAppsCustomConnector). These are never shipped independently of the playbook they serve."
+          },
+          {
+            "name": "DeployWorkbook",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "DeployWorkbook",
+            "defaultValue": true,
+            "toolTip": "Deploy the Microsoft Sentinel workbook content and its Content Hub registration carried by this solution (ContentKind Workbook and WorkbookTemplate)."
+          },
+          {
+            "name": "DeployHuntingQuery",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "DeployHuntingQuery",
+            "defaultValue": true,
+            "toolTip": "Deploy the Microsoft Sentinel hunting queries carried by this solution."
+          },
+          {
+            "name": "DeployWatchlist",
+            "type": "Microsoft.Common.CheckBox",
+            "label": "DeployWatchlist",
+            "defaultValue": true,
+            "toolTip": "Deploy the watchlists and their registrations carried by this solution."
+          }
+        ]
+      },
+      {
+        "name": "workbooks",
+        "label": "Workbooks",
+        "subLabel": {
+          "preValidation": "Configure the workbooks",
+          "postValidation": "Done"
+        },
+        "bladeTitle": "Workbooks",
+        "elements": [
+          {
+            "name": "workbooks-text",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "text": "This solution installs a workbook that shows Siegeless alerts and incidents and the sign-in and directory signals behind them."
+            }
+          },
+          {
+            "name": "workbooks-link",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "link": {
+                "label": "Learn more",
+                "uri": "https://docs.microsoft.com/azure/sentinel/tutorial-monitor-your-data"
+              }
+            }
+          },
+          {
+            "name": "workbook1",
+            "type": "Microsoft.Common.Section",
+            "label": "Siegeless - Identity attack paths",
+            "elements": [
+              {
+                "name": "workbook1-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Siegeless alerts and incidents with the signals behind them, such as administrators signing in with a password only, sign-ins with legacy protocols, addresses with the most failed sign-ins, changes to privileged groups and RC4 service tickets. Every panel follows the time range picked at the top."
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "analytics",
+        "label": "Analytics",
+        "subLabel": {
+          "preValidation": "Configure the analytics",
+          "postValidation": "Done"
+        },
+        "bladeTitle": "Analytics",
+        "elements": [
+          {
+            "name": "analytics-text",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "text": "This solution installs the following analytic rule templates. After installing the solution, create and enable analytic rules in Manage solution view."
+            }
+          },
+          {
+            "name": "analytics-link",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "link": {
+                "label": "Learn more",
+                "uri": "https://docs.microsoft.com/azure/sentinel/tutorial-detect-threats-custom?WT.mc_id=Portal-Microsoft_Azure_CreateUIDef"
+              }
+            }
+          },
+          {
+            "name": "analytic1",
+            "type": "Microsoft.Common.Section",
+            "label": "Siegeless - Consent granted to an app with high-privilege permissions",
+            "elements": [
+              {
+                "name": "analytic1-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "A user or administrator consented to an application that requests permissions able to read or change mail,\nfiles, sites, the directory or role assignments. Illicit consent grants are a common way to keep access to a\nMicrosoft 365 tenant after a phished sign-in. Review the application, who consented, and the granted scopes."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic2",
+            "type": "Microsoft.Common.Section",
+            "label": "Siegeless - New credential on an app followed by its sign-in",
+            "elements": [
+              {
+                "name": "analytic2-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "A secret or certificate was added to an application or service principal, and within a day the same\napplication signed in. Attackers who reach an administrator account add credentials to an existing app to keep\napp-only access that survives password resets and MFA. Confirm the change was planned and who made it."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic3",
+            "type": "Microsoft.Common.Section",
+            "label": "Siegeless - Privileged directory role assigned outside Privileged Identity Management",
+            "elements": [
+              {
+                "name": "analytic3-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "A highly privileged Microsoft Entra role was assigned directly instead of through Privileged Identity\nManagement. A standing assignment made outside the usual approval flow is how attackers turn one compromised\nadministrator into lasting control of the tenant. Confirm the assignment with the person who made it."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic4",
+            "type": "Microsoft.Common.Section",
+            "label": "Siegeless - Conditional Access policy deleted, disabled or set to report-only",
+            "elements": [
+              {
+                "name": "analytic4-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "An enforced Conditional Access policy was deleted, turned off or moved to report-only. Attackers weaken these\npolicies to sign in without MFA or from devices the tenant would otherwise block. Check the change against your\nchange records and restore the policy if it was not planned."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic5",
+            "type": "Microsoft.Common.Section",
+            "label": "Siegeless - Risky sign-in followed by a new MFA method",
+            "elements": [
+              {
+                "name": "analytic5-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "A user signed in with medium or high sign-in risk and, within six hours, a new authentication method was\nregistered for the same account. After a phishing or token-theft sign-in, attackers register their own\nauthenticator to keep access. Confirm the new method with the user before trusting it."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic6",
+            "type": "Microsoft.Common.Section",
+            "label": "Siegeless - Mailbox rule or setting forwards mail outside the organisation",
+            "elements": [
+              {
+                "name": "analytic6-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "An inbox rule or mailbox setting now forwards or redirects mail to an address in another domain. Business email\ncompromise usually starts this way: the attacker quietly receives copies of invoices and replies. Check the rule\nwith the mailbox owner and remove it if they did not create it."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic7",
+            "type": "Microsoft.Common.Section",
+            "label": "Siegeless - Mass download from SharePoint or OneDrive",
+            "elements": [
+              {
+                "name": "analytic7-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "One account downloaded an unusually large number of distinct files from SharePoint or OneDrive within an hour.\nData theft after an account takeover often looks like this. The threshold is 100 distinct files per hour;\nraise it for accounts that sync libraries in bulk."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic8",
+            "type": "Microsoft.Common.Section",
+            "label": "Siegeless - Privileged account signed in with a legacy protocol",
+            "elements": [
+              {
+                "name": "analytic8-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "An account that holds an administrator role signed in successfully over a legacy protocol (IMAP, POP, SMTP,\nActiveSync, Exchange Web Services or another client without modern authentication). Legacy protocols cannot do\nMFA, so password spray and stolen passwords work against them. Privileged accounts come from the IdentityInfo\ntable (UEBA) and from the SiegelessPrivilegedAccounts watchlist."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic9",
+            "type": "Microsoft.Common.Section",
+            "label": "Siegeless - Guest account given a directory role",
+            "elements": [
+              {
+                "name": "analytic9-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "A guest (B2B) account was added to a Microsoft Entra directory role. Guests are managed by another\norganisation, which controls their password and MFA, so a role on a guest hands part of the tenant to someone\noutside it. Check the business reason and prefer a member account."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic10",
+            "type": "Microsoft.Common.Section",
+            "label": "Siegeless - Directory replication requested by an account that is not a domain controller (DCSync)",
+            "elements": [
+              {
+                "name": "analytic10-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "A user account used the directory replication rights that let domain controllers copy password hashes. Outside\ndomain controllers and the directory synchronisation account, this is the DCSync technique: the caller can read\nevery password hash in the domain, krbtgt included. Needs \"Audit Directory Service Access\" on domain\ncontrollers and Windows Security events collected into the workspace."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic11",
+            "type": "Microsoft.Common.Section",
+            "label": "Siegeless - Many RC4 service tickets requested by one account (Kerberoasting)",
+            "elements": [
+              {
+                "name": "analytic11-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "One account requested Kerberos service tickets with the weak RC4 encryption for five or more different service\naccounts within an hour. Kerberoasting cracks those tickets offline to recover the service accounts' passwords.\nNeeds \"Audit Kerberos Service Ticket Operations\" on domain controllers."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic12",
+            "type": "Microsoft.Common.Section",
+            "label": "Siegeless - Member added to a privileged Active Directory group",
+            "elements": [
+              {
+                "name": "analytic12-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "An account was added to Domain Admins, Enterprise Admins, Schema Admins, Administrators or another built-in\ngroup that controls the domain. On a member server, an addition to the local Administrators group is included.\nConfirm the change with the person who made it."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic13",
+            "type": "Microsoft.Common.Section",
+            "label": "Siegeless - Password spray against domain accounts",
+            "elements": [
+              {
+                "name": "analytic13-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "One source address failed to sign in to fifteen or more different domain accounts within an hour, through NTLM\nor Kerberos. Password spray tries a few common passwords against many accounts to stay under lockout limits."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic14",
+            "type": "Microsoft.Common.Section",
+            "label": "Siegeless - Brute force against a server from an internet address",
+            "elements": [
+              {
+                "name": "analytic14-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "A public address failed to sign in to a server twenty or more times within an hour over remote desktop or the\nnetwork. Servers reachable from the internet, including Azure Arc servers in other clouds or on premises, are\nscanned constantly; a burst like this often comes before a successful break-in. Block the address and close\nthe port to the internet."
+                }
+              }
+            ]
+          },
+          {
+            "name": "analytic15",
+            "type": "Microsoft.Common.Section",
+            "label": "Siegeless - Repeated sudo refusals on a Linux server",
+            "elements": [
+              {
+                "name": "analytic15-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Sudo refused the same user three or more times within an hour on one Linux server, because the user is not in\nthe sudoers file or entered wrong passwords. Attackers on a foothold try sudo to become root. Needs the authpriv\nor auth facility in the Syslog collection rule."
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "huntingqueries",
+        "label": "Hunting Queries",
+        "bladeTitle": "Hunting Queries",
+        "elements": [
+          {
+            "name": "huntingqueries-text",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "text": "This solution installs the following hunting queries. After installing the solution, run these hunting queries to hunt for threats in Manage solution view."
+            }
+          },
+          {
+            "name": "huntingqueries-link",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "link": {
+                "label": "Learn more",
+                "uri": "https://docs.microsoft.com/azure/sentinel/hunting"
+              }
+            }
+          },
+          {
+            "name": "huntingquery1",
+            "type": "Microsoft.Common.Section",
+            "label": "Siegeless - Application permissions granted in the last 30 days",
+            "elements": [
+              {
+                "name": "huntingquery1-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Lists every application permission (app role) granted to an app in the last 30 days, grouped by app and API, with\nwho granted it. Permissions that let an app read or change mail, files, the directory or roles are flagged as high\nrisk. An app that holds such a permission works without any user signed in, so a grant that nobody can explain is\na common way for an attacker to keep access after a password reset. This hunting query depends on AzureActiveDirectory data connector (AuditLogs Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery2",
+            "type": "Microsoft.Common.Section",
+            "label": "Siegeless - Service principal signed in from an address not seen in 14 days",
+            "elements": [
+              {
+                "name": "huntingquery2-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Service principals usually sign in from a small, steady set of addresses: the servers or cloud services that run\nthem. This query lists successful service principal sign-ins of the last day from an address the same service\nprincipal did not use in the 14 days before. A stolen app secret or certificate used from an attacker's machine\nshows up here. New service principals have no history, so every address they use is listed. This hunting query depends on AzureActiveDirectory data connector (AADServicePrincipalSignInLogs Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery3",
+            "type": "Microsoft.Common.Section",
+            "label": "Siegeless - Inbox rules that forward, delete or hide mail",
+            "elements": [
+              {
+                "name": "huntingquery3-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Lists inbox rules created or changed in the last 30 days that forward or redirect mail, delete it, move it to a\nfolder people rarely open (RSS feeds, Archive, Conversation History, Deleted Items, Junk), mark it as read, or watch\nfor words such as invoice, payment or password. After taking over a mailbox, attackers add such rules to read or\nhide replies during invoice fraud. Covers rules made with New-InboxRule and Set-InboxRule (Outlook on the web and\nPowerShell). This hunting query depends on Office365 data connector (OfficeActivity (Exchange) Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery4",
+            "type": "Microsoft.Common.Section",
+            "label": "Siegeless - Privileged accounts signing in with a password only",
+            "elements": [
+              {
+                "name": "huntingquery4-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Lists accounts that hold an administrator role and signed in successfully with single-factor authentication in the\nlast 14 days, with the apps, client types and addresses involved. Each row is a gap in Conditional Access: a stolen\npassword alone was enough for that sign-in. Privileged accounts come from the IdentityInfo table (UEBA) and from the\nSiegelessPrivilegedAccounts watchlist. This hunting query depends on AzureActiveDirectory data connector (SigninLogs Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery5",
+            "type": "Microsoft.Common.Section",
+            "label": "Siegeless - Kerberos service tickets issued with RC4, by account",
+            "elements": [
+              {
+                "name": "huntingquery5-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Lists, by requesting account, the Kerberos service tickets that domain controllers issued with RC4 encryption in\nthe last 7 days, and for which services. RC4 tickets can be cracked offline to recover a service account's password\n(Kerberoasting). The Siegeless analytic rule alerts on bursts; this query finds slower, quieter requests and the\nservice accounts that still allow RC4. Needs Windows Security event 4769 from domain controllers. This hunting query depends on SecurityEvents WindowsSecurityEvents data connector (SecurityEvent SecurityEvent Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery6",
+            "type": "Microsoft.Common.Section",
+            "label": "Siegeless - Accounts added to a local Administrators group",
+            "elements": [
+              {
+                "name": "huntingquery6-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Lists members added to a computer's built-in Administrators group in the last 30 days, with who added them. An\nattacker who reaches a server often adds an account of their own as a local administrator to come back later. On\ndomain controllers the built-in Administrators group is the domain's, so those rows matter even more. Needs Windows\nSecurity event 4732 from the servers. This hunting query depends on SecurityEvents WindowsSecurityEvents data connector (SecurityEvent SecurityEvent Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery7",
+            "type": "Microsoft.Common.Section",
+            "label": "Siegeless - New Linux users and users added to sudo or wheel",
+            "elements": [
+              {
+                "name": "huntingquery7-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Lists Linux accounts created in the last 30 days (useradd, adduser) and accounts added to the sudo, wheel, admin or\nroot groups (usermod, gpasswd), from Syslog. A new account with sudo rights is a common way to keep access to a\nLinux server after a break-in. Needs the auth and authpriv facilities in the Syslog data collection rule. This hunting query depends on Syslog SyslogAma data connector (Syslog Syslog Parser or Table)"
+                }
+              }
+            ]
+          },
+          {
+            "name": "huntingquery8",
+            "type": "Microsoft.Common.Section",
+            "label": "Siegeless - Guests and external users signing in to admin tools",
+            "elements": [
+              {
+                "name": "huntingquery8-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Lists guests and users from other tenants who signed in successfully to the Azure portal, Azure PowerShell, the\nAzure CLI, Microsoft Graph PowerShell, Azure AD PowerShell or Graph Explorer in the last 14 days. A guest with a\nrole or with access to these tools can map and change the tenant; partners and contractors often keep such access\nlong after their work ends. This hunting query depends on AzureActiveDirectory data connector (SigninLogs Parser or Table)"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "watchlists",
+        "label": "Watchlists",
+        "subLabel": {
+          "preValidation": "Configure the watchlists",
+          "postValidation": "Done"
+        },
+        "bladeTitle": "Watchlists",
+        "elements": [
+          {
+            "name": "watchlists-text",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "text": "Microsoft Sentinel watchlists enable the collection of data from external data sources for correlation with the events in your Microsoft Sentinel environment. Once created, you can use watchlists in your search, detection rules, threat hunting, and response playbooks. Watchlists are stored in your Microsoft Sentinel workspace as name-value pairs and are cached for optimal query performance and low latency. Once deployment is successful, the installed watchlists will be available in the Watchlists blade under 'My Watchlists'.",
+              "link": {
+                "label": "Learn more",
+                "uri": "https://aka.ms/sentinelwatchlists"
+              }
+            }
+          },
+          {
+            "name": "watchlist1",
+            "type": "Microsoft.Common.Section",
+            "label": "Siegeless privileged accounts",
+            "elements": [
+              {
+                "name": "watchlist1-text",
+                "type": "Microsoft.Common.TextBlock",
+                "options": {
+                  "text": "Accounts that the Siegeless rules and hunting queries treat as privileged in addition to accounts with an administrator role in IdentityInfo: emergency (break-glass) accounts, on-premises administrators, service accounts with administrator rights. One row per account; UserPrincipalName is the search key."
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "playbooks",
+        "label": "Playbooks",
+        "subLabel": {
+          "preValidation": "Configure the playbooks",
+          "postValidation": "Done"
+        },
+        "bladeTitle": "Playbooks",
+        "elements": [
+          {
+            "name": "playbooks-text",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "text": "This solution installs the following playbook templates. A person runs them from an incident; after installing, give each playbook its permissions with Grant-SiegelessPlaybookPermissions.ps1."
+            }
+          },
+          {
+            "name": "playbooks-link",
+            "type": "Microsoft.Common.TextBlock",
+            "options": {
+              "link": {
+                "label": "Learn more",
+                "uri": "https://docs.microsoft.com/azure/sentinel/tutorial-respond-threats-playbook?WT.mc_id=Portal-Microsoft_Azure_CreateUIDef"
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "outputs": {
+      "workspace-location": "[first(map(filter(basics('getLAWorkspace').value, (filter) => and(contains(toLower(filter.id), toLower(resourceGroup().name)),equals(filter.name,basics('workspace')))), (item) => item.location))]",
+      "location": "[location()]",
+      "workspace": "[basics('workspace')]",
+      "DeployAnalyticsRule": "[steps('contentSelection').DeployAnalyticsRule]",
+      "DeployPlaybook": "[steps('contentSelection').DeployPlaybook]",
+      "DeployWorkbook": "[steps('contentSelection').DeployWorkbook]",
+      "DeployHuntingQuery": "[steps('contentSelection').DeployHuntingQuery]",
+      "DeployWatchlist": "[steps('contentSelection').DeployWatchlist]"
+    }
+  }
+}

@@ -1,0 +1,47 @@
+id: 8ac6ac83-9a5b-47a9-8aa1-1791666f26f2
+name: Siegeless - Member added to a privileged Active Directory group
+description: |
+  An account was added to Domain Admins, Enterprise Admins, Schema Admins, Administrators or another built-in
+  group that controls the domain. On a member server, an addition to the local Administrators group is included.
+  Confirm the change with the person who made it.
+severity: High
+status: Available
+requiredDataConnectors:
+  - connectorId: SecurityEvents
+    dataTypes:
+      - SecurityEvent
+  - connectorId: WindowsSecurityEvents
+    dataTypes:
+      - SecurityEvent
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - Persistence
+  - PrivilegeEscalation
+relevantTechniques:
+  - T1098
+  - T1078.002
+query: |
+  let PrivilegedGroups = dynamic(["Domain Admins", "Enterprise Admins", "Schema Admins", "Administrators", "Account Operators", "Backup Operators", "Server Operators", "Print Operators", "DnsAdmins", "Group Policy Creator Owners", "Enterprise Key Admins", "Key Admins"]);
+  SecurityEvent
+  | where TimeGenerated > ago(1h)
+  | where EventID in (4728, 4732, 4756)
+  | where TargetUserName in~ (PrivilegedGroups)
+  | extend Member = iff(isnotempty(MemberName) and MemberName != "-", MemberName, MemberSid)
+  | project TimeGenerated, Computer, GroupName = TargetUserName, GroupDomain = TargetDomainName, Member, MemberSid, ChangedBy = SubjectUserName, ChangedByDomain = SubjectDomainName, EventID
+  | extend AccountName = ChangedBy, AccountDomain = ChangedByDomain, HostName = Computer
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: Name
+        columnName: AccountName
+      - identifier: NTDomain
+        columnName: AccountDomain
+  - entityType: Host
+    fieldMappings:
+      - identifier: HostName
+        columnName: HostName
+version: 1.0.0
+kind: Scheduled
