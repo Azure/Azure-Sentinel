@@ -1,0 +1,36 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-08-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "Workspace": {
+      "type": "string",
+      "metadata": {
+        "description": "The Microsoft Sentinel workspace into which the function will be deployed. Has to be in the selected Resource Group."
+      }
+    },
+    "WorkspaceRegion": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().location]",
+      "metadata": {
+        "description": "The region of the selected workspace. The default value will use the Region selection above."
+      }
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+      "apiVersion": "2020-08-01",
+      "name": "[concat(parameters('Workspace'), '/ASimAlertEventTrendAIVisionOne')]",
+      "location": "[parameters('WorkspaceRegion')]",
+      "properties": {
+        "etag": "*",
+        "displayName": "Alert Event ASIM parser for TrendAI VisionOne",
+        "category": "ASIM",
+        "FunctionAlias": "ASimAlertEventTrendAIVisionOne",
+        "query": "let parser = (\n    disabled: bool = false,\n    pack: bool = false\n){\nTrendAI_XDR_WORKBENCH_V2_CL\n| where not(disabled)\n| project-rename \n    EventStartTime = createdTime_t\n    , EventEndTime = updatedTime_t\n    , EventUid = workbenchId_s\n    , EventMessage = description_s\n    , EventOwner = xdrCustomerID_g\n    , RuleName = model_s\n    , AlertName = workbenchName_s\n    , ThreatName = MalwareName_s\n    , EventReportUrl = workbenchLink_s\n    , ProcessCommandLine = ProcessCommandLine_s\n    , FileName = FileName_s\n    , FilePath = FileDirectory_s\n    , Url = URL_s\n    , RegistryKey = RegistryKey_s\n    , RegistryValue = RegistryValueName_s\n    , RegistryValueData = RegistryValue_s\n| extend\n    EventResult = \"Success\"\n    , EventType = \"Alert\"\n    , EventVendor = \"TrendAI\"\n    , EventProduct = \"Vision One\"\n    , EventSchema = \"AlertEvent\"\n    , EventSchemaVersion = \"1.0.0\"\n    , EventCount = int(1)\n    , ThreatRiskLevel = toint(priorityScore_d)\n    , RuleNumber = toint(modelId_g)\n    , AlertOriginalStatus = alertStatus_s\n| extend \n    AlertStatus = \n        case(\n            alertStatus_s in~(\"new\",\"in_progress\"), \"Active\",\n            alertStatus_s =~ \"resolved\", \"Closed\",\n            \"Active\"\n        )\n    , AlertVerdict = \n        case(\n            investigationResult_s =~ \"True Positive\", \"True Positive\",\n            investigationResult_s =~ \"False Positive\", \"False Positive\",\n            investigationResult_s has \"Benign\", \"Benign Positive\",\n            \"Unknown\"\n        )\n    , EventSeverity = \n        case(\n            severity_s in~ (\"high\", \"critical\"), \"High\",\n            severity_s =~ \"medium\", \"Medium\",\n            severity_s =~ \"low\", \"Low\",\n            severity_s =~ \"informational\", \"Informational\",\n            \"\"\n        )\n//parse host and user\n| extend \n    Username = extract(@'(?i)\"entityType\":\"account\",\"entityValue\":\"([^\"]+)\"', 1, tostring(entities))\n    , DvcIpAddr = extract(@'(?i)\"entityType\":\"host\".*\"ips\":\\[\"([^\"]+)', 1, tostring(entities))\n    , host_ = extract(@'(?i)\"entityType\":\"host\".*\"name\":\"([^\"]+)\"', 1, tostring(entities))\n| extend \n    DvcHostname = \n        case (\n            host_ contains \"\\\\\", split(host_,\"\\\\\")[1],\n            host_ contains \".\", split(host_,\".\")[0],\n            host_\n        )\n    , DvcDomain = \n        case (\n            host_ contains \"\\\\\", split(host_,\"\\\\\")[0],\n            host_ contains \".\", tostring(strcat_array(array_slice(split(host_,\".\"), 1, -1), '.')),\n            \"\"\n        )\n    , DvcDomainType = \n        case(\n            host_ contains \"\\\\\", \"Windows\",\n            host_ contains \".\", \"FQDN\",\n            \"\"\n        )\n    , UsernameType = \n        case(\n            Username contains \"@\", \"UPN\",\n            Username contains \"\\\\\", \"Windows\",\n            Username contains \"OU=\", \"DN\",\n            \"Simple\"\n        )\n//parse mitre\n| extend AttackTechniques = replace_string(strcat_array(extract_all(@'(?i)\"mitreTechniqueIds\":\\[([^\\]]+)]', tostring(matchedRules)),\", \") ,\"\\\"\",\"\") \n//additional details\n| extend AdditionalFields = \n    iff(pack == true,\n        bag_pack(\n            \"AlertTriggerTimestamp_t\", alertTriggerTimestamp_t,\n            \"IncidentId\", incidentId_s,\n            \"InvestigationStatus\", investigationStatus_s,\n            \"AlertOriginalVerdict\", investigationResult_s,\n            \"AlertProvider\",alertProvider_s,\n            \"ModelType\", modelType_s,\n            \"SchemaVersion\", schemaVersion_s,\n            \"SourceSystem\", SourceSystem,\n            \"TenantId\", TenantId,\n            \"WorkbenchCompleteTimestamp\", workbenchCompleteTimestamp_t,\n            \"UserAccountNTDomain\", UserAccountNTDomain_s,\n            \"MailboxPrimaryAddress\", MailboxPrimaryAddress_s,\n            \"FileHashValue\",FileHashValue_s,\n            \"DomainNameIOC\", DomainName_s,\n            \"IPAddressIOC\", IPAddress,\n            \"ImpactScope\", impactScope_s,\n            \"RawData\", RawData,\n            \"Indicators\", indicators,\n            \"Entities\", entities,\n            \"MatchedRules\", matchedRules\n        )\n        , dynamic({}))\n//alias\n| extend \n    AlertDescription = EventMessage\n    , AlertId = EventUid\n    , Dvc = DvcHostname\n    , Rule = RuleName\n    , Hostname = DvcHostname\n    , IpAddr = DvcIpAddr\n    , User = Username\n| project\n    TimeGenerated\n    , EventSeverity\n    , AlertId\n    , AlertName\n    , AlertDescription\n    , AlertVerdict\n    , AlertStatus\n    , AlertOriginalStatus\n    , ThreatRiskLevel\n    , DvcHostname\n    , DvcDomain\n    , DvcDomainType\n    , DvcIpAddr\n    , Username\n    , UsernameType\n    , ProcessCommandLine\n    , FileName\n    , FilePath\n    , Url\n    , RegistryKey\n    , RegistryValue\n    , RegistryValueData\n    , IpAddr\n    , User\n    , ThreatName\n    , AttackTechniques\n    , Rule\n    , RuleNumber\n    , RuleName\n    , EventReportUrl\n    , EventUid\n    , EventType\n    , EventCount\n    , EventMessage\n    , EventStartTime\n    , EventEndTime\n    , EventProduct\n    , EventVendor\n    , EventResult\n    , EventSchema\n    , EventSchemaVersion\n    , EventOwner\n    , Type\n    , Dvc\n    , Hostname\n    , AdditionalFields \n};\nparser\n(\n    disabled = disabled\n    , pack = pack\n)",
+        "version": 1,
+        "functionParameters": "disabled:bool=False,pack:bool=False"
+      }
+    }
+  ]
+}
