@@ -1,7 +1,7 @@
 Parser:
   Title: Authentication ASIM parser for OpenSSH sshd
-  Version: '0.3.1'
-  LastUpdated: Jan 29, 2026
+  Version: '0.3.2'
+  LastUpdated: Dec 20, 2026
 Product:
   Name: OpenSSH
 Normalization:
@@ -37,7 +37,7 @@ ParserQuery: |
         // -- Parse events with the format "Accepted (password|none|publickey|etc.)  for <User> from <IP address> port <port> ssh2"
         SyslogProjects 
         | where not(disabled)
-        | where ProcessName == "sshd" and SyslogMessage startswith 'Accepted'
+        | where ProcessName in ("sshd", "sshd-session") and SyslogMessage startswith 'Accepted'
         | parse SyslogMessage with "Accepted " Method: string " for " TargetUsername:string " from " SrcIpAddr:string " port" SrcPortNumber:int *
         | extend
             EventCount    = int(1),
@@ -58,7 +58,7 @@ ParserQuery: |
         // -- Or a number of such events message repeated <n> times: [ <message> ]
         SyslogProjects 
         | where not(disabled)
-        | where ProcessName == "sshd" and (
+        | where ProcessName in ("sshd", "sshd-session") and (
             SyslogMessage startswith 'Failed' 
             or (SyslogMessage startswith 'message repeated' and SyslogMessage has 'Failed')
         )
@@ -83,7 +83,7 @@ ParserQuery: |
         // -- Parse events with the format "Timeout, client not responding from user yanivsh 131.107.174.198 port 7623"
         SyslogProjects 
         | where not(disabled)
-        | where ProcessName == "sshd" and SyslogMessage startswith 'Timeout'
+        | where ProcessName in ("sshd", "sshd-session") and SyslogMessage startswith 'Timeout'
         | parse-where SyslogMessage with * "user " TargetUsername:string " " SrcIpAddr:string " port " SrcPortNumber:int
         | extend
             EventCount     = int(1),
@@ -98,7 +98,7 @@ ParserQuery: |
         // -- Parse events with the format "Invalid user [<User>] from <IP address> port <port>"
         SyslogProjects 
         | where not(disabled)
-        | where ProcessName == "sshd" and SyslogMessage startswith 'Invalid user'
+        | where ProcessName in ("sshd", "sshd-session") and SyslogMessage startswith 'Invalid user'
         | parse SyslogMessage with "Invalid user " TargetUsername:string " from " SrcIpAddrAndPort:string // SrcIpAddrAndPort can either be "0.0.0.0 port 0" or just "0.0.0.0"
         | parse SyslogMessage with "Invalid user  from " SrcIpAddrNoUser:string " port " SrcPortNumberNoUser:int
         | extend SrcInfo = split(SrcIpAddrAndPort, " ")
@@ -119,7 +119,7 @@ ParserQuery: |
         // -- Parse events with the format "reverse mapping checking getaddrinfo for <host> [<Ip address>] failed - POSSIBLE BREAK-IN ATTEMPT!"
     SyslogProjects 
         | where not(disabled)
-        | where ProcessName == "sshd" and SyslogMessage startswith "reverse mapping checking getaddrinfo for"
+        | where ProcessName in ("sshd", "sshd-session") and SyslogMessage startswith "reverse mapping checking getaddrinfo for"
         | parse SyslogMessage with * " for " Src " [" SrcIpAddr "]" *
         | invoke _ASIM_ResolveSrcFQDN ('Src')
         | extend
@@ -139,7 +139,7 @@ ParserQuery: |
         // -- Parse events with the format "Address 61.70.128.48 maps to host-61-70-128-48.static.kbtelecom.net, but this does not map back to the address - POSSIBLE BREAK-IN ATTEMPT!"
     SyslogProjects 
         | where not(disabled)
-        | where ProcessName == "sshd" and SyslogMessage has "but this does not map back to the address"
+        | where ProcessName in ("sshd", "sshd-session") and SyslogMessage has "but this does not map back to the address"
         | parse SyslogMessage with "Address " SrcIpAddr:string " maps to " Src:string ", but this" *
         | invoke _ASIM_ResolveSrcFQDN ('Src')
         | extend
@@ -158,7 +158,7 @@ ParserQuery: |
     let SSHDABreakInAttemptNastyPtr=(disabled:bool=false) {
         // -- Parse events with the format "Nasty PTR record "<RR>" is set up for <IP Address>, ignoring"
     SyslogProjects | where not(disabled)
-        | where ProcessName == "sshd" and SyslogMessage startswith "Nasty PTR record"
+        | where ProcessName in ("sshd", "sshd-session") and SyslogMessage startswith "Nasty PTR record"
         | parse SyslogMessage with * "set up for " SrcIpAddr:string ", ignoring"
         | extend
             DvcAction          = 'Block',
