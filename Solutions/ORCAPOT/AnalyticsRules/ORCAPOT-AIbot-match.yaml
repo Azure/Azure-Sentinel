@@ -1,0 +1,68 @@
+id: 8f2b6d41-0c7e-4a1f-9b3c-0a1e5c7d2f90
+name: ORCAPOT - network traffic to an AI-bot / trap indicator
+description: |
+  Flags network traffic whose source IP matches a Threat Intelligence indicator
+  ingested from ORCAPOT (via the TAXII data connector). ORCAPOT indicators are
+  IPs its deception traps caught behaving as automated AI agents, scanners or
+  attackers, so a match means an IP known-bad in the traps is now reaching your
+  environment.
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: ThreatIntelligenceTaxii
+    dataTypes:
+      - ThreatIntelligenceIndicator
+  - connectorId: SecurityEvents
+    dataTypes:
+      - CommonSecurityLog
+queryFrequency: 1h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - CommandAndControl
+  - Reconnaissance
+relevantTechniques:
+  - T1071
+  - T1595
+query: |
+  let dt_lookBack = 1h;
+  let ioc_lookBack = 14d;
+  let OrcapotIndicators = ThreatIntelligenceIndicator
+    | where TimeGenerated >= ago(ioc_lookBack)
+    | summarize LatestIndicatorTime = arg_max(TimeGenerated, *) by IndicatorId
+    | where Active == true and ExpirationDateTime > now()
+    | where isnotempty(NetworkSourceIP) or isnotempty(NetworkIP)
+    | extend TI_ip = tostring(coalesce(NetworkSourceIP, NetworkIP));
+  OrcapotIndicators
+  | join kind=innerunique (
+      CommonSecurityLog
+      | where TimeGenerated >= ago(dt_lookBack)
+      | where isnotempty(SourceIP)
+      | project CommonTime = TimeGenerated, SourceIP, DestinationIP, DeviceVendor, DeviceProduct, Activity
+    ) on $left.TI_ip == $right.SourceIP
+  | extend
+      IndicatorDescription = Description,
+      TimeGenerated = CommonTime
+  | project TimeGenerated, TI_ip, SourceIP, DestinationIP, DeviceVendor, DeviceProduct, Activity, ConfidenceScore, IndicatorDescription, Url, SourceSystem
+  | extend IPCustomEntity = SourceIP
+entityMappings:
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPCustomEntity
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: DestinationIP
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: 5h
+    matchingMethod: Selected
+    groupByEntities:
+      - IP
+version: 1.0.0
+kind: Scheduled
