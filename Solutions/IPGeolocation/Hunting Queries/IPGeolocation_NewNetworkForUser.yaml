@@ -1,0 +1,42 @@
+id: e10a3dd8-4c75-4020-a4a3-bc7dd9641c04
+name: IPGeolocation.io - Accounts signing in from a new network and company
+description: |
+  'Finds accounts that signed in during the last day from a network (ASN) and a company that are both new for the account (unused in the previous 13 days). Needs the IPGeolocation-ContextBuilder playbook.'
+requiredDataConnectors:
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - SigninLogs
+tactics:
+  - InitialAccess
+relevantTechniques:
+  - T1078
+query: |
+  let recent = 1d;
+  let lookback = 14d;
+  let Context = IPGeolocation_Context()
+      | project IPAddress, ASN, ASOrganization, CompanyName, CountryName, ConnectionType, IsAnonymizer, AnonymizerTypes, AnonymizerProvider;
+  let SignIns = SigninLogs
+      | where TimeGenerated > ago(lookback) and ResultType == "0"
+      | where isnotempty(UserPrincipalName) and isnotempty(IPAddress)
+      | project TimeGenerated, User = UserPrincipalName, IPAddress = tolower(IPAddress), App = AppDisplayName
+      | lookup kind=inner Context on IPAddress;
+  let Known = SignIns
+      | where TimeGenerated <= ago(recent)
+      | summarize KnownASNs = make_set(ASN), KnownCompanies = make_set(CompanyName) by User;
+  SignIns
+  | where TimeGenerated > ago(recent)
+  | lookup kind=inner Known on User
+  | where not(set_has_element(KnownASNs, ASN)) and not(set_has_element(KnownCompanies, CompanyName))
+  | summarize FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), SignIns = count(), Apps = make_set(App, 10)
+      by User, IPAddress, ASN, ASOrganization, CompanyName, CountryName, ConnectionType, IsAnonymizer, AnonymizerProvider
+  | sort by IsAnonymizer desc, SignIns desc
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: User
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPAddress
+version: 1.0.0

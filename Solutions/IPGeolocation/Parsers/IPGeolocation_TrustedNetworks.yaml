@@ -1,0 +1,24 @@
+id: 6edc0bd8-2770-4cf4-9938-4308dc097fc6
+Contentkind: Function
+Description: 'Networks the IPGeolocation.io rules never alert on: your trusted networks watchlist and the corporate gateways in the newest IP Security release'
+Function:
+  Title: IPGeolocation_TrustedNetworks
+  Version: 1.0.0
+  LastUpdated: '2026-12-29'
+Category: Microsoft Sentinel Parser
+FunctionName: IPGeolocation_TrustedNetworks
+FunctionAlias: IPGeolocation_TrustedNetworks
+FunctionQuery: |
+  // Add your own networks (CIDR, or single IPs) to a watchlist with the alias IPGeolocationTrustedNetworksCustom,
+  // search key column Network. The IPGeolocationTrustedNetworks watchlist from the solution is reset on every update.
+  // Entries that are not an IP address or range (for example a host name) are left out.
+  union isfuzzy=true
+      (_GetWatchlist('IPGeolocationTrustedNetworks') | project TrustedNetwork = tostring(SearchKey), TrustReason = "Trusted networks watchlist"),
+      (_GetWatchlist('IPGeolocationTrustedNetworksCustom') | project TrustedNetwork = tostring(SearchKey), TrustReason = "Trusted networks watchlist"),
+      (IPGeolocation_Latest("ip-security", false)
+          | where is_corporate_gateway
+          | summarize by TrustedNetwork = network, TrustReason = strcat("Corporate gateway: ", corporate_gateway_provider_name))
+  | extend TrustedNetwork = tolower(trim(@"\s+", TrustedNetwork))
+  | where isnotempty(TrustedNetwork)
+  | extend TrustedNetwork = case(TrustedNetwork has "/", TrustedNetwork, TrustedNetwork has ":", strcat(TrustedNetwork, "/128"), strcat(TrustedNetwork, "/32"))
+  | where isnotnull(parse_ipv4(TrustedNetwork)) or isnotnull(parse_ipv6(TrustedNetwork))

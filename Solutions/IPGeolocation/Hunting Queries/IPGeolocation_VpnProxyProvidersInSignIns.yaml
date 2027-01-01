@@ -1,0 +1,56 @@
+id: ecdac158-6564-461a-960b-a5976c05671a
+name: IPGeolocation.io - VPN, proxy, Tor and relay providers used for sign-ins
+description: |
+  'Lists the VPN, proxy, and relay providers, and Tor, used for sign-ins in the last 14 days, with the accounts and sign-ins for each. Use it to fill the approved VPN providers watchlist. Needs the IP Security feed.'
+requiredDataConnectors:
+  - connectorId: IPGeolocation
+    dataTypes:
+      - IPGeolocationFeed_CL
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - SigninLogs
+tactics:
+  - InitialAccess
+  - CommandAndControl
+relevantTechniques:
+  - T1078
+  - T1090
+query: |
+  let lookback = 14d;
+  let SignIns = materialize(
+      union isfuzzy=true
+          (SigninLogs | where TimeGenerated > ago(lookback)
+              | project TimeGenerated, Id, User = UserPrincipalName, IPAddress = tolower(IPAddress), ResultType, App = AppDisplayName),
+          (AADNonInteractiveUserSignInLogs | where TimeGenerated > ago(lookback)
+              | project TimeGenerated, Id, User = UserPrincipalName, IPAddress = tolower(IPAddress), ResultType, App = AppDisplayName)
+      | where isnotempty(User) and isnotempty(IPAddress));
+  let Feed = materialize(IPGeolocation_Latest("ip-security", false)
+      | where is_vpn or (is_proxy and not(coalesce(is_residential_proxy, false))) or is_tor or is_relay
+      | summarize take_any(ip, ip_version, is_vpn, is_proxy, is_tor, is_relay, vpn_provider_names, proxy_provider_names, relay_provider_name) by network);
+  let Singles = Feed | where isnotempty(ip);
+  let Ranges4 = Feed | where isempty(ip) and ip_version == 4;
+  let Ranges6 = Feed | where isempty(ip) and ip_version == 6;
+  union
+      (SignIns | join kind=inner Singles on $left.IPAddress == $right.ip),
+      (SignIns | where isnotnull(parse_ipv4(IPAddress)) | evaluate ipv4_lookup(Ranges4, IPAddress, network)),
+      (SignIns | where isnull(parse_ipv4(IPAddress)) | evaluate ipv6_lookup(Ranges6, IPAddress, network))
+  | extend Type = case(is_tor, "Tor", is_vpn, "VPN", is_relay, "Relay", "Proxy")
+  // VPN and proxy lists are joined with "|"; a relay name is a single name, so it is never split
+  | extend Providers = case(is_vpn, split(vpn_provider_names, "|"), is_relay, pack_array(relay_provider_name), is_proxy, split(proxy_provider_names, "|"), pack_array(""))
+  | mv-expand Provider = Providers to typeof(string)
+  | extend Provider = iff(isempty(Provider), Type, Provider)
+  | summarize Accounts = dcount(User), SignIns = dcount(Id), SuccessfulSignIns = dcountif(Id, ResultType == "0"),
+      SampleAccounts = make_set(User, 10), SampleIPs = make_set(IPAddress, 10) by Type, Provider
+  // one account and one IP per row for the entity mappings
+  | extend SampleAccount = tostring(SampleAccounts[0]), SampleIPAddress = tostring(SampleIPs[0])
+  | sort by Accounts desc
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: SampleAccount
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: SampleIPAddress
+version: 1.0.0

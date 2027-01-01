@@ -1,0 +1,84 @@
+id: 9cdac1f2-f9f3-4f00-9791-ee682fbee36a
+name: IPGeolocation.io - Successful sign-in through a residential proxy
+description: |
+  'Finds successful sign-ins from IP addresses that IPGeolocation.io saw acting as residential proxies in the last 7 days. Attackers rent residential proxies so that stolen accounts are used from ordinary home internet connections, which location checks miss.
+  Covers Microsoft Entra ID sign-ins and other identity sources through the ASIM authentication parser. Needs the Residential Proxy feed (included with IP Security). If the subscription's database has no days-seen data, every residential proxy in the feed is matched. Trusted networks and corporate gateways are skipped.'
+severity: Medium
+status: Available
+requiredDataConnectors:
+  - connectorId: IPGeolocation
+    dataTypes:
+      - IPGeolocationFeed_CL
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - SigninLogs
+      - AADNonInteractiveUserSignInLogs
+queryFrequency: 1h
+queryPeriod: 14d
+triggerOperator: gt
+triggerThreshold: 0
+tactics:
+  - InitialAccess
+  - CommandAndControl
+relevantTechniques:
+  - T1078
+  - T1090
+query: |
+  // Settings you can change
+  let event_lookback = 1h;      // sign-ins checked per run; keep it equal to the rule frequency
+  let min_days_seen_7d = 1;     // raise to alert only on proxies seen on more of the last 7 days (1 to 7)
+  let Feed = materialize(
+      IPGeolocation_Latest("residential-proxy", false)
+      | where isnull(proxy_days_seen_7d) or proxy_days_seen_7d >= min_days_seen_7d   // empty when the plan's database has no days-seen data
+      | summarize take_any(ip, ip_version, proxy_provider_names, proxy_days_seen_7d, proxy_last_seen) by network);
+  let Trusted = materialize(IPGeolocation_TrustedNetworks());
+  let Trusted4 = Trusted | where TrustedNetwork !has ":";
+  let Trusted6 = Trusted | where TrustedNetwork has ":";
+  let Raw = materialize(union isfuzzy=true
+      (SigninLogs
+          | where TimeGenerated > ago(event_lookback) and ResultType == "0"
+          | project TimeGenerated, User = UserPrincipalName, IPAddress, App = AppDisplayName, Source = "Microsoft Entra ID"),
+      (AADNonInteractiveUserSignInLogs
+          | where TimeGenerated > ago(event_lookback) and ResultType == "0"
+          | project TimeGenerated, User = UserPrincipalName, IPAddress, App = AppDisplayName, Source = "Microsoft Entra ID (non-interactive)"),
+      (_Im_Authentication(starttime = ago(event_lookback))
+          | where EventResult == "Success" and EventProduct != "AAD"
+          | project TimeGenerated, User = TargetUsername, IPAddress = SrcIpAddr, App = TargetAppName, Source = strcat(EventVendor, " ", EventProduct))
+      | where isnotempty(User) and isnotempty(IPAddress)
+      | extend IPAddress = tolower(IPAddress));
+  let SignIns = materialize(union
+      (Raw | where isnotnull(parse_ipv4(IPAddress)) | evaluate ipv4_lookup(Trusted4, IPAddress, TrustedNetwork, return_unmatched = true)),
+      (Raw | where isnull(parse_ipv4(IPAddress)) | evaluate ipv6_lookup(Trusted6, IPAddress, TrustedNetwork, return_unmatched = true))
+      | where isempty(TrustReason)
+      | project-away TrustedNetwork, TrustReason);
+  let Singles = Feed | where isnotempty(ip);
+  let Ranges4 = Feed | where isempty(ip) and ip_version == 4;
+  let Ranges6 = Feed | where isempty(ip) and ip_version == 6;
+  union
+      (SignIns | join kind=inner Singles on $left.IPAddress == $right.ip),
+      (SignIns | where isnotnull(parse_ipv4(IPAddress)) | evaluate ipv4_lookup(Ranges4, IPAddress, network)),
+      (SignIns | where isnull(parse_ipv4(IPAddress)) | evaluate ipv6_lookup(Ranges6, IPAddress, network))
+  | summarize FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), SignInCount = count(),
+      Apps = make_set(App, 10), Sources = make_set(Source, 5)
+      by User, IPAddress, ProxyProviders = proxy_provider_names, DaysSeenLast7 = proxy_days_seen_7d, ProxyLastSeen = proxy_last_seen
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: User
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: IPAddress
+customDetails:
+  ProxyProviders: ProxyProviders
+  DaysSeenLast7: DaysSeenLast7
+  SignInCount: SignInCount
+  Apps: Apps
+alertDetailsOverride:
+  alertDisplayNameFormat: Sign-in by {{User}} through residential proxy {{IPAddress}}
+  alertDescriptionFormat: '{{User}} signed in from {{IPAddress}}, a residential proxy seen on {{DaysSeenLast7}} of the last 7 days. The proxy providers are in the alert details.'
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+version: 1.0.0
+kind: Scheduled

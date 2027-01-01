@@ -1,0 +1,51 @@
+id: 2014d379-b9d5-4414-aab6-3ee5df81bba9
+Contentkind: Function
+Description: 'Newest complete release of each IPGeolocation.io feed in the workspace, one row per IP block and feed (unless RemoveDuplicates is false)'
+Function:
+  Title: IPGeolocation_Latest
+  Version: 1.0.0
+  LastUpdated: '2026-12-29'
+Category: Microsoft Sentinel Parser
+FunctionName: IPGeolocation_Latest
+FunctionAlias: IPGeolocation_Latest
+FunctionParams:
+  - Name: Product
+    Type: string
+    Default: ''
+  - Name: RemoveDuplicates
+    Type: bool
+    Default: true
+FunctionQuery: |
+  // The newest complete release of each feed (ip-security, residential-proxy, ip-hosting).
+  // Product: one feed only (faster), or empty for all three.
+  // RemoveDuplicates: a release fetched twice (for example after a stopped download) has some rows twice. Set it to
+  // false only to filter first and then remove duplicates yourself (one row per product and network); that is faster.
+  // A release is used once it has fully arrived: no new rows for 30 minutes, and either at least 90% as many IP
+  // blocks as the release before it or no new rows for 6 hours. Until then the release before it is used, so rules
+  // never match against a half-loaded release. Releases arrive daily or weekly, so 14 days always holds the last two.
+  let lookback = 14d;
+  let settle = 30m;
+  let quiet = 6h;
+  let Feed = IPGeolocationFeed_CL
+      | where TimeGenerated > ago(lookback)
+      | where isempty(Product) or product == Product;
+  // Blocks: IP blocks (distinct networks) per release, so a release fetched twice still counts once
+  let Chosen = materialize(Feed
+      | summarize FirstArrival = min(TimeGenerated), LastArrival = max(TimeGenerated), Blocks = dcount(network) by product, release
+      | sort by product asc, release desc
+      | extend Rank = row_number(1, prev(product) != product)
+      | extend PreviousBlocks = iff(next(product) == product, next(Blocks), long(null))
+      | where Rank <= 2
+      | extend Complete = LastArrival < ago(settle)
+          and (isnull(PreviousBlocks) or Blocks >= 0.9 * PreviousBlocks or LastArrival < ago(quiet))
+      // the newest release if complete, else the one before it; a first release is used even while it loads
+      | extend Preference = case(Rank == 1 and Complete, 1, Rank == 2, 2, 3)
+      | summarize arg_min(Preference, release, FirstArrival) by product
+      | project product, release, FirstArrival);
+  let since = toscalar(Chosen | summarize min(FirstArrival));
+  let Picked = Feed
+      | where TimeGenerated >= since
+      | lookup kind=inner (Chosen | project product, release) on product, release;
+  union
+      (Picked | where RemoveDuplicates | summarize arg_max(TimeGenerated, *) by product, network),
+      (Picked | where not(RemoveDuplicates))

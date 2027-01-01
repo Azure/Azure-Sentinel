@@ -1,0 +1,45 @@
+id: a02d5ebb-340b-46d2-990f-e52f2d499b41
+name: IPGeolocation.io - Accounts signing in through residential proxies
+description: |
+  'Lists accounts that signed in through residential proxies in the last 14 days, with the proxy providers, how many proxy IPs each account used, and how active those IPs were. Needs the Residential Proxy feed.'
+requiredDataConnectors:
+  - connectorId: IPGeolocation
+    dataTypes:
+      - IPGeolocationFeed_CL
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - SigninLogs
+tactics:
+  - InitialAccess
+  - CommandAndControl
+relevantTechniques:
+  - T1078
+  - T1090
+query: |
+  let lookback = 14d;
+  let SignIns = materialize(
+      union isfuzzy=true
+          (SigninLogs | where TimeGenerated > ago(lookback)
+              | project TimeGenerated, Id, User = UserPrincipalName, IPAddress = tolower(IPAddress), ResultType, App = AppDisplayName),
+          (AADNonInteractiveUserSignInLogs | where TimeGenerated > ago(lookback)
+              | project TimeGenerated, Id, User = UserPrincipalName, IPAddress = tolower(IPAddress), ResultType, App = AppDisplayName)
+      | where isnotempty(User) and isnotempty(IPAddress));
+  let Feed = materialize(IPGeolocation_Latest("residential-proxy", false)
+      | summarize take_any(ip, ip_version, proxy_provider_names, proxy_days_seen_7d) by network);
+  let Singles = Feed | where isnotempty(ip);
+  let Ranges4 = Feed | where isempty(ip) and ip_version == 4;
+  let Ranges6 = Feed | where isempty(ip) and ip_version == 6;
+  union
+      (SignIns | join kind=inner Singles on $left.IPAddress == $right.ip),
+      (SignIns | where isnotnull(parse_ipv4(IPAddress)) | evaluate ipv4_lookup(Ranges4, IPAddress, network)),
+      (SignIns | where isnull(parse_ipv4(IPAddress)) | evaluate ipv6_lookup(Ranges6, IPAddress, network))
+  | summarize ProxyIPs = dcount(IPAddress), SignIns = dcount(Id), SuccessfulSignIns = dcountif(Id, ResultType == "0"),
+      Providers = make_set(proxy_provider_names, 10), MaxDaysSeenLast7 = max(proxy_days_seen_7d),
+      Apps = make_set(App, 10), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by User
+  | sort by SuccessfulSignIns desc, ProxyIPs desc
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: User
+version: 1.0.0

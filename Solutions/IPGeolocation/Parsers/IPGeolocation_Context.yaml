@@ -1,0 +1,32 @@
+id: d17e8f71-b9c2-4903-9e4c-891a01783be5
+Contentkind: Function
+Description: 'Newest IPGeolocation.io API context (location, network, company, security) for the IP addresses seen in your logs, written by the IPGeolocation-ContextBuilder playbook'
+Function:
+  Title: IPGeolocation_Context
+  Version: 1.0.0
+  LastUpdated: '2026-12-29'
+Category: Microsoft Sentinel Parser
+FunctionName: IPGeolocation_Context
+FunctionAlias: IPGeolocation_Context
+FunctionQuery: |
+  // One row per IP address with its most recent IPGeolocation.io API lookup.
+  // Join it to any table on the IP column, for example:
+  //   SigninLogs | lookup kind=leftouter IPGeolocation_Context() on IPAddress
+  let lookback = 14d;
+  union isfuzzy=true (datatable(TimeGenerated: datetime, IPAddress: string, IPVersion: int, CountryCode: string, CountryName: string, StateProvince: string, StateCode: string, City: string, ZipCode: string, Latitude: real, Longitude: real, AccuracyRadiusKm: real, GeoConfidence: string, TimeZone: string, ASN: int, ASOrganization: string, ASType: string, ASDomain: string, CompanyName: string, CompanyType: string, CompanyDomain: string, ConnectionType: string, NetworkRoute: string, IsAnycast: bool, IsCDN: bool, CDNProvider: string, ThreatScore: int, RiskLevel: string, IsTor: bool, IsProxy: bool, ProxyProviders: dynamic, ProxyConfidence: int, ProxyLastSeen: datetime, IsResidentialProxy: bool, IsVPN: bool, VPNProviders: dynamic, VPNConfidence: int, VPNLastSeen: datetime, IsRelay: bool, RelayProvider: string, IsAnonymous: bool, IsKnownAttacker: bool, IsBot: bool, BotType: string, BotOperator: string, BotConfidence: int, IsKnownGoodBot: bool, BotLastSeen: datetime, IsSpam: bool, IsCloudProvider: bool, CloudProvider: string, IsCorporateGateway: bool, CorporateGatewayType: string, CorporateGatewayProvider: string, Engine: string, LookupError: string)[]), (IPGeolocationContext_CL)
+  | where TimeGenerated > ago(lookback)
+  | where isempty(LookupError)
+  | summarize arg_max(TimeGenerated, IPVersion, CountryCode, CountryName, StateProvince, StateCode, City, ZipCode, Latitude, Longitude, AccuracyRadiusKm, GeoConfidence, TimeZone, ASN, ASOrganization, ASType, ASDomain, CompanyName, CompanyType, CompanyDomain, ConnectionType, NetworkRoute, IsAnycast, IsCDN, CDNProvider, ThreatScore, RiskLevel, IsTor, IsProxy, ProxyProviders, ProxyConfidence, ProxyLastSeen, IsResidentialProxy, IsVPN, VPNProviders, VPNConfidence, VPNLastSeen, IsRelay, RelayProvider, IsAnonymous, IsKnownAttacker, IsBot, BotType, BotOperator, BotConfidence, IsKnownGoodBot, BotLastSeen, IsSpam, IsCloudProvider, CloudProvider, IsCorporateGateway, CorporateGatewayType, CorporateGatewayProvider, Engine) by IPAddress
+  | extend AnonymizerTypes = set_difference(pack_array(
+        iff(IsTor, "Tor", ""),
+        iff(IsVPN, "VPN", ""),
+        iff(IsResidentialProxy, "Residential proxy", ""),
+        iff(IsProxy and not(IsResidentialProxy), "Proxy", ""),
+        iff(IsRelay, "Relay", "")), dynamic([""]))
+  | extend IsAnonymizer = array_length(AnonymizerTypes) > 0 or IsAnonymous == true
+  | extend AnonymizerProvider = case(
+        array_length(VPNProviders) > 0, tostring(VPNProviders[0]),
+        array_length(ProxyProviders) > 0, tostring(ProxyProviders[0]),
+        isnotempty(RelayProvider), RelayProvider,
+        "")
+  | project-rename EnrichedTime = TimeGenerated

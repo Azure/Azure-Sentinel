@@ -1,0 +1,49 @@
+id: 07aacbc1-e84e-477b-a341-73a95e99eb35
+name: IPGeolocation.io - Sign-ins through corporate gateways
+description: |
+  'Lists sign-ins through corporate web gateways and browser isolation services in the last 14 days, per provider. The rules skip these IPs. Use it to check that your gateway is recognized. Needs the IP Security feed.'
+requiredDataConnectors:
+  - connectorId: IPGeolocation
+    dataTypes:
+      - IPGeolocationFeed_CL
+  - connectorId: AzureActiveDirectory
+    dataTypes:
+      - SigninLogs
+tactics:
+  - InitialAccess
+relevantTechniques:
+  - T1078
+query: |
+  let lookback = 14d;
+  let SignIns = materialize(
+      union isfuzzy=true
+          (SigninLogs | where TimeGenerated > ago(lookback)
+              | project TimeGenerated, Id, User = UserPrincipalName, IPAddress = tolower(IPAddress), ResultType, App = AppDisplayName),
+          (AADNonInteractiveUserSignInLogs | where TimeGenerated > ago(lookback)
+              | project TimeGenerated, Id, User = UserPrincipalName, IPAddress = tolower(IPAddress), ResultType, App = AppDisplayName)
+      | where isnotempty(User) and isnotempty(IPAddress));
+  let Feed = materialize(IPGeolocation_Latest("ip-security", false)
+      | where is_corporate_gateway
+      | summarize take_any(ip, ip_version, corporate_gateway_type, corporate_gateway_provider_name) by network);
+  let Singles = Feed | where isnotempty(ip);
+  let Ranges4 = Feed | where isempty(ip) and ip_version == 4;
+  let Ranges6 = Feed | where isempty(ip) and ip_version == 6;
+  union
+      (SignIns | join kind=inner Singles on $left.IPAddress == $right.ip),
+      (SignIns | where isnotnull(parse_ipv4(IPAddress)) | evaluate ipv4_lookup(Ranges4, IPAddress, network)),
+      (SignIns | where isnull(parse_ipv4(IPAddress)) | evaluate ipv6_lookup(Ranges6, IPAddress, network))
+  | summarize Accounts = dcount(User), SignIns = dcount(Id), IPs = make_set(IPAddress, 20), SampleAccounts = make_set(User, 10)
+      by GatewayProvider = corporate_gateway_provider_name, GatewayType = corporate_gateway_type
+  // one account and one IP per row for the entity mappings
+  | extend SampleAccount = tostring(SampleAccounts[0]), SampleIPAddress = tostring(IPs[0])
+  | sort by Accounts desc
+entityMappings:
+  - entityType: Account
+    fieldMappings:
+      - identifier: FullName
+        columnName: SampleAccount
+  - entityType: IP
+    fieldMappings:
+      - identifier: Address
+        columnName: SampleIPAddress
+version: 1.0.0
