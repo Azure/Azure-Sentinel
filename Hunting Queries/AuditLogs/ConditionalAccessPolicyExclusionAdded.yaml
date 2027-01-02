@@ -9,10 +9,10 @@ description-detailed: |
   same practical bypass as disabling the policy, without the state change that
   most defenses monitor for, and without interrupting enforcement for every other
   user in the tenant.
-  This query intentionally excludes plain enabled/disabled state transitions,
-  which are covered separately, and instead surfaces condition-level edits so
-  analysts can review the raw old and new values for scope-narrowing changes
-  such as a growing exclude-users or exclude-groups list.
+  This query compares the policy before and after the change and returns a row
+  only when an exclusion list grows: users, groups, roles, guest types,
+  applications, locations, platforms or service principals. Other edits, such
+  as a state change or a removed exclusion, are not returned.
   Analysts must validate every result. Benign matches include legitimate policy
   tuning, break-glass account exclusions documented in change records, and
   scheduled policy reviews. The signal is highest when the excluded identity is
@@ -35,6 +35,23 @@ relevantTechniques:
   - T1556.009
 query: |
   let timeframe = 14d;
+  // Microsoft Graph defines guest types as flags. Audit records can hold the number (63 is all six types),
+  // while the API uses comma-separated names. Both forms are turned into a list of names.
+  let GuestTypes = (value:dynamic) {
+      let Bits = tolong(value);
+      set_difference(
+          iff(isnull(Bits),
+              split(replace_string(tostring(value), " ", ""), ","),
+              pack_array(
+                  iff(binary_and(Bits, 1) != 0, "internalGuest", ""),
+                  iff(binary_and(Bits, 2) != 0, "b2bCollaborationGuest", ""),
+                  iff(binary_and(Bits, 4) != 0, "b2bCollaborationMember", ""),
+                  iff(binary_and(Bits, 8) != 0, "b2bDirectConnectUser", ""),
+                  iff(binary_and(Bits, 16) != 0, "otherExternalUser", ""),
+                  iff(binary_and(Bits, 32) != 0, "serviceProvider", ""),
+                  iff(Bits >= 64, "unknownFutureValue", ""))),
+          dynamic(["", "none"]))
+  };
   AuditLogs
   | where TimeGenerated >= ago(timeframe)
   | where Category =~ "Policy"
@@ -42,10 +59,22 @@ query: |
   | where Result =~ "success"
   | mv-expand ModProp = TargetResources[0].modifiedProperties
   | extend PropName = tostring(ModProp.displayName)
+  // Entra ID logs the whole policy, before and after, as JSON text in this one property.
+  | where PropName =~ "ConditionalAccessPolicy"
   | extend OldValue = tostring(ModProp.oldValue)
   | extend NewValue = tostring(ModProp.newValue)
-  | where PropName !~ "State"
-  | where PropName has "Condition" or NewValue has "exclude" or OldValue has "exclude"
+  | extend Old = parse_json(OldValue).conditions, New = parse_json(NewValue).conditions
+  | extend AddedUsers = set_difference(coalesce(New.users.excludeUsers, dynamic([])), coalesce(Old.users.excludeUsers, dynamic([])))
+  | extend AddedGroups = set_difference(coalesce(New.users.excludeGroups, dynamic([])), coalesce(Old.users.excludeGroups, dynamic([])))
+  | extend AddedRoles = set_difference(coalesce(New.users.excludeRoles, dynamic([])), coalesce(Old.users.excludeRoles, dynamic([])))
+  | extend AddedApplications = set_difference(coalesce(New.applications.excludeApplications, dynamic([])), coalesce(Old.applications.excludeApplications, dynamic([])))
+  | extend AddedLocations = set_difference(coalesce(New.locations.excludeLocations, dynamic([])), coalesce(Old.locations.excludeLocations, dynamic([])))
+  | extend AddedPlatforms = set_difference(coalesce(New.platforms.excludePlatforms, dynamic([])), coalesce(Old.platforms.excludePlatforms, dynamic([])))
+  | extend AddedServicePrincipals = set_difference(coalesce(New.clientApplications.excludeServicePrincipals, dynamic([])), coalesce(Old.clientApplications.excludeServicePrincipals, dynamic([])))
+  | extend AddedGuestTypes = set_difference(
+        GuestTypes(New.users.excludeGuestsOrExternalUsers.guestOrExternalUserTypes),
+        GuestTypes(Old.users.excludeGuestsOrExternalUsers.guestOrExternalUserTypes))
+  | where array_length(array_concat(AddedUsers, AddedGroups, AddedRoles, AddedApplications, AddedLocations, AddedPlatforms, AddedServicePrincipals, AddedGuestTypes)) > 0
   | extend PolicyName = tostring(TargetResources[0].displayName)
   | extend PolicyId   = tostring(TargetResources[0].id)
   | extend ActorUpn = tostring(InitiatedBy.user.userPrincipalName)
@@ -61,6 +90,14 @@ query: |
       TimeGenerated,
       PolicyName,
       PolicyId,
+      AddedUsers,
+      AddedGroups,
+      AddedRoles,
+      AddedApplications,
+      AddedLocations,
+      AddedPlatforms,
+      AddedServicePrincipals,
+      AddedGuestTypes,
       PropName,
       OldValue,
       NewValue,
@@ -83,7 +120,7 @@ entityMappings:
     fieldMappings:
       - identifier: Address
         columnName: ActorIp
-version: 1.0.0
+version: 1.0.1
 metadata:
     source:
         kind: Community
